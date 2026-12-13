@@ -1,0 +1,3010 @@
+//! Rendering of the workspace and its parts.
+
+use super::*;
+
+impl Workspace {
+    pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title: SharedString = self
+            .open
+            .as_ref()
+            .map(|open| open.thread.title.clone().into())
+            .unwrap_or_else(|| "Tempa".into());
+        let is_fork = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.parent_thread_id.is_some());
+        let idle = !self.preparing_open()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
+        let dark = cx.theme().is_dark();
+        TitleBar::new()
+            .child(
+                h_flex()
+                    .size_full()
+                    .pl_1()
+                    .pr_2()
+                    .gap_2()
+                    .child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelLeft)
+                            .toggled(self.sidebar_open)
+                            .accessibility_label("Toggle sidebar")
+                            .tooltip_with_action(
+                                "Toggle sidebar",
+                                &ToggleSidebar,
+                                Some(KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    .child(
+                        img(theme::logo_image())
+                            .size(px(18.))
+                            .flex_none()
+                            .rounded(px(4.)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme::palette(cx).text_secondary)
+                            .child(title),
+                    )
+                    .child(div().flex_1())
+                    .when(is_fork && idle, |this| {
+                        this.child(
+                            Button::new("merge-back")
+                                .outline()
+                                .small()
+                                .icon(IconName::GitMerge)
+                                .label("Merge back")
+                                .tooltip("Copy this fork's work into its parent thread")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.merge_back(window, cx)),
+                                ),
+                        )
+                    })
+                    .when(idle, |this| {
+                        this.child(
+                            Button::new("fork")
+                                .ghost()
+                                .small()
+                                .icon(IconName::GitFork)
+                                .accessibility_label("Fork thread")
+                                .tooltip("Fork this thread")
+                                .on_click(cx.listener(|this, _, window, cx| this.fork(window, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("toggle-explorer")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Folder)
+                            .toggled(self.explorer_open)
+                            .accessibility_label("File explorer")
+                            .tooltip_with_action(
+                                "File explorer",
+                                &ToggleFileExplorer,
+                                Some(KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_file_explorer(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("open-palette")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .toggled(self.panel == Panel::CommandPalette)
+                            .accessibility_label("Command palette")
+                            .tooltip_with_action(
+                                "Command palette",
+                                &OpenCommandPalette,
+                                Some(KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command_palette(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("open-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .toggled(self.panel == Panel::Settings)
+                            .accessibility_label("Settings")
+                            .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
+                    )
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("open-prs")
+                                .ghost()
+                                .small()
+                                .icon(IconName::GitPullRequest)
+                                .toggled(self.panel == Panel::Prs)
+                                .accessibility_label("Pull requests")
+                                .tooltip("Pull requests")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_prs(window, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("open-preview")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Eye)
+                                .toggled(self.panel == Panel::Preview)
+                                .accessibility_label("Rich file preview")
+                                .tooltip("Rich file preview")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_preview(None, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("toggle-delegate")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Bot)
+                                .toggled(self.delegate_bar_open)
+                                .accessibility_label("Delegate subagent")
+                                .tooltip("Delegate a task to a subagent thread")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_delegate_bar(window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("open-devices")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Monitor)
+                            .toggled(self.panel == Panel::Devices)
+                            .accessibility_label("Devices")
+                            .tooltip("iOS / Android devices")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_devices(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("toggle-terminal")
+                            .ghost()
+                            .small()
+                            .icon(IconName::SquareTerminal)
+                            .toggled(self.terminal_open)
+                            .accessibility_label("Terminal")
+                            .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("toggle-appearance")
+                            .ghost()
+                            .small()
+                            .icon(if dark { IconName::Sun } else { IconName::Moon })
+                            .accessibility_label(if dark {
+                                "Switch to light mode"
+                            } else {
+                                "Switch to dark mode"
+                            })
+                            .tooltip(if dark {
+                                "Switch to light mode"
+                            } else {
+                                "Switch to dark mode"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_appearance(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let stale = self.stale_memories();
+        let open_id = self.open.as_ref().map(|open| open.thread.id.clone());
+        let now = now_ms();
+
+        let query = self.sidebar_query.as_str();
+        let row_h = self.row_height();
+        let matches = |thread: &Thread, project: &Project| {
+            query.is_empty()
+                || project.name.to_lowercase().contains(query)
+                || thread.title.to_lowercase().contains(query)
+        };
+        let is_pinned = |thread: &Thread| {
+            self.settings
+                .pinned_threads
+                .iter()
+                .any(|id| id == thread.id.as_str())
+        };
+        let is_snoozed = |thread: &Thread| self.is_snoozed(thread);
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        let pinned: Vec<(&Thread, &Project)> = self
+            .projects
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .threads
+                    .iter()
+                    .filter(|thread| {
+                        matches(thread, &entry.project) && is_pinned(thread) && !is_snoozed(thread)
+                    })
+                    .map(|thread| (thread, &entry.project))
+            })
+            .collect();
+        if !pinned.is_empty() {
+            rows.push(self.section_label("Pinned", None, cx));
+            for (thread, project) in pinned {
+                let tag = (self.group_by != SidebarGroupBy::Projects).then_some(&*project.name);
+                rows.push(self.render_thread_row(
+                    thread,
+                    PINNED_SECTION,
+                    tag,
+                    open_id.as_ref(),
+                    now,
+                    cx,
+                ));
+            }
+        }
+
+        match self.group_by {
+            SidebarGroupBy::Projects => {
+                let keys: Vec<ProjectKey> = self
+                    .projects
+                    .iter()
+                    .map(|entry| ProjectKey {
+                        name: entry.project.name.to_lowercase(),
+                        created_at: entry.project.created_at,
+                        last_used: entry
+                            .threads
+                            .iter()
+                            .map(|thread| thread.updated_at)
+                            .max()
+                            .unwrap_or(entry.project.created_at),
+                    })
+                    .collect();
+                for ix in project_order(&keys, self.settings.project_order) {
+                    let entry = &self.projects[ix];
+                    let threads: Vec<&Thread> = entry
+                        .threads
+                        .iter()
+                        .filter(|thread| {
+                            matches(thread, &entry.project)
+                                && !is_pinned(thread)
+                                && !is_snoozed(thread)
+                        })
+                        .collect();
+                    if !query.is_empty() && threads.is_empty() {
+                        continue;
+                    }
+                    // A project whose threads are all pinned still shows its header.
+                    let collapsed =
+                        query.is_empty() && self.collapsed_projects.contains(&entry.project.id);
+                    rows.push(self.render_project_header(entry, collapsed, cx));
+                    if collapsed {
+                        continue;
+                    }
+                    if entry.threads.is_empty() && query.is_empty() {
+                        rows.push(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(palette.text_faint)
+                                .child("No chats yet")
+                                .into_any_element(),
+                        );
+                    }
+                    for thread in threads {
+                        rows.push(self.render_thread_row(
+                            thread,
+                            "thread",
+                            None,
+                            open_id.as_ref(),
+                            now,
+                            cx,
+                        ));
+                    }
+                }
+            }
+            SidebarGroupBy::Recent | SidebarGroupBy::Status => {
+                let mut all: Vec<(&Thread, &Project)> = self
+                    .projects
+                    .iter()
+                    .flat_map(|entry| {
+                        entry
+                            .threads
+                            .iter()
+                            .filter(|thread| {
+                                matches(thread, &entry.project)
+                                    && !is_pinned(thread)
+                                    && !is_snoozed(thread)
+                            })
+                            .map(|thread| (thread, &entry.project))
+                    })
+                    .collect();
+                all.sort_by_key(|(thread, _)| std::cmp::Reverse(thread.updated_at));
+                let groups: Vec<(&'static str, Vec<(&Thread, &Project)>)> = if self.group_by
+                    == SidebarGroupBy::Recent
+                {
+                    TimeBucket::ALL
+                        .into_iter()
+                        .map(|bucket| {
+                            let members = all
+                                .iter()
+                                .copied()
+                                .filter(|(thread, _)| time_bucket(now, thread.updated_at) == bucket)
+                                .collect();
+                            (bucket.label(), members)
+                        })
+                        .collect()
+                } else {
+                    StatusGroup::ALL
+                        .into_iter()
+                        .map(|group| {
+                            let members = all
+                                .iter()
+                                .copied()
+                                .filter(|(thread, _)| status_group(thread.status) == group)
+                                .collect();
+                            (group.label(), members)
+                        })
+                        .collect()
+                };
+                for (label, members) in groups {
+                    if members.is_empty() {
+                        continue;
+                    }
+                    rows.push(self.section_label(label, Some(members.len()), cx));
+                    for (thread, project) in members {
+                        rows.push(self.render_thread_row(
+                            thread,
+                            label,
+                            Some(&project.name),
+                            open_id.as_ref(),
+                            now,
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let group_pill = |id: &'static str, label: &'static str, value: SidebarGroupBy| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .toggled(self.group_by == value)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.group_by = value;
+                    cx.notify();
+                }))
+        };
+
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .p_2()
+            .gap_px()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(Input::new(&self.sidebar_filter).small())
+            .child(
+                h_flex()
+                    .py_1()
+                    .gap_1()
+                    .child(group_pill(
+                        "group-projects",
+                        "Projects",
+                        SidebarGroupBy::Projects,
+                    ))
+                    .child(group_pill("group-recent", "Recent", SidebarGroupBy::Recent))
+                    .child(group_pill("group-status", "Status", SidebarGroupBy::Status)),
+            )
+            .child(
+                ListItem::new("new-chat")
+                    .h(row_h)
+                    .px_2()
+                    .rounded(cx.theme().radius)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Icon::new(IconName::Plus).small())
+                            .child(div().text_sm().child("New chat")),
+                    ),
+            )
+            .child(
+                ListItem::new("shared-memory")
+                    .h(row_h)
+                    .px_2()
+                    .rounded(cx.theme().radius)
+                    .selected(self.panel == Panel::Memory)
+                    .disabled(self.open.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = Panel::Memory;
+                        // Code may have changed since the last check.
+                        this.refresh_side_data(cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(Icon::new(IconName::Database).small())
+                            .child(div().flex_1().text_sm().child("Shared memory"))
+                            .when(stale > 0, |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(palette.warning)
+                                        .child(format!("{stale} to verify")),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("thread-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().gap_px().children(rows)),
+            )
+            .children(self.render_snoozed_drawer(cx))
+            .children(self.render_archived_drawer(cx))
+            .child(
+                ListItem::new("open-folder")
+                    .h(row_h)
+                    .px_2()
+                    .rounded(cx.theme().radius)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::FolderOpen).small())
+                            .child(div().text_sm().child("Open folder…")),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A small non-collapsible group label, with an optional count.
+    pub(super) fn section_label(
+        &self,
+        label: &str,
+        count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .mt_2()
+            .h(px(26.))
+            .pl_2()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label.to_owned()),
+            )
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::palette(cx).text_faint)
+                        .child(count.to_string()),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A collapsible project header: chevron, name, count, "+" and "…" menu.
+    pub(super) fn render_project_header(
+        &self,
+        entry: &ProjectEntry,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let project = entry.project.clone();
+        let project_id = project.id.clone();
+        let toggle_id = project.id.clone();
+        let new_id = project.id.clone();
+        let menu_project = project.clone();
+        let context_project = project.clone();
+        let (menu_owner, context_owner) = (owner.clone(), owner);
+        h_flex()
+            .mt_2()
+            .h(px(26.))
+            .pr_1()
+            .gap_1()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("project-toggle-{project_id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl_1()
+                    .gap_1()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().sidebar_accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_project_collapsed(&toggle_id, cx)
+                    }))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(project.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme::palette(cx).text_faint)
+                            .child(entry.threads.len().to_string()),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        Self::project_menu(menu, &context_owner, &context_project)
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("new-in-{project_id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .accessibility_label(format!("New chat in {}", project.name))
+                    .tooltip("New chat in this project")
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.new_thread(&new_id, window, cx)
+                        }),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("project-menu-{project_id}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label("Project menu")
+                    .tooltip("Project menu")
+                    .dropdown_menu(move |menu, _, _| {
+                        Self::project_menu(menu, &menu_owner, &menu_project)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The new-chat / reveal / remove menu of a project.
+    pub(super) fn project_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        project: &Project,
+    ) -> PopupMenu {
+        let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
+        let (root_owner, root_id) = (owner.clone(), project.id.clone());
+        let path = project.root_path.clone();
+        let (rm_owner, rm_project) = (owner.clone(), project.clone());
+        menu.item(
+            PopupMenuItem::new("New chat (Worktree)").on_click(move |_, window, cx| {
+                let _ = wt_owner.update(cx, |this, cx| {
+                    this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
+                let _ = root_owner.update(cx, |this, cx| {
+                    this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
+                });
+            }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(REVEAL_LABEL).on_click(move |_, _, _| reveal_in_file_manager(&path)),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Remove project from Tempa…").on_click(move |_, window, cx| {
+                Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
+            }),
+        )
+    }
+
+    /// Whether the user snoozed `thread` out of the main lists.
+    pub(super) fn is_snoozed(&self, thread: &Thread) -> bool {
+        self.settings
+            .snoozed_threads
+            .iter()
+            .any(|id| id == thread.id.as_str())
+    }
+
+    /// The "Snoozed (N)" toggle and, when open, the snoozed threads.
+    pub(super) fn render_snoozed_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let snoozed: Vec<(&Thread, &Project)> = self
+            .projects
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .threads
+                    .iter()
+                    .filter(|thread| self.is_snoozed(thread))
+                    .map(|thread| (thread, &entry.project))
+            })
+            .collect();
+        if snoozed.is_empty() {
+            return None;
+        }
+        let row_h = self.row_height();
+        let open_id = self.open.as_ref().map(|open| open.thread.id.clone());
+        let now = now_ms();
+        let mut drawer = v_flex().gap_px().child(
+            ListItem::new("snoozed-toggle")
+                .h(row_h)
+                .px_2()
+                .rounded(cx.theme().radius)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.snoozed_open = !this.snoozed_open;
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            Icon::new(if self.snoozed_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("Snoozed ({})", snoozed.len())),
+                        ),
+                ),
+        );
+        if self.snoozed_open {
+            let mut list = v_flex().gap_px();
+            for (thread, project) in snoozed {
+                list = list.child(self.render_thread_row(
+                    thread,
+                    "snoozed",
+                    Some(&project.name),
+                    open_id.as_ref(),
+                    now,
+                    cx,
+                ));
+            }
+            drawer = drawer.child(
+                div()
+                    .id("snoozed-list")
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .child(list),
+            );
+        }
+        Some(drawer.into_any_element())
+    }
+
+    /// The "Archived (N)" toggle and, when open, the archived threads.
+    pub(super) fn render_archived_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.archived.is_empty() {
+            return None;
+        }
+        let palette = theme::palette(cx);
+        let owner = cx.entity().downgrade();
+        let confirm_delete = self.settings.confirm_delete;
+        let row_h = self.row_height();
+        let mut drawer = v_flex().gap_px().child(
+            ListItem::new("archived-toggle")
+                .h(row_h)
+                .px_2()
+                .rounded(cx.theme().radius)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.archived_open = !this.archived_open;
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            Icon::new(if self.archived_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("Archived ({})", self.archived.len())),
+                        ),
+                ),
+        );
+        if self.archived_open {
+            let mut list = v_flex().gap_px();
+            for (project, thread) in &self.archived {
+                let (restore_id, delete_id) = (thread.id.clone(), thread.id.clone());
+                let delete_owner = owner.clone();
+                list = list.child(
+                    h_flex()
+                        .h(row_h)
+                        .pl_4()
+                        .pr_1()
+                        .gap_1()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().text_sm().child(thread.title.clone()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(palette.text_faint)
+                                        .child(project.name.clone()),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("restore-{}", thread.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Undo)
+                                .accessibility_label("Restore thread")
+                                .tooltip("Restore")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.restore_thread(&restore_id, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "delete-archived-{}",
+                                thread.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Trash)
+                            .accessibility_label("Delete thread")
+                            .tooltip("Delete")
+                            .on_click(move |_, window, cx| {
+                                Self::ask_remove(
+                                    &delete_owner,
+                                    delete_id.clone(),
+                                    true,
+                                    confirm_delete,
+                                    window,
+                                    cx,
+                                )
+                            }),
+                        ),
+                );
+            }
+            drawer = drawer.child(
+                div()
+                    .id("archived-list")
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .child(list),
+            );
+        }
+        Some(drawer.into_any_element())
+    }
+
+    /// Sidebar row height for the density preference.
+    pub(super) fn row_height(&self) -> Pixels {
+        match self.settings.sidebar_density {
+            SidebarDensity::Compact => px(26.),
+            SidebarDensity::Comfortable => px(30.),
+        }
+    }
+
+    /// One thread in the sidebar. `section` keeps element ids unique between
+    /// the pinned list and its project; `tag` is a project-name label for
+    /// views that mix projects.
+    pub(super) fn render_thread_row(
+        &self,
+        thread: &Thread,
+        section: &str,
+        tag: Option<&str>,
+        open_id: Option<&ThreadId>,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let pinned = self
+            .settings
+            .pinned_threads
+            .iter()
+            .any(|id| id == thread.id.as_str());
+        let snoozed = self.is_snoozed(thread);
+        let row_h = self.row_height();
+        let thread_id = thread.id.clone();
+        let selected = open_id == Some(&thread.id);
+        if self.renaming_thread.as_ref() == Some(&thread.id) {
+            return h_flex()
+                .h(row_h)
+                .px_1()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).xsmall()),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "rename-cancel-{section}-{}",
+                        thread.id
+                    )))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .accessibility_label("Cancel rename")
+                    .tooltip("Cancel rename")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.renaming_thread = None;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element();
+        }
+        let status = match thread.status {
+            ThreadStatus::Running => Some(("Working", cx.theme().muted_foreground)),
+            ThreadStatus::NeedsApproval => Some(("Needs approval", palette.warning)),
+            ThreadStatus::Failed => Some(("Failed", palette.removed)),
+            _ => None,
+        };
+        let group = SharedString::from(format!("row-{section}-{}", thread.id));
+        let owner = cx.entity().downgrade();
+        let (confirm_archive, confirm_delete) =
+            (self.settings.confirm_archive, self.settings.confirm_delete);
+        let (menu_owner, menu_id) = (owner.clone(), thread.id.clone());
+        let (context_owner, context_id) = (owner.clone(), thread.id.clone());
+        let (delete_owner, delete_id) = (owner, thread.id.clone());
+        // Clicking an action must never fall through to the row's own click.
+        let actions = h_flex()
+            .flex_none()
+            .gap_px()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!selected, |this| {
+                this.hidden()
+                    .group_hover(group.clone(), |style| style.flex())
+            })
+            .child(
+                Button::new(SharedString::from(format!(
+                    "thread-delete-{section}-{}",
+                    thread.id
+                )))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Trash)
+                .accessibility_label("Delete thread")
+                .tooltip("Delete thread")
+                .on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &delete_owner,
+                        delete_id.clone(),
+                        true,
+                        confirm_delete,
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .child(
+                Button::new(SharedString::from(format!(
+                    "thread-actions-{section}-{}",
+                    thread.id
+                )))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Ellipsis)
+                .accessibility_label("Thread actions")
+                .tooltip("Thread actions")
+                .dropdown_menu(move |menu, _, _| {
+                    Self::thread_menu(
+                        menu,
+                        &menu_owner,
+                        &menu_id,
+                        pinned,
+                        snoozed,
+                        confirm_archive,
+                        confirm_delete,
+                    )
+                }),
+            );
+        ListItem::new(SharedString::from(format!("{section}-{}", thread.id)))
+            .h(row_h)
+            .px_2()
+            .rounded(cx.theme().radius)
+            .selected(selected)
+            .accessibility_label(thread.title.clone())
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_thread(&thread_id, window, cx)),
+            )
+            .child(
+                h_flex()
+                    .group(group.clone())
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .when(thread.parent_thread_id.is_some(), |this| {
+                        this.child(
+                            Icon::new(IconName::GitFork)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(thread.title.clone()),
+                    )
+                    .when_some(tag, |this, tag| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(72.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(palette.text_faint)
+                                .child(tag.to_owned()),
+                        )
+                    })
+                    .map(|this| match status {
+                        Some((label, color)) => {
+                            this.child(div().flex_none().text_xs().text_color(color).child(label))
+                        }
+                        None => this.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_color(palette.text_faint)
+                                .when(!selected, |this| {
+                                    this.group_hover(group.clone(), |style| style.hidden())
+                                })
+                                .child(age(now, thread.updated_at)),
+                        ),
+                    })
+                    .child(actions),
+            )
+            .context_menu(move |menu, _, _| {
+                Self::thread_menu(
+                    menu,
+                    &context_owner,
+                    &context_id,
+                    pinned,
+                    snoozed,
+                    confirm_archive,
+                    confirm_delete,
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Asks (when `confirm`) before archiving or deleting `id`, then does it.
+    pub(super) fn ask_remove(
+        owner: &WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !confirm {
+            let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
+            return;
+        }
+        let owner = owner.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = id.clone();
+            let alert = if delete {
+                alert
+                    .title("Delete thread?")
+                    .description(
+                        "This permanently deletes the thread history. A clean worktree is \
+                         removed; a worktree with uncommitted changes stays on disk.",
+                    )
+                    .ok_text("Delete")
+                    .ok_variant(ButtonVariant::Danger)
+            } else {
+                alert
+                    .title("Archive thread?")
+                    .description(
+                        "The thread leaves the sidebar. Restore it from Archived at any time.",
+                    )
+                    .ok_text("Archive")
+            };
+            alert.confirm().on_ok(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.remove_thread(id.clone(), delete, window, cx)
+                });
+                true
+            })
+        });
+    }
+
+    /// Always asks before removing a project from Tempa.
+    pub(super) fn ask_remove_project(
+        owner: &WeakEntity<Self>,
+        project: Project,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let owner = owner.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = project.id.clone();
+            alert
+                .title(format!("Remove {} from Tempa?", project.name))
+                .description(
+                    "The project and its chat history leave Tempa. Files on disk, including \
+                     worktrees, are not touched.",
+                )
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
+                .on_ok(move |_, window, cx| {
+                    let _ =
+                        owner.update(cx, |this, cx| this.remove_project(id.clone(), window, cx));
+                    true
+                })
+        });
+    }
+
+    /// The pin / rename / fork / archive / delete menu of a thread row, used by
+    /// both the "…" button and the right-click menu.
+    pub(super) fn thread_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        thread_id: &ThreadId,
+        pinned: bool,
+        snoozed: bool,
+        confirm_archive: bool,
+        confirm_delete: bool,
+    ) -> PopupMenu {
+        let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
+        let (snooze_owner, snooze_id) = (owner.clone(), thread_id.clone());
+        let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
+        let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
+        let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
+        let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
+        menu.item(
+            PopupMenuItem::new(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
+                move |_, _, cx| {
+                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
+                },
+            ),
+        )
+        .item(
+            PopupMenuItem::new(if snoozed {
+                "Unsnooze thread"
+            } else {
+                "Snooze thread"
+            })
+            .on_click(move |_, _, cx| {
+                let _ = snooze_owner.update(cx, |this, cx| this.toggle_snooze(&snooze_id, cx));
+            }),
+        )
+        .item(
+            PopupMenuItem::new("Rename thread").on_click(move |_, window, cx| {
+                let _ = rename_owner.update(cx, |this, cx| {
+                    this.start_rename(rename_id.clone(), window, cx)
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new("Fork thread").on_click(move |_, window, cx| {
+                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+            }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Archive thread").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &archive_owner,
+                    archive_id.clone(),
+                    false,
+                    confirm_archive,
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .item(
+            PopupMenuItem::new("Delete thread…").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &delete_owner,
+                    delete_id.clone(),
+                    true,
+                    confirm_delete,
+                    window,
+                    cx,
+                );
+            }),
+        )
+    }
+
+    pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                img(theme::logo_image())
+                    .size(px(72.))
+                    .rounded(px(16.))
+                    .shadow_md(),
+            )
+            .child(div().mt_2().text_2xl().font_semibold().child("Tempa"))
+            .child(
+                div()
+                    .text_lg()
+                    .font_medium()
+                    .child("Open a folder to start"),
+            )
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_sm()
+                    .text_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Each chat works in its own git worktree, and its history follows you \
+                         when you switch agents mid-thread.",
+                    ),
+            )
+            .child(
+                h_flex()
+                    .mt_3()
+                    .gap_2()
+                    .child(
+                        Button::new("welcome-open")
+                            .primary()
+                            .label("Open folder…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("welcome-demo")
+                            .outline()
+                            .label("Try the demo project")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_demo(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_item(
+        &self,
+        open: &OpenThread,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let expanded = open.expanded.contains(&item.id);
+        let item_id = item.id.clone();
+        let toggle = cx.listener(move |this, _, _, cx| {
+            if let Some(open) = &mut this.open {
+                if !open.expanded.remove(&item_id) {
+                    open.expanded.insert(item_id.clone());
+                }
+                cx.notify();
+            }
+        });
+        let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
+
+        match item.kind {
+            ItemKind::UserMessage => div()
+                .px_3()
+                .py_2()
+                .rounded(cx.theme().radius_lg)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(palette.surface)
+                .shadow_xs()
+                .text_sm()
+                .child(item.text.clone())
+                .into_any_element(),
+            ItemKind::AssistantMessage => {
+                let streaming = open.running.is_some() && item.status == ItemStatus::InProgress;
+                let text = if streaming {
+                    streamed_text(self.settings.streaming_mode, &item.text)
+                } else {
+                    &item.text
+                };
+                div()
+                    .text_sm()
+                    .when(!text.is_empty(), |this| {
+                        this.child(
+                            TextView::markdown(element_id("message"), text.to_string())
+                                .selectable(true),
+                        )
+                    })
+                    .into_any_element()
+            }
+            ItemKind::Reasoning => trace_row(
+                element_id("thought"),
+                "Thought".into(),
+                None,
+                expanded.then(|| item.text.clone().into()),
+                false,
+                &palette,
+                cx,
+            )
+            .on_click(toggle)
+            .into_any_element(),
+            ItemKind::CommandExecution => {
+                let title = item.text.lines().next().unwrap_or_default();
+                // Agents title these "Run `cmd`"; the row's verb already says that.
+                let command = title
+                    .strip_prefix("Run ")
+                    .unwrap_or(title)
+                    .trim_matches('`');
+                let output = item
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("output"))
+                    .and_then(|output| output.as_str())
+                    .map(str::to_owned);
+                let label = if item.status == ItemStatus::InProgress {
+                    "Running"
+                } else {
+                    "Ran"
+                };
+                trace_row(
+                    element_id("command"),
+                    label.into(),
+                    Some(command.to_string().into()),
+                    expanded.then(|| {
+                        output
+                            .filter(|output| !output.trim().is_empty())
+                            .unwrap_or_else(|| "No output".into())
+                            .into()
+                    }),
+                    item.status == ItemStatus::Failed,
+                    &palette,
+                    cx,
+                )
+                .on_click(toggle)
+                .into_any_element()
+            }
+            ItemKind::ToolCall => trace_row(
+                element_id("tool"),
+                "Used".into(),
+                Some(
+                    item.text
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                        .into(),
+                ),
+                None,
+                item.status == ItemStatus::Failed,
+                &palette,
+                cx,
+            )
+            .into_any_element(),
+            ItemKind::FileChange => {
+                let path = item
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("path"))
+                    .and_then(|path| path.as_str())
+                    .unwrap_or(&item.text)
+                    .to_string();
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(palette.text_secondary)
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .small()
+                            .text_color(palette.file),
+                    )
+                    .child(match item.status {
+                        ItemStatus::Completed => "Edited",
+                        ItemStatus::Failed => "Didn't edit",
+                        _ => "Editing",
+                    })
+                    .child(div().font_family(mono).text_xs().child(path))
+                    .into_any_element()
+            }
+            ItemKind::ProposedPlan => {
+                let entries: Vec<(String, String)> = item
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("entries"))
+                    .and_then(|entries| entries.as_array())
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .map(|entry| {
+                                let field = |name: &str| {
+                                    entry
+                                        .get(name)
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or_default()
+                                        .to_string()
+                                };
+                                (field("content"), field("status"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if entries.is_empty() {
+                    return div()
+                        .text_sm()
+                        .text_color(palette.text_secondary)
+                        .child(item.text.clone())
+                        .into_any_element();
+                }
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Plan"),
+                    )
+                    .children(entries.into_iter().map(|(content, status)| {
+                        let done = status == "completed";
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(if done {
+                                cx.theme().muted_foreground
+                            } else {
+                                palette.text_secondary
+                            })
+                            .child(
+                                Icon::new(if done {
+                                    IconName::CircleCheck
+                                } else if status == "in_progress" {
+                                    IconName::CircleDot
+                                } else {
+                                    IconName::Circle
+                                })
+                                .small()
+                                .mt_0p5(),
+                            )
+                            .child(div().min_w_0().child(content))
+                    }))
+                    .into_any_element()
+            }
+            ItemKind::Error => h_flex()
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .text_color(palette.removed)
+                .child(Icon::new(IconName::CircleAlert).small().mt_0p5())
+                .child(div().min_w_0().child(item.text.clone()))
+                .into_any_element(),
+            ItemKind::RunInterruptResult => div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Stopped before finishing.")
+                .into_any_element(),
+            ItemKind::HandoffMarker => self.render_handoff(item, expanded, toggle, cx),
+        }
+    }
+
+    pub(super) fn render_handoff(
+        &self,
+        item: &Item,
+        expanded: bool,
+        toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let detail = item.detail.clone().unwrap_or_default();
+        let text = |name: &str| detail.get(name).and_then(|value| value.as_str());
+        let number = |name: &str| detail.get(name).and_then(|value| value.as_u64());
+        let Some(to_provider) = text("to_provider") else {
+            // A merge-back marker carries only its summary line.
+            return h_flex()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .rounded(cx.theme().radius)
+                .bg(palette.inset)
+                .text_xs()
+                .text_color(palette.text_secondary)
+                .child(Icon::new(IconName::GitMerge).small())
+                .child(item.text.clone())
+                .into_any_element();
+        };
+        let target = self.agent_label(to_provider, text("to_model").unwrap_or_default());
+        let strategy = match text("strategy") {
+            Some("delta_since_target_last_seen") => "Only what it missed since its last turn",
+            Some("fork_delta_summary") => "The fork's work, merged back",
+            _ => "The whole thread, within budget",
+        };
+        let micros = number("elapsed_micros").unwrap_or(0);
+        let omitted = number("omitted").unwrap_or(0);
+        v_flex()
+            .rounded(cx.theme().radius)
+            .bg(palette.inset)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("handoff-{}", item.id)))
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .cursor_pointer()
+                    .on_click(toggle)
+                    .child(Icon::new(IconName::Repeat).small())
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child("Handed off to")
+                            .child(div().font_medium().text_color(cx.theme().foreground).child(target)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_3()
+                            .font_family(mono)
+                            .child(format!(
+                                "{} / {} tok",
+                                compact(number("tokens").unwrap_or(0)),
+                                compact(tempa_engine_token_cap())
+                            ))
+                            .child(format!("{:.1} ms", micros as f64 / 1000.)),
+                    ),
+            )
+            .when(expanded, |this| {
+                this.child(
+                    v_flex()
+                        .px_3()
+                        .pb_2()
+                        .gap_0p5()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(strategy)
+                        .child(format!(
+                            "{} items carried intact, {} left out. Nothing was summarised by a model.",
+                            number("items").unwrap_or(0),
+                            omitted
+                        ))
+                        .when(omitted > 0, |this| {
+                            this.child("The new agent can read left-out items on demand.")
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_changes_card(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let count = open.changes.len();
+        let (total_add, total_del) = open.changes.iter().fold((0u64, 0u64), |(a, d), c| {
+            (a + u64::from(c.additions), d + u64::from(c.deletions))
+        });
+        let shown = 6;
+        let expanded = open.changes_expanded;
+        v_flex()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(palette.surface)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .h(px(34.))
+                    .pl_3()
+                    .pr_1p5()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .xsmall()
+                            .text_color(palette.file),
+                    )
+                    .child(div().flex_1().child(format!(
+                        "{count} {} changed",
+                        if count == 1 { "file" } else { "files" }
+                    )))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .font_family(mono.clone())
+                            .when(total_add > 0, |this| {
+                                this.child(
+                                    div()
+                                        .text_color(palette.added)
+                                        .child(format!("+{total_add}")),
+                                )
+                            })
+                            .when(total_del > 0, |this| {
+                                this.child(
+                                    div()
+                                        .text_color(palette.removed)
+                                        .child(format!("\u{2212}{total_del}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        Button::new("toggle-changes-card")
+                            .ghost()
+                            .xsmall()
+                            .label(if expanded { "Hide" } else { "Show" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = &mut this.open {
+                                    open.changes_expanded = !open.changes_expanded;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("review-changes")
+                            .ghost()
+                            .xsmall()
+                            .label("Review")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_review(window, cx)),
+                            ),
+                    ),
+            )
+            .when(expanded, |card| {
+                card.children(open.changes.iter().take(shown).map(|change| {
+                    h_flex()
+                        .h(px(30.))
+                        .px_3()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .xsmall()
+                                .text_color(palette.file),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .child(change.path.clone()),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_2()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .when(change.additions > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .text_color(palette.added)
+                                            .child(format!("+{}", change.additions)),
+                                    )
+                                })
+                                .when(change.deletions > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .text_color(palette.removed)
+                                            .child(format!("\u{2212}{}", change.deletions)),
+                                    )
+                                }),
+                        )
+                }))
+                .when(count > shown, |this| {
+                    this.child(
+                        div()
+                            .h(px(28.))
+                            .px_3()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("and {} more", count - shown)),
+                    )
+                })
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_permission(
+        &self,
+        permission: &Permission,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(cx.theme().radius_lg)
+            .bg(palette.warning_surface)
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("The agent wants to: {}", permission.title)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children(
+                        permission
+                            .options
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, (id, label))| {
+                                let id = id.clone();
+                                let button =
+                                    Button::new(SharedString::from(format!("permission-{id}")))
+                                        .small()
+                                        .label(label.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.answer_permission(Some(id.clone()), cx)
+                                        }));
+                                if ix == 0 {
+                                    button.primary()
+                                } else {
+                                    button.outline()
+                                }
+                            }),
+                    )
+                    // An agent that offers no choices can still be turned down.
+                    .when(permission.options.is_empty(), |this| {
+                        this.child(
+                            Button::new("permission-cancel")
+                                .outline()
+                                .small()
+                                .label("Don't allow")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.answer_permission(None, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// A ghost dropdown button that picks one of `choices` and calls `on_select`.
+    pub(super) fn selector(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        tooltip: &'static str,
+        choices: Vec<MenuChoice>,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        on_select: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let on_select = Rc::new(on_select);
+        Button::new(id.into())
+            .ghost()
+            .small()
+            .label(label)
+            .dropdown_caret(true)
+            .disabled(disabled)
+            .tooltip(tooltip)
+            .dropdown_menu(move |mut menu, _, _| {
+                for choice in &choices {
+                    let owner = owner.clone();
+                    let on_select = on_select.clone();
+                    let value = choice.value.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(choice.label.clone())
+                            .checked(choice.checked)
+                            .disabled(choice.disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ =
+                                    owner.update(cx, |this, cx| on_select(this, value.clone(), cx));
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// The branch indicator: a menu of branches and push when the thread has git.
+    pub(super) fn render_branch(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let location = match &open.thread.branch {
+            Some(branch) => branch.clone(),
+            None => "project folder".to_string(),
+        };
+        if open.branches.is_empty() {
+            return h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(IconName::GitBranch).xsmall())
+                .child(div().min_w_0().truncate().font_family(mono).child(location))
+                .into_any_element();
+        }
+        let branches: Vec<(String, SharedString, bool)> = open
+            .branches
+            .iter()
+            .map(|branch| {
+                let mut label = branch.name.clone();
+                if branch.ahead > 0 {
+                    label.push_str(&format!("  \u{2191}{}", branch.ahead));
+                }
+                if branch.behind > 0 {
+                    label.push_str(&format!("  \u{2193}{}", branch.behind));
+                }
+                (branch.name.clone(), label.into(), branch.is_current)
+            })
+            .collect();
+        let running = open.running.is_some() || self.preparing_open();
+        let owner = cx.entity().downgrade();
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                Button::new("branch-picker")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::GitBranch)
+                    .label(location)
+                    .dropdown_caret(true)
+                    .disabled(running)
+                    .tooltip("Switch branch or push")
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.max_h(px(320.)).scrollable(true);
+                        for (name, label, current) in &branches {
+                            let owner = owner.clone();
+                            let name = name.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label.clone())
+                                    .checked(*current)
+                                    .disabled(*current)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = owner
+                                            .update(cx, |this, cx| this.checkout(name.clone(), cx));
+                                    }),
+                            );
+                        }
+                        let (new_owner, fetch_owner, push_owner, pr_owner) =
+                            (owner.clone(), owner.clone(), owner.clone(), owner.clone());
+                        menu.separator()
+                            .item(PopupMenuItem::new("New branch…").on_click(
+                                move |_, window, cx| {
+                                    let _ = new_owner
+                                        .update(cx, |this, cx| this.toggle_branch_bar(window, cx));
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("Fetch origin").on_click(move |_, _, cx| {
+                                    let _ =
+                                        fetch_owner.update(cx, |this, cx| this.fetch_origin(cx));
+                                }),
+                            )
+                            .item(PopupMenuItem::new("Push branch").on_click(move |_, _, cx| {
+                                let _ = push_owner.update(cx, |this, cx| this.push_branch(cx));
+                            }))
+                            .item(PopupMenuItem::new("Create PR").on_click(move |_, _, cx| {
+                                let _ = pr_owner.update(cx, |this, cx| this.create_pr(cx));
+                            }))
+                    }),
+            )
+            .when_some(open.current_pr.clone(), |this, pr| {
+                this.child(
+                    Button::new("current-pr")
+                        .ghost()
+                        .xsmall()
+                        .label(pr_badge(pr.number, &open.pr_checks))
+                        .tooltip(pr.title.clone())
+                        .on_click(move |_, _, cx| cx.open_url(&pr.url)),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let running = open.running.is_some() || self.preparing_open();
+        let choice = self.agents.get(self.agent_ix);
+        let agent_choices: Vec<MenuChoice> = self
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(ix, agent)| MenuChoice {
+                value: ix.to_string(),
+                label: if agent.available {
+                    agent.label.clone()
+                } else {
+                    format!("{} (not installed)", agent.label)
+                }
+                .into(),
+                checked: ix == self.agent_ix,
+                disabled: !agent.available,
+            })
+            .collect();
+        let usage = choice.and_then(|choice| {
+            open.sessions
+                .iter()
+                .find(|session| {
+                    session.provider == choice.provider && session.model == choice.model
+                })
+                .and_then(|session| Some((session.used_tokens?, session.context_window?)))
+        });
+
+        let active_model = self.active_model().unwrap_or_default();
+        let provider = choice
+            .map(|choice| choice.provider.clone())
+            .unwrap_or_default();
+        let models = arrange_models(
+            self.model_choices(),
+            &self.settings.favorite_models,
+            &provider,
+        );
+        let model_label = models
+            .iter()
+            .find(|(id, _, _)| *id == active_model)
+            .map(|(_, label, _)| label.clone())
+            .unwrap_or_else(|| model_label(&active_model));
+        let active_is_favorite = self
+            .settings
+            .favorite_models
+            .contains(&favorite_key(&provider, &active_model));
+        let mut model_choices: Vec<MenuChoice> = models
+            .into_iter()
+            .map(|(id, label, favorite)| MenuChoice {
+                checked: id == active_model,
+                value: id,
+                label: if favorite {
+                    format!("\u{2605} {label}")
+                } else {
+                    label
+                }
+                .into(),
+                disabled: false,
+            })
+            .collect();
+        model_choices.push(MenuChoice {
+            value: TOGGLE_FAVORITE.to_string(),
+            label: if active_is_favorite {
+                "\u{2605} Unpin current model"
+            } else {
+                "\u{2605} Pin current model"
+            }
+            .into(),
+            checked: false,
+            disabled: active_model.is_empty(),
+        });
+
+        let options = self.option_specs();
+        let runtime_choices: Vec<MenuChoice> = RuntimeMode::ALL
+            .iter()
+            .map(|mode| MenuChoice {
+                value: mode.id().to_string(),
+                label: format!("{} \u{2014} {}", mode.label(), mode.description()).into(),
+                checked: *mode == self.runtime_mode,
+                disabled: false,
+            })
+            .collect();
+        let interaction_choices: Vec<MenuChoice> = InteractionMode::ALL
+            .iter()
+            .map(|mode| MenuChoice {
+                value: mode.id().to_string(),
+                label: mode.label().into(),
+                checked: *mode == self.interaction_mode,
+                disabled: false,
+            })
+            .collect();
+
+        let mut selectors = h_flex().gap_0p5().flex_wrap();
+        selectors = selectors
+            .child(Self::selector(
+                "agent-picker",
+                choice
+                    .map(|choice| choice.label.clone())
+                    .unwrap_or_else(|| "No agent".into()),
+                "Switching agents hands the thread's history over",
+                agent_choices,
+                running,
+                cx,
+                |this, value, cx| {
+                    if let Ok(ix) = value.parse() {
+                        this.select_agent(ix, cx);
+                    }
+                },
+            ))
+            .child(Self::selector(
+                "model-picker",
+                model_label,
+                "Model",
+                model_choices,
+                running,
+                cx,
+                |this, value, cx| {
+                    if value == TOGGLE_FAVORITE {
+                        this.toggle_favorite_model(cx);
+                    } else {
+                        this.select_model(value, cx);
+                    }
+                },
+            ));
+        for spec in options {
+            let id = spec.id.clone();
+            let choices = spec
+                .values
+                .iter()
+                .map(|(value, label)| MenuChoice {
+                    value: value.clone(),
+                    label: label.clone().into(),
+                    checked: *value == spec.current,
+                    disabled: false,
+                })
+                .collect();
+            let current = spec
+                .values
+                .iter()
+                .find(|(value, _)| *value == spec.current)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| spec.current.clone());
+            selectors = selectors.child(Self::selector(
+                format!("option-{}", spec.id),
+                format!("{}: {current}", spec.label),
+                "Effort and thinking",
+                choices,
+                running,
+                cx,
+                move |this, value, cx| this.select_option(id.clone(), value, cx),
+            ));
+        }
+        selectors = selectors
+            .child(Self::selector(
+                "runtime-mode",
+                self.runtime_mode.label(),
+                "How permission requests are handled",
+                runtime_choices,
+                false,
+                cx,
+                |this, value, cx| this.set_runtime_mode(RuntimeMode::from_id(&value), cx),
+            ))
+            .child(Self::selector(
+                "interaction-mode",
+                self.interaction_mode.label(),
+                "Plan mode asks the agent for a plan before it edits",
+                interaction_choices,
+                false,
+                cx,
+                |this, value, cx| this.set_interaction_mode(InteractionMode::from_id(&value), cx),
+            ));
+
+        v_flex()
+            .px_3()
+            .pt_2()
+            .pb_1p5()
+            .gap_1()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(cx.theme().input)
+            .bg(palette.surface)
+            .shadow_xs()
+            .when(!self.attached_files.is_empty(), |this| {
+                this.child(h_flex().flex_wrap().gap_1().children(
+                    self.attached_files.iter().enumerate().map(|(ix, file)| {
+                        h_flex()
+                            .h(px(22.))
+                            .pl_2()
+                            .pr_0p5()
+                            .gap_1()
+                            .rounded(cx.theme().radius)
+                            .bg(palette.inset)
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(palette.text_secondary)
+                            .child(div().max_w(px(220.)).truncate().child(file.clone()))
+                            .child(
+                                Button::new(SharedString::from(format!("detach-{ix}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label("Remove attachment")
+                                    .tooltip("Remove attachment")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if ix < this.attached_files.len() {
+                                            this.attached_files.remove(ix);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+                ))
+            })
+            .child(Textarea::new(&self.composer).appearance(false))
+            .child(selectors)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("attach")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Paperclip)
+                            .accessibility_label("Attach files")
+                            .tooltip("Attach files")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.attach_files(window, cx)),
+                            ),
+                    )
+                    .child(self.render_branch(open, cx))
+                    .when_some(usage, |this, (used, window_size)| {
+                        let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{percent:.0}% context")),
+                        )
+                    })
+                    .when(running && self.settings.queue_follow_ups, |this| {
+                        this.child(
+                            Button::new("queue")
+                                .outline()
+                                .small()
+                                .label("Queue")
+                                .tooltip("Send this when the agent finishes")
+                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        )
+                    })
+                    .child(if running {
+                        Button::new("stop")
+                            .outline()
+                            .small()
+                            .icon(IconName::Square)
+                            .accessibility_label("Stop")
+                            .tooltip("Stop the agent")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    } else {
+                        Button::new("send")
+                            .primary()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .loading(self.preparing_open())
+                            .accessibility_label("Send")
+                            .tooltip("Send")
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Cards that sit right above the composer: the slash menu, the queued
+    /// follow-up and the new-branch bar.
+    pub(super) fn render_composer_extras(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        if self.settings.show_slash_menu {
+            let commands = slash_matches(self.composer.read(cx).value().as_ref());
+            if !commands.is_empty() {
+                out.push(
+                    v_flex()
+                        .p_1()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(palette.surface)
+                        .shadow_md()
+                        .children(commands.into_iter().map(|command| {
+                            ListItem::new(SharedString::from(format!("slash-{}", command.name())))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(cx.theme().radius)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_slash(command, "", window, cx)
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(84.))
+                                                .flex_none()
+                                                .text_sm()
+                                                .font_family(mono.clone())
+                                                .child(command.name()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(command.description()),
+                                        ),
+                                )
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        if let Some((queued_for, text)) = &self.queued_prompt
+            && *queued_for == open.thread.id
+        {
+            let preview = text
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("");
+            out.push(
+                h_flex()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .rounded(cx.theme().radius)
+                    .bg(palette.inset)
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .child(div().flex_none().font_medium().child("Queued follow-up"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(preview.to_string()),
+                    )
+                    .child(
+                        Button::new("cancel-queued")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Cancel queued follow-up")
+                            .tooltip("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.queued_prompt = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if self.delegate_bar_open {
+            out.push(
+                h_flex()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .child(Icon::new(IconName::Bot).xsmall())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.delegate_input).small()),
+                    )
+                    .child(
+                        Button::new("delegate-submit")
+                            .primary()
+                            .xsmall()
+                            .label("Delegate Subagent")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.delegate_from_input(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("delegate-cancel")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.delegate_bar_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if self.branch_bar_open {
+            out.push(
+                h_flex()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .child(Icon::new(IconName::GitBranch).xsmall())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.branch_input).small()),
+                    )
+                    .child(
+                        Button::new("branch-create")
+                            .primary()
+                            .xsmall()
+                            .label("Create")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.create_branch_from_input(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("branch-cancel")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.branch_bar_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// The empty-chat start screen: guardrail pill and starter prompts.
+    pub(super) fn render_start_screen(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let branch = open
+            .branches
+            .iter()
+            .find(|branch| branch.is_current)
+            .map(|branch| branch.name.clone())
+            .or_else(|| open.thread.branch.clone())
+            .unwrap_or_else(|| "project folder".to_string());
+        let pill = h_flex()
+            .gap_1p5()
+            .items_center()
+            .px_2p5()
+            .py_1()
+            .rounded(px(999.))
+            .border_1()
+            .border_color(palette.accent)
+            .bg(palette.accent_surface)
+            .text_xs()
+            .child(
+                Icon::new(IconName::Settings)
+                    .xsmall()
+                    .text_color(palette.accent),
+            )
+            .child(format!(
+                "{} \u{b7} {}",
+                self.runtime_mode.label(),
+                self.interaction_mode.label()
+            ));
+        let cards = STARTER_PROMPTS
+            .iter()
+            .enumerate()
+            .map(|(ix, (icon, prompt))| {
+                let text = *prompt;
+                h_flex()
+                    .id(SharedString::from(format!("starter-{ix}")))
+                    .cursor_pointer()
+                    .gap_2()
+                    .items_center()
+                    .p_3()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .hover(|this| this.bg(palette.accent_surface).border_color(palette.accent))
+                    .child(Icon::new(*icon).small().text_color(palette.accent))
+                    .child(div().flex_1().min_w_0().text_sm().child(text))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.composer.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                            state.focus(window, cx);
+                        });
+                    }))
+            });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .px_5()
+            .child(img(theme::logo_image()).size(px(40.)).rounded(px(10.)))
+            .child(
+                div()
+                    .text_xl()
+                    .font_semibold()
+                    .child("What should we forge?"),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(open.project.name.clone())
+                    .child(Icon::new(IconName::GitBranch).xsmall())
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(branch),
+                    ),
+            )
+            .child(pill)
+            .child(
+                div()
+                    .mt_2()
+                    .w_full()
+                    .max_w(px(560.))
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+
+    /// A "Subagents (N)" strip of the open thread's child threads.
+    pub(super) fn render_subagents(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let children: Vec<&Thread> = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .filter(|child| child.parent_thread_id.as_ref() == Some(&open.thread.id))
+            .collect();
+        if children.is_empty() {
+            return None;
+        }
+        let palette = theme::palette(cx);
+        let chips = children.into_iter().map(|child| {
+            let (status, color) = match child.status {
+                ThreadStatus::Running => ("Working", cx.theme().muted_foreground),
+                ThreadStatus::NeedsApproval => ("Needs approval", palette.warning),
+                ThreadStatus::Failed => ("Failed", palette.removed),
+                ThreadStatus::Archived => ("Archived", palette.text_faint),
+                ThreadStatus::Idle => ("Idle", palette.added),
+            };
+            let id = child.id.clone();
+            h_flex()
+                .id(SharedString::from(format!("subagent-{}", child.id)))
+                .flex_none()
+                .max_w(px(260.))
+                .px_2()
+                .py_0p5()
+                .gap_1p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(palette.surface)
+                .cursor_pointer()
+                .child(Icon::new(IconName::Bot).xsmall())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(child.title.clone()),
+                )
+                .child(div().flex_none().text_xs().text_color(color).child(status))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&id, window, cx)))
+        });
+        let count = chips.len();
+        Some(
+            h_flex()
+                .flex_none()
+                .w_full()
+                .px_5()
+                .pt_2()
+                .gap_2()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(palette.text_secondary)
+                        .child(format!("Subagents ({count})")),
+                )
+                .children(chips)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let max_width = self.chat_max_width();
+        let column = || v_flex().w_full().max_w(max_width).mx_auto();
+        let empty = open.items.is_empty();
+
+        let mut transcript = column().px_5().pt_4().pb_3().gap_3();
+        for item in &open.items {
+            transcript = transcript.child(self.render_item(open, item, cx));
+        }
+        if open.running.is_some() && open.permission.is_none() {
+            transcript = transcript.child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Spinner::new().small())
+                    .child("Working"),
+            );
+        }
+        if let Some(permission) = &open.permission {
+            transcript = transcript.child(self.render_permission(permission, cx));
+        }
+        if !open.changes.is_empty() && open.running.is_none() {
+            transcript = transcript.child(self.render_changes_card(open, cx));
+        }
+
+        let subagents = self.render_subagents(open, cx);
+        v_flex()
+            .id("chat-drop")
+            .size_full()
+            .min_h_0()
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                let Some(workdir) = this.open.as_ref().map(|open| open.workdir.clone()) else {
+                    return;
+                };
+                for path in paths.paths() {
+                    let shown = attachment_label(path, &workdir);
+                    if !this.attached_files.contains(&shown) {
+                        this.attached_files.push(shown);
+                    }
+                }
+                cx.notify();
+            }))
+            .children(subagents)
+            .child(if empty {
+                self.render_start_screen(open, cx)
+            } else {
+                div()
+                    .id("transcript")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.transcript_scroll)
+                    .child(transcript)
+                    .into_any_element()
+            })
+            .child(
+                column()
+                    .px_5()
+                    .pb_4()
+                    .gap_2()
+                    .children(self.render_composer_extras(open, cx))
+                    .child(self.render_composer(open, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The dismissible banner for `self.notice`, shown over every panel.
+    pub(super) fn render_notice(&self, notice: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        h_flex()
+            .flex_none()
+            .mx_3()
+            .mt_2()
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(palette.inset)
+            .text_xs()
+            .text_color(palette.text_secondary)
+            .child(div().flex_1().min_w_0().child(notice))
+            .child(
+                Button::new("dismiss-notice")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .accessibility_label("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_memory(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let query = self.memory_query.as_str();
+        let visible: Vec<&Memory> = self
+            .memories
+            .iter()
+            .filter(|memory| memory_matches(memory, query))
+            .collect();
+        let rows = visible.iter().copied().map(|memory| {
+            let (status, color) = match memory.freshness {
+                MemoryFreshness::Fresh => ("Up to date", palette.added),
+                MemoryFreshness::Stale => ("Code changed", palette.warning),
+                MemoryFreshness::Orphaned => ("Code removed", palette.removed),
+                MemoryFreshness::Unanchored => ("Not tied to code", cx.theme().muted_foreground),
+            };
+            let anchor = memory.anchor.as_ref().map(|anchor| match &anchor.symbol {
+                Some(symbol) => format!("{}::{symbol}", anchor.path),
+                None => anchor.path.clone(),
+            });
+            let needs_check = matches!(memory.freshness, MemoryFreshness::Stale);
+            let verify_target = memory.clone();
+            let forget_target = memory.clone();
+            h_flex()
+                .items_start()
+                .px_3()
+                .py_2p5()
+                .gap_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().text_sm().child(memory.text.clone()))
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(div().text_color(color).child(status))
+                                .when_some(anchor, |this, anchor| {
+                                    this.child(div().font_family(mono.clone()).child(anchor))
+                                }),
+                        ),
+                )
+                .when(needs_check, |this| {
+                    this.child(
+                        Button::new(SharedString::from(format!("verify-{}", memory.id)))
+                            .outline()
+                            .small()
+                            .label("Still true")
+                            .tooltip("Keep this memory and anchor it to the current code")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.verify_memory(&verify_target, cx)
+                            })),
+                    )
+                })
+                .child(
+                    Button::new(SharedString::from(format!("forget-{}", memory.id)))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .accessibility_label("Forget this memory")
+                        .tooltip("Forget")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.forget_memory(&forget_target, cx)
+                        })),
+                )
+        });
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .h(px(40.))
+                    .flex_none()
+                    .px_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("memory-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .accessibility_label("Back to chat")
+                            .tooltip("Back to chat")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.panel = Panel::Chat;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_sm().font_medium().child("Shared memory"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Given to every agent that joins a thread in this project"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("memory-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(self.chat_max_width())
+                            .mx_auto()
+                            .px_5()
+                            .py_4()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().flex_1().child(Input::new(&self.memory_text)))
+                                    .child(div().w(px(250.)).child(Input::new(&self.memory_anchor)))
+                                    .child(
+                                        Button::new("memory-add")
+                                            .primary()
+                                            .label("Remember")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.add_memory(window, cx)
+                                            })),
+                                    ),
+                            )
+                            .when(!self.memories.is_empty(), |this| {
+                                this.child(Input::new(&self.memory_filter).small())
+                            })
+                            .child(if visible.is_empty() {
+                                let (title, hint) = if self.memories.is_empty() {
+                                    (
+                                        "Nothing remembered yet",
+                                        "Tie a memory to a function and Tempa flags it \
+                                         when that code changes.",
+                                    )
+                                } else {
+                                    ("No memory matches", "Try other words or a file path.")
+                                };
+                                v_flex()
+                                    .py_8()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().text_sm().child(title))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(hint),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                v_flex()
+                                    .rounded(cx.theme().radius_lg)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(palette.surface)
+                                    .children(rows)
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.terminal_open {
+            return None;
+        }
+        let cwd = &self.terminal_dir();
+        let terminal = self.active_terminal_view()?;
+        let tabs = self.terminals.get(cwd)?.len();
+        let active = self
+            .active_terminal
+            .get(cwd)
+            .copied()
+            .unwrap_or(0)
+            .min(tabs - 1);
+        let palette = theme::palette(cx);
+        Some(
+            v_flex()
+                .size_full()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(palette.terminal)
+                .child(
+                    h_flex()
+                        .h(px(30.))
+                        .flex_none()
+                        .pl_2()
+                        .pr_1()
+                        .gap_1()
+                        .children((0..tabs).map(|ix| {
+                            h_flex()
+                                .gap_0p5()
+                                .child(
+                                    Button::new(SharedString::from(format!("terminal-tab-{ix}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("Shell {}", ix + 1))
+                                        .toggled(ix == active)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_terminal_tab(ix, window, cx)
+                                        })),
+                                )
+                                .when(ix == active, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "terminal-tab-close-{ix}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .accessibility_label("Close shell")
+                                        .tooltip("Close this shell")
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.close_terminal_tab(ix, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                        }))
+                        .child(
+                            Button::new("terminal-add")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Plus)
+                                .accessibility_label("New shell")
+                                .tooltip("New shell")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_terminal_tab(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("terminal-clear")
+                                .ghost()
+                                .xsmall()
+                                .label("Clear")
+                                .tooltip("Clear the screen")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(terminal) = this.active_terminal_view().cloned() {
+                                        terminal.update(cx, |terminal, cx| terminal.clear(cx));
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("terminal-restart")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .accessibility_label("Restart shell")
+                                .tooltip("Restart this shell")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(terminal) = this.active_terminal_view().cloned() {
+                                        terminal
+                                            .update(cx, |terminal, cx| terminal.restart_shell(cx));
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .pl_2()
+                                .text_xs()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_color(cx.theme().muted_foreground)
+                                .child(short_path(cwd)),
+                        )
+                        .child(
+                            Button::new("terminal-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .accessibility_label("Hide terminal")
+                                .tooltip("Hide terminal")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_terminal(window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px_3()
+                        .pb_2()
+                        .child(terminal.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = match (&self.open, self.panel) {
+            (_, Panel::Settings) => match &self.settings_view {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (_, Panel::Onboarding) => match &self.onboarding {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (_, Panel::CommandPalette) => match &self.palette {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (_, Panel::Prs) => match &self.pr_view {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (_, Panel::Devices) => match &self.device_view {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (_, Panel::Preview) => match &self.preview_view {
+                Some((view, _)) => view.clone().into_any_element(),
+                None => self.render_welcome(cx),
+            },
+            (None, _) => self.render_welcome(cx),
+            (Some(_), Panel::Memory) => self.render_memory(cx),
+            (Some(open), Panel::Review) => match &self.review {
+                Some((review, _)) => review.clone().into_any_element(),
+                None => self.render_chat(open, cx),
+            },
+            (Some(open), Panel::Chat) => self.render_chat(open, cx),
+        };
+        let terminal = self.render_terminal(cx);
+        let explorer = self
+            .explorer_open
+            .then_some(self.file_explorer.as_ref())
+            .flatten()
+            .map(|(explorer, _)| explorer.clone());
+        v_flex()
+            .id("tempa")
+            .key_context(KEY_CONTEXT)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(
+                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                    this.toggle_terminal(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
+                this.toggle_appearance(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
+                this.toggle_file_explorer(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
+            .child(self.render_title_bar(cx))
+            .when_some(self.notice.clone(), |this, notice| {
+                this.child(self.render_notice(notice, cx))
+            })
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("tempa-layout")
+                        .child(
+                            resizable_panel()
+                                .visible(self.sidebar_open)
+                                .size(px(SIDEBAR_WIDTH))
+                                .size_range(px(190.)..px(380.))
+                                .child(self.render_sidebar(cx)),
+                        )
+                        .child(
+                            resizable_panel().size_range(px(360.)..px(8000.)).child(
+                                div().size_full().min_w_0().min_h_0().child(
+                                    v_resizable("tempa-terminal-split")
+                                        .child(
+                                            resizable_panel()
+                                                .size_range(px(160.)..px(8000.))
+                                                .child(div().size_full().min_h_0().child(main)),
+                                        )
+                                        .child(
+                                            resizable_panel()
+                                                .visible(terminal.is_some())
+                                                .size(px(240.))
+                                                .size_range(px(140.)..px(560.))
+                                                .children(terminal),
+                                        ),
+                                ),
+                            ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .visible(explorer.is_some())
+                                .size(px(EXPLORER_WIDTH))
+                                .size_range(px(240.)..px(480.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .min_h_0()
+                                        .border_l_1()
+                                        .border_color(cx.theme().border)
+                                        .children(explorer),
+                                ),
+                        ),
+                ),
+            )
+    }
+}

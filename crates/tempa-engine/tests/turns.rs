@@ -308,3 +308,36 @@ fn a_turn_left_running_by_a_closed_app_is_settled_on_the_next_start() {
     // Nothing is left to settle.
     assert_eq!(fx.engine.recover_interrupted_runs().unwrap(), 0);
 }
+
+#[test]
+fn recovery_fails_items_left_in_progress_by_the_interrupted_run() {
+    use tempa_core::{Item, ItemId, ItemKind, now_ms};
+
+    let fx = Fixture::new();
+    let thread = fx.thread("Streaming", Isolation::ProjectRoot);
+    let plan = fx
+        .engine
+        .begin_turn(&thread.id, &fx.a, "go", false)
+        .unwrap();
+    let store = fx.engine.store();
+    let item = Item {
+        id: ItemId::generate(),
+        thread_id: thread.id.clone(),
+        run_id: Some(plan.run.id.clone()),
+        run_ordinal: plan.run.ordinal,
+        session_id: None,
+        kind: ItemKind::AssistantMessage,
+        text: "partial".into(),
+        detail: None,
+        status: ItemStatus::InProgress,
+        run_status: None,
+        created_at: now_ms(),
+    };
+    store.insert_item(&item).unwrap();
+
+    assert_eq!(fx.engine.recover_interrupted_runs().unwrap(), 1);
+
+    let settled = store.get_item(&item.id).unwrap().unwrap();
+    assert_eq!(settled.status, ItemStatus::Failed);
+    assert_eq!(settled.text, "partial");
+}

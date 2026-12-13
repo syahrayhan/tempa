@@ -7,7 +7,7 @@ use async_channel::Receiver;
 use tempa_acp::{
     AgentConnection, AgentEvent, AgentLaunch, ClientOptions, PresetModel, PresetOption,
 };
-use tempa_core::{Project, ProjectId, RunStatus, Thread, ThreadStatus, now_ms};
+use tempa_core::{ItemStatus, Project, ProjectId, RunStatus, Thread, ThreadStatus, now_ms};
 use tempa_store::{SearchHit, Store};
 
 use crate::error::{Error, Result};
@@ -78,6 +78,19 @@ impl AgentChoice {
     }
 }
 
+/// Backend guard: committing straight to `main`, `master` or `trunk` is refused.
+fn refuse_protected_branch(dir: &Path) -> Result<()> {
+    let branch = tempa_git::Repo::discover(dir)
+        .ok()
+        .and_then(|r| r.current_branch().ok().flatten());
+    match branch {
+        Some(branch) if tempa_git::is_protected_branch(&branch) => Err(Error::Invalid(format!(
+            "refusing to commit directly to protected branch `{branch}`"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 impl Engine {
     /// Opens the engine on `data_dir`: creates the directory and opens (or
     /// creates) the database at `data_dir/tempa.db`.
@@ -113,6 +126,18 @@ impl Engine {
                 for run in store.list_runs(&thread.id)? {
                     if run.status == RunStatus::Running {
                         store.finish_run(&run.id, RunStatus::Interrupted, now)?;
+                        // Items the dead run left streaming can never complete.
+                        for item in store.list_items(&thread.id)? {
+                            if item.run_id.as_ref() == Some(&run.id)
+                                && item.status == ItemStatus::InProgress
+                            {
+                                store.update_item_text_status(
+                                    &item.id,
+                                    &item.text,
+                                    ItemStatus::Failed,
+                                )?;
+                            }
+                        }
                     }
                 }
                 thread.status = ThreadStatus::Idle;
@@ -407,6 +432,7 @@ impl Engine {
     /// Stages and commits all working-tree changes with `message`.
     pub fn commit_all(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
         let dir = self.workdir_of(thread_id)?;
+        refuse_protected_branch(&dir)?;
         Ok(tempa_git::commit_all(&dir, message)?)
     }
 
@@ -457,10 +483,45 @@ impl Engine {
 
     /// Commits only what is staged and returns the new commit's SHA.
     pub fn commit_staged(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
-        Ok(tempa_git::commit_staged(
-            &self.workdir_of(thread_id)?,
-            message,
-        )?)
+        let dir = self.workdir_of(thread_id)?;
+        refuse_protected_branch(&dir)?;
+        Ok(tempa_git::commit_staged(&dir, message)?)
+    }
+
+    /// Keeps only the `keep_latest` newest checkpoints of the thread's
+    /// repository and returns how many were deleted.
+    pub fn prune_checkpoints(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+        keep_latest: usize,
+    ) -> Result<usize> {
+        let dir = self.workdir_of(thread_id)?;
+        Ok(tempa_git::prune_old_checkpoints(&dir, keep_latest)?)
+    }
+
+    /// Deletes saved `device-*.png` screenshots and returns how many went.
+    pub fn prune_screenshots(&self) -> Result<usize> {
+        let dir = self.inner.data_dir.join("screenshots");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("device-")
+                && name.ends_with(".png")
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Full-text search over memories, best match first.
+    pub fn search_memories(&self, query: &str, limit: usize) -> Result<Vec<tempa_core::Memory>> {
+        Ok(self.inner.store.search_memories(query, limit)?)
     }
 
     /// Fetches `origin` for the thread's repository.

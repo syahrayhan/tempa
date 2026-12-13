@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path};
 
-use crate::git::{Git, absolute, head_sha};
+use crate::git::{Git, NETWORK_TIMEOUT, absolute, head_sha};
 use crate::{Error, Result};
 
 /// Stages everything (`git add -A`) and commits it, returning the new commit's SHA.
@@ -176,6 +176,7 @@ pub fn push_branch(dir: &Path) -> Result<String> {
     let out = if remote.is_empty() || merge.is_empty() {
         Git::new(&dir, ["push", "--porcelain", "-u", "origin"])
             .arg(&branch)
+            .timeout(NETWORK_TIMEOUT)
             .run()?
     } else if remote == "." {
         return Err(Error::InvalidInput(format!(
@@ -185,6 +186,7 @@ pub fn push_branch(dir: &Path) -> Result<String> {
         Git::new(&dir, ["push", "--porcelain"])
             .arg(&remote)
             .arg(format!("refs/heads/{branch}:{merge}"))
+            .timeout(NETWORK_TIMEOUT)
             .run()?
     };
     Ok(out.text())
@@ -193,6 +195,8 @@ pub fn push_branch(dir: &Path) -> Result<String> {
 /// Fetches `origin` and prunes remote-tracking branches that no longer exist there.
 pub fn fetch_origin(dir: &Path) -> Result<()> {
     let dir = absolute(dir)?;
-    Git::new(&dir, ["fetch", "--quiet", "--prune", "origin"]).run()?;
+    Git::new(&dir, ["fetch", "--quiet", "--prune", "origin"])
+        .timeout(NETWORK_TIMEOUT)
+        .run()?;
     Ok(())
 }

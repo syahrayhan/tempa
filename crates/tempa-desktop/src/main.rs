@@ -1,8 +1,13 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{AppContext as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
-use tempa_desktop::workspace::{self, Workspace};
+use gpui_kit::{
+    AppContext as _, Menu, MenuItem, TaskExt as _, WindowBounds, WindowOptions, px, size,
+};
+use tempa_desktop::workspace::{
+    self, NewChat, OpenCommandPalette, OpenSettings, QuitApp, ToggleAppearance, ToggleFileExplorer,
+    ToggleSidebar, ToggleTerminal, Workspace,
+};
 use tempa_engine::Engine;
 
 /// Where Tempa keeps its database and worktrees. `TEMPA_DATA_DIR` overrides it.
@@ -45,6 +50,21 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             workspace::init(cx);
+            cx.set_menus(vec![
+                Menu::new("Tempa").items([
+                    MenuItem::action("Settings…", OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Tempa", QuitApp),
+                ]),
+                Menu::new("File").items([MenuItem::action("New Chat", NewChat)]),
+                Menu::new("View").items([
+                    MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                    MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
+                    MenuItem::action("Toggle Terminal", ToggleTerminal),
+                    MenuItem::action("Command Palette", OpenCommandPalette),
+                    MenuItem::action("Toggle Appearance", ToggleAppearance),
+                ]),
+            ]);
             tempa_desktop::theme::apply_preset(
                 tempa_desktop::theme::ThemePreset::from_id(&settings.theme_preset),
                 mode,

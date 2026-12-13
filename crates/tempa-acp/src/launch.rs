@@ -96,9 +96,8 @@ fn preset(
 const NPX_NOTE: &str = "Unverified: package name and flags were not tested. Needs Node.js; the first run downloads the adapter.";
 const DEFAULT_MODEL: (&str, &str) = ("default", "Default (from the agent)");
 
-/// The built-in agent presets, mirroring T3 Code's providers: Antigravity,
-/// Claude Code and Codex (through their ACP adapters), OpenCode, Gemini CLI,
-/// Kiro, Cursor, Fx and Pi.
+/// The built-in ACP agent presets: Antigravity, Claude Code and Codex
+/// (through their ACP adapters), OpenCode, Gemini CLI, Kiro, Fx and Pi.
 pub fn presets() -> Vec<AgentPreset> {
     vec![
         preset(

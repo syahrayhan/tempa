@@ -87,3 +87,36 @@ fn fetch_origin_works_with_a_remote_and_fails_without() {
     git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
     fx.engine.fetch_origin(&thread.id).unwrap();
 }
+
+#[test]
+fn commits_on_a_protected_branch_are_refused() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Root", Isolation::ProjectRoot);
+    std::fs::write(fx.project_dir.join("x.txt"), "x").unwrap();
+    let err = fx.engine.commit_all(&thread.id, "nope").unwrap_err();
+    assert!(err.to_string().contains("protected branch `main`"), "{err}");
+    fx.engine.stage_file(&thread.id, "x.txt").unwrap();
+    assert!(fx.engine.commit_staged(&thread.id, "nope").is_err());
+}
+
+#[test]
+fn prune_checkpoints_and_screenshots() {
+    let fx = Fixture::new();
+    assert_eq!(fx.engine.prune_screenshots().unwrap(), 0);
+    let shots = fx.data_dir.join("screenshots");
+    std::fs::create_dir_all(&shots).unwrap();
+    std::fs::write(shots.join("device-1.png"), "a").unwrap();
+    std::fs::write(shots.join("device-2.png"), "b").unwrap();
+    std::fs::write(shots.join("keep.txt"), "c").unwrap();
+    assert_eq!(fx.engine.prune_screenshots().unwrap(), 2);
+    assert!(shots.join("keep.txt").exists());
+
+    let thread = fx.thread("Cp", Isolation::Worktree);
+    let dir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+    for n in 0..3 {
+        std::fs::write(dir.join("f.txt"), n.to_string()).unwrap();
+        tempa_git::create_checkpoint(&dir, &format!("cp{n}")).unwrap();
+    }
+    assert_eq!(fx.engine.prune_checkpoints(&thread.id, 1).unwrap(), 2);
+    assert_eq!(tempa_git::list_checkpoints(&dir).unwrap().len(), 1);
+}

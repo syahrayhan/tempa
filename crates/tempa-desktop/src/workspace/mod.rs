@@ -1,0 +1,739 @@
+//! The main window: project and thread sidebar, the chat transcript with its
+//! composer, and the review, memory and terminal surfaces around it.
+//!
+//! The view owns presentation state only. Everything durable goes through
+//! [`tempa_engine::Engine`]; agent processes are reached through
+//! [`tempa_acp::AgentConnection`] and their events are folded into history by
+//! the engine's [`TurnRecorder`].
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode, TitleBar,
+    WindowExt as _,
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    diff::DiffMode,
+    h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    list::ListItem,
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+    resizable::{h_resizable, resizable_panel, v_resizable},
+    spinner::Spinner,
+    text::TextView,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
+};
+use tempa_acp::{
+    AgentConnection, AgentEvent, ConfigOption, PermissionDecision, PermissionKind,
+    PermissionOption, PromptBlock, SessionConfig, ToolKind,
+};
+use tempa_core::{
+    Item, ItemId, ItemKind, ItemStatus, Memory, MemoryFreshness, MemoryScope, Project, ProjectId,
+    ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
+};
+use tempa_engine::{
+    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
+    ProjectOrder, QuitShortcut, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, TurnPlan,
+    TurnRecorder,
+};
+use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
+
+use crate::command_palette::{CommandPaletteView, PaletteEvent};
+use crate::device_view::{DeviceEvent, DeviceView};
+use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
+use crate::onboarding::{OnboardingEvent, OnboardingView};
+use crate::pr_view::{PrView, PrViewEvent};
+use crate::preview_view::{PreviewEvent, PreviewView};
+use crate::review_view::{ReviewEvent, ReviewView};
+use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::terminal_view::TerminalView;
+use crate::theme::{self, Palette};
+
+gpui_kit::actions!(
+    tempa,
+    [
+        ToggleTerminal,
+        NewChat,
+        ToggleAppearance,
+        ToggleFileExplorer,
+        OpenCommandPalette,
+        OpenSettings,
+        ToggleSidebar,
+        QuitApp
+    ]
+);
+
+const KEY_CONTEXT: &str = "Tempa";
+const UNTITLED: &str = "New chat";
+/// Narrowest chat column the width setting can ask for.
+const MIN_CHAT_WIDTH: u16 = 520;
+/// Sentinel menu value of the "pin / unpin current model" entry.
+/// Element-id section of pinned thread rows.
+const PINNED_SECTION: &str = "pinned";
+const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
+const EXPLORER_WIDTH: f32 = 340.;
+/// Default width of the resizable sidebar.
+const SIDEBAR_WIDTH: f32 = 256.;
+/// Label of the "show in file manager" project menu entry.
+#[cfg(target_os = "macos")]
+const REVEAL_LABEL: &str = "Reveal in Finder";
+#[cfg(not(target_os = "macos"))]
+const REVEAL_LABEL: &str = "Reveal in file manager";
+/// Prepended to a prompt sent in plan mode.
+const PLAN_PREFIX: &str = "[Plan mode: propose a step-by-step plan before making edits.]\n\n";
+/// Config option ids or categories shown as the effort / thinking selector.
+const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"];
+
+/// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
+const QUIT_CONFIRM: Duration = Duration::from_secs(2);
+
+/// Registers the window's keyboard shortcuts. Call once at startup.
+pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    let keys = [
+        "cmd-j",
+        "cmd-n",
+        "cmd-shift-l",
+        "cmd-b",
+        "cmd-k",
+        "cmd-,",
+        "cmd-\\",
+        "cmd-q",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let keys = [
+        "ctrl-j",
+        "ctrl-n",
+        "ctrl-shift-l",
+        "ctrl-b",
+        "ctrl-k",
+        "ctrl-,",
+        "ctrl-\\",
+        "ctrl-q",
+    ];
+    cx.bind_keys([
+        KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[1], NewChat, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[2], ToggleAppearance, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[3], ToggleFileExplorer, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[4], OpenCommandPalette, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[5], OpenSettings, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// A project and its threads, as the sidebar lists them.
+struct ProjectEntry {
+    project: Project,
+    threads: Vec<Thread>,
+}
+
+/// How the sidebar groups threads.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SidebarGroupBy {
+    #[default]
+    Projects,
+    Recent,
+    Status,
+}
+
+/// A running agent process and the turn it is working on, if any.
+struct Live {
+    connection: AgentConnection,
+    /// Distinguishes this process from an earlier one under the same key.
+    generation: u64,
+    thread_id: ThreadId,
+    /// The provider's session id, once the agent has started one.
+    native: Option<String>,
+    recorder: Option<TurnRecorder>,
+    /// The prompt to send as soon as the native session exists.
+    pending_prompt: Option<String>,
+    /// Images sent along with `pending_prompt`.
+    pending_images: Vec<PromptBlock>,
+    /// Permission requests the user has already answered this turn.
+    answered: HashSet<String>,
+    /// Tool call kinds seen this turn, keyed by `tool_call_id`.
+    tool_kinds: HashMap<String, ToolKind>,
+    /// Models, modes and options the agent reported for its latest session.
+    session_config: Option<SessionConfig>,
+    /// Model the latest session was requested with (`None`: the agent's own).
+    model: Option<String>,
+    /// Option values to apply as soon as the session starts.
+    options: Vec<(String, String)>,
+}
+
+impl Live {
+    /// The permission request still waiting for the user, if any.
+    fn permission(&self) -> Option<Permission> {
+        let pending = self.recorder.as_ref()?.pending_permission()?;
+        if self.answered.contains(&pending.request_id) {
+            return None;
+        }
+        Some(Permission {
+            request_id: pending.request_id.clone(),
+            title: pending.title.clone().into(),
+            options: pending
+                .options
+                .iter()
+                .map(|option| (option.id.clone(), option.label.clone().into()))
+                .collect(),
+        })
+    }
+}
+
+/// Starter prompts offered on an empty chat.
+const STARTER_PROMPTS: [(IconName, &str); 4] = [
+    (IconName::FileText, "Explain this codebase architecture"),
+    (IconName::GitBranch, "Review recent git changes & diff"),
+    (IconName::CircleAlert, "Find potential bugs in this project"),
+    (IconName::Play, "Write unit tests for recent code"),
+];
+
+/// A permission decision the agent is waiting for.
+#[derive(Clone)]
+struct Permission {
+    request_id: String,
+    title: SharedString,
+    options: Vec<(String, SharedString)>,
+}
+
+/// The thread shown in the main area.
+struct OpenThread {
+    thread: Thread,
+    project: Project,
+    workdir: PathBuf,
+    items: Vec<Item>,
+    sessions: Vec<ProviderSession>,
+    changes: Vec<FileChange>,
+    branches: Vec<BranchInfo>,
+    current_pr: Option<PullRequestInfo>,
+    /// CI checks of `current_pr`.
+    pr_checks: Vec<tempa_git::PrCheck>,
+    /// Trace rows the reader has expanded.
+    expanded: HashSet<ItemId>,
+    /// Whether the changed-files summary card in the chat is expanded.
+    changes_expanded: bool,
+    permission: Option<Permission>,
+    /// Key into [`Workspace::live`] while a turn is running.
+    running: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Chat,
+    Review,
+    Memory,
+    Settings,
+    CommandPalette,
+    Onboarding,
+    Prs,
+    Devices,
+    Preview,
+}
+
+/// The root view of a Tempa window.
+pub struct Workspace {
+    engine: Engine,
+    data_dir: PathBuf,
+    agents: Vec<AgentChoice>,
+    agent_ix: usize,
+    projects: Vec<ProjectEntry>,
+    open: Option<OpenThread>,
+    panel: Panel,
+    composer: Entity<TextareaState>,
+    memory_text: Entity<InputState>,
+    memory_anchor: Entity<InputState>,
+    memory_filter: Entity<InputState>,
+    /// Lower-cased text of `memory_filter`.
+    memory_query: String,
+    transcript_scroll: ScrollHandle,
+    review: Option<(Entity<ReviewView>, Subscription)>,
+    settings_view: Option<(Entity<SettingsView>, Subscription)>,
+    palette: Option<(Entity<CommandPaletteView>, Subscription)>,
+    onboarding: Option<(Entity<OnboardingView>, Subscription)>,
+    pr_view: Option<(Entity<PrView>, Subscription)>,
+    device_view: Option<(Entity<DeviceView>, Subscription)>,
+    preview_view: Option<(Entity<PreviewView>, Subscription)>,
+    /// Unsent composer text per thread, restored when the thread is reopened.
+    drafts: HashMap<ThreadId, String>,
+    file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
+    explorer_open: bool,
+    sidebar_filter: Entity<InputState>,
+    sidebar_open: bool,
+    group_by: SidebarGroupBy,
+    /// Projects whose thread list is folded in the sidebar.
+    collapsed_projects: HashSet<ProjectId>,
+    /// Archived threads with their project, for the sidebar drawer.
+    archived: Vec<(Project, Thread)>,
+    archived_open: bool,
+    /// The "Snoozed" drawer in the sidebar is open.
+    snoozed_open: bool,
+    /// Lower-cased text of `sidebar_filter`.
+    sidebar_query: String,
+    selected_model: Option<String>,
+    selected_options: HashMap<String, String>,
+    runtime_mode: RuntimeMode,
+    interaction_mode: InteractionMode,
+    /// Shells per working directory, kept while their thread is off screen.
+    terminals: HashMap<PathBuf, Vec<Entity<TerminalView>>>,
+    active_terminal: HashMap<PathBuf, usize>,
+    terminal_open: bool,
+    memories: Vec<Memory>,
+    live: HashMap<String, Live>,
+    generation: u64,
+    /// Threads whose turn is being planned or whose agent is starting.
+    preparing: HashSet<ThreadId>,
+    /// A chat is being created.
+    creating: bool,
+    notice: Option<SharedString>,
+    /// Bumped when the open thread changes, so late background results are dropped.
+    revision: usize,
+    /// The saved preferences, kept current by the settings view and toggles.
+    settings: AppSettings,
+    window_handle: AnyWindowHandle,
+    /// Files picked with the paperclip, sent to the agent as `@path` references.
+    attached_files: Vec<String>,
+    /// A follow-up typed while the agent was busy, sent when its turn ends.
+    queued_prompt: Option<(ThreadId, String)>,
+    /// The sidebar thread whose title is being edited in place.
+    renaming_thread: Option<ThreadId>,
+    rename_input: Entity<InputState>,
+    /// The new-branch bar above the composer is open.
+    branch_bar_open: bool,
+    branch_input: Entity<InputState>,
+    /// The delegate-subagent bar above the composer is open.
+    delegate_bar_open: bool,
+    delegate_input: Entity<InputState>,
+    /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
+    last_quit_press: Option<std::time::Instant>,
+    _subscriptions: Vec<Subscription>,
+}
+
+mod git;
+mod panels;
+mod render;
+mod threads;
+mod turn;
+mod util;
+
+use util::*;
+
+/// One entry of a composer dropdown.
+struct MenuChoice {
+    value: String,
+    label: SharedString,
+    checked: bool,
+    disabled: bool,
+}
+
+/// An effort / thinking style option and its allowed values.
+struct OptionSpec {
+    id: String,
+    label: String,
+    current: String,
+    /// `(value, label)` pairs.
+    values: Vec<(String, String)>,
+}
+
+/// What the sidebar sorts a project by.
+struct ProjectKey {
+    /// Lower-cased name.
+    name: String,
+    created_at: i64,
+    last_used: i64,
+}
+
+impl Workspace {
+    pub fn new(
+        engine: Engine,
+        data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder("Ask the agent to change, explain or run something")
+        });
+        let memory_text =
+            cx.new(|cx| InputState::new(window, cx).placeholder("What should agents remember?"));
+        let memory_anchor = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Code it is about, e.g. src/lib.rs::add")
+        });
+        let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
+        let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter chats"));
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
+        let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
+        let delegate_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Task for the subagent (runs in a child thread)")
+        });
+        let (settings, startup_notice) = match engine.settings() {
+            Ok(settings) => (settings, None),
+            Err(error) => (
+                AppSettings::default(),
+                Some(SharedString::from(format!(
+                    "Settings could not be loaded (corrupt JSON backed up): {error}"
+                ))),
+            ),
+        };
+        composer.update(cx, |state, cx| {
+            state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { secondary, shift } => {
+                        let submit = match this.settings.send_shortcut {
+                            SendShortcut::Enter => !*shift,
+                            SendShortcut::CmdEnter => *secondary,
+                        };
+                        if submit {
+                            this.submit(window, cx);
+                        }
+                    }
+                    // The slash menu follows the text.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &rename_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.commit_rename(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &branch_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.create_branch_from_input(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &delegate_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.delegate_from_input(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &memory_filter,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.memory_query = state.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &sidebar_filter,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.sidebar_query = state.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                },
+            ),
+        ];
+        let agents = engine.agents();
+        let agent_ix = settings
+            .default_provider_id
+            .as_ref()
+            .and_then(|id| {
+                agents
+                    .iter()
+                    .position(|agent| &agent.id == id && agent.available)
+            })
+            .or_else(|| {
+                agents
+                    .iter()
+                    .position(|agent| agent.available && !agent.offline)
+            })
+            .or_else(|| agents.iter().position(|agent| agent.available))
+            .unwrap_or(0);
+        let mut this = Self {
+            engine,
+            data_dir,
+            agents,
+            agent_ix,
+            projects: Vec::new(),
+            open: None,
+            panel: Panel::Chat,
+            composer,
+            memory_text,
+            memory_anchor,
+            memory_filter,
+            memory_query: String::new(),
+            transcript_scroll: ScrollHandle::new(),
+            review: None,
+            settings_view: None,
+            palette: None,
+            onboarding: None,
+            pr_view: None,
+            device_view: None,
+            preview_view: None,
+            drafts: HashMap::new(),
+            file_explorer: None,
+            explorer_open: false,
+            sidebar_filter,
+            sidebar_open: true,
+            group_by: SidebarGroupBy::default(),
+            collapsed_projects: HashSet::new(),
+            archived: Vec::new(),
+            archived_open: false,
+            snoozed_open: false,
+            sidebar_query: String::new(),
+            selected_model: settings.default_model_id.clone(),
+            selected_options: HashMap::new(),
+            runtime_mode: settings.runtime_mode,
+            interaction_mode: settings.interaction_mode,
+            terminals: HashMap::new(),
+            active_terminal: HashMap::new(),
+            terminal_open: false,
+            memories: Vec::new(),
+            live: HashMap::new(),
+            generation: 0,
+            preparing: HashSet::new(),
+            creating: false,
+            notice: startup_notice,
+            revision: 0,
+            window_handle: window.window_handle(),
+            attached_files: Vec::new(),
+            queued_prompt: None,
+            renaming_thread: None,
+            rename_input,
+            branch_bar_open: false,
+            branch_input,
+            delegate_bar_open: false,
+            delegate_input,
+            last_quit_press: None,
+            settings,
+            _subscriptions: subscriptions,
+        };
+        this.reload_projects();
+        if let Some(thread_id) = this.latest_thread_id() {
+            this.open_thread(&thread_id, window, cx);
+        }
+        if !this.settings.onboarding_completed && this.projects.is_empty() {
+            this.open_onboarding(window, cx);
+        }
+        this
+    }
+
+    fn fail(&mut self, context: &str, error: impl std::fmt::Display) {
+        self.notice = Some(format!("{context}: {error}").into());
+    }
+
+    fn latest_thread_id(&self) -> Option<ThreadId> {
+        self.projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .max_by_key(|thread| thread.updated_at)
+            .map(|thread| thread.id.clone())
+    }
+
+    fn reload_projects(&mut self) {
+        match self.engine.projects() {
+            Ok(projects) => {
+                self.archived = projects
+                    .iter()
+                    .flat_map(|project| {
+                        self.engine
+                            .archived_threads(&project.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|thread| (project.clone(), thread))
+                    })
+                    .collect();
+                self.projects = projects
+                    .into_iter()
+                    .map(|project| {
+                        let threads = self.engine.threads(&project.id).unwrap_or_default();
+                        ProjectEntry { project, threads }
+                    })
+                    .collect();
+            }
+            Err(error) => self.fail("Couldn't read projects", error),
+        }
+    }
+
+    fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let view = match self.engine.thread_view(thread_id) {
+            Ok(view) => view,
+            Err(error) => {
+                self.fail("Couldn't open the thread", error);
+                cx.notify();
+                return;
+            }
+        };
+        let workdir = self
+            .engine
+            .workdir(&view.thread)
+            .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
+        // A turn may have kept running while another thread was on screen.
+        let running = self
+            .live
+            .iter()
+            .find(|(_, live)| live.thread_id == view.thread.id && live.recorder.is_some());
+        let permission = running.and_then(|(_, live)| live.permission());
+        let running = running.map(|(key, _)| key.clone());
+        window.set_window_title(&format!("{} — Tempa", view.thread.title));
+        // Keep what was typed for the thread being left.
+        if let Some(previous) = &self.open {
+            let text = self.composer.read(cx).value().to_string();
+            if text.trim().is_empty() {
+                self.drafts.remove(&previous.thread.id);
+            } else {
+                self.drafts.insert(previous.thread.id.clone(), text);
+            }
+        }
+        let draft = self
+            .drafts
+            .get(&view.thread.id)
+            .cloned()
+            .unwrap_or_default();
+        self.revision += 1;
+        self.open = Some(OpenThread {
+            thread: view.thread,
+            project: view.project,
+            workdir,
+            items: view.items,
+            sessions: view.sessions,
+            changes: Vec::new(),
+            branches: Vec::new(),
+            current_pr: None,
+            pr_checks: Vec::new(),
+            expanded: HashSet::new(),
+            changes_expanded: false,
+            permission,
+            running,
+        });
+        self.panel = Panel::Chat;
+        self.review = None;
+        self.pr_view = None;
+        self.preview_view = None;
+        self.memories.clear();
+        self.renaming_thread = None;
+        self.branch_bar_open = false;
+        self.delegate_bar_open = false;
+        if self.terminal_open {
+            self.ensure_terminal(window, cx);
+        }
+        if let Some((explorer, _)) = &self.file_explorer {
+            let root = self.open.as_ref().map(|open| open.workdir.clone());
+            if let Some(root) = root {
+                explorer.update(cx, |explorer, cx| explorer.set_root(root, Vec::new(), cx));
+            }
+        } else if self.explorer_open {
+            self.ensure_explorer(window, cx);
+        }
+        self.composer.update(cx, |state, cx| {
+            state.set_value(draft, window, cx);
+            state.focus(window, cx);
+        });
+        self.refresh_side_data(cx);
+        self.start_auto_fetch(cx);
+        self.transcript_scroll.scroll_to_bottom();
+        // A follow-up queued for this thread waits for it to be on screen.
+        if self.queued_prompt.as_ref().is_some_and(|(queued_for, _)| {
+            self.open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == *queued_for && open.running.is_none())
+        }) {
+            self.dispatch_queued(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reloads the working-tree changes and the project's memories off the UI thread.
+    fn refresh_side_data(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let project_id = open.project.id.clone();
+        let workdir = open.workdir.clone();
+        let revision = self.revision;
+        cx.spawn(async move |this, cx| {
+            let (changes, memories) = cx
+                .background_spawn(async move {
+                    (
+                        engine.changes(&thread_id).unwrap_or_default(),
+                        engine.memories(&project_id, &workdir).unwrap_or_default(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                if let Some(open) = &mut this.open {
+                    // The changes card sits at the end of the transcript.
+                    if open.changes.len() != changes.len() {
+                        this.transcript_scroll.scroll_to_bottom();
+                    }
+                    open.changes = changes.clone();
+                }
+                if let Some((explorer, _)) = &this.file_explorer {
+                    explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));
+                }
+                this.memories = memories;
+                cx.notify();
+            });
+        })
+        .detach();
+
+        // Branches and the pull request come from git and the forge CLI; keep
+        // them off the path of the changes so a slow `gh` never delays those.
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let workdir = open.workdir.clone();
+        cx.spawn(async move |this, cx| {
+            let (branches, pr, checks) = cx
+                .background_spawn(async move {
+                    let pr = engine.current_pr(&thread_id).unwrap_or_default();
+                    let checks = if pr.is_some() {
+                        tempa_git::pr_checks(&workdir).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (engine.branches(&thread_id).unwrap_or_default(), pr, checks)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                if let Some(open) = &mut this.open {
+                    open.branches = branches;
+                    open.current_pr = pr;
+                    open.pr_checks = checks;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

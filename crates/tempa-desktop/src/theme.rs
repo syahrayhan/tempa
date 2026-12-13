@@ -20,7 +20,7 @@ pub enum ThemePreset {
     #[default]
     TempaForge,
     TempaNeutral,
-    ZedOneDark,
+    OneDark,
     TokyoNight,
     CatppuccinMocha,
     GruvboxDark,
@@ -32,7 +32,7 @@ impl ThemePreset {
         &[
             Self::TempaForge,
             Self::TempaNeutral,
-            Self::ZedOneDark,
+            Self::OneDark,
             Self::TokyoNight,
             Self::CatppuccinMocha,
             Self::GruvboxDark,
@@ -45,7 +45,7 @@ impl ThemePreset {
         match self {
             Self::TempaForge => "tempa-forge",
             Self::TempaNeutral => "tempa-neutral",
-            Self::ZedOneDark => "zed-one-dark",
+            Self::OneDark => "one-dark",
             Self::TokyoNight => "tokyo-night",
             Self::CatppuccinMocha => "catppuccin-mocha",
             Self::GruvboxDark => "gruvbox-dark",
@@ -57,7 +57,7 @@ impl ThemePreset {
         match self {
             Self::TempaForge => "Tempa Forge",
             Self::TempaNeutral => "Tempa Neutral",
-            Self::ZedOneDark => "One Dark",
+            Self::OneDark => "One Dark",
             Self::TokyoNight => "Tokyo Night",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::GruvboxDark => "Gruvbox Dark",
@@ -67,6 +67,9 @@ impl ThemePreset {
 
     /// Unknown ids fall back to the default preset.
     pub fn from_id(id: &str) -> Self {
+        if id == "zed-one-dark" {
+            return Self::OneDark;
+        }
         Self::all()
             .iter()
             .copied()
@@ -457,7 +460,7 @@ fn scheme(preset: ThemePreset, dark: bool) -> &'static Scheme {
         ThemePreset::TempaForge => &TEMPA_FORGE,
         ThemePreset::TempaNeutral if dark => &NEUTRAL_DARK,
         ThemePreset::TempaNeutral => &NEUTRAL_LIGHT,
-        ThemePreset::ZedOneDark => &ONE_DARK,
+        ThemePreset::OneDark => &ONE_DARK,
         ThemePreset::TokyoNight => &TOKYO_NIGHT,
         ThemePreset::CatppuccinMocha => &CATPPUCCIN_MOCHA,
         ThemePreset::GruvboxDark => &GRUVBOX_DARK,

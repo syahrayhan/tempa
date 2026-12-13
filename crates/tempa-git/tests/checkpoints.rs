@@ -1,7 +1,8 @@
 mod common;
 
 use tempa_git::{
-    Error, create_checkpoint, diff_since_checkpoint, list_checkpoints, restore_checkpoint,
+    Error, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
+    restore_checkpoint,
 };
 
 struct Snapshot {
@@ -285,4 +286,27 @@ fn checkpoints_are_shared_between_linked_worktrees_and_restore_stays_in_place() 
     assert!(!wt_dir.join("extra.txt").exists());
     // The main worktree was not affected.
     assert!(!t.exists("w.txt"));
+}
+
+#[test]
+fn prune_keeps_only_the_newest_checkpoints() {
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    let made: Vec<_> = (1..=5)
+        .map(|i| {
+            t.write("f.txt", &format!("v{i}\n"));
+            create_checkpoint(&t.root, &format!("cp{i}")).unwrap()
+        })
+        .collect();
+
+    assert_eq!(prune_old_checkpoints(&t.root, 2).unwrap(), 3);
+    assert_eq!(list_checkpoints(&t.root).unwrap(), made[3..]);
+    for old in &made[..3] {
+        assert!(!t.git(&["for-each-ref", &old.reference]).contains("commit"));
+    }
+    t.git(&["cat-file", "-e", &made[4].id]);
+    assert_eq!(prune_old_checkpoints(&t.root, 2).unwrap(), 0);
+    assert_eq!(prune_old_checkpoints(&t.root, 0).unwrap(), 2);
+    assert!(list_checkpoints(&t.root).unwrap().is_empty());
 }

@@ -1,14 +1,21 @@
 //! Low-level plumbing: running `git`, temporary index files and work-tree snapshots.
 
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
 use crate::{Error, Result};
+
+/// Default time limit for a git command.
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Time limit for commands that talk to the network (`push`, `fetch`, PR mutations).
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Time limit for heavy local operations on large repos (`worktree add`, `checkout`).
+pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Captured result of a finished git process.
 pub(crate) struct Output {
@@ -36,6 +43,7 @@ pub(crate) struct Git<'a> {
     config: Vec<String>,
     stdin: Option<Vec<u8>>,
     ok_codes: Vec<i32>,
+    timeout: Duration,
 }
 
 impl<'a> Git<'a> {
@@ -54,7 +62,14 @@ impl<'a> Git<'a> {
             config: Vec::new(),
             stdin: None,
             ok_codes: vec![0],
+            timeout: DEFAULT_TIMEOUT,
         }
+    }
+
+    /// Overrides the default 60 s time limit.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Appends more arguments.
@@ -113,33 +128,21 @@ impl<'a> Git<'a> {
         for (k, v) in &self.envs {
             cmd.env(k, v);
         }
-        cmd.stdin(if self.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.stdin(Stdio::null());
 
         log::trace!("git {described}");
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::GitNotFound
-            } else {
-                Error::Io(e)
-            }
-        })?;
-        // Feed stdin from a thread so a large patch cannot deadlock against stdout.
-        let writer = match (self.stdin, child.stdin.take()) {
-            (Some(data), Some(mut pipe)) => Some(thread::spawn(move || {
-                let _ = pipe.write_all(&data);
-            })),
-            _ => None,
-        };
-        let out = child.wait_with_output()?;
-        if let Some(w) = writer {
-            let _ = w.join();
-        }
+        let out =
+            run_with_input(&mut cmd, self.stdin, self.timeout).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => Error::GitNotFound,
+                io::ErrorKind::TimedOut => Error::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "`git {described}` timed out after {}s",
+                        self.timeout.as_secs_f32()
+                    ),
+                )),
+                _ => Error::Io(e),
+            })?;
         let code = out.status.code();
         match code {
             Some(c) if self.ok_codes.contains(&c) => Ok(Output {
@@ -153,6 +156,90 @@ impl<'a> Git<'a> {
             }),
         }
     }
+}
+
+/// Runs `cmd` with piped stdout and stderr and a hard time limit.
+///
+/// Both pipes are drained on helper threads, so a chatty child cannot deadlock against a full
+/// pipe. The child is polled with `try_wait`; on timeout it is killed and reaped and an
+/// [`io::ErrorKind::TimedOut`] error is returned. Stdin is left as configured by the caller.
+pub(crate) fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> io::Result<std::process::Output> {
+    run_with_input(cmd, None, timeout)
+}
+
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+/// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread.
+fn run_with_input(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> io::Result<std::process::Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let out_t = drain(child.stdout.take());
+    let err_t = drain(child.stderr.take());
+    if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
+        thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let mut delay = Duration::from_millis(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(25));
+            }
+            other => {
+                #[cfg(unix)]
+                {
+                    let _ = Command::new("kill")
+                        .args(["-9", &format!("-{pid}")])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                // The drain threads are detached: a grandchild may still hold the pipes open.
+                return Err(match other {
+                    Err(e) => e,
+                    _ => io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("command timed out after {}s", timeout.as_secs_f32()),
+                    ),
+                });
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_t.join().unwrap_or_default(),
+        stderr: err_t.join().unwrap_or_default(),
+    })
 }
 
 fn describe(args: &[OsString]) -> String {
@@ -171,10 +258,11 @@ fn describe(args: &[OsString]) -> String {
 
 /// Returns true when a working `git` binary is on `PATH`.
 pub fn is_git_available() -> bool {
-    Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+    run_command_with_timeout(
+        Command::new("git").arg("--version").stdin(Stdio::null()),
+        DEFAULT_TIMEOUT,
+    )
+    .is_ok_and(|o| o.status.success())
 }
 
 /// Makes `path` absolute without touching the file system.
@@ -264,4 +352,31 @@ pub(crate) fn snapshot_tree(dir: &Path) -> Result<String> {
     let idx = TempIndex::new(dir, true)?;
     idx.git(dir, ["add", "-A"]).run()?;
     Ok(idx.git(dir, ["write-tree"]).run()?.text())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_kills_long_running_child() {
+        let started = Instant::now();
+        let err =
+            run_command_with_timeout(Command::new("sleep").arg("10"), Duration::from_millis(100))
+                .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn captures_output_of_fast_child() {
+        let out = run_command_with_timeout(
+            Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+    }
 }

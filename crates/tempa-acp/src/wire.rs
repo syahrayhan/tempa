@@ -429,6 +429,15 @@ pub(crate) struct InitializeResult {
 struct AgentCapabilities {
     #[serde(default)]
     load_session: bool,
+    #[serde(default)]
+    prompt_capabilities: PromptCapabilities,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PromptCapabilities {
+    #[serde(default)]
+    image: bool,
 }
 
 #[derive(Deserialize)]
@@ -442,6 +451,10 @@ struct AgentInfo {
 impl InitializeResult {
     pub(crate) fn can_load_session(&self) -> bool {
         self.agent_capabilities.load_session
+    }
+
+    pub(crate) fn supports_images(&self) -> bool {
+        self.agent_capabilities.prompt_capabilities.image
     }
 
     /// `(name, version)` from `agentInfo`, falling back to `fallback_name`.

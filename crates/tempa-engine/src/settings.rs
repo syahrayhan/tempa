@@ -9,6 +9,8 @@ use crate::error::Result;
 
 const SETTINGS_KEY: &str = "app_settings";
 const CUSTOM_PROVIDERS_KEY: &str = "custom_providers";
+const SETTINGS_BACKUP_KEY: &str = "app_settings_corrupt_backup";
+const PROVIDERS_BACKUP_KEY: &str = "custom_providers_corrupt_backup";
 
 /// How tool permission requests from an agent are handled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -70,7 +72,7 @@ impl RuntimeMode {
     }
 }
 
-/// Conversation interaction mode (mirrors T3 Code's Default vs Plan modes).
+/// Conversation interaction mode (Default vs Plan modes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InteractionMode {
@@ -207,6 +209,8 @@ pub struct McpServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -386,7 +390,27 @@ impl Engine {
         let Some(raw) = raw else {
             return Ok(AppSettings::default());
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        match serde_json::from_str(&raw) {
+            Ok(settings) => Ok(settings),
+            Err(e) => Err(self.back_up_corrupt(SETTINGS_BACKUP_KEY, &raw, "settings", &e)),
+        }
+    }
+
+    /// Keeps unreadable JSON under `backup_key` so it is never lost, and
+    /// returns the error to hand to the caller.
+    fn back_up_corrupt(
+        &self,
+        backup_key: &str,
+        raw: &str,
+        what: &str,
+        error: &serde_json::Error,
+    ) -> crate::error::Error {
+        if let Err(e) = self.inner.store.set_setting(backup_key, raw) {
+            log::warn!("backing up corrupt {what} failed: {e}");
+        }
+        crate::error::Error::Invalid(format!(
+            "stored {what} are unreadable ({error}); raw copy kept under `{backup_key}`"
+        ))
     }
 
     /// Persists application settings.
@@ -403,7 +427,10 @@ impl Engine {
         let Some(raw) = raw else {
             return Ok(Vec::new());
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        match serde_json::from_str(&raw) {
+            Ok(list) => Ok(list),
+            Err(e) => Err(self.back_up_corrupt(PROVIDERS_BACKUP_KEY, &raw, "custom providers", &e)),
+        }
     }
 
     /// Replaces the saved list of custom ACP providers.
@@ -442,6 +469,11 @@ impl Engine {
         self.update_settings(|s| toggle(&mut s.pinned_threads, thread_id))
     }
 
+    /// Snoozes `thread_id`, or wakes it when already snoozed.
+    pub fn toggle_snooze_thread(&self, thread_id: &str) -> Result<AppSettings> {
+        self.update_settings(|s| toggle(&mut s.snoozed_threads, thread_id))
+    }
+
     /// Marks first-run onboarding as done.
     pub fn complete_onboarding(&self) -> Result<AppSettings> {
         self.update_settings(|s| s.onboarding_completed = true)
@@ -466,7 +498,7 @@ impl Engine {
                 name: m.name,
                 command: m.command,
                 args: m.args,
-                env: Vec::new(),
+                env: m.env.clone(),
             })
             .collect()
     }
@@ -482,15 +514,23 @@ impl Engine {
     /// Only macOS is supported; elsewhere this does nothing. Title and body
     /// reach `osascript` as argv, never as script text.
     pub fn notify_desktop(&self, title: &str, body: &str) {
-        if !cfg!(target_os = "macos") || !self.settings().is_ok_and(|s| s.desktop_notifications) {
+        let Ok(settings) = self.settings() else {
+            return;
+        };
+        if !cfg!(target_os = "macos") || !settings.desktop_notifications {
             return;
         }
+        let script = if settings.notification_sound {
+            "display notification (item 2 of argv) with title (item 1 of argv) sound name \"Glass\""
+        } else {
+            "display notification (item 2 of argv) with title (item 1 of argv)"
+        };
         let child = std::process::Command::new("osascript")
             .args([
                 "-e",
                 "on run argv",
                 "-e",
-                "display notification (item 2 of argv) with title (item 1 of argv)",
+                script,
                 "-e",
                 "end run",
                 "--",
@@ -549,7 +589,7 @@ mod tests {
         let mut settings = engine.settings().unwrap();
         assert_eq!(settings.runtime_mode, RuntimeMode::ApprovalRequired);
         settings.runtime_mode = RuntimeMode::AutoAcceptEdits;
-        settings.theme_preset = "zed-one-dark".to_owned();
+        settings.theme_preset = "one-dark".to_owned();
         settings.dark_mode = true;
         engine.save_settings(&settings).unwrap();
         assert_eq!(engine.settings().unwrap(), settings);
@@ -634,9 +674,9 @@ mod tests {
 
     #[test]
     fn old_saved_json_loads_with_defaults() {
-        let old = r#"{"theme_preset":"zed-one-dark","dark_mode":true,"favorite_models":["a/b"]}"#;
+        let old = r#"{"theme_preset":"one-dark","dark_mode":true,"favorite_models":["a/b"]}"#;
         let s: AppSettings = serde_json::from_str(old).unwrap();
-        assert_eq!(s.theme_preset, "zed-one-dark");
+        assert_eq!(s.theme_preset, "one-dark");
         assert!(s.dark_mode);
         assert_eq!(s.favorite_models, vec!["a/b"]);
         assert_eq!(s.font_size, 13);
@@ -696,6 +736,7 @@ mod tests {
                 name: "Files".into(),
                 command: "mcp-fs".into(),
                 args: vec!["--ro".into()],
+                env: vec![("TOKEN_FILE".into(), "/run/tok".into())],
                 enabled: true,
             }],
             workflows: vec![WorkflowConfig {
@@ -753,6 +794,7 @@ mod tests {
             name: id.into(),
             command: format!("mcp-{id}"),
             args: vec!["--x".into()],
+            env: vec![("K".into(), format!("v-{id}"))],
             enabled,
         };
         let mut s = engine.settings().unwrap();
@@ -763,6 +805,48 @@ mod tests {
         assert_eq!(specs[0].name, "a");
         assert_eq!(specs[0].command, "mcp-a");
         assert_eq!(specs[0].args, vec!["--x"]);
+        assert_eq!(specs[0].env, vec![("K".to_owned(), "v-a".to_owned())]);
+    }
+
+    #[test]
+    fn corrupt_settings_and_providers_are_backed_up_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let store = engine.store();
+        store.set_setting(SETTINGS_KEY, "{not json").unwrap();
+        store.set_setting(CUSTOM_PROVIDERS_KEY, "[oops").unwrap();
+
+        assert!(engine.settings().is_err());
+        assert_eq!(
+            store.get_setting(SETTINGS_BACKUP_KEY).unwrap().as_deref(),
+            Some("{not json")
+        );
+        assert!(engine.custom_providers().is_err());
+        assert_eq!(
+            store.get_setting(PROVIDERS_BACKUP_KEY).unwrap().as_deref(),
+            Some("[oops")
+        );
+        assert_eq!(
+            engine.settings().unwrap_or_default(),
+            AppSettings::default()
+        );
+    }
+
+    #[test]
+    fn snooze_toggles() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert_eq!(
+            engine.toggle_snooze_thread("t1").unwrap().snoozed_threads,
+            ["t1"]
+        );
+        assert!(
+            engine
+                .toggle_snooze_thread("t1")
+                .unwrap()
+                .snoozed_threads
+                .is_empty()
+        );
     }
 
     #[test]

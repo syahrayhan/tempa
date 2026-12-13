@@ -146,7 +146,7 @@ impl Repo {
         if let Some(base) = base_ref {
             reject_option_like(base, "base ref")?;
         }
-        let mut git = Git::new(&self.root, ["worktree", "add"]);
+        let mut git = Git::new(&self.root, ["worktree", "add"]).timeout(crate::git::LONG_TIMEOUT);
         if !branch_exists(&self.root, branch)? {
             git = git.arg("-b").arg(branch);
             git = git.arg("--").arg(dir);

@@ -1,0 +1,221 @@
+//! Git actions on the open thread: branches, push, fetch and pull requests.
+
+use super::*;
+
+impl Workspace {
+    /// The auto-fetch interval in effect: the setting, limited by the power profile.
+    fn auto_fetch_secs(&self) -> u64 {
+        effective_auto_fetch_secs(self.settings.auto_fetch_secs, self.settings.power_profile)
+    }
+
+    /// Fetches origin on the `auto_fetch_secs` interval while the current
+    /// thread stays open; a newer `revision` ends the loop.
+    pub(super) fn start_auto_fetch(&mut self, cx: &mut Context<Self>) {
+        let secs = self.auto_fetch_secs();
+        let Some(open) = &self.open else { return };
+        if secs == 0 {
+            return;
+        }
+        let thread_id = open.thread.id.clone();
+        let revision = self.revision;
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(secs))
+                    .await;
+                let alive = this
+                    .update(cx, |this, _| {
+                        this.revision == revision && this.auto_fetch_secs() > 0
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let (engine, id) = (engine.clone(), thread_id.clone());
+                // Best effort: offline or remote-less repos just skip the round.
+                let _ = cx
+                    .background_spawn(async move { engine.fetch_origin(&id) })
+                    .await;
+                let refreshed = this.update(cx, |this, cx| {
+                    if this.revision == revision {
+                        this.refresh_side_data(cx);
+                    }
+                });
+                if refreshed.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn checkout(&mut self, branch: String, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let revision = self.revision;
+        self.notice = Some(format!("Switching to {branch}…").into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    engine.checkout_branch(&thread_id, &branch).map(|_| branch)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(branch) => {
+                        this.notice = Some(format!("Switched to {branch}.").into());
+                        if this.revision == revision {
+                            this.reload_open_thread();
+                            this.refresh_side_data(cx);
+                        }
+                        this.reload_projects();
+                    }
+                    Err(error) => this.fail("Couldn't switch branch", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn push_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        self.notice = Some("Pushing…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.push_branch(&thread_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(output) => {
+                        let line = output.lines().find(|line| !line.trim().is_empty());
+                        this.notice = Some(match line {
+                            Some(line) => format!("Pushed. {}", line.trim()).into(),
+                            None => "Pushed.".into(),
+                        });
+                        this.refresh_side_data(cx);
+                    }
+                    Err(error) => this.fail("Couldn't push", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the new-branch bar, or closes it.
+    pub(super) fn toggle_branch_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_bar_open = !self.branch_bar_open;
+        if self.branch_bar_open {
+            self.branch_input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.branch_input
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn create_branch_from_input(&mut self, cx: &mut Context<Self>) {
+        let name = self.branch_input.read(cx).value().trim().to_string();
+        let Some(open) = &self.open else { return };
+        if name.is_empty() {
+            return;
+        }
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let revision = self.revision;
+        self.branch_bar_open = false;
+        self.notice = Some(format!("Creating {name}…").into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    engine.create_branch(&thread_id, &name, None).map(|_| name)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(name) => {
+                        this.notice = Some(format!("Created and switched to {name}.").into());
+                        if this.revision == revision {
+                            this.reload_open_thread();
+                            this.refresh_side_data(cx);
+                        }
+                        this.reload_projects();
+                    }
+                    Err(error) => this.fail("Couldn't create the branch", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn fetch_origin(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let revision = self.revision;
+        self.notice = Some("Fetching origin…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.fetch_origin(&thread_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.notice = Some("Fetched origin.".into());
+                        if this.revision == revision {
+                            this.refresh_side_data(cx);
+                        }
+                    }
+                    Err(error) => this.fail("Couldn't fetch", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pushes the branch, then opens a pull request for it.
+    pub(super) fn create_pr(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let title = open.thread.title.clone();
+        let revision = self.revision;
+        self.notice = Some("Pushing and creating the pull request…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    engine.push_branch(&thread_id)?;
+                    engine.create_pr(&thread_id, &title, "", false)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(url) => {
+                        this.notice = Some(format!("Pull request created: {url}").into());
+                        if this.settings.open_pr_in_browser {
+                            cx.open_url(&url);
+                        }
+                        if this.revision == revision {
+                            this.refresh_side_data(cx);
+                        }
+                    }
+                    Err(error) => this.fail("Couldn't create the pull request", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

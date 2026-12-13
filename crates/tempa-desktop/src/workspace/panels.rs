@@ -1,0 +1,553 @@
+//! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
+
+use super::*;
+
+impl Workspace {
+    pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let review = cx.new(|cx| ReviewView::new(open.workdir.clone(), window, cx));
+        let mode = diff_mode_for(self.settings.default_diff_layout);
+        review.update(cx, |review, cx| review.set_diff_mode(mode, cx));
+        let subscription = cx.subscribe_in(
+            &review,
+            window,
+            |this, _, event: &ReviewEvent, window, cx| {
+                match event {
+                    ReviewEvent::Closed => this.panel = Panel::Chat,
+                    ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
+                    ReviewEvent::SendReviewComments(formatted) => {
+                        this.panel = Panel::Chat;
+                        let current = this.composer.read(cx).value().to_string();
+                        let text = if current.trim().is_empty() {
+                            formatted.clone()
+                        } else {
+                            format!("{current}\n\n{formatted}")
+                        };
+                        this.composer.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                            state.focus(window, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.review = Some((review, subscription));
+        self.panel = Panel::Review;
+        cx.notify();
+    }
+
+    /// Toggles the pull / merge request panel for the open thread's checkout.
+    pub(super) fn open_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Prs {
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let workdir = open.workdir.clone();
+        let view = cx.new(|cx| PrView::new(workdir, window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, _, cx| {
+            match event {
+                PrViewEvent::Close => this.panel = Panel::Chat,
+                PrViewEvent::CheckedOut(_) => {
+                    this.reload_open_thread();
+                    this.refresh_side_data(cx);
+                }
+            }
+            cx.notify();
+        });
+        self.pr_view = Some((view, subscription));
+        self.panel = Panel::Prs;
+        cx.notify();
+    }
+
+    /// Toggles the iOS Simulator / Android device panel.
+    pub(super) fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Devices {
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        }
+        let dir = self.data_dir.join("screenshots");
+        let view = cx.new(|cx| DeviceView::new(dir, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event: &DeviceEvent, window, cx| {
+                match event {
+                    DeviceEvent::Close => this.panel = Panel::Chat,
+                    DeviceEvent::AttachScreenshot(path) => {
+                        let workdir = this.terminal_dir();
+                        let shown = attachment_label(path, &workdir);
+                        if !this.attached_files.contains(&shown) {
+                            this.attached_files.push(shown);
+                        }
+                        this.panel = Panel::Chat;
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        self.device_view = Some((view, subscription));
+        self.panel = Panel::Devices;
+        cx.notify();
+    }
+
+    /// Opens the rich file preview, on `file` when given. Toggles off when the
+    /// panel is already showing and no file is asked for.
+    pub(super) fn open_preview(
+        &mut self,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel == Panel::Preview && file.is_none() {
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let root = open.workdir.clone();
+        let view = cx.new(|cx| PreviewView::new(root, file, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PreviewEvent, window, cx| {
+                match event {
+                    PreviewEvent::Close => this.panel = Panel::Chat,
+                    PreviewEvent::MentionFile(rel) => {
+                        this.mention_file(rel, window, cx);
+                        this.panel = Panel::Chat;
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.preview_view = Some((view, subscription));
+        self.panel = Panel::Preview;
+        cx.notify();
+    }
+
+    /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
+    /// preference asks for a double press.
+    pub(super) fn quit_pressed(&mut self, cx: &mut Context<Self>) {
+        let confirmed = self
+            .last_quit_press
+            .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
+        if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
+            cx.quit();
+            return;
+        }
+        self.last_quit_press = Some(std::time::Instant::now());
+        self.notice = Some(quit_notice().into());
+        cx.notify();
+    }
+
+    /// Where the terminal for the current screen runs.
+    pub(super) fn terminal_dir(&self) -> PathBuf {
+        self.open
+            .as_ref()
+            .map(|open| open.workdir.clone())
+            .unwrap_or_else(|| self.data_dir.clone())
+    }
+
+    /// Makes sure the current directory has at least one shell.
+    pub(super) fn ensure_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.terminal_dir();
+        if self
+            .terminals
+            .get(&cwd)
+            .is_some_and(|tabs| !tabs.is_empty())
+        {
+            return;
+        }
+        self.push_terminal(cwd, window, cx);
+    }
+
+    pub(super) fn push_terminal(
+        &mut self,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| TerminalView::new(cwd.clone(), window, cx));
+        let tabs = self.terminals.entry(cwd.clone()).or_default();
+        tabs.push(view);
+        self.active_terminal.insert(cwd, tabs.len() - 1);
+    }
+
+    /// The shell tab on screen for the current directory.
+    pub(super) fn active_terminal_view(&self) -> Option<&Entity<TerminalView>> {
+        let cwd = self.terminal_dir();
+        let tabs = self.terminals.get(&cwd)?;
+        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        tabs.get(ix.min(tabs.len().checked_sub(1)?))
+    }
+
+    pub(super) fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.active_terminal_view() {
+            terminal.read(cx).focus_handle().focus(window, cx);
+        }
+    }
+
+    pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_open = !self.terminal_open;
+        if self.terminal_open {
+            self.ensure_terminal(window, cx);
+            self.focus_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.terminal_dir();
+        self.push_terminal(cwd, window, cx);
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_terminal_tab(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.terminal_dir();
+        self.active_terminal.insert(cwd, ix);
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// Closes shell tab `ix`; closing the last one hides the drawer.
+    pub(super) fn close_terminal_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let cwd = self.terminal_dir();
+        let Some(tabs) = self.terminals.get_mut(&cwd) else {
+            return;
+        };
+        if ix < tabs.len() {
+            tabs.remove(ix);
+        }
+        if tabs.is_empty() {
+            self.terminals.remove(&cwd);
+            self.active_terminal.remove(&cwd);
+            self.terminal_open = false;
+        } else {
+            let last = tabs.len() - 1;
+            let active = self.active_terminal.entry(cwd).or_insert(0);
+            if ix < *active {
+                *active -= 1;
+            }
+            *active = (*active).min(last);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn ensure_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_explorer.is_some() {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let (root, changes) = (open.workdir.clone(), open.changes.clone());
+        let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &FileExplorerEvent, window, cx| {
+                match event {
+                    FileExplorerEvent::MentionFile(path) => this.mention_file(path, window, cx),
+                    FileExplorerEvent::OpenPreview(path) => {
+                        this.open_preview(Some(path.clone()), window, cx)
+                    }
+                    FileExplorerEvent::Close => this.explorer_open = false,
+                }
+                cx.notify();
+            },
+        );
+        self.file_explorer = Some((view, subscription));
+    }
+
+    pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer_open = !self.explorer_open;
+        if self.explorer_open {
+            self.ensure_explorer(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Appends ` @path ` to the composer.
+    pub(super) fn mention_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.composer.read(cx).value().to_string();
+        let gap = if current.is_empty() || current.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let text = format!("{current}{gap}{} ", mention_ref(path));
+        self.composer
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Settings {
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        }
+        let view = cx.new(|cx| SettingsView::new(self.engine.clone(), window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| {
+                match event {
+                    SettingsEvent::Close => this.panel = Panel::Chat,
+                    SettingsEvent::SettingsChanged(settings) => {
+                        this.apply_settings((**settings).clone(), cx)
+                    }
+                    SettingsEvent::ProvidersChanged => this.reload_agents(),
+                    SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
+                    SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
+                }
+                cx.notify();
+            },
+        );
+        self.settings_view = Some((view, subscription));
+        self.panel = Panel::Settings;
+        cx.notify();
+    }
+
+    /// Takes `settings` live: the composer, the chat column and the sidebar
+    /// read them on every render.
+    pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        self.runtime_mode = settings.runtime_mode;
+        self.interaction_mode = settings.interaction_mode;
+        let enter_sends = settings.send_shortcut == SendShortcut::Enter;
+        self.composer
+            .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
+        if !settings.queue_follow_ups {
+            self.queued_prompt = None;
+        }
+        self.settings = settings;
+    }
+
+    /// Widest the transcript and composer column may grow.
+    pub(super) fn chat_max_width(&self) -> Pixels {
+        px(f32::from(self.settings.chat_width.max(MIN_CHAT_WIDTH)))
+    }
+
+    /// Re-reads the agent list, keeping the current pick when it still exists.
+    pub(super) fn reload_agents(&mut self) {
+        let current = self.agents.get(self.agent_ix).map(|agent| agent.id.clone());
+        self.agents = self.engine.agents();
+        self.agent_ix = current
+            .and_then(|id| self.agents.iter().position(|agent| agent.id == id))
+            .or_else(|| self.agents.iter().position(|agent| agent.available))
+            .unwrap_or(0);
+    }
+
+    pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| OnboardingView::new(self.engine.clone(), window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &OnboardingEvent, window, cx| {
+                match event {
+                    OnboardingEvent::SettingsChanged(settings) => {
+                        this.apply_settings((**settings).clone(), cx);
+                        if let Some(id) = &settings.default_provider_id
+                            && let Some(ix) = this
+                                .agents
+                                .iter()
+                                .position(|agent| &agent.id == id && agent.available)
+                        {
+                            this.agent_ix = ix;
+                        }
+                    }
+                    OnboardingEvent::OpenFolder => {
+                        this.panel = Panel::Chat;
+                        this.onboarding = None;
+                        this.open_folder(window, cx);
+                    }
+                    OnboardingEvent::OpenDemo => {
+                        this.panel = Panel::Chat;
+                        this.onboarding = None;
+                        this.open_demo(window, cx);
+                    }
+                    OnboardingEvent::Finish => {
+                        this.panel = Panel::Chat;
+                        this.onboarding = None;
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.onboarding = Some((view, subscription));
+        self.panel = Panel::Onboarding;
+        cx.notify();
+    }
+
+    /// Starts a thread for the saved workflow `workflow_id` and sends its prompt.
+    pub(super) fn run_workflow(
+        &mut self,
+        workflow_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_id = self
+            .open
+            .as_ref()
+            .map(|open| open.project.id.clone())
+            .or_else(|| self.projects.first().map(|entry| entry.project.id.clone()));
+        let Some(project_id) = project_id else {
+            self.notice = Some("Open a project before running a workflow.".into());
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        };
+        self.panel = Panel::Chat;
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { engine.start_workflow_thread(&workflow_id, &project_id) },
+                )
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reload_projects();
+                match result {
+                    Ok((thread, prompt)) => {
+                        this.open_thread(&thread.id, window, cx);
+                        this.composer
+                            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+                        this.send(window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't run the workflow", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::CommandPalette {
+            self.panel = Panel::Chat;
+            cx.notify();
+            return;
+        }
+        let view = cx.new(|cx| CommandPaletteView::new(self.engine.clone(), window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &PaletteEvent, window, cx| {
+                this.panel = Panel::Chat;
+                match event {
+                    PaletteEvent::Close => {}
+                    PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
+                    PaletteEvent::NewChat => this.new_chat(window, cx),
+                    PaletteEvent::OpenFolder => this.open_folder(window, cx),
+                    PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
+                    PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
+                    PaletteEvent::OpenReview => this.open_review(window, cx),
+                    PaletteEvent::OpenPrs => this.open_prs(window, cx),
+                    PaletteEvent::OpenDevices => this.open_devices(window, cx),
+                    PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
+                    PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),
+                    PaletteEvent::OpenMemory => {
+                        this.panel = Panel::Memory;
+                        this.refresh_side_data(cx);
+                    }
+                    PaletteEvent::OpenSettings => this.open_settings(window, cx),
+                    PaletteEvent::ToggleAppearance => this.toggle_appearance(window, cx),
+                    PaletteEvent::OpenOnboarding => this.open_onboarding(window, cx),
+                    PaletteEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
+                }
+                cx.notify();
+            },
+        );
+        self.palette = Some((view, subscription));
+        self.panel = Panel::CommandPalette;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if cx.theme().is_dark() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
+        let mut settings = self.engine.settings().unwrap_or_default();
+        settings.dark_mode = mode == ThemeMode::Dark;
+        self.settings.dark_mode = settings.dark_mode;
+        // Best effort: the toggle still works when the preference can't be saved.
+        let _ = self.engine.save_settings(&settings);
+        cx.notify();
+    }
+
+    pub(super) fn add_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let text = self.memory_text.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let anchor_text = self.memory_anchor.read(cx).value().trim().to_string();
+        let anchor = (!anchor_text.is_empty()).then(|| match anchor_text.split_once("::") {
+            Some((path, symbol)) => (path.to_string(), Some(symbol.to_string())),
+            None => (anchor_text.clone(), None),
+        });
+        // Anchored to this thread's checkout, the one freshness is checked against.
+        let result = self.engine.add_memory_in(
+            &open.project.id,
+            &open.workdir,
+            &text,
+            anchor
+                .as_ref()
+                .map(|(path, symbol)| (path.as_str(), symbol.as_deref())),
+            MemoryScope::Project,
+            Some(&open.thread.id),
+        );
+        match result {
+            Ok(_) => {
+                self.memory_text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.memory_anchor
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.notice = None;
+                self.refresh_side_data(cx);
+            }
+            Err(error) => self.fail("Couldn't save the memory", error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn verify_memory(&mut self, memory: &Memory, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if let Err(error) = self.engine.verify_memory(&memory.id, &open.workdir) {
+            self.fail("Couldn't verify the memory", error);
+        }
+        self.refresh_side_data(cx);
+        cx.notify();
+    }
+
+    pub(super) fn forget_memory(&mut self, memory: &Memory, cx: &mut Context<Self>) {
+        if let Err(error) = self.engine.forget_memory(&memory.id) {
+            self.fail("Couldn't remove the memory", error);
+        }
+        self.refresh_side_data(cx);
+        cx.notify();
+    }
+
+    pub(super) fn stale_memories(&self) -> usize {
+        self.memories
+            .iter()
+            .filter(|memory| {
+                matches!(
+                    memory.freshness,
+                    MemoryFreshness::Stale | MemoryFreshness::Orphaned
+                )
+            })
+            .count()
+    }
+}

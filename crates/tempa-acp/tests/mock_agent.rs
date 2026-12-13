@@ -4,8 +4,8 @@ mod common;
 
 use common::{Harness, message_text, stop_reason};
 use tempa_acp::{
-    AcpError, AgentConnection, AgentEvent, ClientOptions, PermissionDecision, PermissionKind,
-    ToolKind, ToolStatus, mock_launch,
+    AcpError, AgentConnection, AgentEvent, ClientOptions, McpServerSpec, PermissionDecision,
+    PermissionKind, PromptBlock, ToolKind, ToolStatus, mock_launch,
 };
 
 fn is_permission_request(e: &AgentEvent) -> bool {
@@ -540,4 +540,49 @@ fn set_config_option_returns_the_updated_options() {
         .set_config_option(&session, "thought_level", "bogus")
         .unwrap();
     assert!(matches!(h.next_event(), AgentEvent::Error { .. }));
+}
+
+#[test]
+fn prompt_blocks_with_image_and_text_succeeds() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn
+        .prompt_blocks(
+            &session,
+            &[
+                PromptBlock::Image {
+                    mime_type: "image/png".to_owned(),
+                    data_base64: "iVBORw0KGgo=".to_owned(),
+                },
+                PromptBlock::Text("what is in this picture".to_owned()),
+            ],
+        )
+        .expect("prompt_blocks");
+    let events = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert_eq!(stop_reason(&events), "end_turn");
+    let text = message_text(&events);
+    assert!(text.contains("[image received]"), "got: {text}");
+    assert!(text.contains("what is in this picture"), "got: {text}");
+}
+
+#[test]
+fn new_session_with_mcp_env_succeeds() {
+    let mut h = Harness::start();
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let server = McpServerSpec {
+        name: "demo".to_owned(),
+        command: "demo-mcp".to_owned(),
+        args: vec!["--stdio".to_owned()],
+        env: vec![("API_KEY".to_owned(), "placeholder".to_owned())],
+    };
+    h.conn
+        .new_session_with_mcp(h.cwd.clone(), &[server])
+        .expect("new_session_with_mcp");
+    loop {
+        match h.next_event() {
+            AgentEvent::SessionConfig { .. } => {}
+            AgentEvent::SessionStarted { .. } => break,
+            other => panic!("expected SessionConfig or SessionStarted, got {other:?}"),
+        }
+    }
 }

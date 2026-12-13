@@ -3,11 +3,12 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::git::{Git, absolute};
+use crate::git::{Git, absolute, run_command_with_timeout};
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
@@ -197,14 +198,22 @@ pub fn parse_github_pr_checks(json: &str) -> Result<Vec<PrCheck>> {
         .collect()
 }
 
+/// Time limit for one `gh` / `glab` call.
+const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct CliOutput {
     code: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-/// Runs a host CLI in `dir`. `Ok(None)` means the program is not installed.
-fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+/// Runs a host CLI in `dir` with `timeout`. `Ok(None)` means the program is not installed.
+fn run_cli_with_timeout(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Option<CliOutput>> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -217,7 +226,7 @@ fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutpu
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         cmd.env_remove(var);
     }
-    match cmd.output() {
+    match run_command_with_timeout(&mut cmd, timeout) {
         Ok(o) => Ok(Some(CliOutput {
             code: o.status.code(),
             stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
@@ -226,6 +235,11 @@ fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutpu
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::Io(e)),
     }
+}
+
+/// Runs a host CLI in `dir`. `Ok(None)` means the program is not installed.
+fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+    run_cli_with_timeout(dir, program, args, CLI_TIMEOUT)
 }
 
 fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
@@ -405,7 +419,7 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
     if draft {
         args.push("--draft".to_string());
     }
-    let out = run_cli(&dir, program, &args)?
+    let out = run_cli_with_timeout(&dir, program, &args, crate::git::NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
         return Err(cli_failed(program, &args[..2].join(" "), &out));
@@ -422,23 +436,62 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
 /// (for example with a dirty working tree).
 pub fn checkout_pr(dir: &Path, number: u64) -> Result<String> {
+    let n = number.to_string();
+    run_pr_action(
+        dir,
+        ["pr", "checkout", &n].map(String::from),
+        ["mr", "checkout", &n].map(String::from),
+    )
+}
+
+/// Adds a comment (GitHub) or note (GitLab) to pull request / merge request `number`.
+///
+/// # Errors
+/// [`Error::InvalidInput`] for an empty body, an unsupported host, a missing CLI, or a CLI
+/// failure.
+pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
+    if body.trim().is_empty() {
+        return Err(Error::InvalidInput("empty comment body".to_string()));
+    }
+    let n = number.to_string();
+    run_pr_action(
+        dir,
+        ["pr", "comment", &n, &format!("--body={body}")].map(String::from),
+        ["mr", "note", &n, &format!("--message={body}")].map(String::from),
+    )
+}
+
+/// Squash-merges pull request `number` (GitHub) or merges merge request `number` (GitLab).
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
+/// (for example failing checks or merge conflicts).
+pub fn merge_pr(dir: &Path, number: u64) -> Result<String> {
+    let n = number.to_string();
+    run_pr_action(
+        dir,
+        ["pr", "merge", &n, "--squash"].map(String::from),
+        ["mr", "merge", &n, "--yes"].map(String::from),
+    )
+}
+
+/// Runs `gh_args` or `glab_args` depending on the `origin` host and returns the CLI's output.
+fn run_pr_action<const N: usize, const M: usize>(
+    dir: &Path,
+    gh_args: [String; N],
+    glab_args: [String; M],
+) -> Result<String> {
     let dir = absolute(dir)?;
-    let (program, args) = match detect_pr_host(&dir) {
-        PrHost::GitHub => (
-            "gh",
-            ["pr", "checkout", &number.to_string()].map(String::from),
-        ),
-        PrHost::GitLab => (
-            "glab",
-            ["mr", "checkout", &number.to_string()].map(String::from),
-        ),
+    let (program, args): (&str, &[String]) = match detect_pr_host(&dir) {
+        PrHost::GitHub => ("gh", &gh_args),
+        PrHost::GitLab => ("glab", &glab_args),
         _ => {
             return Err(Error::InvalidInput(
                 "origin is not a GitHub or GitLab remote".to_string(),
             ));
         }
     };
-    let out = run_cli(&dir, program, &args)?
+    let out = run_cli_with_timeout(&dir, program, args, crate::git::NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
         return Err(cli_failed(program, &args[..2].join(" "), &out));

@@ -1,0 +1,532 @@
+//! Threads: creating, forking, renaming, archiving and removing chats.
+
+use super::*;
+
+impl Workspace {
+    /// Creates a chat in `project` and opens it. `prepare` runs first, off the
+    /// UI thread, and yields the project: creating a worktree checks files out,
+    /// which takes a while in a large repository.
+    pub(super) fn create_chat(
+        &mut self,
+        context: &'static str,
+        prepare: impl FnOnce(&Engine) -> tempa_engine::Result<ProjectId> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_chat_with(context, prepare, None, window, cx);
+    }
+
+    /// Like [`Self::create_chat`]; `isolation` overrides the default-worktree setting.
+    pub(super) fn create_chat_with(
+        &mut self,
+        context: &'static str,
+        prepare: impl FnOnce(&Engine) -> tempa_engine::Result<ProjectId> + Send + 'static,
+        isolation: Option<Isolation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.creating {
+            return;
+        }
+        self.creating = true;
+        cx.notify();
+        let engine = self.engine.clone();
+        let isolation = isolation.unwrap_or_else(|| {
+            self.engine
+                .settings()
+                .map(|settings| {
+                    if settings.default_worktree {
+                        Isolation::Worktree
+                    } else {
+                        Isolation::ProjectRoot
+                    }
+                })
+                .unwrap_or(Isolation::Worktree)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let project_id = prepare(&engine)?;
+                    engine.create_thread(&project_id, UNTITLED, isolation)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.creating = false;
+                this.reload_projects();
+                match result {
+                    Ok(thread) => {
+                        this.open_thread(&thread.id, window, cx);
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                    Err(error) => this.fail(context, error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn new_thread(
+        &mut self,
+        project_id: &ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Already looking at an empty chat of this project: just refocus it.
+        if self.open.as_ref().is_some_and(|open| {
+            open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
+        }) {
+            self.panel = Panel::Chat;
+            self.attached_files.clear();
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        // Reuse an idle chat with no messages instead of piling up empty ones.
+        if let Some(existing) = self.empty_idle_thread(project_id) {
+            self.open_thread(&existing, window, cx);
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
+            return;
+        }
+        let project_id = project_id.clone();
+        self.create_chat(
+            "Couldn't create the chat",
+            move |_| Ok(project_id),
+            window,
+            cx,
+        );
+    }
+
+    /// The most recent idle thread of `project_id` that has no messages.
+    pub(super) fn empty_idle_thread(&self, project_id: &ProjectId) -> Option<ThreadId> {
+        let entry = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == *project_id)?;
+        let mut threads: Vec<&Thread> = entry.threads.iter().collect();
+        threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
+        threads
+            .into_iter()
+            .find(|thread| {
+                thread.status == ThreadStatus::Idle
+                    && self
+                        .engine
+                        .store()
+                        .list_items(&thread.id)
+                        .is_ok_and(|items| items.is_empty())
+            })
+            .map(|thread| thread.id.clone())
+    }
+
+    pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_id = self
+            .open
+            .as_ref()
+            .map(|open| open.project.id.clone())
+            .or_else(|| self.projects.first().map(|entry| entry.project.id.clone()));
+        match project_id {
+            Some(project_id) => self.new_thread(&project_id, window, cx),
+            None => self.open_folder(window, cx),
+        }
+    }
+
+    pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.create_chat(
+                    "Couldn't open the folder",
+                    move |engine| Ok(engine.add_project(&path)?.id),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.data_dir.join("demo-project");
+        self.create_chat(
+            "Couldn't create the demo project",
+            move |engine| {
+                let project = if dir.join(".git").exists() {
+                    engine.add_project(&dir)?
+                } else {
+                    engine.create_demo_project(&dir)?
+                };
+                Ok(project.id)
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let title = format!("{} (fork)", open.thread.title);
+        match self.engine.fork_thread(&open.thread.id, None, &title) {
+            Ok(thread) => {
+                self.reload_projects();
+                self.open_thread(&thread.id, window, cx);
+            }
+            Err(error) => {
+                self.fail("Couldn't fork the thread", error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Forks any thread of the sidebar by opening it first.
+    pub(super) fn fork_thread_id(
+        &mut self,
+        thread_id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_thread(thread_id, window, cx);
+        match &self.open {
+            Some(open) if open.thread.id == *thread_id => {
+                if open.running.is_some() || open.items.is_empty() {
+                    self.notice = Some("Only an idle thread with messages can be forked.".into());
+                    cx.notify();
+                } else {
+                    self.fork(window, cx);
+                }
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    pub(super) fn merge_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        match self.engine.merge_back(&open.thread.id) {
+            Ok(merge) => {
+                self.reload_projects();
+                self.open_thread(&merge.parent_thread_id, window, cx);
+                self.notice = Some(
+                    format!(
+                        "Merged {} {} back into this thread.",
+                        merge.items_added,
+                        if merge.items_added == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        }
+                    )
+                    .into(),
+                );
+            }
+            Err(error) => self.fail("Couldn't merge back", error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_delegate_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        self.panel = Panel::Chat;
+        self.delegate_bar_open = !self.delegate_bar_open;
+        if self.delegate_bar_open {
+            self.delegate_input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.delegate_input
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Forks the open thread into a child, switches to it and sends the task.
+    pub(super) fn delegate_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.delegate_input.read(cx).value().trim().to_string();
+        let Some(open) = &self.open else { return };
+        if task.is_empty() {
+            return;
+        }
+        let title = format!("Subagent: {}", title_from(&task));
+        match self.engine.fork_thread(&open.thread.id, None, &title) {
+            Ok(child) => {
+                self.delegate_bar_open = false;
+                self.reload_projects();
+                self.open_thread(&child.id, window, cx);
+                self.composer
+                    .update(cx, |state, cx| state.set_value(task, window, cx));
+                self.send(window, cx);
+            }
+            Err(error) => self.fail("Couldn't delegate to a subagent", error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_pin(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        match self.engine.toggle_pin_thread(thread_id.as_str()) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't pin the thread", error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_snooze(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        match self.engine.toggle_snooze_thread(thread_id.as_str()) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't snooze the thread", error),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_rename(
+        &mut self,
+        thread_id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self
+            .projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .find(|thread| thread.id == thread_id)
+            .map(|thread| thread.title.clone())
+            .unwrap_or_default();
+        self.renaming_thread = Some(thread_id);
+        self.rename_input
+            .update(cx, |state, cx| state.set_value(title, window, cx));
+        self.rename_input
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.renaming_thread.take() else {
+            return;
+        };
+        let title = self.rename_input.read(cx).value().trim().to_string();
+        if !title.is_empty() {
+            match self.engine.rename_thread(&thread_id, &title) {
+                Ok(()) => {
+                    if let Some(open) = &mut self.open
+                        && open.thread.id == thread_id
+                    {
+                        open.thread.title = title;
+                    }
+                    self.reload_projects();
+                }
+                Err(error) => self.fail("Couldn't rename the thread", error),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_project_collapsed(
+        &mut self,
+        project_id: &ProjectId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.collapsed_projects.remove(project_id) {
+            self.collapsed_projects.insert(project_id.clone());
+        }
+        cx.notify();
+    }
+
+    /// Starts a chat in `project_id` with an explicit isolation choice.
+    pub(super) fn new_chat_isolated(
+        &mut self,
+        project_id: &ProjectId,
+        isolation: Isolation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_id = project_id.clone();
+        self.create_chat_with(
+            "Couldn't create the chat",
+            move |_| Ok(project_id),
+            Some(isolation),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn restore_thread(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        match self.engine.unarchive_thread(thread_id) {
+            Ok(()) => self.reload_projects(),
+            Err(error) => self.fail("Couldn't restore the thread", error),
+        }
+        cx.notify();
+    }
+
+    /// Removes a project (and its chat history) from Tempa; disk files stay.
+    pub(super) fn remove_project(
+        &mut self,
+        project_id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doomed: HashSet<ThreadId> = self
+            .projects
+            .iter()
+            .filter(|entry| entry.project.id == project_id)
+            .flat_map(|entry| entry.threads.iter().map(|thread| thread.id.clone()))
+            .chain(
+                self.archived
+                    .iter()
+                    .filter(|(project, _)| project.id == project_id)
+                    .map(|(_, thread)| thread.id.clone()),
+            )
+            .collect();
+        let busy = doomed.iter().any(|id| self.preparing.contains(id))
+            || self
+                .live
+                .values()
+                .any(|live| doomed.contains(&live.thread_id) && live.recorder.is_some());
+        if busy {
+            self.notice = Some("Stop the agents before removing this project.".into());
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.engine.remove_project(&project_id) {
+            self.fail("Couldn't remove the project", error);
+            cx.notify();
+            return;
+        }
+        let keys: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(_, live)| doomed.contains(&live.thread_id))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some(live) = self.live.remove(&key) {
+                live.connection.shutdown();
+            }
+        }
+        self.collapsed_projects.remove(&project_id);
+        self.reload_projects();
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.project.id == project_id)
+        {
+            match self.latest_thread_id() {
+                Some(next) => self.open_thread(&next, window, cx),
+                None => {
+                    self.open = None;
+                    self.review = None;
+                    self.panel = Panel::Chat;
+                    window.set_window_title("Tempa");
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Archives (`delete == false`) or deletes a thread off the UI thread.
+    pub(super) fn remove_thread(
+        &mut self,
+        thread_id: ThreadId,
+        delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.preparing.contains(&thread_id)
+            || self
+                .live
+                .values()
+                .any(|live| live.thread_id == thread_id && live.recorder.is_some());
+        if busy {
+            self.notice = Some("Stop the agent before removing this thread.".into());
+            cx.notify();
+            return;
+        }
+        let engine = self.engine.clone();
+        let target = thread_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if delete {
+                        engine.delete_thread(&target, true)
+                    } else {
+                        engine.archive_thread(&target, false)
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => this.thread_removed(&thread_id, window, cx),
+                    Err(error) => this.fail(
+                        if delete {
+                            "Couldn't delete the thread"
+                        } else {
+                            "Couldn't archive the thread"
+                        },
+                        error,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn thread_removed(
+        &mut self,
+        thread_id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(_, live)| &live.thread_id == thread_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some(live) = self.live.remove(&key) {
+                live.connection.shutdown();
+            }
+        }
+        self.reload_projects();
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| &open.thread.id != thread_id)
+        {
+            return;
+        }
+        match self.latest_thread_id() {
+            Some(next) => self.open_thread(&next, window, cx),
+            None => {
+                self.open = None;
+                self.review = None;
+                self.panel = Panel::Chat;
+                window.set_window_title("Tempa");
+            }
+        }
+    }
+
+    pub(super) fn agent_label(&self, provider: &str, model: &str) -> SharedString {
+        self.agents
+            .iter()
+            .find(|agent| agent.provider == provider && agent.model == model)
+            .map(|agent| agent.label.clone().into())
+            .unwrap_or_else(|| format!("{provider} {model}").into())
+    }
+}

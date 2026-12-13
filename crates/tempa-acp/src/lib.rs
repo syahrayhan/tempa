@@ -40,8 +40,8 @@ pub use connection::{AgentConnection, ClientOptions};
 pub use error::{AcpError, Result};
 pub use event::{
     AgentEvent, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption, ModelOption,
-    PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig,
-    ToolDiff, ToolKind, ToolStatus,
+    PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus, PromptBlock,
+    SessionConfig, ToolDiff, ToolKind, ToolStatus,
 };
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, mock_launch, presets,

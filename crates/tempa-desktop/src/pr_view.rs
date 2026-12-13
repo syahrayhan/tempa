@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -112,6 +113,10 @@ pub struct PrView {
     selected: Option<u64>,
     /// PR number being checked out.
     checking_out: Option<u64>,
+    /// PR number being squash-merged.
+    merging: Option<u64>,
+    comment_input: Entity<InputState>,
+    commenting: bool,
     form_open: bool,
     title_input: Entity<InputState>,
     body_input: Entity<TextareaState>,
@@ -135,6 +140,7 @@ impl PrView {
     pub fn new(worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Pull request title"));
+        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a comment"));
         let body_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
@@ -153,6 +159,9 @@ impl PrView {
             detail_loading: false,
             selected: None,
             checking_out: None,
+            merging: None,
+            comment_input,
+            commenting: false,
             form_open: false,
             title_input,
             body_input,
@@ -181,6 +190,8 @@ impl PrView {
         self.checks_error = None;
         self.selected = None;
         self.checking_out = None;
+        self.merging = None;
+        self.commenting = false;
         self.creating = false;
         self.status = None;
         // Invalidate every action that belongs to the previous worktree.
@@ -282,8 +293,12 @@ impl PrView {
         }
     }
 
+    fn action_busy(&self) -> bool {
+        self.checking_out.is_some() || self.merging.is_some() || self.commenting || self.creating
+    }
+
     fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.checking_out.is_some() {
+        if self.action_busy() {
             return;
         }
         self.checking_out = Some(number);
@@ -317,8 +332,99 @@ impl PrView {
         cx.notify();
     }
 
+    fn comment(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_busy() {
+            return;
+        }
+        let body = self.comment_input.read(cx).value().trim().to_string();
+        if body.is_empty() {
+            self.status = Some((true, "Write a comment first.".into()));
+            cx.notify();
+            return;
+        }
+        self.commenting = true;
+        self.status = None;
+        let action = self.action_revision;
+        let worktree = self.worktree.clone();
+        self._action_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::pr_comment(&worktree, number, &body).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.action_revision != action {
+                    return;
+                }
+                this.commenting = false;
+                match result {
+                    Ok(_) => {
+                        this.status = Some((false, format!("Commented on #{number}.").into()));
+                        this.comment_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    Err(error) => this.status = Some((true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn confirm_merge(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_busy() {
+            return;
+        }
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            alert
+                .title(format!("Merge PR #{number}?"))
+                .description("This will squash-merge the pull request on the remote.")
+                .confirm()
+                .ok_text("Merge")
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.merge(number, cx));
+                    true
+                })
+        });
+    }
+
+    fn merge(&mut self, number: u64, cx: &mut Context<Self>) {
+        if self.action_busy() {
+            return;
+        }
+        self.merging = Some(number);
+        self.status = None;
+        let action = self.action_revision;
+        let worktree = self.worktree.clone();
+        self._action_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::merge_pr(&worktree, number).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.action_revision != action {
+                    return;
+                }
+                this.merging = None;
+                match result {
+                    Ok(_) => {
+                        this.status = Some((false, format!("Merged #{number}.").into()));
+                        this.selected = None;
+                        this.load(cx);
+                    }
+                    Err(error) => this.status = Some((true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating {
+        if self.action_busy() {
             return;
         }
         let title = self.title_input.read(cx).value().trim().to_string();
@@ -639,7 +745,7 @@ impl PrView {
         };
         let number = pr.number;
         let url = pr.url.clone();
-        let busy = self.checking_out.is_some();
+        let busy = self.action_busy();
         let is_current = self.current.as_ref().is_some_and(|c| c.number == number);
         let state_color = match pr.state.as_str() {
             "OPEN" => palette.added,
@@ -706,6 +812,39 @@ impl PrView {
                             .icon(IconName::ExternalLink)
                             .label("Open in Browser")
                             .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .when(pr.state == "OPEN", |this| {
+                        this.child(
+                            Button::new("pr-merge")
+                                .outline()
+                                .small()
+                                .icon(IconName::GitPullRequest)
+                                .label("Merge PR")
+                                .loading(self.merging == Some(number))
+                                .disabled(busy)
+                                .tooltip("Squash-merge this pull request")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_merge(number, window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&self.comment_input)))
+                    .child(
+                        Button::new("pr-comment")
+                            .outline()
+                            .small()
+                            .label("Comment")
+                            .loading(self.commenting)
+                            .disabled(busy)
+                            .tooltip("Post this comment on the pull request")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.comment(number, window, cx)
+                            })),
                     ),
             )
             .child(self.render_checks(is_current, &palette, cx))

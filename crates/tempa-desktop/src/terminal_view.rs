@@ -185,6 +185,21 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Same as [`Self::restart`] for callers without a window handle, such as buttons in
+    /// another view.
+    pub fn restart_shell(&mut self, cx: &mut Context<Self>) {
+        self.start(cx);
+        cx.notify();
+    }
+
+    /// Clears the visible screen by sending form feed (Ctrl-L), which shells answer with a
+    /// redraw at the top. The view jumps back to the live output.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.send_text("\x0c");
+        self.scroll_to_bottom();
+        cx.notify();
+    }
+
     /// Spawns the session and the task that listens to its events.
     fn start(&mut self, cx: &mut Context<Self>) {
         // Dropping the previous session kills its child and ends its task.

@@ -136,6 +136,18 @@ fn next_number(existing: &[Checkpoint]) -> u64 {
         .map_or(1, |m| m + 1)
 }
 
+/// Deletes the oldest checkpoint refs so that only the `keep_latest` newest remain, and returns
+/// how many were deleted. The commits become unreachable and are collected by `git gc`.
+pub fn prune_old_checkpoints(dir: &Path, keep_latest: usize) -> Result<usize> {
+    let dir = absolute(dir)?;
+    let all = list_checkpoints(&dir)?;
+    let excess = all.len().saturating_sub(keep_latest);
+    for c in &all[..excess] {
+        Git::new(&dir, ["update-ref", "-d", &c.reference]).run()?;
+    }
+    Ok(excess)
+}
+
 /// Finds a checkpoint by full SHA or by a unique prefix of at least 7 characters.
 fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
     let all = list_checkpoints(dir)?;

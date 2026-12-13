@@ -1,0 +1,976 @@
+//! Turns: composer submit, slash commands, agent events, models and modes.
+
+use super::*;
+
+impl Workspace {
+    /// Whether a turn is being planned for the open thread.
+    pub(super) fn preparing_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| self.preparing.contains(&open.thread.id))
+    }
+
+    /// Enter (or the shortcut the setting picks) in the composer: runs a
+    /// complete slash command, otherwise sends the message.
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if self.settings.show_slash_menu
+            && let Some((command, args)) = slash_parse(&text)
+        {
+            self.run_slash(command, &args, window, cx);
+            return;
+        }
+        self.send(window, cx);
+    }
+
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() || self.preparing_open() {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        if open.running.is_some() {
+            if self.settings.queue_follow_ups {
+                let text = with_attachments(&text, &self.attached_files);
+                self.queue_follow_up(open.thread.id.clone(), text, window, cx);
+            }
+            return;
+        }
+        // Small images also travel as image blocks when the agent supports them;
+        // keeping `@path` for all attachments ensures a clean fallback otherwise.
+        let (images, _) = split_images(&self.attached_files, &open.workdir);
+        let text = with_attachments(&text, &self.attached_files);
+        if self.start_turn(text, images, window, cx) {
+            self.composer
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.attached_files.clear();
+        }
+    }
+
+    /// Holds `text` back until the running turn of `thread_id` ends.
+    pub(super) fn queue_follow_up(
+        &mut self,
+        thread_id: ThreadId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match self.queued_prompt.take() {
+            Some((queued_for, earlier)) if queued_for == thread_id => {
+                format!("{earlier}\n\n{text}")
+            }
+            _ => text,
+        };
+        self.queued_prompt = Some((thread_id, text));
+        self.attached_files.clear();
+        self.composer
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Sends the queued follow-up if its thread is on screen and idle.
+    pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((thread_id, text)) = self.queued_prompt.take() else {
+            return;
+        };
+        let ready = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread_id && open.running.is_none());
+        if !ready || self.preparing.contains(&thread_id) {
+            self.queued_prompt = Some((thread_id, text));
+            return;
+        }
+        if !self.start_turn(text.clone(), Vec::new(), window, cx) {
+            // Keep the words: the agent can't take them right now.
+            self.queued_prompt = Some((thread_id, text));
+        }
+        cx.notify();
+    }
+
+    /// Runs `dispatch_queued` once the current update ends: events arrive
+    /// without a window, which starting a turn needs.
+    pub(super) fn dispatch_queued_soon(&mut self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.dispatch_queued(window, cx))
+            });
+        });
+    }
+
+    /// Starts a turn on the open thread with `text`. Returns `false`, with a
+    /// notice, when no agent can take it.
+    pub(super) fn start_turn(
+        &mut self,
+        text: String,
+        images: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+            return false;
+        };
+        if !choice.available {
+            self.notice = Some(
+                format!(
+                    "{} isn't installed on this machine. Pick another agent.",
+                    choice.label
+                )
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        self.notice = None;
+
+        // Each (provider, model) pair is its own session; a model switch needs a
+        // fresh native session, so the old one doesn't count as alive.
+        let model = self.selected_model.clone();
+        let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
+        let key = format!("{}:{}", open.thread.id, choice.id);
+        let existing = self.live.get(&key);
+        let native_alive =
+            existing.is_some_and(|live| live.native.is_some() && live.model == model);
+        let needs_connection = existing.is_none();
+        let options: Vec<(String, String)> = self
+            .selected_options
+            .iter()
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        let prompt = with_plan_prefix(&text, self.interaction_mode);
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        // The agent must work in this thread's checkout whatever is on screen
+        // by the time it starts, so the folder travels with the request.
+        let workdir = open.workdir.clone();
+        self.preparing.insert(thread_id.clone());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let planned = thread_id.clone();
+            let agent_dir = workdir.clone();
+            let draft = prompt;
+            let outcome = cx
+                .background_spawn(async move {
+                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
+                    let blocks = encode_images(&images);
+                    let connection = if needs_connection {
+                        Some(engine.connect(&turn_choice, &agent_dir))
+                    } else {
+                        None
+                    };
+                    Ok::<_, tempa_engine::Error>((plan, connection, blocks))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.preparing.remove(&thread_id);
+                match outcome {
+                    Ok((plan, connection, blocks)) => this.turn_started(
+                        key,
+                        plan,
+                        connection,
+                        workdir,
+                        (model, options, blocks),
+                        cx,
+                    ),
+                    Err(error) => {
+                        this.fail("Couldn't start the turn", error);
+                        this.reload_open_thread();
+                        this.reload_projects();
+                        // Hand the words back so they aren't lost.
+                        let still_open = this
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| open.thread.id == thread_id);
+                        if still_open && this.composer.read(cx).value().is_empty() {
+                            this.composer
+                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    pub(super) fn turn_started(
+        &mut self,
+        key: String,
+        plan: TurnPlan,
+        connection: Option<
+            tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
+        >,
+        workdir: PathBuf,
+        (model, options, images): (Option<String>, Vec<(String, String)>, Vec<PromptBlock>),
+        cx: &mut Context<Self>,
+    ) {
+        let mut recorder = self.engine.recorder(&plan);
+        for warning in &plan.warnings {
+            log::warn!("turn planning: {warning}");
+        }
+
+        // A new chat takes its title from the first prompt, on screen or not.
+        let stored = self.engine.store().get_thread(&plan.thread_id);
+        if let Ok(Some(thread)) = stored
+            && thread.title == UNTITLED
+        {
+            let title = title_from(&plan.user_item.text);
+            if self.engine.rename_thread(&plan.thread_id, &title).is_ok()
+                && let Some(open) = &mut self.open
+                && open.thread.id == plan.thread_id
+            {
+                open.thread.title = title;
+            }
+        }
+        // Show what planning added: the user's message and any handoff marker.
+        if let Some(open) = &mut self.open
+            && open.thread.id == plan.thread_id
+        {
+            for item in &plan.new_items {
+                upsert(&mut open.items, item.clone());
+            }
+        }
+
+        match connection {
+            Some(Ok((connection, events))) => {
+                self.generation += 1;
+                let generation = self.generation;
+                self.live.insert(
+                    key.clone(),
+                    Live {
+                        connection,
+                        generation,
+                        thread_id: plan.thread_id.clone(),
+                        native: None,
+                        recorder: None,
+                        pending_prompt: None,
+                        pending_images: Vec::new(),
+                        answered: HashSet::new(),
+                        tool_kinds: HashMap::new(),
+                        session_config: None,
+                        model: None,
+                        options: Vec::new(),
+                    },
+                );
+                let event_key = key.clone();
+                cx.spawn(async move |this, cx| {
+                    while let Ok(event) = events.recv().await {
+                        let alive = this
+                            .update(cx, |this, cx| {
+                                this.on_agent_event(&event_key, generation, event, cx)
+                            })
+                            .is_ok();
+                        if !alive {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Some(Err(error)) => {
+                recorder.finish_if_needed();
+                self.fail("Couldn't start the agent", error);
+                self.reload_open_thread();
+                self.reload_projects();
+                return;
+            }
+            None => {}
+        }
+
+        let Some(live) = self.live.get_mut(&key) else {
+            // The agent exited between sending and planning.
+            recorder.finish_if_needed();
+            self.fail(
+                "Couldn't start the turn",
+                "the agent stopped. Send again to restart it.",
+            );
+            self.reload_open_thread();
+            self.reload_projects();
+            return;
+        };
+        live.recorder = Some(recorder);
+        live.answered.clear();
+        live.model = model;
+        live.options = options;
+        let sent = match (&live.native, plan.needs_new_native_session) {
+            (Some(native), false) => {
+                send_prompt(&live.connection, native, &plan.prompt_text, &images)
+            }
+            _ => {
+                live.native = None;
+                live.pending_prompt = Some(plan.prompt_text.clone());
+                live.pending_images = images;
+                live.connection
+                    .new_session_with_mcp(workdir, &self.engine.enabled_mcp_specs())
+            }
+        };
+        if let Err(error) = sent {
+            if let Some(mut live) = self.live.remove(&key)
+                && let Some(mut recorder) = live.recorder.take()
+            {
+                recorder.finish_if_needed();
+            }
+            self.fail("Couldn't reach the agent", error);
+            self.reload_open_thread();
+        } else if let Some(open) = &mut self.open
+            && open.thread.id == plan.thread_id
+        {
+            open.running = Some(key);
+            open.thread.status = ThreadStatus::Running;
+        }
+        self.reload_projects();
+        self.transcript_scroll.scroll_to_bottom();
+    }
+
+    pub(super) fn on_agent_event(
+        &mut self,
+        key: &str,
+        generation: u64,
+        event: AgentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        // Events are routed by key, and a restarted agent reuses its key: the
+        // generation tells a dead process's last words from the live one's.
+        let Some(live) = self
+            .live
+            .get_mut(key)
+            .filter(|live| live.generation == generation)
+        else {
+            return;
+        };
+        if let AgentEvent::SessionStarted { session_id } = &event {
+            live.native = Some(session_id.clone());
+            // The session's config arrives before this event, so the mode and
+            // model are applied now, ahead of the first prompt.
+            let wanted_model = live.model.as_deref().filter(|model| *model != "default");
+            let model_option = live
+                .session_config
+                .as_ref()
+                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)));
+            // Best effort: an agent that can't switch model or option just says so.
+            match (wanted_model, model_option) {
+                (Some(model), Some(option)) => {
+                    if option.current_value != model {
+                        let _ = live
+                            .connection
+                            .set_config_option(session_id, &option.id, model);
+                    }
+                }
+                (Some(model), None) => {
+                    let _ = live.connection.set_model(session_id, model);
+                }
+                _ => {}
+            }
+            if let Some(config) = &live.session_config
+                && let Some(mode) = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
+                && config.current_mode_id.as_deref() != Some(mode.as_str())
+            {
+                let _ = live.connection.set_mode(session_id, mode);
+            }
+            for (id, value) in &live.options {
+                let _ = live.connection.set_config_option(session_id, id, value);
+            }
+        }
+        let in_turn = live.recorder.is_some();
+        let mut changes = Vec::new();
+        let mut finished = false;
+        if let Some(recorder) = live.recorder.as_mut() {
+            changes = recorder.apply(&event);
+            finished = recorder.is_finished();
+        }
+        let mut notice = None;
+        match &event {
+            AgentEvent::SessionStarted { session_id } => {
+                let images = std::mem::take(&mut live.pending_images);
+                if let Some(prompt) = live.pending_prompt.take()
+                    && let Err(error) = send_prompt(&live.connection, session_id, &prompt, &images)
+                {
+                    notice = Some(format!("Couldn't reach the agent: {error}"));
+                    if let Some(recorder) = live.recorder.as_mut() {
+                        recorder.finish_if_needed();
+                        finished = true;
+                    }
+                }
+            }
+            // The session never started, so no result will follow this error.
+            AgentEvent::Error { .. } if live.pending_prompt.take().is_some() => {
+                if let Some(recorder) = live.recorder.as_mut() {
+                    recorder.finish_if_needed();
+                    finished = true;
+                }
+            }
+            AgentEvent::SessionConfig { session_id, config } => {
+                if let Some(model) = live.model.as_deref().filter(|model| *model != "default")
+                    && let Some(opt) = config.config_options.iter().find(|o| o.id == "model")
+                    && opt.current_value != model
+                {
+                    let _ = live
+                        .connection
+                        .set_config_option(session_id, "model", model);
+                }
+                if let Some(mode) = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
+                    && config.current_mode_id.as_deref() != Some(mode.as_str())
+                {
+                    let _ = live.connection.set_mode(session_id, mode);
+                }
+                live.session_config = Some(config.clone());
+            }
+            AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
+                if let Some(config) = &mut live.session_config {
+                    config.config_options = config_options.clone();
+                }
+            }
+            AgentEvent::ModeUpdated { mode_id, .. } => {
+                if let Some(config) = &mut live.session_config {
+                    config.current_mode_id = Some(mode_id.clone());
+                }
+            }
+            AgentEvent::ToolCall {
+                tool_call_id, kind, ..
+            } => {
+                live.tool_kinds.insert(tool_call_id.clone(), *kind);
+            }
+            AgentEvent::PermissionRequest {
+                request_id,
+                tool_call_id,
+                options,
+                ..
+            } => {
+                let kind = live.tool_kinds.get(tool_call_id).copied();
+                if let Some(option_id) = auto_permission(self.runtime_mode, kind, options)
+                    && live
+                        .connection
+                        .respond_permission(request_id, PermissionDecision::Selected(option_id))
+                        .is_ok()
+                {
+                    live.answered.insert(request_id.clone());
+                }
+            }
+            AgentEvent::Exited { .. } => {
+                if let Some(recorder) = live.recorder.as_mut() {
+                    recorder.finish_if_needed();
+                    finished = true;
+                }
+            }
+            _ => {}
+        }
+        if finished {
+            live.recorder = None;
+            live.tool_kinds.clear();
+        }
+        let permission = live.permission();
+        let needs_approval =
+            permission.is_some() && matches!(event, AgentEvent::PermissionRequest { .. });
+        let thread_id = live.thread_id.clone();
+        if matches!(event, AgentEvent::Exited { .. }) {
+            self.live.remove(key);
+        }
+        if let Some(notice) = notice {
+            self.notice = Some(notice.into());
+        }
+        if !in_turn {
+            if let AgentEvent::Error { message } = &event {
+                self.notice = Some(message.clone().into());
+                cx.notify();
+            } else if matches!(
+                event,
+                AgentEvent::SessionConfig { .. }
+                    | AgentEvent::ConfigOptionsUpdated { .. }
+                    | AgentEvent::ModeUpdated { .. }
+            ) {
+                cx.notify();
+            }
+            return;
+        }
+
+        let mut approval_changed = false;
+        if let Some(open) = &mut self.open
+            && open.thread.id == thread_id
+        {
+            for change in changes {
+                upsert(&mut open.items, change.item);
+            }
+            // Only the agent running this turn owns the turn's state.
+            if open.running.as_deref() == Some(key) {
+                approval_changed = open.permission.is_some() != permission.is_some();
+                open.permission = permission;
+                if finished {
+                    open.running = None;
+                    open.permission = None;
+                }
+            }
+            self.transcript_scroll.scroll_to_bottom();
+        } else {
+            // Off screen, the sidebar is the only place the state shows.
+            approval_changed = true;
+        }
+        if needs_approval {
+            self.notify_thread(&thread_id, "needs your approval", cx);
+        }
+        if finished {
+            self.reload_open_thread();
+            self.reload_projects();
+            self.refresh_side_data(cx);
+            if let Some((review, _)) = &self.review {
+                review.update(cx, |review, cx| review.refresh(cx));
+            }
+            self.notify_thread(&thread_id, "finished", cx);
+            let queued_here = self
+                .queued_prompt
+                .as_ref()
+                .is_some_and(|(queued_for, _)| *queued_for == thread_id);
+            if queued_here {
+                self.dispatch_queued_soon(cx);
+            }
+        } else if approval_changed
+            && matches!(
+                event,
+                AgentEvent::PermissionRequest { .. } | AgentEvent::ToolCallUpdate { .. }
+            )
+        {
+            self.reload_projects();
+        }
+        cx.notify();
+    }
+
+    /// Tells the user, off the UI thread, that `thread_id` `what`.
+    pub(super) fn notify_thread(&self, thread_id: &ThreadId, what: &str, cx: &mut Context<Self>) {
+        if !self.settings.desktop_notifications {
+            return;
+        }
+        let title = self
+            .projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .find(|thread| thread.id == *thread_id)
+            .map(|thread| thread.title.as_str())
+            .unwrap_or(UNTITLED);
+        let body = format!("{title} {what}");
+        let engine = self.engine.clone();
+        cx.background_spawn(async move { engine.notify_desktop("Tempa", &body) })
+            .detach();
+    }
+
+    /// Re-reads the open thread's record, items and sessions from the store.
+    pub(super) fn reload_open_thread(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        if let Ok(view) = self.engine.thread_view(&open.thread.id) {
+            open.thread = view.thread;
+            open.sessions = view.sessions;
+            if open.running.is_none() {
+                open.items = view.items;
+            }
+        }
+    }
+
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(key) = &open.running else { return };
+        if let Some(live) = self.live.get(key) {
+            match &live.native {
+                Some(native) => {
+                    if let Err(error) = live.connection.cancel(native) {
+                        self.notice = Some(format!("Couldn't stop the agent: {error}").into());
+                    }
+                }
+                // No session to cancel yet: end the process, which fails the turn.
+                None => live.connection.shutdown(),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn answer_permission(&mut self, option_id: Option<String>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let (Some(key), Some(permission)) = (&open.running, open.permission.take()) else {
+            return;
+        };
+        if let Some(live) = self.live.get_mut(key) {
+            let decision = match option_id {
+                Some(id) => PermissionDecision::Selected(id),
+                None => PermissionDecision::Cancelled,
+            };
+            // The recorder keeps the request until the agent moves on; remember
+            // the answer so the buttons don't come back in between.
+            live.answered.insert(permission.request_id.clone());
+            if let Err(error) = live
+                .connection
+                .respond_permission(&permission.request_id, decision)
+            {
+                self.notice = Some(format!("Couldn't send your answer: {error}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// The running agent for the open thread and the picked provider, if any.
+    pub(super) fn active_live(&self) -> Option<&Live> {
+        let open = self.open.as_ref()?;
+        let choice = self.agents.get(self.agent_ix)?;
+        self.live.get(&format!("{}:{}", open.thread.id, choice.id))
+    }
+
+    /// The model the next turn runs on.
+    pub(super) fn active_model(&self) -> Option<String> {
+        self.selected_model
+            .clone()
+            .or_else(|| self.agents.get(self.agent_ix).map(|c| c.model.clone()))
+    }
+
+    /// Models to offer: what the live agent reports, then the preset's list.
+    pub(super) fn model_choices(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut push = |id: &str, label: &str| {
+            if !out.iter().any(|(known, _)| known == id) {
+                out.push((id.to_string(), label.to_string()));
+            }
+        };
+        if let Some(config) = self
+            .active_live()
+            .and_then(|live| live.session_config.as_ref())
+        {
+            for model in &config.available_models {
+                push(&model.id, &model.name);
+            }
+            for option in config.config_options.iter().filter(|o| is_model_option(o)) {
+                for choice in &option.options {
+                    push(&choice.value, &choice.name);
+                }
+            }
+        }
+        if let Some(choice) = self.agents.get(self.agent_ix) {
+            for model in &choice.models {
+                push(&model.id, &model.label);
+            }
+            push(&choice.model, &model_label(&choice.model));
+        }
+        out
+    }
+
+    /// Effort / thinking style options for the picked provider.
+    pub(super) fn option_specs(&self) -> Vec<OptionSpec> {
+        let mut out: Vec<OptionSpec> = Vec::new();
+        let live = self
+            .active_live()
+            .and_then(|live| live.session_config.as_ref());
+        for option in live
+            .into_iter()
+            .flat_map(|config| config.config_options.iter())
+            .filter(|option| is_tuning_option(&option.id, option.category.as_deref()))
+        {
+            out.push(OptionSpec {
+                id: option.id.clone(),
+                label: option.name.clone(),
+                current: self
+                    .selected_options
+                    .get(&option.id)
+                    .cloned()
+                    .unwrap_or_else(|| option.current_value.clone()),
+                values: option
+                    .options
+                    .iter()
+                    .map(|choice| (choice.value.clone(), choice.name.clone()))
+                    .collect(),
+            });
+        }
+        if let Some(choice) = self.agents.get(self.agent_ix) {
+            for option in &choice.options {
+                if out.iter().any(|spec| spec.id == option.id)
+                    || !is_tuning_option(&option.id, None)
+                {
+                    continue;
+                }
+                out.push(OptionSpec {
+                    id: option.id.clone(),
+                    label: option.label.clone(),
+                    current: self
+                        .selected_options
+                        .get(&option.id)
+                        .cloned()
+                        .unwrap_or_else(|| option.default.clone()),
+                    values: option
+                        .values
+                        .iter()
+                        .map(|v| (v.clone(), v.clone()))
+                        .collect(),
+                });
+            }
+        }
+        out
+    }
+
+    pub(super) fn select_agent(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix != self.agent_ix {
+            // Model ids and option values belong to one provider.
+            self.agent_ix = ix;
+            self.selected_model = None;
+            self.selected_options.clear();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected_model = Some(id.clone());
+        let result = self.active_live().and_then(|live| {
+            let native = live.native.as_ref()?;
+            let option = live
+                .session_config
+                .as_ref()
+                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)))
+                .map(|option| option.id.clone());
+            Some(match option {
+                Some(option) => live.connection.set_config_option(native, option, &id),
+                None => live.connection.set_model(native, &id),
+            })
+        });
+        // The pick still applies to the next session when the live one refuses.
+        if let Some(Err(error)) = result {
+            self.fail("The agent couldn't switch model now", error);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_option(&mut self, id: String, value: String, cx: &mut Context<Self>) {
+        let result = self.active_live().and_then(|live| {
+            let native = live.native.as_ref()?;
+            Some(live.connection.set_config_option(native, &id, &value))
+        });
+        if let Some(Err(error)) = result {
+            self.fail("The agent couldn't change that option now", error);
+        }
+        self.selected_options.insert(id, value);
+        cx.notify();
+    }
+
+    pub(super) fn set_runtime_mode(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
+        self.runtime_mode = mode;
+        self.persist_modes();
+        self.push_mode_to_live();
+        cx.notify();
+    }
+
+    pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
+        self.interaction_mode = mode;
+        self.persist_modes();
+        self.push_mode_to_live();
+        cx.notify();
+    }
+
+    pub(super) fn persist_modes(&mut self) {
+        let mut settings = self.engine.settings().unwrap_or_default();
+        settings.runtime_mode = self.runtime_mode;
+        settings.interaction_mode = self.interaction_mode;
+        self.settings.runtime_mode = self.runtime_mode;
+        self.settings.interaction_mode = self.interaction_mode;
+        if let Err(error) = self.engine.save_settings(&settings) {
+            self.fail("Couldn't save the setting", error);
+        }
+    }
+
+    /// Asks the live agent to switch to the mode the two selectors imply.
+    pub(super) fn push_mode_to_live(&mut self) {
+        let Some(live) = self.active_live() else {
+            return;
+        };
+        let (Some(native), Some(config)) = (&live.native, &live.session_config) else {
+            return;
+        };
+        let result = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
+            .filter(|mode| config.current_mode_id.as_deref() != Some(mode.as_str()))
+            .map(|mode| live.connection.set_mode(native, mode));
+        if let Some(Err(error)) = result {
+            self.fail("The agent couldn't switch mode now", error);
+        }
+    }
+
+    /// Clears the composer and carries out a slash command.
+    pub(super) fn run_slash(
+        &mut self,
+        command: SlashCommand,
+        args: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        match command {
+            SlashCommand::Plan => self.set_interaction_mode(InteractionMode::Plan, cx),
+            SlashCommand::Default => self.set_interaction_mode(InteractionMode::Default, cx),
+            SlashCommand::Review => self.open_review(window, cx),
+            SlashCommand::Memory => {
+                if self.open.is_some() {
+                    self.panel = Panel::Memory;
+                    self.refresh_side_data(cx);
+                }
+            }
+            SlashCommand::Explorer => self.toggle_file_explorer(window, cx),
+            SlashCommand::Terminal => self.toggle_terminal(window, cx),
+            SlashCommand::Settings => self.open_settings(window, cx),
+            SlashCommand::Fork => self.fork(window, cx),
+            SlashCommand::Push => self.push_branch(cx),
+            SlashCommand::New => self.new_chat(window, cx),
+            SlashCommand::Delegate => self.toggle_delegate_bar(window, cx),
+            SlashCommand::Clear => self.attached_files.clear(),
+            SlashCommand::Rename => {
+                if let Some(open) = &self.open {
+                    let id = open.thread.id.clone();
+                    self.sidebar_open = true;
+                    self.start_rename(id, window, cx);
+                }
+            }
+            SlashCommand::Export => self.export_thread(cx),
+            SlashCommand::Model => self.slash_model(args, cx),
+            SlashCommand::Agent => self.slash_agent(args, cx),
+        }
+        cx.notify();
+    }
+
+    /// Writes the open thread as Markdown to `~/Downloads` and says where.
+    fn export_thread(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            self.notice = Some("Open a chat to export it.".into());
+            return;
+        };
+        let markdown = export_thread_markdown(&open.thread.title, &open.items);
+        let slug = export_slug(&open.thread.title);
+        let dir = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Downloads");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    std::fs::create_dir_all(&dir)?;
+                    let mut n = 1usize;
+                    loop {
+                        let name = if n == 1 {
+                            format!("tempa-{slug}.md")
+                        } else {
+                            format!("tempa-{slug}-{n}.md")
+                        };
+                        let candidate = dir.join(name);
+                        match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&candidate)
+                        {
+                            Ok(mut file) => {
+                                use std::io::Write as _;
+                                file.write_all(markdown.as_bytes())?;
+                                return Ok::<PathBuf, std::io::Error>(candidate);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                                n += 1;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => this.notice = Some(format!("Saved {}", path.display()).into()),
+                    Err(error) => this.fail("Couldn't export the thread", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `/model`: lists the choices, or switches to the one `query` names.
+    fn slash_model(&mut self, query: &str, cx: &mut Context<Self>) {
+        let choices = self.model_choices();
+        if query.is_empty() {
+            let current = self.active_model().unwrap_or_default();
+            let names: Vec<&str> = choices.iter().map(|(id, _)| id.as_str()).collect();
+            self.notice = Some(
+                format!(
+                    "Model: {current}. Available: {}. Switch with /model <name>.",
+                    names.join(", ")
+                )
+                .into(),
+            );
+        } else if let Some(id) = pick_by_name(&choices, query) {
+            self.select_model(id, cx);
+        } else {
+            self.notice =
+                Some(format!("No model matches \"{query}\". Type /model to list them.").into());
+        }
+    }
+
+    /// `/agent`: lists the providers, or switches to the one `query` names.
+    fn slash_agent(&mut self, query: &str, cx: &mut Context<Self>) {
+        let choices: Vec<(String, String)> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.available)
+            .map(|agent| (agent.id.clone(), agent.label.to_string()))
+            .collect();
+        if query.is_empty() {
+            let names: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+            self.notice = Some(
+                format!(
+                    "Available agents: {}. Switch with /agent <name>.",
+                    names.join(", ")
+                )
+                .into(),
+            );
+        } else if let Some(id) = pick_by_name(&choices, query)
+            && let Some(ix) = self.agents.iter().position(|agent| agent.id == id)
+        {
+            self.select_agent(ix, cx);
+        } else {
+            self.notice =
+                Some(format!("No agent matches \"{query}\". Type /agent to list them.").into());
+        }
+    }
+
+    /// Asks for files to attach to the next message.
+    pub(super) fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let workdir = open.workdir.clone();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                for path in paths {
+                    let shown = attachment_label(&path, &workdir);
+                    if !this.attached_files.contains(&shown) {
+                        this.attached_files.push(shown);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pins or unpins the model on screen in the model picker.
+    pub(super) fn toggle_favorite_model(&mut self, cx: &mut Context<Self>) {
+        let (Some(choice), Some(model)) = (self.agents.get(self.agent_ix), self.active_model())
+        else {
+            return;
+        };
+        let key = favorite_key(&choice.provider, &model);
+        match self.engine.toggle_favorite_model(&key) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't save the favorite", error),
+        }
+        cx.notify();
+    }
+}

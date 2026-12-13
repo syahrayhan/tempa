@@ -282,3 +282,27 @@ fn branch_and_commit_through_engine() {
     assert!(!sha.is_empty());
     assert!(fx.engine.changes(&thread.id).unwrap().is_empty());
 }
+
+#[test]
+fn search_memories_finds_saved_memory() {
+    use tempa_core::{Memory, MemoryFreshness, MemoryId, MemoryScope, now_ms};
+    let fx = Fixture::new();
+    let memory = Memory {
+        id: MemoryId::generate(),
+        project_id: Some(fx.project.id.clone()),
+        scope: MemoryScope::Project,
+        branch: None,
+        text: "deploys use the blue pipeline".into(),
+        anchor: None,
+        freshness: MemoryFreshness::Unanchored,
+        supersedes: None,
+        source_thread_id: None,
+        created_at: now_ms(),
+        verified_at: None,
+    };
+    fx.engine.store().insert_memory(&memory).unwrap();
+    let hits = fx.engine.search_memories("pipeline", 5).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, memory.id);
+    assert!(fx.engine.search_memories("zzz", 5).unwrap().is_empty());
+}

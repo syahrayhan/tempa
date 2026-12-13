@@ -28,7 +28,8 @@ pub use branch::{
 };
 pub use changes::{ChangeKind, FileChange, diff_all, diff_between, diff_file, status};
 pub use checkpoint::{
-    Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, restore_checkpoint,
+    Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
+    restore_checkpoint,
 };
 pub use commit::{
     commit_all, commit_staged, discard_file, fetch_origin, push_branch, stage_file, unstage_file,
@@ -38,7 +39,7 @@ pub use git::is_git_available;
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
-    list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
-    pr_checks, pr_host_from_url,
+    list_open_prs, merge_pr, parse_github_pr, parse_github_pr_checks, parse_github_pr_list,
+    parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
 };
 pub use repo::{Repo, Worktree};

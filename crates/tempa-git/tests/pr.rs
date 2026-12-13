@@ -1,8 +1,8 @@
 mod common;
 
 use tempa_git::{
-    PrHost, checkout_pr, create_pr, current_pr, detect_pr_host, list_open_prs, parse_github_pr,
-    parse_github_pr_list, parse_gitlab_mr, pr_checks,
+    Error, PrHost, checkout_pr, create_pr, current_pr, detect_pr_host, list_open_prs, merge_pr,
+    parse_github_pr, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
 };
 
 #[test]
@@ -89,4 +89,18 @@ fn parses_github_and_gitlab_json() {
 
     assert!(parse_github_pr(r#"{"number":"x"}"#).is_err());
     assert!(parse_gitlab_mr("[]").is_err());
+}
+
+#[test]
+fn comment_and_merge_need_supported_host() {
+    let t = repo!(committed);
+    assert!(matches!(
+        pr_comment(&t.root, 1, "hi"),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        pr_comment(&t.root, 1, "  "),
+        Err(Error::InvalidInput(m)) if m.contains("empty")
+    ));
+    assert!(matches!(merge_pr(&t.root, 1), Err(Error::InvalidInput(_))));
 }

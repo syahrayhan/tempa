@@ -1,9 +1,11 @@
 //! Review of an agent's working-tree changes: a changed-files list, the diff of the
-//! selected file, and revert actions per hunk and per file.
+//! selected file, and revert, stage and unstage actions per hunk and per file. The diff can
+//! compare against `HEAD` (the working tree) or against a checkpoint.
 //!
 //! All git work runs on the background executor. Every request carries a revision number
 //! so a slow answer can never overwrite a newer selection or a newer refresh.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,6 +53,23 @@ struct ReviewComment {
     /// Repository-relative path of the file the note is about.
     path: String,
     text: String,
+}
+
+/// What the file list and the diffs compare the working tree against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DiffScope {
+    /// Changes against `HEAD`; the only scope that allows stage and revert.
+    WorkingTree,
+    /// Everything changed since the checkpoint with this full id. Read-only.
+    Checkpoint(String),
+}
+
+/// The git action behind the commit bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitAction {
+    CommitAll,
+    CommitStaged,
+    Push,
 }
 
 /// Where the list of changed files stands.
@@ -127,6 +146,9 @@ pub struct ReviewView {
     action_error: Option<SharedString>,
     /// Checkpoints of the worktree, newest first; reloaded with the change list.
     checkpoints: Vec<tempa_git::Checkpoint>,
+    scope: DiffScope,
+    /// The patch of each file for [`DiffScope::Checkpoint`]; empty for the working tree.
+    scope_patches: Arc<HashMap<String, String>>,
     /// Bumped by every change-list request; older answers are dropped.
     revision: u64,
     /// Bumped by every diff request; older answers are dropped.
@@ -201,6 +223,8 @@ impl ReviewView {
             hide_tests: false,
             action_error: None,
             checkpoints: Vec::new(),
+            scope: DiffScope::WorkingTree,
+            scope_patches: Arc::default(),
             revision: 0,
             diff_revision: 0,
             files_focus,
@@ -222,6 +246,8 @@ impl ReviewView {
         self.phase = Phase::Loading;
         self.changes = Arc::default();
         self.checkpoints.clear();
+        self.scope = DiffScope::WorkingTree;
+        self.scope_patches = Arc::default();
         self.selected = None;
         self.pane = Pane::Empty;
         self.clear_diff(cx);
@@ -245,6 +271,23 @@ impl ReviewView {
     pub fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.diff.update(cx, |state, cx| state.set_mode(mode, cx));
         cx.notify();
+    }
+
+    /// Compares against `HEAD` or against a checkpoint and reads the file list again.
+    fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        self.scope_patches = Arc::default();
+        self.phase = Phase::Loading;
+        self.changes = Arc::default();
+        self.selected = None;
+        self.pane = Pane::Empty;
+        self.clear_diff(cx);
+        self.diff_revision += 1;
+        self._diff_task = Task::ready(());
+        self.load_changes(cx);
     }
 
     /// Selects the changed file at `path` (repository-relative). Unknown paths are ignored.
@@ -274,10 +317,20 @@ impl ReviewView {
         self.action_error = None;
         let worktree = self.worktree.clone();
         let checkpoint_worktree = worktree.clone();
+        let scope = self.scope.clone();
         self._changes_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::status(&worktree).map_err(|error| error.to_string())
+                    match scope {
+                        DiffScope::WorkingTree => tempa_git::status(&worktree)
+                            .map(|changes| (changes, HashMap::new()))
+                            .map_err(|error| error.to_string()),
+                        DiffScope::Checkpoint(id) => {
+                            tempa_git::diff_since_checkpoint(&worktree, &id)
+                                .map(|patch| changes_from_patch(&patch))
+                                .map_err(|error| error.to_string())
+                        }
+                    }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| this.install_changes(revision, result, cx));
@@ -302,7 +355,7 @@ impl ReviewView {
     fn install_changes(
         &mut self,
         revision: u64,
-        result: Result<Vec<FileChange>, String>,
+        result: Result<(Vec<FileChange>, HashMap<String, String>), String>,
         cx: &mut Context<Self>,
     ) {
         if self.revision != revision {
@@ -310,8 +363,9 @@ impl ReviewView {
         }
         self.refreshing = false;
         match result {
-            Ok(changes) => {
+            Ok((changes, patches)) => {
                 self.changes = Arc::new(changes);
+                self.scope_patches = Arc::new(patches);
                 self.phase = Phase::Ready;
                 let keep = self
                     .selected
@@ -371,10 +425,22 @@ impl ReviewView {
             self.pane = Pane::Loading;
         }
         let worktree = self.worktree.clone();
+        // Checkpoint scope reads the cached patch; the working tree asks git.
+        let cached = match self.scope {
+            DiffScope::Checkpoint(_) => {
+                Some(self.scope_patches.get(&path).cloned().unwrap_or_default())
+            }
+            DiffScope::WorkingTree => None,
+        };
         self._diff_task = cx.spawn(async move |this, cx| {
             let key = path.clone();
             let result = cx
-                .background_spawn(async move { read_file_diff(&worktree, &path) })
+                .background_spawn(async move {
+                    match cached {
+                        Some(patch) => file_diff_from_patch(&patch),
+                        None => read_file_diff(&worktree, &path),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| this.install_diff(revision, key, result, cx));
         });
@@ -503,6 +569,42 @@ impl ReviewView {
         job: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.run_worktree_job(job, true, cx);
+    }
+
+    /// Stages or unstages the selected file (and the old name of a rename).
+    fn stage_selected(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let Some(change) = self.selected_change().cloned() else {
+            return;
+        };
+        let paths: Vec<String> = std::iter::once(change.path)
+            .chain(change.old_path)
+            .collect();
+        self.run_worktree_job(
+            move |worktree| {
+                for path in &paths {
+                    let result = if stage {
+                        tempa_git::stage_file(&worktree, path)
+                    } else {
+                        tempa_git::unstage_file(&worktree, path)
+                    };
+                    result.map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            },
+            false,
+            cx,
+        );
+    }
+
+    /// Runs a git job on the background executor, then reloads the list. `emit_reverted` tells
+    /// the owner the working tree changed under the agent.
+    fn run_worktree_job(
+        &mut self,
+        job: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
+        emit_reverted: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.reverting {
             return;
         }
@@ -516,7 +618,8 @@ impl ReviewView {
                 // Reload even after a failure: a file revert may have gone halfway.
                 this.load_changes(cx);
                 match result {
-                    Ok(()) => cx.emit(ReviewEvent::ChangesReverted),
+                    Ok(()) if emit_reverted => cx.emit(ReviewEvent::ChangesReverted),
+                    Ok(()) => {}
                     Err(error) => this.action_error = Some(error.into()),
                 }
                 cx.notify();
@@ -564,11 +667,13 @@ impl ReviewView {
         });
     }
 
-    /// Commits every change (`push == false`) or pushes the current branch, off the UI thread.
-    fn run_git(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Commits everything or only the staged changes, or pushes the current branch, off the UI
+    /// thread. Both commits refuse to run on a protected branch.
+    fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.committing {
             return;
         }
+        let push = action == GitAction::Push;
         let message = self.commit_message.read(cx).value().trim().to_string();
         if !push && message.is_empty() {
             self.commit_status = Some((true, "Write a commit message first.".into()));
@@ -592,7 +697,11 @@ impl ReviewView {
                                 "Refusing to commit directly to protected branch `{branch}`. Switch to a feature branch first."
                             ));
                         }
-                        tempa_git::commit_all(&worktree, &message)
+                        if action == GitAction::CommitStaged {
+                            tempa_git::commit_staged(&worktree, &message)
+                        } else {
+                            tempa_git::commit_all(&worktree, &message)
+                        }
                     }
                     .map_err(|error| error.to_string())
                 })
@@ -731,7 +840,20 @@ impl ReviewView {
                     .label("Commit all")
                     .loading(self.committing)
                     .disabled(self.committing || self.reverting)
-                    .on_click(cx.listener(|this, _, window, cx| this.run_git(false, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_git(GitAction::CommitAll, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("review-commit-staged")
+                    .outline()
+                    .small()
+                    .label("Commit staged")
+                    .tooltip("Commit only the files you staged")
+                    .disabled(self.committing || self.reverting)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_git(GitAction::CommitStaged, window, cx)
+                    })),
             )
             .child(
                 Button::new("review-push")
@@ -739,7 +861,11 @@ impl ReviewView {
                     .small()
                     .label("Push")
                     .disabled(self.committing || self.reverting)
-                    .on_click(cx.listener(|this, _, window, cx| this.run_git(true, window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.run_git(GitAction::Push, window, cx)
+                        }),
+                    ),
             )
             .child(
                 Button::new("review-create-pr")
@@ -761,7 +887,10 @@ impl ReviewView {
         let count = self.changes.len();
         let mode = self.diff.read(cx).mode();
         let checkpoints = self.checkpoints.clone();
+        let scope_checkpoints = self.checkpoints.clone();
         let owner = cx.entity().downgrade();
+        let scope_owner = owner.clone();
+        let scope_name = scope_label(&self.scope);
         let busy = self.reverting || self.committing;
         h_flex()
             .h(px(40.))
@@ -828,6 +957,48 @@ impl ReviewView {
                         ))
                         .tooltip("Send every review comment to the agent as one message")
                         .on_click(cx.listener(|this, _, _, cx| this.send_comments(cx))),
+                )
+            })
+            .when(!scope_checkpoints.is_empty(), |this| {
+                this.child(
+                    Button::new("review-scope")
+                        .ghost()
+                        .small()
+                        .label(scope_name)
+                        .dropdown_caret(true)
+                        .disabled(busy)
+                        .tooltip("Choose what the diff compares against")
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let now = tempa_core::now_ms().max(0) as u64;
+                            let mut menu = menu.min_w(px(300.)).accessibility_label("Diff scope");
+                            let owner = scope_owner.clone();
+                            menu = menu.item(PopupMenuItem::new("Working tree").on_click(
+                                move |_, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.set_scope(DiffScope::WorkingTree, cx)
+                                    });
+                                },
+                            ));
+                            for checkpoint in scope_checkpoints.iter() {
+                                let owner = scope_owner.clone();
+                                let id = checkpoint.id.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(format!(
+                                        "Since {}",
+                                        checkpoint_label(checkpoint, now)
+                                    ))
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let id = id.clone();
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.set_scope(DiffScope::Checkpoint(id), cx)
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
                 )
             })
             .when(!checkpoints.is_empty(), |this| {
@@ -1164,6 +1335,8 @@ impl ReviewView {
         let owner = cx.entity().downgrade();
         let ready = matches!(self.pane, Pane::Ready);
         let busy = self.reverting;
+        // A checkpoint diff is a read-only view: its hunks do not match the working tree.
+        let read_only = matches!(self.scope, DiffScope::Checkpoint(_));
         // A tracked binary file has no hunks, so there is nothing to restore it from here.
         let revertable = !(change.binary && !deletes_on_revert(change.kind));
         let deletes = deletes_on_revert(change.kind);
@@ -1216,7 +1389,7 @@ impl ReviewView {
                         .small()
                         .label("Revert hunk")
                         .dropdown_caret(true)
-                        .disabled(busy)
+                        .disabled(busy || read_only)
                         .tooltip("Revert a single hunk of this file")
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                             let mut menu = menu.min_w(px(280.)).accessibility_label("Revert hunk");
@@ -1240,6 +1413,24 @@ impl ReviewView {
                 )
             })
             .child(
+                Button::new("review-stage")
+                    .outline()
+                    .small()
+                    .label("Stage")
+                    .disabled(busy || read_only)
+                    .tooltip("Add this file to the index")
+                    .on_click(cx.listener(|this, _, _, cx| this.stage_selected(true, cx))),
+            )
+            .child(
+                Button::new("review-unstage")
+                    .outline()
+                    .small()
+                    .label("Unstage")
+                    .disabled(busy || read_only)
+                    .tooltip("Remove this file from the index; the file itself is kept")
+                    .on_click(cx.listener(|this, _, _, cx| this.stage_selected(false, cx))),
+            )
+            .child(
                 Button::new("review-revert-file")
                     .outline()
                     .danger()
@@ -1247,7 +1438,7 @@ impl ReviewView {
                     .icon(IconName::Undo2)
                     .label("Revert file")
                     .loading(busy)
-                    .disabled(busy || !revertable)
+                    .disabled(busy || read_only || !revertable)
                     .tooltip(if deletes {
                         "Delete this new file from the working tree"
                     } else {
@@ -1542,17 +1733,85 @@ fn deletes_on_revert(kind: ChangeKind) -> bool {
     matches!(kind, ChangeKind::Added | ChangeKind::Untracked)
 }
 
+/// Header text for the scope selector.
+fn scope_label(scope: &DiffScope) -> String {
+    match scope {
+        DiffScope::WorkingTree => "Working tree".to_string(),
+        DiffScope::Checkpoint(id) => format!("Since checkpoint {}", short_id(id)),
+    }
+}
+
+/// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
+/// space, `+`, `-` or `\`, so a line starting with `diff --git ` is always a file header.
+fn split_patch_sections(patch: &str) -> Vec<String> {
+    let mut sections: Vec<String> = Vec::new();
+    for line in patch.split_inclusive('\n') {
+        match sections.last_mut() {
+            Some(last) if !line.starts_with("diff --git ") => last.push_str(line),
+            _ if line.starts_with("diff --git ") => sections.push(line.to_string()),
+            _ => {}
+        }
+    }
+    sections
+}
+
+/// The file list of a "since checkpoint" patch, plus each file's own patch text by path.
+fn changes_from_patch(patch: &str) -> (Vec<FileChange>, HashMap<String, String>) {
+    let mut changes = Vec::new();
+    let mut sections = HashMap::new();
+    for section in split_patch_sections(patch) {
+        let Some(file) = tempa_git::parse_patch(&section).into_iter().next() else {
+            continue;
+        };
+        let (mut additions, mut deletions) = (0, 0);
+        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            match line.kind {
+                DiffLineKind::Add => additions += 1,
+                DiffLineKind::Remove => deletions += 1,
+                _ => {}
+            }
+        }
+        let binary = file.hunks.is_empty()
+            && (section.contains("\nBinary files ") || section.contains("\nGIT binary patch"));
+        let kind = if section.contains("\nnew file mode") {
+            ChangeKind::Added
+        } else if section.contains("\ndeleted file mode") {
+            ChangeKind::Deleted
+        } else if file.old_path.is_some() {
+            ChangeKind::Renamed
+        } else {
+            ChangeKind::Modified
+        };
+        changes.push(FileChange {
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            kind,
+            additions,
+            deletions,
+            binary,
+        });
+        sections.insert(file.path, section);
+    }
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    (changes, sections)
+}
+
 /// Reads and parses the patch of one file. Runs on the background executor.
 fn read_file_diff(worktree: &Path, path: &str) -> Result<FileDiff, String> {
     let patch = tempa_git::diff_file(worktree, path).map_err(|error| error.to_string())?;
+    file_diff_from_patch(&patch)
+}
+
+/// Parses the patch of one file into diff lines and hunk summaries.
+fn file_diff_from_patch(patch: &str) -> Result<FileDiff, String> {
     if patch.is_empty() {
         return Ok(FileDiff {
             files: Vec::new(),
             hunks: Vec::new(),
         });
     }
-    let files = DiffFile::parse(&patch).map_err(|error| format!("Invalid diff: {error}"))?;
-    let hunks = tempa_git::parse_patch(&patch)
+    let files = DiffFile::parse(patch).map_err(|error| format!("Invalid diff: {error}"))?;
+    let hunks = tempa_git::parse_patch(patch)
         .into_iter()
         .next()
         .map(|file| {
@@ -1668,6 +1927,69 @@ mod tests {
         assert_eq!(
             format_review_comments(&comments),
             "Review comments:\n- `src/a.rs`: rename this\n- `src/b.rs`: line one\n  line two"
+        );
+    }
+
+    const SINCE_PATCH: &str = "diff --git a/a.txt b/a.txt
+index 111..222 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,2 +1,2 @@
+ keep
+-old
++new
+diff --git a/b.txt b/b.txt
+new file mode 100644
+index 0000000..333
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1,2 @@
++hello
++world
+diff --git a/c.txt b/c.txt
+deleted file mode 100644
+index 444..0000000
+--- a/c.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+";
+
+    #[test]
+    fn splits_a_checkpoint_patch_per_file() {
+        let sections = split_patch_sections(SINCE_PATCH);
+        assert_eq!(sections.len(), 3);
+        assert!(sections[1].starts_with("diff --git a/b.txt"));
+        assert_eq!(sections.concat(), SINCE_PATCH);
+        assert!(split_patch_sections("").is_empty());
+    }
+
+    #[test]
+    fn lists_changes_since_a_checkpoint() {
+        let (changes, patches) = changes_from_patch(SINCE_PATCH);
+        let summary: Vec<_> = changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.kind, c.additions, c.deletions))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("a.txt", ChangeKind::Modified, 1, 1),
+                ("b.txt", ChangeKind::Added, 2, 0),
+                ("c.txt", ChangeKind::Deleted, 0, 1),
+            ]
+        );
+        assert!(patches["b.txt"].contains("+world"));
+        assert!(file_diff_from_patch(&patches["a.txt"]).is_ok());
+        assert!(file_diff_from_patch("").is_ok_and(|diff| diff.files.is_empty()));
+    }
+
+    #[test]
+    fn labels_the_diff_scope() {
+        assert_eq!(scope_label(&DiffScope::WorkingTree), "Working tree");
+        assert_eq!(
+            scope_label(&DiffScope::Checkpoint("0123456789abcdef".into())),
+            "Since checkpoint 0123456"
         );
     }
 

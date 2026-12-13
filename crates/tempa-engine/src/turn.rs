@@ -147,8 +147,13 @@ impl Engine {
 
         if self.is_repo(&thread) {
             let label = format!("run-{ordinal}");
-            if let Err(error) = tempa_git::create_checkpoint(&workdir, &label) {
-                warnings.push(format!("could not create checkpoint {label}: {error}"));
+            match tempa_git::create_checkpoint(&workdir, &label) {
+                Ok(_) => {
+                    let _ = tempa_git::prune_old_checkpoints(&workdir, 50);
+                }
+                Err(error) => {
+                    warnings.push(format!("could not create checkpoint {label}: {error}"));
+                }
             }
         }
 

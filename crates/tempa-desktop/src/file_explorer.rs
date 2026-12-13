@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
@@ -59,6 +59,21 @@ struct Entry {
     is_dir: bool,
 }
 
+/// What the inline input row creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CreateKind {
+    File,
+    Folder,
+}
+
+/// What pressing Enter in the inline input row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InputMode {
+    Create(CreateKind),
+    /// Move the entry at this relative path to the typed path.
+    Rename(String),
+}
+
 /// What the preview pane shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Preview {
@@ -82,8 +97,10 @@ pub struct FileExplorerView {
     searching: bool,
     selected: Option<String>,
     preview: Option<Preview>,
-    /// Inline "new file" row: visibility, input, and the last validation or IO error.
+    /// Inline input row (new file, new folder, rename): visibility, mode, input, and the last
+    /// validation or IO error.
     show_new_file: bool,
+    input_mode: InputMode,
     new_file_input: Entity<InputState>,
     new_file_error: Option<String>,
     /// Bumped by every filter walk; older answers are dropped.
@@ -119,7 +136,7 @@ impl FileExplorerView {
                 &new_file_input,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.create_file(window, cx),
+                    InputEvent::PressEnter { .. } => this.submit_input(window, cx),
                     InputEvent::Change => {
                         this.new_file_error = None;
                         cx.notify();
@@ -140,6 +157,7 @@ impl FileExplorerView {
             selected: None,
             preview: None,
             show_new_file: false,
+            input_mode: InputMode::Create(CreateKind::File),
             new_file_input,
             new_file_error: None,
             search_revision: 0,
@@ -256,40 +274,105 @@ impl FileExplorerView {
         self.load_preview(rel.to_string(), cx);
     }
 
-    fn toggle_new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_new_file = !self.show_new_file;
+    /// Shows the inline input row for `mode`, or hides it when that mode is already open.
+    fn open_input(&mut self, mode: InputMode, window: &mut Window, cx: &mut Context<Self>) {
         self.new_file_error = None;
-        if self.show_new_file {
-            self.new_file_input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
+        if self.show_new_file && self.input_mode == mode {
+            self.show_new_file = false;
+            cx.notify();
+            return;
         }
+        let (value, placeholder) = match &mode {
+            InputMode::Create(CreateKind::File) => (String::new(), "path/to/new_file.rs"),
+            InputMode::Create(CreateKind::Folder) => (String::new(), "path/to/new_folder"),
+            InputMode::Rename(rel) => (rel.clone(), "new/path.rs"),
+        };
+        self.input_mode = mode;
+        self.show_new_file = true;
+        self.new_file_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+            state.set_value(value, window, cx);
+        });
+        self.new_file_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
     }
 
-    /// Creates the file typed in the inline input, then shows it in the tree and preview.
-    fn create_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs the inline input: creates the file or folder, or renames the selected file.
+    fn submit_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.new_file_input.read(cx).value().to_string();
-        let created = validate_new_path(&input).and_then(|rel| {
-            create_empty_file(&self.root, &rel)?;
-            Ok(rel)
-        });
-        match created {
-            Ok(rel) => {
+        let result = match self.input_mode.clone() {
+            InputMode::Create(kind) => {
+                create_entry(&self.root, kind, &input).map(|rel| (rel, kind == CreateKind::Folder))
+            }
+            InputMode::Rename(from) => {
+                rename_entry(&self.root, &from, &input).map(|rel| (rel, false))
+            }
+        };
+        match result {
+            Ok((rel, is_dir)) => {
                 self.new_file_input
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.show_new_file = false;
                 self.new_file_error = None;
-                // Open every parent so the new row is visible.
+                // Open every parent (and the folder itself) so the new row is visible.
                 let mut dir = String::new();
                 let parts: Vec<&str> = rel.split('/').collect();
-                for part in &parts[..parts.len() - 1] {
+                let parents = if is_dir {
+                    &parts[..]
+                } else {
+                    &parts[..parts.len() - 1]
+                };
+                for part in parents {
                     dir = join_rel(&dir, part);
                     self.expanded.insert(dir.clone());
                 }
                 self.reload(cx);
-                self.select_file(&rel, cx);
+                if !is_dir {
+                    self.select_file(&rel, cx);
+                }
+            }
+            Err(error) => self.new_file_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Asks before deleting the selected file.
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.selected.clone() else {
+            return;
+        };
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let rel = rel.clone();
+            alert
+                .title(format!("Delete {rel}?"))
+                .description("The file is removed from disk. This can't be undone.")
+                .confirm()
+                .ok_text("Delete file")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let rel = rel.clone();
+                    let _ = owner.update(cx, |this, cx| this.delete_selected(&rel, cx));
+                    true
+                })
+        });
+    }
+
+    fn delete_selected(&mut self, rel: &str, cx: &mut Context<Self>) {
+        match delete_entry(&self.root, rel) {
+            Ok(()) => {
+                self.new_file_error = None;
+                if self.selected.as_deref() == Some(rel) {
+                    self.selected = None;
+                    self.preview = None;
+                    self.preview_revision += 1;
+                    self._preview_task = Task::ready(());
+                }
+                self.reload(cx);
             }
             Err(error) => self.new_file_error = Some(error),
         }
@@ -401,6 +484,7 @@ impl FileExplorerView {
         let mono = cx.theme().mono_font_family.clone();
         let mention = rel.to_string();
         let copy = rel.to_string();
+        let rename = rel.to_string();
         let preview_path = self.root.join(rel);
         let body = match preview {
             Preview::Text { lines, truncated } => {
@@ -466,6 +550,26 @@ impl FileExplorerView {
                             })),
                     )
                     .child(
+                        Button::new("file-rename")
+                            .ghost()
+                            .small()
+                            .label("Rename")
+                            .tooltip("Rename or move this file")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_input(InputMode::Rename(rename.clone()), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("file-delete")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .tooltip("Delete this file")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("file-preview")
                             .ghost()
                             .small()
@@ -529,9 +633,19 @@ impl Render for FileExplorerView {
                             .small()
                             .icon(IconName::Plus)
                             .tooltip("New file")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_new_file(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_input(InputMode::Create(CreateKind::File), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("files-new-folder")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Folder)
+                            .tooltip("New folder")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_input(InputMode::Create(CreateKind::Folder), window, cx)
+                            })),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -552,33 +666,42 @@ impl Render for FileExplorerView {
             )
             .child(div().px_3().pb_2().child(Input::new(&self.filter)))
             .when(self.show_new_file, |this| {
+                let label = match self.input_mode {
+                    InputMode::Rename(_) => "Rename",
+                    InputMode::Create(_) => "Create",
+                };
                 this.child(
-                    v_flex()
+                    h_flex()
                         .px_3()
                         .pb_2()
-                        .gap_1()
+                        .gap_2()
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Input::new(&self.new_file_input)),
-                                )
-                                .child(
-                                    Button::new("files-create")
-                                        .primary()
-                                        .small()
-                                        .label("Create")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.create_file(window, cx)
-                                        })),
-                                ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.new_file_input)),
                         )
-                        .when_some(self.new_file_error.clone(), |this, error| {
-                            this.child(div().text_xs().text_color(palette.removed).child(error))
-                        }),
+                        .child(
+                            Button::new("files-create")
+                                .primary()
+                                .small()
+                                .label(label)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.submit_input(window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+            })
+            .when_some(self.new_file_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(palette.removed)
+                        .child(error),
                 )
             })
             .child(
@@ -731,17 +854,76 @@ fn validate_new_path(input: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// Creates `dir` and its missing parents, after checking that the deepest existing ancestor
+/// resolves (through symlinks) to a place inside `root`. Nothing is created on failure.
+///
+/// shortcut: check and create are separate steps, so a racing process could swap a link in
+/// between; upgrade to `openat`-style creation if the tree can change under us.
+fn create_dirs_confined(root: &Path, dir: &Path) -> Result<(), String> {
+    let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut existing = dir;
+    // `symlink_metadata` also sees a dangling link, which `exists` would skip over.
+    while existing.symlink_metadata().is_err() {
+        existing = existing
+            .parent()
+            .ok_or_else(|| "Path leaves the project root.".to_string())?;
+    }
+    let real = existing
+        .canonicalize()
+        .map_err(|e| format!("Can't resolve path: {e}"))?;
+    if !real.starts_with(&real_root) {
+        return Err("Path leaves the project root.".to_string());
+    }
+    if real.starts_with(real_root.join(".git")) {
+        return Err("Cannot touch .git.".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Can't create folder: {e}"))
+}
+
+/// Looks up `input` (a user-typed relative path) under `root` without following a final
+/// symlink. Returns the normalised path, the absolute path and its metadata. Fails for
+/// `.git` paths, a missing entry, or a parent that resolves outside `root`.
+fn confined_existing(
+    root: &Path,
+    input: &str,
+) -> Result<(String, PathBuf, std::fs::Metadata), String> {
+    let rel = validate_new_path(input)?;
+    let target = root.join(&rel);
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| "File not found.".to_string())?;
+    let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let parent = target
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .ok_or_else(|| "File not found.".to_string())?;
+    if !parent.starts_with(&real_root) {
+        return Err("Path leaves the project root.".to_string());
+    }
+    if parent.starts_with(real_root.join(".git")) {
+        return Err("Cannot touch .git.".to_string());
+    }
+    Ok((rel, target, meta))
+}
+
+/// Creates the file or folder typed by the user and returns its normalised relative path.
+fn create_entry(root: &Path, kind: CreateKind, input: &str) -> Result<String, String> {
+    let input = match kind {
+        CreateKind::File => input,
+        CreateKind::Folder => input.trim().trim_end_matches(['/', '\\']),
+    };
+    let rel = validate_new_path(input)?;
+    match kind {
+        CreateKind::File => create_empty_file(root, &rel)?,
+        CreateKind::Folder => create_empty_dir(root, &rel)?,
+    }
+    Ok(rel)
+}
+
 /// Creates an empty file at `rel` (already validated) under `root`, with its parent
 /// directories. Fails when the file exists or a symlinked parent leads outside `root`.
 fn create_empty_file(root: &Path, rel: &str) -> Result<(), String> {
     let target = root.join(rel);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Can't create folder: {e}"))?;
-        let real_root = root.canonicalize().map_err(|e| e.to_string())?;
-        let real_parent = parent.canonicalize().map_err(|e| e.to_string())?;
-        if !real_parent.starts_with(&real_root) {
-            return Err("Path leaves the project root.".to_string());
-        }
+        create_dirs_confined(root, parent)?;
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -755,6 +937,48 @@ fn create_empty_file(root: &Path, rel: &str) -> Result<(), String> {
                 format!("Can't create file: {e}")
             }
         })
+}
+
+/// Creates the folder `rel` (already validated) under `root`, with its parents. Fails when
+/// anything exists there or a symlinked parent leads outside `root`.
+fn create_empty_dir(root: &Path, rel: &str) -> Result<(), String> {
+    let target = root.join(rel);
+    if target.symlink_metadata().is_ok() {
+        return Err("Folder already exists.".to_string());
+    }
+    create_dirs_confined(root, &target)
+}
+
+/// Moves the entry at `from` to the typed path `to_input`; returns the new relative path.
+/// Never overwrites, and never leaves `root`.
+///
+/// shortcut: a case-only rename (`A.rs` to `a.rs`) counts as "already exists" on a
+/// case-insensitive disk; add a same-file check if that matters.
+fn rename_entry(root: &Path, from: &str, to_input: &str) -> Result<String, String> {
+    let to = validate_new_path(to_input)?;
+    let (from, source, _) = confined_existing(root, from)?;
+    if to == from {
+        return Err("Name is unchanged.".to_string());
+    }
+    let dest = root.join(&to);
+    if dest.symlink_metadata().is_ok() {
+        return Err("A file with that name already exists.".to_string());
+    }
+    if let Some(parent) = dest.parent() {
+        create_dirs_confined(root, parent)?;
+    }
+    std::fs::rename(&source, &dest).map_err(|e| format!("Can't rename: {e}"))?;
+    Ok(to)
+}
+
+/// Deletes the file at `rel`. A symlink is removed itself, never its target. Folders and
+/// `.git` paths are refused.
+fn delete_entry(root: &Path, rel: &str) -> Result<(), String> {
+    let (_, target, meta) = confined_existing(root, rel)?;
+    if meta.is_dir() {
+        return Err("Only files can be deleted here.".to_string());
+    }
+    std::fs::remove_file(&target).map_err(|e| format!("Can't delete file: {e}"))
 }
 
 /// Reads at most [`PREVIEW_BYTES`] and [`PREVIEW_LINES`] of `path`.
@@ -796,7 +1020,7 @@ mod tests {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         for file in [
-            "Zed.md",
+            "Notes.md",
             "alpha.rs",
             "src/main.rs",
             "src/ui/Button.rs",
@@ -817,7 +1041,7 @@ mod tests {
         let dir = fixture("list");
         assert_eq!(
             names(&list_dir(&dir, "")),
-            ["docs", "src", "alpha.rs", "Zed.md"]
+            ["docs", "src", "alpha.rs", "Notes.md"]
         );
         assert_eq!(names(&list_dir(&dir, "src")), ["src/ui", "src/main.rs"]);
         let _ = std::fs::remove_dir_all(dir);
@@ -877,6 +1101,135 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
         assert!(create_empty_file(&dir, "link/x.txt").is_err());
         assert!(!outside.join("x.txt").exists());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn creates_folder_with_parents_and_refuses_existing() {
+        let dir = fixture("mkdir");
+        assert_eq!(
+            create_entry(&dir, CreateKind::Folder, " a/b/c/ ").unwrap(),
+            "a/b/c"
+        );
+        assert!(dir.join("a/b/c").is_dir());
+        assert_eq!(
+            create_entry(&dir, CreateKind::Folder, "a/b/c").unwrap_err(),
+            "Folder already exists."
+        );
+        assert_eq!(
+            create_entry(&dir, CreateKind::Folder, "alpha.rs").unwrap_err(),
+            "Folder already exists."
+        );
+        for bad in ["", "/", "../x", ".git/hooks", "a/../../x"] {
+            assert!(
+                create_entry(&dir, CreateKind::Folder, bad).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_creation_refuses_symlink_escape() {
+        let dir = fixture("mkdir-escape");
+        let outside = fixture("mkdir-outside");
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        assert!(create_entry(&dir, CreateKind::Folder, "link/new/deep").is_err());
+        assert!(!outside.join("new").exists(), "nothing created outside");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn renames_and_moves_without_overwriting() {
+        let dir = fixture("rename");
+        assert_eq!(
+            rename_entry(&dir, "alpha.rs", "moved/beta.rs").unwrap(),
+            "moved/beta.rs"
+        );
+        assert!(!dir.join("alpha.rs").exists());
+        assert!(dir.join("moved/beta.rs").is_file());
+        assert_eq!(
+            rename_entry(&dir, "Notes.md", "src/main.rs").unwrap_err(),
+            "A file with that name already exists."
+        );
+        assert!(
+            dir.join("Notes.md").is_file(),
+            "source kept after a refusal"
+        );
+        assert_eq!(
+            rename_entry(&dir, "Notes.md", "Notes.md").unwrap_err(),
+            "Name is unchanged."
+        );
+        assert_eq!(
+            rename_entry(&dir, "missing.rs", "x.rs").unwrap_err(),
+            "File not found."
+        );
+        for bad in ["../x.rs", ".git/x", "/abs/x"] {
+            assert!(rename_entry(&dir, "Notes.md", bad).is_err(), "{bad:?}");
+        }
+        assert!(rename_entry(&dir, ".git/config", "x").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_refuses_symlink_escape() {
+        let dir = fixture("rename-escape");
+        let outside = fixture("rename-outside");
+        std::fs::write(outside.join("secret"), "s").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        assert_eq!(
+            rename_entry(&dir, "alpha.rs", "link/gamma.rs").unwrap_err(),
+            "Path leaves the project root."
+        );
+        assert!(!outside.join("gamma.rs").exists());
+        assert!(dir.join("alpha.rs").exists(), "source kept");
+        assert!(rename_entry(&dir, "link/secret", "stolen").is_err());
+        assert!(outside.join("secret").exists());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn deletes_files_only_and_never_git() {
+        let dir = fixture("delete");
+        std::fs::write(dir.join(".git/config"), "c").unwrap();
+        delete_entry(&dir, "src/main.rs").unwrap();
+        assert!(!dir.join("src/main.rs").exists());
+        assert_eq!(
+            delete_entry(&dir, "src/main.rs").unwrap_err(),
+            "File not found."
+        );
+        assert_eq!(
+            delete_entry(&dir, "src").unwrap_err(),
+            "Only files can be deleted here."
+        );
+        assert!(dir.join("src/ui/Button.rs").exists());
+        for bad in [".git/config", "../x", "/etc/passwd", ""] {
+            assert!(delete_entry(&dir, bad).is_err(), "{bad:?}");
+        }
+        assert!(dir.join(".git/config").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_never_follows_symlinks_out_of_root() {
+        let dir = fixture("delete-escape");
+        let outside = fixture("delete-outside");
+        std::fs::write(outside.join("secret"), "s").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("linkdir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), dir.join("linkfile")).unwrap();
+        // A parent that resolves outside the root is refused.
+        assert!(delete_entry(&dir, "linkdir/secret").is_err());
+        assert!(outside.join("secret").exists());
+        // A link to an outside file loses only the link.
+        delete_entry(&dir, "linkfile").unwrap();
+        assert!(dir.join("linkfile").symlink_metadata().is_err());
+        assert!(outside.join("secret").exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(outside);
     }

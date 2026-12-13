@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::{AcpError, Result};
-use crate::event::{AgentEvent, McpServerSpec, PermissionDecision};
+use crate::event::{AgentEvent, McpServerSpec, PermissionDecision, PromptBlock};
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
 use crate::wire::{self, PROTOCOL_VERSION};
@@ -118,6 +118,7 @@ struct Core {
     state: Mutex<State>,
     next_id: AtomicU64,
     can_load_session: AtomicBool,
+    supports_images: AtomicBool,
     closing: AtomicBool,
     exited: AtomicBool,
     child: Mutex<Child>,
@@ -465,6 +466,8 @@ impl Core {
         }
         self.can_load_session
             .store(init.can_load_session(), Ordering::SeqCst);
+        self.supports_images
+            .store(init.supports_images(), Ordering::SeqCst);
         let (agent_name, agent_version) = init.agent(&self.launch_name);
         self.emit(AgentEvent::Initialized {
             agent_name,
@@ -596,6 +599,7 @@ impl AgentConnection {
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             can_load_session: AtomicBool::new(false),
+            supports_images: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             child: Mutex::new(child),
@@ -645,6 +649,11 @@ impl AgentConnection {
         ))
     }
 
+    /// Whether the agent advertised `agentCapabilities.promptCapabilities.image`.
+    pub fn supports_images(&self) -> bool {
+        self.core.supports_images.load(Ordering::SeqCst)
+    }
+
     /// Ask the agent for a new session in `cwd` (must exist). The answer
     /// arrives as [`AgentEvent::SessionStarted`], preceded by
     /// [`AgentEvent::SessionConfig`] when the agent reports models, modes or
@@ -687,10 +696,23 @@ impl AgentConnection {
     /// Send a text prompt. Progress arrives as events and the turn ends with
     /// [`AgentEvent::PromptFinished`].
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<()> {
-        let params = json!({
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
+        self.prompt_blocks(session_id, &[PromptBlock::Text(text.to_owned())])
+    }
+
+    /// Like [`AgentConnection::prompt`], sending several content blocks
+    /// (text and images) in one turn.
+    pub fn prompt_blocks(&self, session_id: &str, blocks: &[PromptBlock]) -> Result<()> {
+        let prompt: Vec<Value> = blocks
+            .iter()
+            .map(|b| match b {
+                PromptBlock::Text(t) => json!({"type": "text", "text": t}),
+                PromptBlock::Image {
+                    mime_type,
+                    data_base64,
+                } => json!({"type": "image", "mimeType": mime_type, "data": data_base64}),
+            })
+            .collect();
+        let params = json!({"sessionId": session_id, "prompt": prompt});
         self.core.send_request(
             "session/prompt",
             params,

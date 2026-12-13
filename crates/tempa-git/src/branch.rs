@@ -187,9 +187,11 @@ pub fn checkout_branch(dir: &Path, name: &str) -> Result<()> {
     }
     match track {
         Some(remote) => Git::new(&dir, ["checkout", "--quiet", "--track"])
+            .timeout(crate::git::LONG_TIMEOUT)
             .arg(remote)
             .run()?,
         None => Git::new(&dir, ["checkout", "--quiet"])
+            .timeout(crate::git::LONG_TIMEOUT)
             .arg(target)
             .arg("--")
             .run()?,
@@ -215,7 +217,9 @@ pub fn create_branch(dir: &Path, name: &str, start_point: Option<&str>) -> Resul
             "invalid branch name: {name:?}"
         )));
     }
-    let mut git = Git::new(&dir, ["checkout", "--quiet", "-b"]).arg(name);
+    let mut git = Git::new(&dir, ["checkout", "--quiet", "-b"])
+        .timeout(crate::git::LONG_TIMEOUT)
+        .arg(name);
     if let Some(start) = start_point {
         check_ref_arg(start, "start point")?;
         git = git.arg(start);

@@ -17,6 +17,20 @@ pub struct McpServerSpec {
     pub env: Vec<(String, String)>,
 }
 
+/// One content block of a prompt sent with `session/prompt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptBlock {
+    /// Plain text.
+    Text(String),
+    /// An inline image.
+    Image {
+        /// MIME type, for example `image/png`.
+        mime_type: String,
+        /// Base64-encoded image bytes.
+        data_base64: String,
+    },
+}
+
 /// Kind of a tool call, as reported by the agent (`toolCall.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

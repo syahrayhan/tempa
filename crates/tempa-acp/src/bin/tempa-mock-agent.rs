@@ -224,7 +224,7 @@ impl Mock {
                     &id,
                     json!({
                         "protocolVersion": 1,
-                        "agentCapabilities": {"loadSession": false, "promptCapabilities": {}},
+                        "agentCapabilities": {"loadSession": false, "promptCapabilities": {"image": true}},
                         "agentInfo": {
                             "name": "tempa-mock-agent",
                             "title": "Tempa Mock Agent",
@@ -351,17 +351,23 @@ impl Mock {
             respond_error(id, -32602, "unknown session");
             return;
         };
-        let text = params
+        let blocks = params
             .get("prompt")
             .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(Vec::as_slice)
             .unwrap_or_default();
+        let text = blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) != Some("image"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+        {
+            self.chunk(&session_id, "agent_message_chunk", "[image received] ");
+        }
         match self.script(&session_id, &cwd, &text) {
             Ok(()) => respond(id, json!({"stopReason": "end_turn"})),
             Err(Stop::Cancelled) => respond(id, json!({"stopReason": "cancelled"})),
