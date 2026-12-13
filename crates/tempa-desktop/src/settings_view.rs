@@ -1278,7 +1278,7 @@ impl SettingsView {
         v_flex()
             .gap_4()
             .child(section("Color Mode", mode_buttons.into_any_element()))
-            .child(section("Zed Theme Presets", card(&look, preset_rows)))
+            .child(section("Theme Presets", card(&look, preset_rows)))
             .child(section("Custom Colors (Hex Override)", custom_colors))
             .child(section(
                 "Typography & Layout",
@@ -1857,7 +1857,7 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Native Rust + Zed GPUI AI Coding Workspace"),
+                            .child("Native Rust + GPUI AI Coding Workspace"),
                     ),
             )
             .into_any_element();

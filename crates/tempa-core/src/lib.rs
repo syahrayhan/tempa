@@ -1,9 +1,8 @@
 //! Domain types shared by every Tempa crate.
 //!
-//! The model follows the thread / run / item shape used by Codex's app-server
-//! and T3 Code: a thread owns ordered runs, a run owns ordered items, and a
-//! thread can talk to several provider sessions over its lifetime. Portable
-//! handoff moves history between those sessions.
+//! The model uses a thread / run / item hierarchy: a thread owns ordered runs,
+//! a run owns ordered items, and a thread can talk to several provider sessions
+//! over its lifetime. Portable handoff moves history between those sessions.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

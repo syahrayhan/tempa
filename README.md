@@ -1,55 +1,139 @@
-# Tempa
+<p align="center">
+  <img src="crates/tempa-desktop/assets/logo.png" alt="Tempa Logo" width="112" height="112" />
+</p>
 
-A local-first AI coding workspace built in **Rust** with **Zed's GPUI** (`gpui-kit`), inspired by T3 Code.
+<h1 align="center">Tempa</h1>
+
+<p align="center">
+  <strong>A local-first, native Rust AI coding workspace built on GPUI.</strong>
+</p>
+
+<p align="center">
+  Multi-agent ACP orchestration · Isolated Git worktrees · Portable context handoff · Code-anchored memory · Built-in terminal &amp; diff review
+</p>
+
+---
+
+## What is Tempa?
+
+**Tempa** (Indonesian for *"forge"*) is a fast, native desktop workspace for forging software alongside AI coding agents.
+
+Instead of wrapping a browser engine or locking you into a single model vendor, Tempa is written end-to-end in **Rust** with GPU-accelerated **GPUI** rendering and speaks the open **Agent Client Protocol (ACP)** over stdio. Your projects, thread history, memories, checkpoints, and settings stay **local-first** on your machine in a single SQLite database.
+
+### Core Principles
+
+- **Native Speed, Zero Electron Overhead**: Instant startup, low memory footprint, and smooth 120Hz GPU rendering.
+- **Agent-Agnostic by Design**: Connect any ACP-compatible coding agent or add your own custom ACP server—switch agents or models mid-thread without losing context.
+- **Safe by Default**: Each thread can run in its own isolated Git worktree with shadow checkpoints, hunk-level revert, protected-branch commit guards, and explicit permission controls.
+- **Local-First & Inspectable**: All conversations, FTS5 search indexes, code-anchored memories, and preferences live locally in SQLite (WAL mode).
+
+---
 
 ## Features
 
-- **Multi-Provider & Multi-Model ACP Support** (`tempa-acp`, `tempa-engine`)
-  - Built-in ACP presets: Antigravity (`agy acp`), Claude Code, OpenCode (`opencode acp`), Codex, Gemini CLI (`gemini --acp`), Kiro, Cursor, Fx, Pi, plus bundled offline demo agents (`tempa-mock-agent`).
-  - Dynamic ACP v1 session configuration (`models`, `modes`, `configOptions`) with live `session/set_model`, `session/set_mode`, and `session/set_config_option` (e.g. `thought_level`, `effort`, `agent`, `variant`).
-  - Add custom ACP providers directly from **Settings → Providers**.
-  - Portable cross-provider & cross-model context handoff (`tempa-handoff`) when switching agents mid-thread.
-- **Runtime & Interaction Modes**
-  - Runtime modes: `Approval`, `Auto-edits`, `Auto`, `Full access`.
-  - Interaction modes: `Default`, `Plan`.
-- **Git, Worktrees, Diff Review & PRs** (`tempa-git`)
-  - Per-thread git worktree isolation (or project root), shadow checkpoints with restore, fork & merge-back.
-  - Branch picker (local & remote branches with ahead/behind counts), safe push, and GitHub (`gh`) / GitLab (`glab`) PR/MR detection.
-  - Unified & Split diff review with per-hunk / per-file revert, commit all, and push.
-- **Zed-Inspired Workspace UI** (`tempa-desktop`)
-  - **File Explorer** (`Cmd+B`): collapsible tree, git change badges, search, read-only code preview with line numbers, and `@file` mention into chat.
-  - **Command Palette & Global Search** (`Cmd+K`): FTS5 search over all threads and messages plus quick commands.
-  - **Shared Memory**: code-anchored project memory with AST staleness tracking (`tempa-memory`).
-  - **Multi-Tab Terminal Drawer** (`Cmd+J`): integrated PTY shells per working directory (`tempa-terminal`).
-  - **Settings & Zed Theme Presets** (`Cmd+,`): Tempa Neutral, Zed One Dark, Tokyo Night, Catppuccin Mocha, Gruvbox Dark, Solarized Light.
+### Multi-Agent ACP & Portable Handoff
+- **Open ACP v1 Client** (`tempa-acp`): Dynamic discovery and live switching of models, modes, and session config options (`thought_level`, `effort`, `variant`, `agent`), plus automatic forwarding of enabled **MCP servers** on session creation.
+- **Custom Providers & Binary Overrides**: Add any custom ACP binary/args or override paths directly in **Settings → Providers**, with an embedded **Interactive Auth Terminal** for CLI login.
+- **Portable Context Handoff** (`tempa-handoff`): Switch providers or models mid-conversation with budgeted, lossless history handoff—no summarization drift.
+- **Subagent Delegation & Forking**: Fork any thread, delegate parallel subagent tasks (`/delegate`), track child thread status from the parent, and merge work back cleanly.
+- **Runtime & Interaction Modes**: Choose between `Approval`, `Auto-edits` (strictly scoped to verified file edits), `Auto`, and `Full access`, paired with `Default` or `Plan` interaction modes.
 
-## Workspace Crates
+### Git, Worktrees, Diff Review & Pull Requests
+- **Isolated Git Worktrees** (`tempa-git`): Spin up per-thread worktrees (or work directly in project root) with optional start-from-remote and background auto-fetch.
+- **Unified & Split Diff Review**: Inspect every changed file, filter paths, hide test files, revert individual hunks or entire files, add inline **Review Comments** and send them straight back to the agent, commit (with protected-branch guard), and push safely.
+- **Shadow Checkpoints**: Automatic worktree snapshots with one-click restore from the Review panel.
+- **Pull Request / Merge Request Panel**: List open PRs/MRs, inspect CI check status, checkout PR branches, open in browser, and create new PRs/MRs via `gh` / `glab`.
 
-| Crate | Purpose |
-|---|---|
-| `tempa-core` | Shared domain types (projects, threads, runs, items, sessions, handoffs, memories) |
-| `tempa-acp` | Agent Client Protocol (ACP v1) stdio client, provider presets, and `tempa-mock-agent` |
-| `tempa-store` | SQLite persistence (WAL mode, FTS5 full-text search, `kv` settings) |
-| `tempa-git` | Git worktrees, diffs, hunk revert, checkpoints, branches, staging/commit/push, PR/MR |
-| `tempa-handoff` | Budgeted cross-provider conversation handoff |
-| `tempa-memory` | Tree-sitter anchored project memory & repo map |
-| `tempa-terminal` | PTY + VT100 terminal emulator |
-| `tempa-engine` | UI-independent orchestration layer |
-| `tempa-desktop` | Native GPUI desktop application (`tempa`) |
+### Workspace Ergonomics
+- **Fluid Project & Thread Sidebar**: Resizable & collapsible (`Cmd+\`), group threads by **Projects** (collapsible accordions), **Recent** (local time buckets), or **Status** (*Needs Attention*, *Working*, *Idle*), with **Pinned** threads, inline rename, right-click context menu, hover quick-delete, and **Archived** thread drawer.
+- **Composer**: `/` slash command menu, file attachments (`@"path"`), model favorites (`★`), per-thread draft persistence, follow-up message queue while a turn runs, and smart empty-chat reuse.
+- **File Explorer & Rich Preview**: Async directory tree (`Cmd+B`) with git status badges, inline file creation, `@file` mention, and a dedicated **Rich Preview** panel for Images (with zoom/Fit/100%), Markdown (Rendered/Source), HTML, Mermaid diagrams, and Documents.
+- **Multi-Tab Terminal Drawer**: Native PTY + VT100 terminal (`Cmd+J`), vertically resizable with multiple tabs per working directory.
+- **Device Panel**: Detect iOS Simulators and Android devices/emulators, boot simulators, capture live screenshots directly inside Tempa, and attach them to chat.
+- **Shared Code-Anchored Memory** (`tempa-memory`): Store project rules and architectural notes anchored to tree-sitter AST symbols—Tempa automatically flags stale memories when the underlying code changes.
+- **Command Palette & Global Search** (`Cmd+K`): Instant FTS5 search across all threads and messages plus quick workspace commands and workflow triggers.
+- **Themes, Typography & First-Run Onboarding**: Interactive 4-step setup wizard, 7 built-in themes (led by **Tempa Forge** dark OLED), custom hex color overrides, and live font/layout controls.
 
-## Build & Run
+---
 
-```bash
-# Run the desktop app (dev build)
-cargo run --bin tempa
+## Architecture
 
-# Run release build
-cargo run --release --bin tempa
+Tempa is structured as a modular Cargo workspace:
 
-# Run full workspace test suite
-cargo test --workspace
+```text
+tempa
+├── crates/tempa-core       # Domain model (projects, threads, runs, items, sessions, handoffs, memories)
+├── crates/tempa-acp        # ACP v1 stdio client, presets, MCP forwarding, and offline mock agent
+├── crates/tempa-store      # SQLite persistence (WAL, FTS5 full-text search, kv settings)
+├── crates/tempa-git        # Git worktrees, diffs, hunk revert, checkpoints, branches, staging, PR/MR
+├── crates/tempa-handoff    # Budgeted cross-provider conversation handoff engine
+├── crates/tempa-memory     # Tree-sitter AST code-anchored memory & repository map
+├── crates/tempa-terminal   # PTY + VT100 terminal emulator
+├── crates/tempa-engine     # UI-independent orchestration, settings, storage & workflow engine
+└── crates/tempa-desktop    # Native GPUI desktop application
 ```
 
-Environment variables:
-- `TEMPA_DATA_DIR`: override database & worktree directory (default: `~/Library/Application Support/Tempa` on macOS).
-- `TEMPA_THEME`: force `dark` or `light` mode at startup.
+---
+
+## Keyboard Shortcuts
+
+| Shortcut (macOS) | Shortcut (Linux/Win) | Action |
+|---|---|---|
+| `Cmd+N` | `Ctrl+N` | New chat (reuses existing empty chat) |
+| `Cmd+K` | `Ctrl+K` | Command Palette & Global Search |
+| `Cmd+\` | `Ctrl+\` | Toggle Sidebar |
+| `Cmd+B` | `Ctrl+B` | Toggle File Explorer |
+| `Cmd+J` | `Ctrl+J` | Toggle Multi-Tab Terminal |
+| `Cmd+,` | `Ctrl+,` | Open Settings |
+| `Cmd+Shift+L` | `Ctrl+Shift+L` | Toggle Light / Dark Mode |
+| `Cmd+Q` | `Ctrl+Q` | Quit (supports Double-Press guard) |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **Rust** toolchain (see [`rust-toolchain.toml`](rust-toolchain.toml))
+- **macOS 13+** (Apple Silicon or Intel) for the native macOS bundle
+- **Git** installed on `PATH`
+- Optional: any ACP-compatible CLI agent on `PATH`, plus `gh` / `glab` for PR/MR workflows
+
+### Build & Run
+
+```bash
+# Development build & run
+cargo run --bin tempa
+
+# Optimized release build
+cargo build --release --bin tempa --bin tempa-mock-agent
+
+# Package native macOS Tempa.app bundle (includes AppIcon.icns)
+./scripts/bundle-macos.sh
+open target/release/bundle/Tempa.app
+```
+
+### Run Tests & Lints
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+```
+
+### Environment Variables
+
+| Variable | Description |
+|---|---|
+| `TEMPA_DATA_DIR` | Override SQLite database & worktrees directory (default: `~/Library/Application Support/Tempa` on macOS, `~/.local/share/tempa` on Linux) |
+| `TEMPA_THEME` | Force `dark` or `light` color mode on startup |
+
+---
+
+## Contributing
+
+Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

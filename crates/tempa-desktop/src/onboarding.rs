@@ -434,7 +434,7 @@ impl OnboardingView {
                             .text_sm()
                             .text_color(look.secondary)
                             .text_center()
-                            .child("Native Rust + Zed GPUI workspace for multi-agent coding"),
+                            .child("Native Rust + GPUI workspace for multi-agent coding"),
                     ),
             )
             .child(

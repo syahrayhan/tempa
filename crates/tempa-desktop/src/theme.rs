@@ -13,7 +13,7 @@ fn hsla(color: Rgba) -> Hsla {
     color.into()
 }
 
-/// A named colour scheme the user can pick. Colours follow the matching Zed theme.
+/// A named colour scheme the user can pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemePreset {
     /// Flagship OLED dark theme: titanium surfaces, copper-ember accent.
