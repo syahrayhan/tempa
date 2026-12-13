@@ -1,0 +1,48 @@
+//! Agent Client Protocol (ACP) client for Tempa.
+//!
+//! [`AgentConnection::spawn`] launches a coding agent CLI as a subprocess and
+//! speaks newline-delimited JSON-RPC 2.0 over its stdio. The handle is
+//! cloneable, `Send + Sync` and never blocks (after the initial handshake);
+//! everything the agent does arrives as an [`AgentEvent`] on an
+//! [`async_channel::Receiver`], so it plugs into any executor. No async runtime
+//! is used or required: the client runs on a few plain threads.
+//!
+//! ```no_run
+//! use tempa_acp::{AgentConnection, AgentEvent, ClientOptions, mock_launch};
+//!
+//! let cwd = std::env::current_dir().unwrap();
+//! let (conn, events) = AgentConnection::spawn(mock_launch(), cwd.clone(), ClientOptions::default())?;
+//! conn.new_session(cwd)?;
+//! while let Ok(event) = events.recv_blocking() {
+//!     match event {
+//!         AgentEvent::SessionStarted { session_id } => {
+//!             conn.prompt(&session_id, "hello")?;
+//!         }
+//!         AgentEvent::MessageChunk { text, .. } => print!("{text}"),
+//!         AgentEvent::PromptFinished { .. } => conn.shutdown(),
+//!         _ => {}
+//!     }
+//! }
+//! # Ok::<(), tempa_acp::AcpError>(())
+//! ```
+//!
+//! The crate also ships `tempa-mock-agent`, a scripted offline agent used for
+//! tests and as a demo agent; see [`mock_launch`].
+
+mod connection;
+mod error;
+mod event;
+mod fsops;
+mod launch;
+mod wire;
+
+pub use connection::{AgentConnection, ClientOptions};
+pub use error::{AcpError, Result};
+pub use event::{
+    AgentEvent, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption, ModelOption,
+    PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig,
+    ToolDiff, ToolKind, ToolStatus,
+};
+pub use launch::{
+    AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, mock_launch, presets,
+};

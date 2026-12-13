@@ -1,0 +1,574 @@
+//! GitHub pull request / GitLab merge request status and creation through the `gh` and `glab`
+//! command line tools. Parsing is split into pure helpers so it can be tested offline.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::git::{Git, absolute};
+use crate::{Error, Result};
+
+/// The hosting service behind the `origin` remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrHost {
+    /// github.com or a GitHub Enterprise host.
+    GitHub,
+    /// gitlab.com or a self-hosted GitLab.
+    GitLab,
+    /// bitbucket.org or a self-hosted Bitbucket (detection only; no CLI support yet).
+    Bitbucket,
+    /// Forgejo, Gitea or Codeberg (detection only; no CLI support yet).
+    Forgejo,
+    /// dev.azure.com or Visual Studio Team Services (detection only; no CLI support yet).
+    AzureDevOps,
+    /// Anything else, or no `origin` remote.
+    Other,
+}
+
+/// A pull request (GitHub) or merge request (GitLab).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestInfo {
+    /// Which service it lives on.
+    pub host: PrHost,
+    /// PR number, or the merge request `iid`.
+    pub number: u64,
+    /// Title as shown on the host.
+    pub title: String,
+    /// Web URL.
+    pub url: String,
+    /// Upper-case state: `OPEN`, `MERGED` or `CLOSED` (GitLab's `opened` is mapped to `OPEN`).
+    pub state: String,
+    /// True for draft pull requests / draft merge requests.
+    pub is_draft: bool,
+    /// Source branch.
+    pub head_branch: String,
+    /// Target branch.
+    pub base_branch: String,
+}
+
+/// Classifies a remote URL (`https://`, `ssh://` or scp-like `git@host:path`) by its host name.
+pub fn pr_host_from_url(url: &str) -> PrHost {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.contains("gitlab") {
+        PrHost::GitLab
+    } else if host.contains("github") {
+        PrHost::GitHub
+    } else if host.contains("bitbucket") {
+        PrHost::Bitbucket
+    } else if host.contains("forgejo") || host.contains("gitea") || host == "codeberg.org" {
+        PrHost::Forgejo
+    } else if host.contains("dev.azure.com") || host.ends_with("visualstudio.com") {
+        PrHost::AzureDevOps
+    } else {
+        PrHost::Other
+    }
+}
+
+/// Detects the host of the `origin` remote; [`PrHost::Other`] when there is none.
+pub fn detect_pr_host(dir: &Path) -> PrHost {
+    let Ok(dir) = absolute(dir) else {
+        return PrHost::Other;
+    };
+    Git::new(&dir, ["remote", "get-url", "origin"])
+        .run()
+        .map_or(PrHost::Other, |o| pr_host_from_url(&o.text()))
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
+    v.get(key)
+        .ok_or_else(|| Error::Parse(format!("missing field `{key}` in PR json")))
+}
+
+fn str_field(v: &Value, key: &str) -> Result<String> {
+    field(v, key)?
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Error::Parse(format!("field `{key}` is not a string")))
+}
+
+fn num_field(v: &Value, key: &str) -> Result<u64> {
+    field(v, key)?
+        .as_u64()
+        .ok_or_else(|| Error::Parse(format!("field `{key}` is not a number")))
+}
+
+fn parse_json(json: &str) -> Result<Value> {
+    serde_json::from_str(json).map_err(|e| Error::Parse(format!("invalid PR json: {e}")))
+}
+
+/// Parses the output of `gh pr view --json number,title,url,state,isDraft,headRefName,baseRefName`.
+pub fn parse_github_pr(json: &str) -> Result<PullRequestInfo> {
+    github_pr_from_value(&parse_json(json)?)
+}
+
+fn github_pr_from_value(v: &Value) -> Result<PullRequestInfo> {
+    Ok(PullRequestInfo {
+        host: PrHost::GitHub,
+        number: num_field(v, "number")?,
+        title: str_field(v, "title")?,
+        url: str_field(v, "url")?,
+        state: str_field(v, "state")?.to_ascii_uppercase(),
+        is_draft: v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
+        head_branch: str_field(v, "headRefName")?,
+        base_branch: str_field(v, "baseRefName")?,
+    })
+}
+
+/// Parses the output of `glab mr view -F json`.
+pub fn parse_gitlab_mr(json: &str) -> Result<PullRequestInfo> {
+    gitlab_mr_from_value(&parse_json(json)?)
+}
+
+fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
+    let title = str_field(v, "title")?;
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let is_draft = flag("draft")
+        || flag("work_in_progress")
+        || title.starts_with("Draft:")
+        || title.starts_with("[Draft]");
+    let state = match str_field(v, "state")?.as_str() {
+        "opened" => "OPEN".to_string(),
+        other => other.to_ascii_uppercase(),
+    };
+    Ok(PullRequestInfo {
+        host: PrHost::GitLab,
+        number: num_field(v, "iid")?,
+        title,
+        url: str_field(v, "web_url")?,
+        state,
+        is_draft,
+        head_branch: str_field(v, "source_branch")?,
+        base_branch: str_field(v, "target_branch")?,
+    })
+}
+
+fn json_array(json: &str) -> Result<Vec<Value>> {
+    match parse_json(json)? {
+        Value::Array(items) => Ok(items),
+        _ => Err(Error::Parse("expected a json array".to_string())),
+    }
+}
+
+/// Parses the output of `gh pr list --json number,title,url,state,isDraft,headRefName,baseRefName`.
+pub fn parse_github_pr_list(json: &str) -> Result<Vec<PullRequestInfo>> {
+    json_array(json)?.iter().map(github_pr_from_value).collect()
+}
+
+fn parse_gitlab_mr_list(json: &str) -> Result<Vec<PullRequestInfo>> {
+    json_array(json)?.iter().map(gitlab_mr_from_value).collect()
+}
+
+/// One CI check on a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrCheck {
+    /// Check or job name.
+    pub name: String,
+    /// Raw `gh` state, for example `SUCCESS`, `FAILURE`, `PENDING`, `SKIPPED`.
+    pub state: String,
+    /// Details URL, when the check has one.
+    pub link: Option<String>,
+}
+
+/// Parses the output of `gh pr checks --json name,state,link`.
+pub fn parse_github_pr_checks(json: &str) -> Result<Vec<PrCheck>> {
+    json_array(json)?
+        .iter()
+        .map(|v| {
+            Ok(PrCheck {
+                name: str_field(v, "name")?,
+                state: str_field(v, "state")?.to_ascii_uppercase(),
+                link: v
+                    .get("link")
+                    .and_then(Value::as_str)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+struct CliOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs a host CLI in `dir`. `Ok(None)` means the program is not installed.
+fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .env("NO_COLOR", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GLAB_NO_PROMPT", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        cmd.env_remove(var);
+    }
+    match cmd.output() {
+        Ok(o) => Ok(Some(CliOutput {
+            code: o.status.code(),
+            stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Io(e)),
+    }
+}
+
+fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
+    let code = out
+        .code
+        .map_or_else(|| "signal".to_string(), |c| c.to_string());
+    Error::InvalidInput(format!(
+        "`{program} {what}` failed (exit {code}): {}",
+        out.stderr
+    ))
+}
+
+/// The pull request / merge request of the current branch.
+///
+/// `Ok(None)` when the host is not GitHub/GitLab, the matching CLI is not installed, or the
+/// branch has no PR. Other CLI failures (not logged in, no network) are errors.
+pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let (program, args, no_pr): (&str, &[&str], &[&str]) = match detect_pr_host(&dir) {
+        PrHost::GitHub => (
+            "gh",
+            &[
+                "pr",
+                "view",
+                "--json",
+                "number,title,url,state,isDraft,headRefName,baseRefName",
+            ],
+            &["no pull requests found"],
+        ),
+        PrHost::GitLab => (
+            "glab",
+            &["mr", "view", "-F", "json"],
+            &["no open merge request", "no merge request", "404 not found"],
+        ),
+        _ => return Ok(None),
+    };
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let Some(out) = run_cli(&dir, program, &args)? else {
+        return Ok(None);
+    };
+    if out.code == Some(0) {
+        return if program == "gh" {
+            parse_github_pr(&out.stdout)
+        } else {
+            parse_gitlab_mr(&out.stdout)
+        }
+        .map(Some);
+    }
+    let err = out.stderr.to_ascii_lowercase();
+    if no_pr.iter().any(|m| err.contains(m)) {
+        return Ok(None);
+    }
+    Err(cli_failed(program, &args[..2].join(" "), &out))
+}
+
+/// CI checks of the current branch's pull request (GitHub only).
+///
+/// Empty when the host is not GitHub, `gh` is not installed, the branch has no PR, or the PR
+/// has no checks. `gh` exits non-zero for failing or pending checks but still prints the JSON,
+/// so any JSON array on stdout is used regardless of the exit code.
+pub fn pr_checks(dir: &Path) -> Result<Vec<PrCheck>> {
+    let dir = absolute(dir)?;
+    if detect_pr_host(&dir) != PrHost::GitHub {
+        return Ok(Vec::new());
+    }
+    let args: Vec<String> = ["pr", "checks", "--json", "name,state,link"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    let Some(out) = run_cli(&dir, "gh", &args)? else {
+        return Ok(Vec::new());
+    };
+    if out.stdout.starts_with('[') {
+        return parse_github_pr_checks(&out.stdout);
+    }
+    let err = out.stderr.to_ascii_lowercase();
+    if out.code == Some(0)
+        || err.contains("no pull requests found")
+        || err.contains("no checks reported")
+    {
+        return Ok(Vec::new());
+    }
+    Err(cli_failed("gh", "pr checks", &out))
+}
+
+/// Open pull requests / merge requests of the repository, at most `limit` (GitHub and GitLab).
+///
+/// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
+/// failures (not logged in, no network) are errors.
+pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let limit_arg = limit.to_string();
+    let (program, args): (&str, Vec<&str>) = match detect_pr_host(&dir) {
+        PrHost::GitHub => (
+            "gh",
+            vec![
+                "pr",
+                "list",
+                "--limit",
+                &limit_arg,
+                "--json",
+                "number,title,url,state,isDraft,headRefName,baseRefName",
+            ],
+        ),
+        PrHost::GitLab => (
+            "glab",
+            vec!["mr", "list", "-F", "json", "--per-page", &limit_arg],
+        ),
+        _ => return Ok(Vec::new()),
+    };
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let Some(out) = run_cli(&dir, program, &args)? else {
+        return Ok(Vec::new());
+    };
+    if out.code != Some(0) {
+        return Err(cli_failed(program, &args[..2].join(" "), &out));
+    }
+    // `glab` prints nothing instead of `[]` when there are no merge requests.
+    if out.stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut prs = if program == "gh" {
+        parse_github_pr_list(&out.stdout)?
+    } else {
+        parse_gitlab_mr_list(&out.stdout)?
+    };
+    prs.truncate(limit);
+    Ok(prs)
+}
+
+/// Last `http(s)://` token in `text`, which is where `gh` and `glab` print the new PR's URL.
+fn extract_url(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .flat_map(|l| l.split_whitespace().rev())
+        .find(|t| t.starts_with("https://") || t.starts_with("http://"))
+        .map(str::to_string)
+}
+
+/// Opens a pull request / merge request for the current branch and returns its URL.
+///
+/// The branch must already be pushed (see [`push_branch`](crate::push_branch)).
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails.
+pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<String> {
+    if title.trim().is_empty() {
+        return Err(Error::InvalidInput("empty PR title".to_string()));
+    }
+    let dir = absolute(dir)?;
+    let (program, mut args) = match detect_pr_host(&dir) {
+        PrHost::GitHub => (
+            "gh",
+            vec![
+                "pr".to_string(),
+                "create".to_string(),
+                format!("--title={title}"),
+                format!("--body={body}"),
+            ],
+        ),
+        PrHost::GitLab => (
+            "glab",
+            vec![
+                "mr".to_string(),
+                "create".to_string(),
+                format!("--title={title}"),
+                format!("--description={body}"),
+                "--yes".to_string(),
+            ],
+        ),
+        _ => {
+            return Err(Error::InvalidInput(
+                "origin is not a GitHub or GitLab remote".to_string(),
+            ));
+        }
+    };
+    if draft {
+        args.push("--draft".to_string());
+    }
+    let out = run_cli(&dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, &args[..2].join(" "), &out));
+    }
+    extract_url(&out.stdout)
+        .or_else(|| extract_url(&out.stderr))
+        .ok_or_else(|| Error::Parse(format!("no PR url in `{program}` output: {}", out.stdout)))
+}
+
+/// Checks out the pull request / merge request `number` in `dir` with `gh pr checkout` or
+/// `glab mr checkout` and returns the CLI's output.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
+/// (for example with a dirty working tree).
+pub fn checkout_pr(dir: &Path, number: u64) -> Result<String> {
+    let dir = absolute(dir)?;
+    let (program, args) = match detect_pr_host(&dir) {
+        PrHost::GitHub => (
+            "gh",
+            ["pr", "checkout", &number.to_string()].map(String::from),
+        ),
+        PrHost::GitLab => (
+            "glab",
+            ["mr", "checkout", &number.to_string()].map(String::from),
+        ),
+        _ => {
+            return Err(Error::InvalidInput(
+                "origin is not a GitHub or GitLab remote".to_string(),
+            ));
+        }
+    };
+    let out = run_cli(&dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, &args[..2].join(" "), &out));
+    }
+    // `gh` and `glab` report progress on stderr.
+    Ok([out.stdout, out.stderr]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GH: &str = r#"{"baseRefName":"main","headRefName":"feat/x","isDraft":true,"number":42,
+        "state":"OPEN","title":"Add x","url":"https://github.com/o/r/pull/42"}"#;
+    const GL: &str = r#"{"iid":7,"title":"Draft: Fix y","state":"opened","draft":true,
+        "source_branch":"fix-y","target_branch":"main","web_url":"https://gitlab.com/o/r/-/merge_requests/7"}"#;
+
+    #[test]
+    fn github_json() {
+        let pr = parse_github_pr(GH).unwrap();
+        assert_eq!(pr.host, PrHost::GitHub);
+        assert_eq!((pr.number, pr.state.as_str()), (42, "OPEN"));
+        assert!(pr.is_draft);
+        assert_eq!(
+            (pr.head_branch.as_str(), pr.base_branch.as_str()),
+            ("feat/x", "main")
+        );
+        assert_eq!(pr.url, "https://github.com/o/r/pull/42");
+        assert!(parse_github_pr("{}").is_err());
+        assert!(parse_github_pr("nope").is_err());
+    }
+
+    #[test]
+    fn gitlab_json() {
+        let mr = parse_gitlab_mr(GL).unwrap();
+        assert_eq!(mr.host, PrHost::GitLab);
+        assert_eq!((mr.number, mr.state.as_str()), (7, "OPEN"));
+        assert!(mr.is_draft);
+        assert_eq!(mr.head_branch, "fix-y");
+        let merged = GL
+            .replace("opened", "merged")
+            .replace("Draft: ", "")
+            .replace("true", "false");
+        let mr = parse_gitlab_mr(&merged).unwrap();
+        assert_eq!(mr.state, "MERGED");
+        assert!(!mr.is_draft);
+    }
+
+    #[test]
+    fn host_from_url() {
+        for (url, want) in [
+            ("https://github.com/o/r.git", PrHost::GitHub),
+            ("git@github.com:o/r.git", PrHost::GitHub),
+            ("ssh://git@ssh.github.com:443/o/r.git", PrHost::GitHub),
+            ("https://user:pw@GitHub.com/o/r", PrHost::GitHub),
+            ("https://gitlab.com/o/r.git", PrHost::GitLab),
+            ("git@gitlab.example.org:grp/sub/r.git", PrHost::GitLab),
+            ("https://bitbucket.org/o/r.git", PrHost::Bitbucket),
+            ("git@bitbucket.org:o/r.git", PrHost::Bitbucket),
+            ("https://codeberg.org/o/r.git", PrHost::Forgejo),
+            ("https://gitea.example.com/o/r.git", PrHost::Forgejo),
+            ("https://forgejo.example.com/o/r", PrHost::Forgejo),
+            ("https://dev.azure.com/org/proj/_git/r", PrHost::AzureDevOps),
+            ("git@ssh.dev.azure.com:v3/org/proj/r", PrHost::AzureDevOps),
+            (
+                "https://org.visualstudio.com/proj/_git/r",
+                PrHost::AzureDevOps,
+            ),
+            ("/srv/git/github.com/r.git", PrHost::Other),
+            ("", PrHost::Other),
+        ] {
+            assert_eq!(pr_host_from_url(url), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn github_list_json() {
+        let list = format!("[{GH},{}]", GH.replace("42", "43").replace("true", "false"));
+        let prs = parse_github_pr_list(&list).unwrap();
+        assert_eq!(prs.len(), 2);
+        assert_eq!((prs[1].number, prs[1].is_draft), (43, false));
+        assert!(parse_github_pr_list("[]").unwrap().is_empty());
+        assert!(parse_github_pr_list(GH).is_err());
+        assert!(parse_github_pr_list("[{}]").is_err());
+    }
+
+    #[test]
+    fn gitlab_list_json() {
+        let prs = parse_gitlab_mr_list(&format!("[{GL}]")).unwrap();
+        assert_eq!((prs.len(), prs[0].number), (1, 7));
+        assert!(parse_gitlab_mr_list("{}").is_err());
+    }
+
+    #[test]
+    fn github_checks_json() {
+        let checks = parse_github_pr_checks(
+            r#"[{"name":"build","state":"success","link":"https://x/1"},
+                {"name":"lint","state":"PENDING","link":""}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            checks,
+            vec![
+                PrCheck {
+                    name: "build".into(),
+                    state: "SUCCESS".into(),
+                    link: Some("https://x/1".into())
+                },
+                PrCheck {
+                    name: "lint".into(),
+                    state: "PENDING".into(),
+                    link: None
+                },
+            ]
+        );
+        assert!(parse_github_pr_checks("[]").unwrap().is_empty());
+        assert!(parse_github_pr_checks(r#"[{"state":"x"}]"#).is_err());
+        assert!(parse_github_pr_checks("nope").is_err());
+    }
+
+    #[test]
+    fn url_extraction() {
+        assert_eq!(
+            extract_url("Creating pull request\n\nhttps://github.com/o/r/pull/1\n").as_deref(),
+            Some("https://github.com/o/r/pull/1")
+        );
+        assert_eq!(extract_url("no link here"), None);
+    }
+}

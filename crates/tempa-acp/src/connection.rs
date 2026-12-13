@@ -1,0 +1,888 @@
+//! The ACP client: one child process, three helper threads, a handle.
+//!
+//! Threads: a writer draining an unbounded queue into the child's stdin (so
+//! handle methods never block on a full pipe), a reader parsing stdout, and a
+//! stderr forwarder. All shared state lives in [`Core`] behind one mutex.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::error::{AcpError, Result};
+use crate::event::{AgentEvent, McpServerSpec, PermissionDecision};
+use crate::fsops::{self, FsError};
+use crate::launch::AgentLaunch;
+use crate::wire::{self, PROTOCOL_VERSION};
+
+/// How long [`AgentConnection::spawn`] waits for the `initialize` answer.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a shut down agent gets to exit on stdin EOF before it is killed.
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+/// How long the reader waits for the child to be reaped after stdout closed.
+const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Options for the client side of the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientOptions {
+    /// Advertise and serve `fs/read_text_file` (confined to the session cwd).
+    pub allow_fs_read: bool,
+    /// Advertise and serve `fs/write_text_file` (confined to the session cwd).
+    pub allow_fs_write: bool,
+    /// Client name sent in `clientInfo`.
+    pub client_name: String,
+    /// Client version sent in `clientInfo`.
+    pub client_version: String,
+}
+
+impl Default for ClientOptions {
+    /// Both file capabilities on, client name `tempa`, this crate's version.
+    fn default() -> Self {
+        Self {
+            allow_fs_read: true,
+            allow_fs_write: true,
+            client_name: "tempa".to_owned(),
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+}
+
+/// What to do with the response to a request we sent.
+enum Pending {
+    Initialize(mpsc::Sender<std::result::Result<(), String>>),
+    NewSession {
+        cwd: PathBuf,
+    },
+    LoadSession {
+        session_id: String,
+        cwd: PathBuf,
+    },
+    Prompt {
+        session_id: String,
+    },
+    SetModel {
+        session_id: String,
+        model_id: String,
+    },
+    SetMode {
+        session_id: String,
+        mode_id: String,
+    },
+    SetConfigOption {
+        session_id: String,
+    },
+}
+
+impl Pending {
+    fn method(&self) -> &'static str {
+        match self {
+            Pending::Initialize(_) => "initialize",
+            Pending::NewSession { .. } => "session/new",
+            Pending::LoadSession { .. } => "session/load",
+            Pending::Prompt { .. } => "session/prompt",
+            Pending::SetModel { .. } => "session/set_model",
+            Pending::SetMode { .. } => "session/set_mode",
+            Pending::SetConfigOption { .. } => "session/set_config_option",
+        }
+    }
+}
+
+/// A permission request waiting for the user.
+struct PendingPermission {
+    rpc_id: Value,
+    session_id: String,
+}
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<u64, Pending>,
+    permissions: HashMap<String, PendingPermission>,
+    session_roots: HashMap<String, PathBuf>,
+    next_permission: u64,
+}
+
+struct Core {
+    launch_name: String,
+    options: ClientOptions,
+    /// Canonical spawn directory, the fs root for sessions without their own.
+    root: PathBuf,
+    events: async_channel::Sender<AgentEvent>,
+    outgoing: async_channel::Sender<String>,
+    state: Mutex<State>,
+    next_id: AtomicU64,
+    can_load_session: AtomicBool,
+    closing: AtomicBool,
+    exited: AtomicBool,
+    child: Mutex<Child>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read one `\n`-terminated line, lossily decoded, without the line ending.
+/// Returns `None` at EOF or on a read error.
+fn read_line(reader: &mut impl BufRead) -> Option<String> {
+    let mut buf = Vec::new();
+    match reader.read_until(b'\n', &mut buf) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => {
+            while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                buf.pop();
+            }
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        }
+    }
+}
+
+fn parse_params<T: DeserializeOwned>(params: Option<&Value>) -> Option<T> {
+    serde_json::from_value(params?.clone()).ok()
+}
+
+impl Core {
+    fn emit(&self, event: AgentEvent) {
+        // The receiver may be gone; the GUI is then not interested any more.
+        let _ = self.events.try_send(event);
+    }
+
+    fn send_json(&self, value: &Value) -> Result<()> {
+        self.outgoing
+            .try_send(value.to_string())
+            .map_err(|_| AcpError::Closed)
+    }
+
+    fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<()> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        // Register before sending so a fast response cannot be missed.
+        lock(&self.state).pending.insert(id, pending);
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.send_json(&message).inspect_err(|_| {
+            lock(&self.state).pending.remove(&id);
+        })
+    }
+
+    fn send_notification(&self, method: &str, params: Value) -> Result<()> {
+        self.send_json(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    fn respond(&self, id: Value, result: Value) {
+        let _ = self.send_json(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
+    fn respond_error(&self, id: Value, code: i64, message: &str) {
+        let _ = self.send_json(
+            &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+        );
+    }
+
+    fn permission_response(decision: &PermissionDecision) -> Value {
+        match decision {
+            PermissionDecision::Selected(option_id) => {
+                json!({"outcome": {"outcome": "selected", "optionId": option_id}})
+            }
+            PermissionDecision::Cancelled => json!({"outcome": {"outcome": "cancelled"}}),
+        }
+    }
+
+    /// Close the outgoing queue (the child sees stdin EOF) and kill the child
+    /// if it does not exit within the grace period. Does not block.
+    fn shutdown(self: &Arc<Self>) {
+        if self.closing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.outgoing.close();
+        let core = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("acp-reaper".into())
+            .spawn(move || {
+                let deadline = Instant::now() + SHUTDOWN_GRACE;
+                while Instant::now() < deadline {
+                    if core.exited.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                if !core.exited.load(Ordering::SeqCst) {
+                    let _ = lock(&core.child).kill();
+                }
+            });
+        if spawned.is_err() {
+            let _ = lock(&self.child).kill();
+        }
+    }
+
+    fn session_root(&self, session_id: &str) -> PathBuf {
+        lock(&self.state)
+            .session_roots
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| self.root.clone())
+    }
+
+    // ---- incoming messages -------------------------------------------------
+
+    fn handle_line(&self, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            self.emit(AgentEvent::Stderr {
+                line: line.to_owned(),
+            });
+            return;
+        };
+        let method = message.get("method").and_then(Value::as_str);
+        let id = message.get("id").filter(|id| !id.is_null()).cloned();
+        match (method, id) {
+            (Some(method), Some(id)) => self.handle_request(method, id, message.get("params")),
+            (Some(method), None) => self.handle_notification(method, message.get("params")),
+            (None, Some(id)) => self.handle_response(&id, &message),
+            (None, None) => log::debug!("ignoring message without method and id"),
+        }
+    }
+
+    fn handle_notification(&self, method: &str, params: Option<&Value>) {
+        if method == "session/update" {
+            for event in params.map(wire::session_update_events).unwrap_or_default() {
+                self.emit(event);
+            }
+        } else {
+            log::debug!("ignoring notification `{method}`");
+        }
+    }
+
+    fn handle_request(&self, method: &str, id: Value, params: Option<&Value>) {
+        match method {
+            "session/request_permission" => self.handle_permission_request(id, params),
+            "fs/read_text_file" => self.handle_read(id, params),
+            "fs/write_text_file" => self.handle_write(id, params),
+            other => self.respond_error(
+                id,
+                -32601,
+                &format!("method not supported by this client: {other}"),
+            ),
+        }
+    }
+
+    fn handle_permission_request(&self, rpc_id: Value, params: Option<&Value>) {
+        let Some(request) = parse_params::<wire::PermissionParams>(params) else {
+            self.respond_error(rpc_id, -32602, "invalid session/request_permission params");
+            return;
+        };
+        let request_id = {
+            let mut state = lock(&self.state);
+            state.next_permission += 1;
+            let request_id = format!("perm-{}", state.next_permission);
+            state.permissions.insert(
+                request_id.clone(),
+                PendingPermission {
+                    rpc_id,
+                    session_id: request.session_id.clone(),
+                },
+            );
+            request_id
+        };
+        self.emit(request.into_event(request_id));
+    }
+
+    fn handle_read(&self, id: Value, params: Option<&Value>) {
+        if !self.options.allow_fs_read {
+            self.respond_error(
+                id,
+                -32601,
+                "fs/read_text_file is not enabled by this client",
+            );
+            return;
+        }
+        let Some(p) = parse_params::<wire::ReadParams>(params) else {
+            self.respond_error(id, -32602, "invalid fs/read_text_file params");
+            return;
+        };
+        let root = self.session_root(&p.session_id);
+        match fsops::read_text(&root, Path::new(&p.path), p.line, p.limit) {
+            Ok(content) => self.respond(id, json!({"content": content})),
+            Err(e) => {
+                if matches!(e, FsError::Outside(_)) {
+                    self.emit(AgentEvent::Error {
+                        message: format!("refused file read: {}", e.message()),
+                    });
+                }
+                self.respond_error(id, e.code(), &e.message());
+            }
+        }
+    }
+
+    fn handle_write(&self, id: Value, params: Option<&Value>) {
+        if !self.options.allow_fs_write {
+            self.respond_error(
+                id,
+                -32601,
+                "fs/write_text_file is not enabled by this client",
+            );
+            return;
+        }
+        let Some(p) = parse_params::<wire::WriteParams>(params) else {
+            self.respond_error(id, -32602, "invalid fs/write_text_file params");
+            return;
+        };
+        let root = self.session_root(&p.session_id);
+        match fsops::write_text(&root, Path::new(&p.path), &p.content) {
+            Ok(path) => {
+                self.respond(id, json!({}));
+                self.emit(AgentEvent::FileWritten { path });
+            }
+            Err(e) => {
+                self.emit(AgentEvent::Error {
+                    message: format!("refused file write: {}", e.message()),
+                });
+                self.respond_error(id, e.code(), &e.message());
+            }
+        }
+    }
+
+    fn handle_response(&self, id: &Value, message: &Value) {
+        let Some(pending) = id
+            .as_u64()
+            .and_then(|id| lock(&self.state).pending.remove(&id))
+        else {
+            log::debug!("ignoring response with unknown id {id}");
+            return;
+        };
+        if let Some(error) = message.get("error") {
+            let text = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            self.fail_pending(pending, format!("{text} (code {code})"));
+            return;
+        }
+        let result = message.get("result").cloned().unwrap_or(Value::Null);
+        match pending {
+            Pending::Initialize(done) => {
+                let _ = done.send(self.finish_initialize(&result));
+            }
+            Pending::NewSession { cwd } => match result.get("sessionId").and_then(Value::as_str) {
+                Some(session_id) => {
+                    lock(&self.state)
+                        .session_roots
+                        .insert(session_id.to_owned(), cwd);
+                    self.emit_session_started(session_id.to_owned(), &result);
+                }
+                None => self.emit(AgentEvent::Error {
+                    message: "session/new answered without a sessionId".to_owned(),
+                }),
+            },
+            Pending::LoadSession { session_id, cwd } => {
+                lock(&self.state)
+                    .session_roots
+                    .insert(session_id.clone(), cwd);
+                self.emit_session_started(session_id, &result);
+            }
+            Pending::SetModel {
+                session_id,
+                model_id,
+            } => match result.get("configOptions") {
+                Some(options) => self.emit(AgentEvent::ConfigOptionsUpdated {
+                    session_id,
+                    config_options: wire::parse_config_options(options),
+                }),
+                None => log::debug!("model of {session_id} set to {model_id}; no configOptions"),
+            },
+            // Not every agent sends `current_mode_update`, so the response
+            // itself confirms the switch.
+            Pending::SetMode {
+                session_id,
+                mode_id,
+            } => self.emit(AgentEvent::ModeUpdated {
+                session_id,
+                mode_id,
+            }),
+            Pending::SetConfigOption { session_id } => {
+                if let Some(options) = result.get("configOptions") {
+                    self.emit(AgentEvent::ConfigOptionsUpdated {
+                        session_id,
+                        config_options: wire::parse_config_options(options),
+                    });
+                }
+            }
+            Pending::Prompt { session_id } => {
+                let stop_reason = result
+                    .get("stopReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("end_turn")
+                    .to_owned();
+                self.emit(AgentEvent::PromptFinished {
+                    session_id,
+                    stop_reason,
+                });
+            }
+        }
+    }
+
+    /// `SessionConfig` when the result has any, then `SessionStarted`, so the
+    /// GUI knows the models and modes before it sends the first prompt.
+    fn emit_session_started(&self, session_id: String, result: &Value) {
+        let config = wire::parse_session_config(result);
+        if !config.is_empty() {
+            self.emit(AgentEvent::SessionConfig {
+                session_id: session_id.clone(),
+                config,
+            });
+        }
+        self.emit(AgentEvent::SessionStarted { session_id });
+    }
+
+    fn fail_pending(&self, pending: Pending, text: String) {
+        let message = format!("{} failed: {text}", pending.method());
+        match pending {
+            Pending::Initialize(done) => {
+                let _ = done.send(Err(message));
+            }
+            Pending::Prompt { session_id } => {
+                self.emit(AgentEvent::Error { message });
+                self.emit(AgentEvent::PromptFinished {
+                    session_id,
+                    stop_reason: "error".to_owned(),
+                });
+            }
+            _ => self.emit(AgentEvent::Error { message }),
+        }
+    }
+
+    fn finish_initialize(&self, result: &Value) -> std::result::Result<(), String> {
+        let init: wire::InitializeResult = serde_json::from_value(result.clone())
+            .map_err(|e| format!("invalid initialize result: {e}"))?;
+        if init.protocol_version != PROTOCOL_VERSION {
+            return Err(format!(
+                "agent speaks ACP protocol version {}, this client supports {PROTOCOL_VERSION}",
+                init.protocol_version
+            ));
+        }
+        self.can_load_session
+            .store(init.can_load_session(), Ordering::SeqCst);
+        let (agent_name, agent_version) = init.agent(&self.launch_name);
+        self.emit(AgentEvent::Initialized {
+            agent_name,
+            agent_version,
+            protocol_version: init.protocol_version,
+            can_load_session: init.can_load_session(),
+        });
+        Ok(())
+    }
+
+    /// Called by the reader once stdout is closed: fail what is pending, reap
+    /// the child and announce the exit.
+    fn finish(&self, stderr_done: &mpsc::Receiver<()>) {
+        self.outgoing.close();
+        let pending: Vec<Pending> = {
+            let mut state = lock(&self.state);
+            state.permissions.clear();
+            state.pending.drain().map(|(_, p)| p).collect()
+        };
+        for p in pending {
+            if let Pending::Initialize(done) = p {
+                let _ = done.send(Err("agent exited before it answered initialize".to_owned()));
+            }
+        }
+
+        let deadline = Instant::now() + REAP_TIMEOUT;
+        let code = loop {
+            let status = lock(&self.child).try_wait();
+            match status {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Ok(None) | Err(_) => {
+                    let mut child = lock(&self.child);
+                    let _ = child.kill();
+                    break child.wait().ok().and_then(|s| s.code());
+                }
+            }
+        };
+        // Let trailing stderr lines arrive before the final event.
+        let _ = stderr_done.recv_timeout(Duration::from_millis(500));
+        self.exited.store(true, Ordering::SeqCst);
+        self.emit(AgentEvent::Exited { code });
+        self.events.close();
+    }
+}
+
+/// Keeps the child alive for as long as any handle clone exists.
+struct Guard(Arc<Core>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// A running agent. Cheap to clone, `Send + Sync`, and every method returns
+/// immediately; results arrive on the event channel returned by
+/// [`AgentConnection::spawn`].
+///
+/// The agent is shut down when the last clone is dropped or when
+/// [`AgentConnection::shutdown`] is called.
+#[derive(Clone)]
+pub struct AgentConnection {
+    core: Arc<Core>,
+    _guard: Arc<Guard>,
+}
+
+impl std::fmt::Debug for AgentConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentConnection")
+            .field("agent", &self.core.launch_name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentConnection {
+    /// Start the agent in `cwd`, run the `initialize` handshake and return the
+    /// handle together with the event channel.
+    ///
+    /// This call **blocks** until the handshake finishes (at most 60 seconds),
+    /// so call it from a background thread, not from the UI thread. The first
+    /// event on the channel is [`AgentEvent::Initialized`]. The channel closes
+    /// after [`AgentEvent::Exited`].
+    ///
+    /// `cwd` is the agent's working directory and the default root that file
+    /// requests are confined to.
+    pub fn spawn(
+        launch: AgentLaunch,
+        cwd: PathBuf,
+        options: ClientOptions,
+    ) -> Result<(AgentConnection, async_channel::Receiver<AgentEvent>)> {
+        let root = cwd.canonicalize().map_err(|source| AcpError::InvalidCwd {
+            path: cwd.clone(),
+            source,
+        })?;
+        let spawn_error = |source| AcpError::Spawn {
+            program: launch.program.clone(),
+            source,
+        };
+
+        let mut child = Command::new(&launch.program)
+            .args(&launch.args)
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(spawn_error)?;
+        let (stdin, stdout, stderr) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(i), Some(o), Some(e)) => (i, o, e),
+                _ => {
+                    let _ = child.kill();
+                    return Err(spawn_error(std::io::Error::other(
+                        "child stdio pipes are unavailable",
+                    )));
+                }
+            };
+
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let (out_tx, out_rx) = async_channel::unbounded::<String>();
+        let core = Arc::new(Core {
+            launch_name: launch.name.clone(),
+            options: options.clone(),
+            root,
+            events: events_tx,
+            outgoing: out_tx,
+            state: Mutex::new(State::default()),
+            next_id: AtomicU64::new(1),
+            can_load_session: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
+            child: Mutex::new(child),
+        });
+        let guard = Arc::new(Guard(Arc::clone(&core)));
+
+        if let Err(e) = start_threads(&core, out_rx, stdin, stdout, stderr) {
+            return Err(spawn_error(e));
+        }
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let params = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientCapabilities": {
+                "fs": {
+                    "readTextFile": options.allow_fs_read,
+                    "writeTextFile": options.allow_fs_write,
+                },
+                "terminal": false,
+            },
+            "clientInfo": {"name": options.client_name, "version": options.client_version},
+        });
+        core.send_request("initialize", params, Pending::Initialize(done_tx))?;
+
+        match done_rx.recv_timeout(INITIALIZE_TIMEOUT) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => return Err(AcpError::Initialize(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(AcpError::Initialize(format!(
+                    "no answer within {} seconds",
+                    INITIALIZE_TIMEOUT.as_secs()
+                )));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(AcpError::Initialize(
+                    "connection closed during initialize".to_owned(),
+                ));
+            }
+        }
+        // `guard` is dropped on every error path above, which shuts the child down.
+        Ok((
+            AgentConnection {
+                core,
+                _guard: guard,
+            },
+            events_rx,
+        ))
+    }
+
+    /// Ask the agent for a new session in `cwd` (must exist). The answer
+    /// arrives as [`AgentEvent::SessionStarted`], preceded by
+    /// [`AgentEvent::SessionConfig`] when the agent reports models, modes or
+    /// config options. File requests of that session
+    /// are confined to `cwd`.
+    pub fn new_session(&self, cwd: PathBuf) -> Result<()> {
+        self.new_session_with_mcp(cwd, &[])
+    }
+
+    /// Like [`AgentConnection::new_session`], handing `mcp_servers` to the
+    /// agent in the `session/new` `mcpServers` array.
+    pub fn new_session_with_mcp(&self, cwd: PathBuf, mcp_servers: &[McpServerSpec]) -> Result<()> {
+        let cwd = cwd
+            .canonicalize()
+            .map_err(|source| AcpError::InvalidCwd { path: cwd, source })?;
+        let params = json!({"cwd": cwd, "mcpServers": mcp_servers_json(mcp_servers)});
+        self.core
+            .send_request("session/new", params, Pending::NewSession { cwd })
+    }
+
+    /// Resume the agent session `native_id` in `cwd`. Returns
+    /// [`AcpError::LoadSessionUnsupported`] unless the agent advertised
+    /// `loadSession`. The agent replays history as message events, then
+    /// [`AgentEvent::SessionStarted`] arrives.
+    pub fn load_session(&self, native_id: &str, cwd: PathBuf) -> Result<()> {
+        if !self.core.can_load_session.load(Ordering::SeqCst) {
+            return Err(AcpError::LoadSessionUnsupported);
+        }
+        let cwd = cwd
+            .canonicalize()
+            .map_err(|source| AcpError::InvalidCwd { path: cwd, source })?;
+        let params = json!({"sessionId": native_id, "cwd": cwd, "mcpServers": []});
+        let pending = Pending::LoadSession {
+            session_id: native_id.to_owned(),
+            cwd,
+        };
+        self.core.send_request("session/load", params, pending)
+    }
+
+    /// Send a text prompt. Progress arrives as events and the turn ends with
+    /// [`AgentEvent::PromptFinished`].
+    pub fn prompt(&self, session_id: &str, text: &str) -> Result<()> {
+        let params = json!({
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": text}],
+        });
+        self.core.send_request(
+            "session/prompt",
+            params,
+            Pending::Prompt {
+                session_id: session_id.to_owned(),
+            },
+        )
+    }
+
+    /// Switch the model of a session (`session/set_model`). When the agent
+    /// answers with its updated options they arrive as
+    /// [`AgentEvent::ConfigOptionsUpdated`]. Failures arrive as
+    /// [`AgentEvent::Error`].
+    pub fn set_model(
+        &self,
+        session_id: impl Into<String>,
+        model_id: impl Into<String>,
+    ) -> Result<()> {
+        let (session_id, model_id) = (session_id.into(), model_id.into());
+        let params = json!({"sessionId": &session_id, "modelId": &model_id});
+        let pending = Pending::SetModel {
+            session_id,
+            model_id,
+        };
+        self.core.send_request("session/set_model", params, pending)
+    }
+
+    /// Switch the mode of a session (`session/set_mode`). Success arrives as
+    /// [`AgentEvent::ModeUpdated`] (a second one may follow if the agent also
+    /// notifies). Failures arrive as [`AgentEvent::Error`].
+    pub fn set_mode(
+        &self,
+        session_id: impl Into<String>,
+        mode_id: impl Into<String>,
+    ) -> Result<()> {
+        let (session_id, mode_id) = (session_id.into(), mode_id.into());
+        let params = json!({"sessionId": &session_id, "modeId": &mode_id});
+        let pending = Pending::SetMode {
+            session_id,
+            mode_id,
+        };
+        self.core.send_request("session/set_mode", params, pending)
+    }
+
+    /// Set a config option of a session (`session/set_config_option`). When
+    /// the agent answers with the updated options they arrive as
+    /// [`AgentEvent::ConfigOptionsUpdated`].
+    pub fn set_config_option(
+        &self,
+        session_id: impl Into<String>,
+        config_id: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<()> {
+        let session_id = session_id.into();
+        let params = json!({
+            "sessionId": session_id,
+            "configId": config_id.into(),
+            "value": value.into(),
+        });
+        self.core.send_request(
+            "session/set_config_option",
+            params,
+            Pending::SetConfigOption { session_id },
+        )
+    }
+
+    /// Cancel the running turn of a session. Permission requests of that
+    /// session that are still open are answered as cancelled. The turn ends
+    /// with [`AgentEvent::PromptFinished`] (usually `cancelled`).
+    pub fn cancel(&self, session_id: &str) -> Result<()> {
+        let open: Vec<Value> = {
+            let mut state = lock(&self.core.state);
+            let ids: Vec<String> = state
+                .permissions
+                .iter()
+                .filter(|(_, p)| p.session_id == session_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.iter()
+                .filter_map(|id| state.permissions.remove(id))
+                .map(|p| p.rpc_id)
+                .collect()
+        };
+        for rpc_id in open {
+            self.core.respond(
+                rpc_id,
+                Core::permission_response(&PermissionDecision::Cancelled),
+            );
+        }
+        self.core
+            .send_notification("session/cancel", json!({"sessionId": session_id}))
+    }
+
+    /// Answer a [`AgentEvent::PermissionRequest`].
+    pub fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> Result<()> {
+        let pending = lock(&self.core.state).permissions.remove(request_id);
+        let Some(pending) = pending else {
+            return Err(AcpError::UnknownPermissionRequest(request_id.to_owned()));
+        };
+        self.core
+            .respond(pending.rpc_id, Core::permission_response(&decision));
+        Ok(())
+    }
+
+    /// Stop the agent: close its stdin and kill it if it does not exit
+    /// promptly. Returns immediately; [`AgentEvent::Exited`] confirms it.
+    pub fn shutdown(&self) {
+        self.core.shutdown();
+    }
+}
+
+fn start_threads(
+    core: &Arc<Core>,
+    out_rx: async_channel::Receiver<String>,
+    mut stdin: impl Write + Send + 'static,
+    stdout: impl Read + Send + 'static,
+    stderr: impl Read + Send + 'static,
+) -> std::io::Result<()> {
+    let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
+
+    thread::Builder::new()
+        .name("acp-writer".into())
+        .spawn(move || {
+            while let Ok(line) = out_rx.recv_blocking() {
+                if stdin
+                    .write_all(line.as_bytes())
+                    .and_then(|()| stdin.write_all(b"\n"))
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            // Dropping stdin here signals EOF to the agent.
+        })?;
+
+    let stderr_core = Arc::clone(core);
+    thread::Builder::new()
+        .name("acp-stderr".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            while let Some(line) = read_line(&mut reader) {
+                stderr_core.emit(AgentEvent::Stderr { line });
+            }
+            let _ = stderr_done_tx.send(());
+        })?;
+
+    let reader_core = Arc::clone(core);
+    thread::Builder::new()
+        .name("acp-reader".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            while let Some(line) = read_line(&mut reader) {
+                if !line.trim().is_empty() {
+                    reader_core.handle_line(&line);
+                }
+            }
+            reader_core.finish(&stderr_done_rx);
+        })?;
+    Ok(())
+}
+
+fn mcp_servers_json(servers: &[McpServerSpec]) -> Vec<Value> {
+    servers
+        .iter()
+        .map(|s| {
+            let env: Vec<Value> = s
+                .env
+                .iter()
+                .map(|(k, v)| json!({"name": k, "value": v}))
+                .collect();
+            json!({"name": s.name, "command": s.command, "args": s.args, "env": env})
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_is_send_sync_and_clone() {
+        fn assert_traits<T: Send + Sync + Clone>() {}
+        assert_traits::<AgentConnection>();
+    }
+
+    #[test]
+    fn read_line_strips_line_endings_and_survives_bad_utf8() {
+        let mut data: &[u8] = b"abc\r\n\xff\xfe\nlast";
+        assert_eq!(read_line(&mut data).as_deref(), Some("abc"));
+        assert_eq!(read_line(&mut data).as_deref(), Some("\u{fffd}\u{fffd}"));
+        assert_eq!(read_line(&mut data).as_deref(), Some("last"));
+        assert_eq!(read_line(&mut data), None);
+    }
+}

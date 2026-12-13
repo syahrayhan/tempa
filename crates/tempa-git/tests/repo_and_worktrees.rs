@@ -1,0 +1,273 @@
+mod common;
+
+use tempa_git::{Error, Repo, is_git_available, sanitize_branch_name};
+
+use common::run_git;
+
+#[test]
+fn discover_from_root_and_subdirectory() {
+    let t = repo!(committed);
+    t.write("deep/er/file.txt", "x\n");
+    let from_root = Repo::discover(&t.root).unwrap();
+    assert_eq!(from_root.root(), t.root);
+    let from_sub = Repo::discover(t.path("deep/er")).unwrap();
+    assert_eq!(from_sub.root(), t.root);
+}
+
+#[test]
+fn discover_rejects_non_repositories_and_missing_paths() {
+    if !is_git_available() {
+        eprintln!("skipping: `git` is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    match Repo::discover(tmp.path()) {
+        Err(Error::NotARepository(p)) => assert_eq!(p, tmp.path()),
+        other => panic!("expected NotARepository, got {other:?}"),
+    }
+    let missing = tmp.path().join("nope");
+    assert!(matches!(
+        Repo::discover(&missing),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn branch_and_head_detection() {
+    let t = repo!();
+    let repo = Repo::discover(&t.root).unwrap();
+    // Unborn branch: named, but no commit yet.
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("main"));
+    assert_eq!(repo.head_commit().unwrap(), None);
+
+    t.write("a.txt", "a\n");
+    let sha = t.commit_all("first");
+    assert_eq!(repo.head_commit().unwrap().as_deref(), Some(sha.as_str()));
+    assert_eq!(sha.len(), 40);
+
+    t.git(&["checkout", "-q", "-b", "feature/x"]);
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature/x"));
+
+    t.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(repo.current_branch().unwrap(), None);
+    assert_eq!(repo.head_commit().unwrap().as_deref(), Some(sha.as_str()));
+}
+
+#[test]
+fn default_branch_resolution() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    assert_eq!(repo.default_branch().unwrap(), "main");
+
+    // origin/HEAD wins over local candidates.
+    t.git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/develop",
+    ]);
+    assert_eq!(repo.default_branch().unwrap(), "develop");
+}
+
+#[test]
+fn default_branch_falls_back_to_master_then_current() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    t.git(&["branch", "-m", "main", "master"]);
+    assert_eq!(repo.default_branch().unwrap(), "master");
+
+    t.git(&["branch", "-m", "master", "work"]);
+    assert_eq!(repo.default_branch().unwrap(), "work");
+
+    t.git(&["checkout", "-q", "--detach"]);
+    t.git(&["branch", "-D", "work"]);
+    assert!(matches!(repo.default_branch(), Err(Error::NoDefaultBranch)));
+}
+
+#[test]
+fn create_list_and_remove_worktree() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let wt_dir = parent.path().join("agent thread 1");
+
+    let wt = repo.create_worktree(&wt_dir, "agent/one", None).unwrap();
+    assert_eq!(wt.branch.as_deref(), Some("agent/one"));
+    assert!(!wt.is_main && !wt.locked);
+    assert_eq!(wt.head, repo.head_commit().unwrap().unwrap());
+    assert_eq!(
+        wt.path.canonicalize().unwrap(),
+        wt_dir.canonicalize().unwrap()
+    );
+    assert!(wt_dir.join("README.md").is_file());
+
+    let all = repo.list_worktrees().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all[0].is_main);
+    assert_eq!(all[0].path.canonicalize().unwrap(), t.root);
+    assert_eq!(all[0].branch.as_deref(), Some("main"));
+    assert_eq!(all[1], wt);
+
+    // The linked worktree is itself discoverable and reports its own branch.
+    let linked = Repo::discover(&wt_dir).unwrap();
+    assert_eq!(
+        linked.current_branch().unwrap().as_deref(),
+        Some("agent/one")
+    );
+
+    repo.remove_worktree(&wt_dir, false).unwrap();
+    assert!(!wt_dir.exists());
+    assert_eq!(repo.list_worktrees().unwrap().len(), 1);
+    // The branch survives removal.
+    t.git(&["rev-parse", "--verify", "refs/heads/agent/one"]);
+}
+
+#[test]
+fn create_worktree_uses_base_ref_and_existing_branches() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let first = repo.head_commit().unwrap().unwrap();
+    t.write("more.txt", "more\n");
+    t.commit_all("second");
+    t.git(&["tag", "v1", &first]);
+    let parent = tempfile::tempdir().unwrap();
+
+    let from_tag = repo
+        .create_worktree(&parent.path().join("a"), "from-tag", Some("v1"))
+        .unwrap();
+    assert_eq!(from_tag.head, first);
+
+    t.git(&["branch", "existing"]);
+    let existing = repo
+        .create_worktree(&parent.path().join("b"), "existing", Some("v1"))
+        .unwrap();
+    assert_eq!(existing.branch.as_deref(), Some("existing"));
+    assert_eq!(existing.head, repo.head_commit().unwrap().unwrap());
+
+    // A branch cannot be checked out in two worktrees.
+    assert!(matches!(
+        repo.create_worktree(&parent.path().join("c"), "existing", None),
+        Err(Error::Git { .. })
+    ));
+}
+
+#[test]
+fn create_worktree_rejects_bad_names() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("w");
+    for bad in ["has space", "-leading", "", "a..b", "x.lock"] {
+        assert!(
+            matches!(
+                repo.create_worktree(&dir, bad, None),
+                Err(Error::InvalidInput(_))
+            ),
+            "{bad:?} should be rejected"
+        );
+    }
+    assert!(matches!(
+        repo.create_worktree(&dir, "ok", Some("--evil")),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(!dir.exists());
+}
+
+#[test]
+fn remove_worktree_requires_force_when_dirty() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("w");
+    repo.create_worktree(&dir, "dirty", None).unwrap();
+    std::fs::write(dir.join("scratch.txt"), "wip\n").unwrap();
+
+    let err = repo.remove_worktree(&dir, false).unwrap_err();
+    assert!(matches!(err, Error::Git { .. }), "{err:?}");
+    assert!(dir.exists());
+    repo.remove_worktree(&dir, true).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn locked_worktrees_are_reported() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("w");
+    repo.create_worktree(&dir, "locked-one", None).unwrap();
+    run_git(
+        &t.root,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "in use",
+            dir.to_str().unwrap(),
+        ],
+    );
+    let wts = repo.list_worktrees().unwrap();
+    assert!(wts[1].locked);
+    assert!(!wts[0].locked);
+}
+
+#[test]
+fn detached_worktree_has_no_branch() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("d");
+    run_git(
+        &t.root,
+        &["worktree", "add", "--detach", dir.to_str().unwrap()],
+    );
+    let wts = repo.list_worktrees().unwrap();
+    assert_eq!(wts[1].branch, None);
+    assert_eq!(wts[1].head, repo.head_commit().unwrap().unwrap());
+}
+
+#[test]
+fn sanitized_names_are_valid_refs() {
+    if !is_git_available() {
+        eprintln!("skipping: `git` is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let inputs = [
+        "Fix the login bug",
+        "",
+        "   ",
+        "///",
+        "../../etc/passwd",
+        "feature/ünïcode 日本語 ☕",
+        "@{",
+        "a..b",
+        "x.lock",
+        "-rf",
+        "HEAD",
+        "refs/heads/main",
+        &"long title ".repeat(30),
+        "tab\tand\nnewline",
+        "~^:?*[\\",
+    ];
+    for input in inputs {
+        let name = sanitize_branch_name(input);
+        assert!(
+            !name.is_empty() && name.len() <= 48,
+            "{input:?} -> {name:?}"
+        );
+        assert!(name.is_ascii());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["check-ref-format", "--branch", &name])
+            .output()
+            .unwrap();
+        // `git check-ref-format --branch` does not need a repository for plain names.
+        assert!(
+            out.status.success(),
+            "{input:?} -> {name:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

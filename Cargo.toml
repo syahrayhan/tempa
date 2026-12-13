@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The mock agent binary lives in tempa-acp; building it by default keeps the
+# offline demo agent next to the app binary.
+default-members = ["crates/tempa-desktop", "crates/tempa-acp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+tempa-core = { path = "crates/tempa-core" }
+tempa-handoff = { path = "crates/tempa-handoff" }
+tempa-store = { path = "crates/tempa-store" }
+tempa-memory = { path = "crates/tempa-memory" }
+tempa-git = { path = "crates/tempa-git" }
+tempa-acp = { path = "crates/tempa-acp" }
+tempa-terminal = { path = "crates/tempa-terminal" }
+tempa-engine = { path = "crates/tempa-engine" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7", "serde"] }
+async-channel = "2"
+log = "0.4"
+tempfile = "3"
+
+# Debug builds of the UI are unusably slow without optimizing the renderer.
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+gpui-pre-apple = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+
+[profile.dev]
+debug = "limited"
+split-debuginfo = "unpacked"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

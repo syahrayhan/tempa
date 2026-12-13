@@ -1,0 +1,50 @@
+//! The UI-independent orchestration layer of Tempa.
+//!
+//! [`Engine`] glues the lower crates together: it keeps projects, threads and
+//! git worktrees ([`tempa_store`], [`tempa_git`]), plans every user turn with
+//! portable context handoff when the user switches provider or model in the
+//! middle of a thread ([`tempa_handoff`]), records what the agent does into
+//! the thread history ([`TurnRecorder`]), forks threads and merges them back,
+//! keeps code-anchored memory ([`tempa_memory`]) and exposes change review
+//! (changes, diffs, checkpoints).
+//!
+//! Everything is synchronous. [`Engine`] is cheap to clone and `Send + Sync`;
+//! call the blocking methods ([`Engine::connect`] in particular) from a
+//! background thread.
+//!
+//! A turn looks like this:
+//!
+//! 1. [`Engine::begin_turn`] creates the run, inserts the user message,
+//!    checkpoints the work tree and builds the prompt text (memory preamble
+//!    and handoff included). It returns a [`TurnPlan`].
+//! 2. The caller connects ([`Engine::connect`]), opens a native session when
+//!    [`TurnPlan::needs_new_native_session`] is set, and sends
+//!    [`TurnPlan::prompt_text`].
+//! 3. Every [`tempa_acp::AgentEvent`] goes through
+//!    [`TurnRecorder::apply`], which writes the history and returns the item
+//!    changes for the UI. Permission requests surface through
+//!    [`TurnRecorder::pending_permission`].
+
+mod demo;
+mod engine;
+mod error;
+mod fork;
+mod memory;
+mod recorder;
+mod settings;
+mod threads;
+mod turn;
+
+pub use engine::{AgentChoice, Engine, StorageStats};
+pub use error::{Error, Result};
+pub use fork::MergeBack;
+pub use memory::ContextPreamble;
+pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use settings::{
+    AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
+    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
+    SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
+};
+pub use tempa_store::SearchHit;
+pub use threads::{Isolation, ThreadReadChunk, ThreadView};
+pub use turn::TurnPlan;

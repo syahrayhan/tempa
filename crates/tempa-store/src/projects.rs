@@ -1,0 +1,91 @@
+//! Projects and the key/value settings table.
+
+use crate::{Result, Store};
+use rusqlite::{OptionalExtension, Row, params};
+use tempa_core::{Project, ProjectId};
+
+fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: row.get::<_, String>(0)?.into(),
+        name: row.get(1)?,
+        root_path: row.get(2)?,
+        created_at: row.get(3)?,
+    })
+}
+
+impl Store {
+    /// Inserts a project, or updates the name and root path of the project
+    /// with the same id. `created_at` of an existing row is kept.
+    pub fn upsert_project(&self, project: &Project) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, root_path = excluded.root_path",
+                params![
+                    project.id.as_str(),
+                    project.name,
+                    project.root_path,
+                    project.created_at
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// All projects, oldest first.
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, root_path, created_at FROM projects ORDER BY created_at, id",
+            )?;
+            let rows = stmt.query_map([], project_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The project with this id, if any.
+    pub fn get_project(&self, id: &ProjectId) -> Result<Option<Project>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT id, name, root_path, created_at FROM projects WHERE id = ?1",
+                    [id.as_str()],
+                    project_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Deletes a project row; its threads, items and memories go with it
+    /// (`ON DELETE CASCADE`). Returns whether a row existed. Files on disk
+    /// are not touched.
+    pub fn delete_project(&self, id: &ProjectId) -> Result<bool> {
+        self.with_conn(|conn| {
+            let changed = conn.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// The value stored under `key`, if any.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+                    row.get(0)
+                })
+                .optional()?)
+        })
+    }
+
+    /// Stores `value` under `key`, replacing any previous value.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+            Ok(())
+        })
+    }
+}

@@ -1,0 +1,322 @@
+//! Threads, provider sessions and runs.
+
+use crate::convert::{parse_enum, parse_thread_status, thread_status_str};
+use crate::error::expect_changed;
+use crate::{Result, Store};
+use rusqlite::{OptionalExtension, Row, params};
+use tempa_core::{
+    ProjectId, ProviderSession, ProviderSessionId, Run, RunId, RunStatus, Thread, ThreadId,
+    TimestampMs,
+};
+
+const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
+     forked_from_item_id, active_session_id, status, created_at, updated_at";
+
+fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
+    Ok(Thread {
+        id: row.get::<_, String>(0)?.into(),
+        project_id: row.get::<_, String>(1)?.into(),
+        title: row.get(2)?,
+        worktree_path: row.get(3)?,
+        branch: row.get(4)?,
+        parent_thread_id: row.get::<_, Option<String>>(5)?.map(Into::into),
+        forked_from_item_id: row.get::<_, Option<String>>(6)?.map(Into::into),
+        active_session_id: row.get::<_, Option<String>>(7)?.map(Into::into),
+        status: parse_enum(8, &row.get::<_, String>(8)?, parse_thread_status)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+const SESSION_COLS: &str = "id, thread_id, provider, model, native_session_id, \
+     last_completed_run_ordinal, context_window, used_tokens, created_at";
+
+fn session_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderSession> {
+    Ok(ProviderSession {
+        id: row.get::<_, String>(0)?.into(),
+        thread_id: row.get::<_, String>(1)?.into(),
+        provider: row.get(2)?,
+        model: row.get(3)?,
+        native_session_id: row.get(4)?,
+        last_completed_run_ordinal: row.get(5)?,
+        context_window: row.get(6)?,
+        used_tokens: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+const RUN_COLS: &str = "id, thread_id, ordinal, session_id, status, started_at, finished_at";
+
+fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
+    Ok(Run {
+        id: row.get::<_, String>(0)?.into(),
+        thread_id: row.get::<_, String>(1)?.into(),
+        ordinal: row.get(2)?,
+        session_id: row.get::<_, String>(3)?.into(),
+        status: parse_enum(4, &row.get::<_, String>(4)?, RunStatus::parse)?,
+        started_at: row.get(5)?,
+        finished_at: row.get(6)?,
+    })
+}
+
+impl Store {
+    // ---- threads ---------------------------------------------------------
+
+    /// Inserts a new thread. Fails if the id exists or the project does not.
+    pub fn insert_thread(&self, thread: &Thread) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO threads ({THREAD_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                ),
+                params![
+                    thread.id.as_str(),
+                    thread.project_id.as_str(),
+                    thread.title,
+                    thread.worktree_path,
+                    thread.branch,
+                    thread.parent_thread_id.as_ref().map(|id| id.as_str()),
+                    thread.forked_from_item_id.as_ref().map(|id| id.as_str()),
+                    thread.active_session_id.as_ref().map(|id| id.as_str()),
+                    thread_status_str(thread.status),
+                    thread.created_at,
+                    thread.updated_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Writes the mutable fields of `thread` (title, status, active session,
+    /// worktree path, branch, `updated_at`). Identity, project, fork lineage
+    /// and `created_at` never change. Fails with `NotFound` if the thread
+    /// does not exist.
+    pub fn update_thread(&self, thread: &Thread) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE threads SET title = ?2, status = ?3, active_session_id = ?4,
+                     worktree_path = ?5, branch = ?6, updated_at = ?7
+                 WHERE id = ?1",
+                params![
+                    thread.id.as_str(),
+                    thread.title,
+                    thread_status_str(thread.status),
+                    thread.active_session_id.as_ref().map(|id| id.as_str()),
+                    thread.worktree_path,
+                    thread.branch,
+                    thread.updated_at,
+                ],
+            )?;
+            expect_changed(changed, "thread", thread.id.as_str())
+        })
+    }
+
+    /// The thread with this id, if any.
+    pub fn get_thread(&self, id: &ThreadId) -> Result<Option<Thread>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"),
+                    [id.as_str()],
+                    thread_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Threads of a project, most recently updated first.
+    pub fn list_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {THREAD_COLS} FROM threads WHERE project_id = ?1
+                 ORDER BY updated_at DESC, created_at DESC, id DESC"
+            ))?;
+            let rows = stmt.query_map([project_id.as_str()], thread_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Threads forked from `parent`, oldest first.
+    pub fn list_child_threads(&self, parent: &ThreadId) -> Result<Vec<Thread>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {THREAD_COLS} FROM threads WHERE parent_thread_id = ?1
+                 ORDER BY created_at, id"
+            ))?;
+            let rows = stmt.query_map([parent.as_str()], thread_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Deletes a thread together with its provider sessions, runs, items and
+    /// handoffs. Forks of the thread survive; their `parent_thread_id`
+    /// becomes `None`. Returns whether a thread was deleted.
+    pub fn delete_thread(&self, id: &ThreadId) -> Result<bool> {
+        self.with_conn(|conn| {
+            let changed = conn.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
+            Ok(changed > 0)
+        })
+    }
+
+    // ---- provider sessions -----------------------------------------------
+
+    /// Inserts a provider session, or updates the mutable fields (provider,
+    /// model, native session id, last completed run ordinal, context window,
+    /// used tokens) of the one with the same id.
+    pub fn upsert_session(&self, session: &ProviderSession) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO provider_sessions ({SESSION_COLS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(id) DO UPDATE SET
+                         provider = excluded.provider,
+                         model = excluded.model,
+                         native_session_id = excluded.native_session_id,
+                         last_completed_run_ordinal = excluded.last_completed_run_ordinal,
+                         context_window = excluded.context_window,
+                         used_tokens = excluded.used_tokens"
+                ),
+                params![
+                    session.id.as_str(),
+                    session.thread_id.as_str(),
+                    session.provider,
+                    session.model,
+                    session.native_session_id,
+                    session.last_completed_run_ordinal,
+                    session.context_window,
+                    session.used_tokens,
+                    session.created_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The provider session with this id, if any.
+    pub fn get_session(&self, id: &ProviderSessionId) -> Result<Option<ProviderSession>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {SESSION_COLS} FROM provider_sessions WHERE id = ?1"),
+                    [id.as_str()],
+                    session_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Provider sessions of a thread, oldest first.
+    pub fn list_sessions(&self, thread_id: &ThreadId) -> Result<Vec<ProviderSession>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {SESSION_COLS} FROM provider_sessions WHERE thread_id = ?1
+                 ORDER BY created_at, id"
+            ))?;
+            let rows = stmt.query_map([thread_id.as_str()], session_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The newest session of a thread for this provider and model, if any.
+    pub fn find_session(
+        &self,
+        thread_id: &ThreadId,
+        provider: &str,
+        model: &str,
+    ) -> Result<Option<ProviderSession>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT {SESSION_COLS} FROM provider_sessions
+                         WHERE thread_id = ?1 AND provider = ?2 AND model = ?3
+                         ORDER BY created_at DESC, id DESC LIMIT 1"
+                    ),
+                    params![thread_id.as_str(), provider, model],
+                    session_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    // ---- runs --------------------------------------------------------------
+
+    /// Inserts a run. `(thread_id, ordinal)` must be unique and the session
+    /// must exist.
+    pub fn insert_run(&self, run: &Run) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                &format!("INSERT INTO runs ({RUN_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+                params![
+                    run.id.as_str(),
+                    run.thread_id.as_str(),
+                    run.ordinal,
+                    run.session_id.as_str(),
+                    run.status.as_str(),
+                    run.started_at,
+                    run.finished_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Sets the final status and finish time of a run. Fails with `NotFound`
+    /// if the run does not exist.
+    pub fn finish_run(
+        &self,
+        run_id: &RunId,
+        status: RunStatus,
+        finished_at: TimestampMs,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE runs SET status = ?2, finished_at = ?3 WHERE id = ?1",
+                params![run_id.as_str(), status.as_str(), finished_at],
+            )?;
+            expect_changed(changed, "run", run_id.as_str())
+        })
+    }
+
+    /// Runs of a thread in ordinal order.
+    pub fn list_runs(&self, thread_id: &ThreadId) -> Result<Vec<Run>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {RUN_COLS} FROM runs WHERE thread_id = ?1 ORDER BY ordinal"
+            ))?;
+            let rows = stmt.query_map([thread_id.as_str()], run_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The ordinal the next run of this thread should use (1 for a thread
+    /// without runs). Two writers racing on the same thread can get the same
+    /// value; the unique index makes the second `insert_run` fail rather than
+    /// duplicate.
+    pub fn next_run_ordinal(&self, thread_id: &ThreadId) -> Result<u32> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE thread_id = ?1",
+                [thread_id.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// The run with the highest ordinal in a thread, if any.
+    pub fn latest_run(&self, thread_id: &ThreadId) -> Result<Option<Run>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT {RUN_COLS} FROM runs WHERE thread_id = ?1
+                         ORDER BY ordinal DESC LIMIT 1"
+                    ),
+                    [thread_id.as_str()],
+                    run_from_row,
+                )
+                .optional()?)
+        })
+    }
+}

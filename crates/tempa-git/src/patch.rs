@@ -1,0 +1,466 @@
+//! Unified-diff parsing and hunk-level revert.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::changes::diff_file;
+use crate::git::Git;
+use crate::repo::Repo;
+use crate::{Error, Result};
+
+/// The role of a line inside a hunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLineKind {
+    /// An unchanged line (leading space).
+    Context,
+    /// An added line (leading `+`).
+    Add,
+    /// A removed line (leading `-`).
+    Remove,
+}
+
+/// One line of a hunk, without its leading `' '`, `+` or `-`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffLine {
+    /// Context, add or remove.
+    pub kind: DiffLineKind,
+    /// Line content without the marker and without the line terminator.
+    pub text: String,
+}
+
+/// One `@@ ... @@` hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hunk {
+    /// The complete header line, for example `@@ -1,3 +1,4 @@ fn main()`.
+    pub header: String,
+    /// First line of the hunk in the old file.
+    pub old_start: u32,
+    /// Number of old-file lines covered.
+    pub old_lines: u32,
+    /// First line of the hunk in the new file.
+    pub new_start: u32,
+    /// Number of new-file lines covered.
+    pub new_lines: u32,
+    /// The hunk body. `\ No newline at end of file` markers are not represented.
+    pub lines: Vec<DiffLine>,
+}
+
+/// All hunks of one file in a patch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePatch {
+    /// New path (the old path for deletions).
+    pub path: String,
+    /// The previous path when the file was renamed.
+    pub old_path: Option<String>,
+    /// Hunks in patch order. Empty for binary files and pure renames or mode changes.
+    pub hunks: Vec<Hunk>,
+}
+
+/// Parses a unified diff in `git diff` format into per-file hunks.
+///
+/// Text before the first `diff --git` line is ignored. Hunk bodies are read by their declared
+/// line counts, so content lines that look like headers cannot confuse the parser.
+pub fn parse_patch(patch: &str) -> Vec<FilePatch> {
+    parse_raw(patch).into_iter().map(|f| f.file).collect()
+}
+
+/// A parsed file plus the verbatim text needed to rebuild single-hunk patches.
+pub(crate) struct RawFile<'a> {
+    pub file: FilePatch,
+    /// Header lines from `diff --git` up to the first hunk.
+    pub header: Vec<&'a str>,
+    /// Verbatim lines of each hunk (header line, body, `\` markers).
+    pub hunk_text: Vec<Vec<&'a str>>,
+}
+
+pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
+    let mut lines: Vec<&str> = patch.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(rest) = lines[i].strip_prefix("diff --git ") else {
+            i += 1;
+            continue;
+        };
+        let mut path = parse_git_header(rest).unwrap_or_default();
+        let mut header = vec![lines[i]];
+        i += 1;
+        let (mut rename_from, mut rename_to, mut minus, mut plus) = (None, None, None, None);
+        while i < lines.len()
+            && !lines[i].starts_with("@@ ")
+            && !lines[i].starts_with("diff --git ")
+        {
+            let l = lines[i];
+            if let Some(v) = l.strip_prefix("rename from ") {
+                rename_from = Some(unquote(v));
+            } else if let Some(v) = l.strip_prefix("rename to ") {
+                rename_to = Some(unquote(v));
+            } else if let Some(v) = l.strip_prefix("--- ") {
+                minus = header_path(v, "a/");
+            } else if let Some(v) = l.strip_prefix("+++ ") {
+                plus = header_path(v, "b/");
+            }
+            header.push(l);
+            i += 1;
+        }
+        let mut old_path = None;
+        if let Some(to) = rename_to {
+            path = to;
+            old_path = rename_from;
+        } else if let Some(p) = plus.or(minus) {
+            path = p;
+        }
+
+        let mut hunks = Vec::new();
+        let mut hunk_text = Vec::new();
+        while i < lines.len() && lines[i].starts_with("@@ ") {
+            let Some((os, ol, ns, nl)) = parse_hunk_header(lines[i]) else {
+                i += 1;
+                continue;
+            };
+            let start = i;
+            let mut hunk = Hunk {
+                header: lines[i].to_string(),
+                old_start: os,
+                old_lines: ol,
+                new_start: ns,
+                new_lines: nl,
+                lines: Vec::new(),
+            };
+            i += 1;
+            let (mut old_rem, mut new_rem) = (ol, nl);
+            while i < lines.len() && (old_rem > 0 || new_rem > 0) {
+                let l = lines[i];
+                match l.as_bytes().first() {
+                    Some(b' ') | None => {
+                        hunk.lines
+                            .push(line(DiffLineKind::Context, l.get(1..).unwrap_or("")));
+                        old_rem = old_rem.saturating_sub(1);
+                        new_rem = new_rem.saturating_sub(1);
+                    }
+                    Some(b'-') => {
+                        hunk.lines.push(line(DiffLineKind::Remove, &l[1..]));
+                        old_rem = old_rem.saturating_sub(1);
+                    }
+                    Some(b'+') => {
+                        hunk.lines.push(line(DiffLineKind::Add, &l[1..]));
+                        new_rem = new_rem.saturating_sub(1);
+                    }
+                    Some(b'\\') => {}
+                    Some(_) => break,
+                }
+                i += 1;
+            }
+            while i < lines.len() && lines[i].starts_with('\\') {
+                i += 1;
+            }
+            hunk_text.push(lines[start..i].to_vec());
+            hunks.push(hunk);
+        }
+        files.push(RawFile {
+            file: FilePatch {
+                path,
+                old_path,
+                hunks,
+            },
+            header,
+            hunk_text,
+        });
+    }
+    files
+}
+
+fn line(kind: DiffLineKind, text: &str) -> DiffLine {
+    DiffLine {
+        kind,
+        text: text.to_string(),
+    }
+}
+
+/// Parses `@@ -a[,b] +c[,d] @@ ...` into `(a, b, c, d)`; omitted counts default to 1.
+fn parse_hunk_header(header: &str) -> Option<(u32, u32, u32, u32)> {
+    let rest = header.strip_prefix("@@ -")?;
+    let (ranges, _) = rest.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    let range = |s: &str| -> Option<(u32, u32)> {
+        match s.split_once(',') {
+            Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
+            None => Some((s.parse().ok()?, 1)),
+        }
+    };
+    let (os, ol) = range(old)?;
+    let (ns, nl) = range(new)?;
+    Some((os, ol, ns, nl))
+}
+
+/// Best-effort path from `diff --git a/X b/X` (rename lines and `---`/`+++` override it later).
+fn parse_git_header(rest: &str) -> Option<String> {
+    if rest.starts_with('"') {
+        let (_a, tail) = take_quoted(rest)?;
+        let tail = tail.strip_prefix(' ')?;
+        let b = if tail.starts_with('"') {
+            take_quoted(tail)?.0
+        } else {
+            tail.to_string()
+        };
+        return Some(b.strip_prefix("b/").unwrap_or(&b).to_string());
+    }
+    // `a/X b/X` has length 2*len(X) + 5 when both names are equal.
+    let n = rest.len();
+    if n >= 5 && (n - 5).is_multiple_of(2) {
+        let l = (n - 5) / 2;
+        let a = rest.get(2..2 + l)?;
+        let b = rest.get(n - l..)?;
+        if rest.starts_with("a/") && rest.get(2 + l..5 + l) == Some(" b/") && a == b {
+            return Some(b.to_string());
+        }
+    }
+    let (_, b) = rest.split_once(" b/")?;
+    Some(b.to_string())
+}
+
+/// Path of a `---`/`+++` line, or `None` for `/dev/null`.
+fn header_path(value: &str, prefix: &str) -> Option<String> {
+    let value = value.trim_end_matches('\t');
+    if value == "/dev/null" {
+        return None;
+    }
+    let p = unquote(value);
+    Some(p.strip_prefix(prefix).map_or(p.clone(), str::to_string))
+}
+
+/// Splits a leading C-style quoted token off `s`, returning the decoded text and the rest.
+fn take_quoted(s: &str) -> Option<(String, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'"') {
+        return None;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some((unquote(&s[..=i]), &s[i + 1..])),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Decodes a git C-style quoted path (`"a\tb"`, octal escapes); other input is returned as is.
+fn unquote(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+        return s.to_string();
+    };
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+            match b[i] {
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'r' => out.push(b'\r'),
+                b'a' => out.push(7),
+                b'b' => out.push(8),
+                b'f' => out.push(12),
+                b'v' => out.push(11),
+                b'"' => out.push(b'"'),
+                b'\\' => out.push(b'\\'),
+                b'0'..=b'7' => {
+                    let mut v = 0u32;
+                    let mut digits = 0;
+                    while digits < 3 && i < b.len() && (b'0'..=b'7').contains(&b[i]) {
+                        v = v * 8 + u32::from(b[i] - b'0');
+                        i += 1;
+                        digits += 1;
+                    }
+                    out.push((v & 0xff) as u8);
+                    continue;
+                }
+                other => {
+                    out.push(b'\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Reverts one hunk of the current work-tree diff of `path` (relative to `HEAD`).
+///
+/// The hunk is taken from [`diff_file`] and reverse-applied to the work tree with
+/// `git apply -R` fed on stdin; other hunks and the index are left alone. Hunk indices follow
+/// the order of [`parse_patch`] for that diff, so re-fetch the diff after every revert. Hunks
+/// of files with non-UTF-8 content may fail to apply; git then rejects the patch without
+/// touching the file.
+///
+/// # Errors
+/// [`Error::HunkNotFound`] for an unknown index or an unchanged/binary file; [`Error::Git`]
+/// when the hunk no longer applies.
+pub fn revert_hunk(worktree: &Path, path: &str, hunk_index: usize) -> Result<()> {
+    let root = Repo::discover(worktree)?.root().to_path_buf();
+    let patch = diff_file(&root, path)?;
+    let files = parse_raw(&patch);
+    let not_found = || Error::HunkNotFound {
+        path: path.to_string(),
+        index: hunk_index,
+    };
+    let file = files
+        .iter()
+        .find(|f| f.file.path == path)
+        .or(files.first())
+        .ok_or_else(not_found)?;
+    let hunk = file.hunk_text.get(hunk_index).ok_or_else(not_found)?;
+
+    let mut payload = String::new();
+    for l in file.header.iter().chain(hunk.iter()) {
+        payload.push_str(l);
+        payload.push('\n');
+    }
+    Git::new(&root, ["apply", "-R", "--whitespace=nowarn", "-"])
+        .stdin(payload.into_bytes())
+        .run()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATCH: &str = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 111..222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@ fn first()
+ a
+-b
++B
+ c
+ d
+@@ -20,3 +20,4 @@ fn second()
+ x
++y
+ z
+ w
+\\ No newline at end of file
+diff --git a/old name.txt b/new name.txt
+similarity index 90%
+rename from old name.txt
+rename to new name.txt
+index 333..444 100644
+--- a/old name.txt
++++ b/new name.txt
+@@ -1 +1 @@
+--- dashes
++++ plus
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 555..000
+--- a/gone.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-one
+-two
+diff --git a/img.png b/img.png
+Binary files a/img.png and b/img.png differ
+";
+
+    #[test]
+    fn parses_multi_file_patch() {
+        let files = parse_patch(PATCH);
+        assert_eq!(files.len(), 4);
+
+        let lib = &files[0];
+        assert_eq!(lib.path, "src/lib.rs");
+        assert_eq!(lib.hunks.len(), 2);
+        let h0 = &lib.hunks[0];
+        assert_eq!(h0.header, "@@ -1,4 +1,4 @@ fn first()");
+        assert_eq!(
+            (h0.old_start, h0.old_lines, h0.new_start, h0.new_lines),
+            (1, 4, 1, 4)
+        );
+        assert_eq!(h0.lines.len(), 5);
+        assert_eq!(h0.lines[1], line(DiffLineKind::Remove, "b"));
+        assert_eq!(h0.lines[2], line(DiffLineKind::Add, "B"));
+        let h1 = &lib.hunks[1];
+        assert_eq!(
+            (h1.old_start, h1.old_lines, h1.new_start, h1.new_lines),
+            (20, 3, 20, 4)
+        );
+        assert_eq!(h1.lines.len(), 4);
+
+        let renamed = &files[1];
+        assert_eq!(renamed.path, "new name.txt");
+        assert_eq!(renamed.old_path.as_deref(), Some("old name.txt"));
+        // Content lines that look like file headers stay inside the hunk.
+        assert_eq!(
+            renamed.hunks[0].lines[0],
+            line(DiffLineKind::Remove, "-- dashes")
+        );
+        assert_eq!(
+            renamed.hunks[0].lines[1],
+            line(DiffLineKind::Add, "++ plus")
+        );
+
+        assert_eq!(files[2].path, "gone.txt");
+        assert_eq!(files[2].hunks[0].new_lines, 0);
+        assert_eq!(files[3].path, "img.png");
+        assert!(files[3].hunks.is_empty());
+    }
+
+    #[test]
+    fn round_trips_hunks_to_text() {
+        let files = parse_patch(PATCH);
+        let mut rebuilt = String::new();
+        for h in &files[0].hunks {
+            rebuilt.push_str(&h.header);
+            rebuilt.push('\n');
+            for l in &h.lines {
+                rebuilt.push(match l.kind {
+                    DiffLineKind::Context => ' ',
+                    DiffLineKind::Add => '+',
+                    DiffLineKind::Remove => '-',
+                });
+                rebuilt.push_str(&l.text);
+                rebuilt.push('\n');
+            }
+        }
+        let expected: String = PATCH
+            .lines()
+            .skip(4)
+            .take_while(|l| !l.starts_with("diff --git"))
+            .filter(|l| !l.starts_with('\\'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(rebuilt, expected);
+    }
+
+    #[test]
+    fn hunk_header_defaults_and_garbage() {
+        assert_eq!(parse_hunk_header("@@ -3 +4,2 @@"), Some((3, 1, 4, 2)));
+        assert_eq!(parse_hunk_header("@@ -0,0 +1,5 @@ ctx"), Some((0, 0, 1, 5)));
+        assert_eq!(parse_hunk_header("@@ nonsense @@"), None);
+        assert!(parse_patch("not a patch\n").is_empty());
+        assert!(parse_patch("").is_empty());
+    }
+
+    #[test]
+    fn unquotes_c_style_paths() {
+        assert_eq!(unquote("\"a\\tb\""), "a\tb");
+        assert_eq!(unquote("\"caf\\303\\251\""), "café");
+        assert_eq!(unquote("plain name"), "plain name");
+        let p = parse_patch("diff --git \"a/x\\ty\" \"b/x\\ty\"\nnew file mode 100644\n");
+        assert_eq!(p[0].path, "x\ty");
+    }
+}

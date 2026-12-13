@@ -1,0 +1,381 @@
+//! Turn planning: runs, checkpoints and portable context handoff.
+
+use std::collections::HashSet;
+
+use serde_json::json;
+use tempa_core::{
+    DeliveryStatus, HandoffRecord, HandoffStrategy, Item, ItemId, ItemKind, ItemStatus,
+    ProviderSession, ProviderSessionId, Run, RunId, RunStatus, ThreadId, ThreadStatus, now_ms,
+};
+use tempa_handoff::{
+    BudgetInput, HandoffError, SelectInput, Selection, choose_strategy, covered_runs,
+    estimate_tokens, history_budget, render_inline, select, to_record, token_cap_from_env,
+};
+
+use crate::engine::{AgentChoice, Engine};
+use crate::error::Result;
+use crate::recorder::TurnRecorder;
+
+/// Everything the caller needs to run one turn, see [`Engine::begin_turn`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnPlan {
+    /// The thread the turn belongs to.
+    pub thread_id: ThreadId,
+    /// The new run, status `Running`.
+    pub run: Run,
+    /// The provider session the prompt goes to.
+    pub session: ProviderSession,
+    /// The user's message as stored.
+    pub user_item: Item,
+    /// The handoff delivered with this prompt, status `Pending` until the
+    /// turn finishes.
+    pub handoff: Option<HandoffRecord>,
+    /// The marker item that shows the handoff in the thread.
+    pub marker_item: Option<Item>,
+    /// The text to send to the agent: context preamble (for a session without
+    /// a native session), the inline handoff and the user's text.
+    pub prompt_text: String,
+    /// Whether the caller must open a native session before prompting.
+    pub needs_new_native_session: bool,
+    /// Non-fatal problems met while planning.
+    pub warnings: Vec<String>,
+    /// Every item inserted while planning, in order.
+    pub new_items: Vec<Item>,
+}
+
+impl Engine {
+    /// The ordinal for the thread's next run. It is the next free ordinal,
+    /// and also above the run ordinals of copied history, so a fork never
+    /// reuses an ordinal its history already carries.
+    pub(crate) fn next_ordinal(&self, thread_id: &ThreadId) -> Result<u32> {
+        let store = &self.inner.store;
+        let next = store.next_run_ordinal(thread_id)?;
+        let copied = store
+            .list_items(thread_id)?
+            .iter()
+            .map(|item| item.run_ordinal)
+            .max()
+            .unwrap_or(0);
+        Ok(next.max(copied.saturating_add(1)))
+    }
+
+    /// Starts a turn: finds or creates the provider session for
+    /// `choice`, creates the run, stores the user's message, checkpoints the
+    /// work tree and works out what history the agent needs.
+    ///
+    /// `native_alive` says whether the agent process behind the session's
+    /// native session is still running. When it is not, the provider remembers
+    /// nothing, so the native session id is cleared and the whole thread is
+    /// handed over.
+    ///
+    /// A handoff happens only when something has to be carried or omitted;
+    /// it is stored as `Pending` and becomes `Inline` when the turn finishes
+    /// (see [`TurnRecorder`]). A session without a native session also gets
+    /// the context preamble (rules, repository map, memories) in front of the
+    /// prompt.
+    pub fn begin_turn(
+        &self,
+        thread_id: &ThreadId,
+        choice: &AgentChoice,
+        user_text: &str,
+        native_alive: bool,
+    ) -> Result<TurnPlan> {
+        let store = &self.inner.store;
+        let mut thread = self.thread_of(thread_id)?;
+        let workdir = self.workdir(&thread)?;
+        let previous = match &thread.active_session_id {
+            Some(id) => store.get_session(id)?,
+            None => None,
+        };
+        let mut warnings = Vec::new();
+
+        // 1. The provider session.
+        let mut session = match store.find_session(thread_id, &choice.provider, &choice.model)? {
+            Some(session) => session,
+            None => ProviderSession {
+                id: ProviderSessionId::generate(),
+                thread_id: thread_id.clone(),
+                provider: choice.provider.clone(),
+                model: choice.model.clone(),
+                native_session_id: None,
+                last_completed_run_ordinal: 0,
+                context_window: None,
+                used_tokens: None,
+                created_at: now_ms(),
+            },
+        };
+        if !native_alive {
+            session.native_session_id = None;
+            session.used_tokens = None;
+        }
+        store.upsert_session(&session)?;
+
+        // 2. The run, the thread state and the user's message.
+        let ordinal = self.next_ordinal(thread_id)?;
+        let started = now_ms();
+        let run = Run {
+            id: RunId::generate(),
+            thread_id: thread_id.clone(),
+            ordinal,
+            session_id: session.id.clone(),
+            status: RunStatus::Running,
+            started_at: started,
+            finished_at: None,
+        };
+        store.insert_run(&run)?;
+        thread.status = ThreadStatus::Running;
+        thread.active_session_id = Some(session.id.clone());
+        thread.updated_at = started;
+        store.update_thread(&thread)?;
+
+        let mut new_items = Vec::new();
+        let user_item = Item {
+            id: ItemId::generate(),
+            thread_id: thread_id.clone(),
+            run_id: Some(run.id.clone()),
+            run_ordinal: ordinal,
+            session_id: Some(session.id.clone()),
+            kind: ItemKind::UserMessage,
+            text: user_text.to_owned(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: Some(RunStatus::Running),
+            created_at: started,
+        };
+        store.insert_item(&user_item)?;
+        new_items.push(user_item.clone());
+
+        if self.is_repo(&thread) {
+            let label = format!("run-{ordinal}");
+            if let Err(error) = tempa_git::create_checkpoint(&workdir, &label) {
+                warnings.push(format!("could not create checkpoint {label}: {error}"));
+            }
+        }
+
+        // 3. The handoff.
+        let merge_pending = self.merge_back_pending(thread_id)?;
+        let selection = self.plan_handoff(
+            &mut session,
+            &mut warnings,
+            user_text,
+            merge_pending,
+            ordinal,
+        )?;
+
+        // 4. Its record and marker.
+        let mut handoff = None;
+        let mut marker_item = None;
+        if let Some(selection) = &selection {
+            let record = to_record(
+                selection,
+                thread_id,
+                &session.id,
+                session.native_session_id.as_deref(),
+                DeliveryStatus::Pending,
+            );
+            store.insert_handoff(&record)?;
+            let marker = handoff_marker(
+                &record,
+                selection,
+                previous.as_ref(),
+                &session,
+                &run,
+                now_ms().max(started + 1),
+            );
+            store.insert_item(&marker)?;
+            new_items.push(marker.clone());
+            handoff = Some(record);
+            marker_item = Some(marker);
+        }
+
+        // 5. The prompt.
+        let body = match &selection {
+            Some(selection) => render_inline(selection, user_text),
+            None => user_text.to_owned(),
+        };
+        let needs_new_native_session = session.native_session_id.is_none();
+        let mut prompt_text = body;
+        if needs_new_native_session {
+            match self.context_preamble(&thread.project_id, &workdir, user_text) {
+                Ok(preamble) if !preamble.text.is_empty() => {
+                    prompt_text = format!("{}\n\n{prompt_text}", preamble.text);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warnings.push(format!("could not build the context preamble: {error}"))
+                }
+            }
+        }
+
+        Ok(TurnPlan {
+            thread_id: thread_id.clone(),
+            run,
+            session,
+            user_item,
+            handoff,
+            marker_item,
+            prompt_text,
+            needs_new_native_session,
+            warnings,
+            new_items,
+        })
+    }
+
+    /// Chooses and builds the handoff for the turn with run `ordinal`.
+    ///
+    /// A budget that cannot hold even the coverage marker drops a live native
+    /// session and retries once with the whole thread; if that fails too the
+    /// turn goes ahead without history and a warning says so. `session` is
+    /// updated (and saved) when its native session is dropped.
+    fn plan_handoff(
+        &self,
+        session: &mut ProviderSession,
+        warnings: &mut Vec<String>,
+        user_text: &str,
+        merge_pending: bool,
+        ordinal: u32,
+    ) -> Result<Option<Selection>> {
+        let strategy = choose_strategy(session, merge_pending);
+        let first = self.select_handoff(session, strategy, user_text, ordinal)?;
+        let selection = match first {
+            Ok(selection) => selection,
+            Err(HandoffError::BudgetExhausted) if session.native_session_id.is_some() => {
+                session.native_session_id = None;
+                session.used_tokens = None;
+                self.inner.store.upsert_session(session)?;
+                match self.select_handoff(
+                    session,
+                    HandoffStrategy::FullThreadSummary,
+                    user_text,
+                    ordinal,
+                )? {
+                    Ok(selection) => {
+                        warnings.push(
+                            "the history budget was exhausted; dropped the native session and handed over the whole thread"
+                                .to_owned(),
+                        );
+                        selection
+                    }
+                    Err(HandoffError::BudgetExhausted) => {
+                        warnings.push(
+                            "the history budget is too small for a handoff; continuing without history"
+                                .to_owned(),
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+            Err(HandoffError::BudgetExhausted) => {
+                warnings.push(
+                    "the history budget is too small for a handoff; continuing without history"
+                        .to_owned(),
+                );
+                return Ok(None);
+            }
+        };
+        let worth_sending = selection
+            .as_ref()
+            .is_some_and(|s| !s.item_ids.is_empty() || !s.omitted_item_ids.is_empty());
+        Ok(if worth_sending { selection } else { None })
+    }
+
+    /// One selection attempt: `Ok(Ok(None))` when there is nothing to cover.
+    fn select_handoff(
+        &self,
+        session: &ProviderSession,
+        strategy: HandoffStrategy,
+        user_text: &str,
+        ordinal: u32,
+    ) -> Result<std::result::Result<Option<Selection>, HandoffError>> {
+        let store = &self.inner.store;
+        let Some((from, to)) = covered_runs(strategy, session, 1, ordinal - 1) else {
+            return Ok(Ok(None));
+        };
+        let items = store.handoff_items(&session.thread_id, from, to)?;
+        let covered: HashSet<ItemId> = match &session.native_session_id {
+            Some(native) => store.covered_item_ids(&session.id, native)?,
+            None => HashSet::new(),
+        };
+        let budget_bytes = history_budget(&BudgetInput {
+            model_context_window: session.context_window,
+            used_tokens: session.used_tokens,
+            max_tokens: None,
+            auto_compact_threshold: None,
+            native_context_estimate: 0,
+            user_text,
+            attachment_allowance: 0,
+            token_cap: token_cap_from_env(),
+        });
+        let selected = select(&SelectInput {
+            thread_id: &session.thread_id,
+            items: &items,
+            already_covered: &covered,
+            strategy,
+            covered_runs: (from, to),
+            budget_bytes,
+        });
+        Ok(selected.map(Some))
+    }
+
+    /// A recorder for the turn described by `plan`. Feed it every agent event
+    /// of the turn.
+    pub fn recorder(&self, plan: &TurnPlan) -> TurnRecorder {
+        let workdir = self
+            .thread_of(&plan.thread_id)
+            .and_then(|thread| self.workdir(&thread))
+            .unwrap_or_default();
+        TurnRecorder::new(self.clone(), plan, workdir)
+    }
+}
+
+/// The marker item that draws a handoff in the thread.
+fn handoff_marker(
+    record: &HandoffRecord,
+    selection: &Selection,
+    previous: Option<&ProviderSession>,
+    to: &ProviderSession,
+    run: &Run,
+    created_at: i64,
+) -> Item {
+    let tokens = estimate_tokens(&selection.rendered);
+    let items = selection.item_ids.len();
+    let omitted = selection.omitted_item_ids.len();
+    let route = match previous {
+        Some(from) => format!(
+            "{}/{} to {}/{}",
+            from.provider, from.model, to.provider, to.model
+        ),
+        None => format!("to {}/{}", to.provider, to.model),
+    };
+    let text = format!(
+        "Context handoff {route} ({}, {items} item{} carried, {omitted} omitted, ~{tokens} tokens)",
+        record.strategy.as_str(),
+        if items == 1 { "" } else { "s" },
+    );
+    let detail = json!({
+        "handoff_id": record.id,
+        "from_provider": previous.map(|s| s.provider.as_str()),
+        "from_model": previous.map(|s| s.model.as_str()),
+        "to_provider": to.provider,
+        "to_model": to.model,
+        "strategy": record.strategy.as_str(),
+        "bytes": record.bytes,
+        "tokens": tokens,
+        "items": items,
+        "omitted": omitted,
+        "elapsed_micros": record.elapsed_micros,
+    });
+    Item {
+        id: ItemId::generate(),
+        thread_id: run.thread_id.clone(),
+        run_id: Some(run.id.clone()),
+        run_ordinal: run.ordinal,
+        session_id: Some(to.id.clone()),
+        kind: ItemKind::HandoffMarker,
+        text,
+        detail: Some(detail),
+        status: ItemStatus::Completed,
+        run_status: Some(RunStatus::Running),
+        created_at,
+    }
+}

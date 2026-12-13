@@ -1,0 +1,44 @@
+//! Error type returned by the connection API.
+
+use std::path::PathBuf;
+
+/// Errors returned by [`crate::AgentConnection`] methods.
+///
+/// Failures that happen later, on the agent side, are reported as
+/// [`crate::AgentEvent::Error`] instead.
+#[derive(Debug, thiserror::Error)]
+pub enum AcpError {
+    /// The agent process could not be started.
+    #[error("failed to start agent `{program}`: {source}")]
+    Spawn {
+        /// The program that was executed.
+        program: String,
+        /// The underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The `initialize` handshake failed, timed out or the agent exited first.
+    #[error("agent initialization failed: {0}")]
+    Initialize(String),
+    /// The connection is shut down or the agent has exited.
+    #[error("the agent connection is closed")]
+    Closed,
+    /// `load_session` was called but the agent did not advertise `loadSession`.
+    #[error("the agent does not support loading sessions")]
+    LoadSessionUnsupported,
+    /// The permission request id is unknown or was already answered.
+    #[error("unknown or already answered permission request `{0}`")]
+    UnknownPermissionRequest(String),
+    /// A working directory could not be resolved.
+    #[error("invalid working directory `{path}`: {source}")]
+    InvalidCwd {
+        /// The directory that was passed in.
+        path: PathBuf,
+        /// The underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Result alias for this crate.
+pub type Result<T> = std::result::Result<T, AcpError>;

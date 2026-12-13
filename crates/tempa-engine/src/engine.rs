@@ -1,0 +1,621 @@
+//! The [`Engine`] handle: opening, projects, agents, change review, search.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_channel::Receiver;
+use tempa_acp::{
+    AgentConnection, AgentEvent, AgentLaunch, ClientOptions, PresetModel, PresetOption,
+};
+use tempa_core::{Project, ProjectId, RunStatus, Thread, ThreadStatus, now_ms};
+use tempa_store::{SearchHit, Store};
+
+use crate::error::{Error, Result};
+
+pub(crate) struct Inner {
+    pub(crate) store: Arc<Store>,
+    /// Root for data owned by the engine; worktrees live below it.
+    pub(crate) data_dir: PathBuf,
+}
+
+/// The orchestration layer. Cloning is cheap (a shared handle) and the type
+/// is `Send + Sync`.
+#[derive(Clone)]
+pub struct Engine {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("data_dir", &self.inner.data_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Disk use reported by [`Engine::storage_stats`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageStats {
+    /// Size of the database file plus its WAL and shared-memory files.
+    pub db_bytes: u64,
+    /// Total size of everything under `data_dir/worktrees`.
+    pub worktrees_bytes: u64,
+    /// Number of worktree directories (`worktrees/<project>/<leaf>`).
+    pub worktree_count: usize,
+    pub data_dir: PathBuf,
+}
+
+/// An agent the user can pick for a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// Stable identifier, safe to persist.
+    pub id: String,
+    /// Label for menus.
+    pub label: String,
+    /// Provider key; a thread keeps one provider session per (provider, model).
+    pub provider: String,
+    /// Model name within the provider.
+    pub model: String,
+    /// How to start the agent.
+    pub launch: AgentLaunch,
+    /// Whether the launch program exists on this machine.
+    pub available: bool,
+    /// Whether the agent runs without network or credentials.
+    pub offline: bool,
+    /// Curated models advertised for this provider (dynamic ACP models may
+    /// extend or replace these once a session opens).
+    pub models: Vec<PresetModel>,
+    /// Curated session options (effort, thought_level, agent, variant, ...).
+    pub options: Vec<PresetOption>,
+}
+
+impl AgentChoice {
+    /// Returns a copy of this choice targeting `model`.
+    pub fn with_model(&self, model: impl Into<String>) -> Self {
+        let mut copy = self.clone();
+        copy.model = model.into();
+        copy
+    }
+}
+
+impl Engine {
+    /// Opens the engine on `data_dir`: creates the directory and opens (or
+    /// creates) the database at `data_dir/tempa.db`.
+    pub fn open(data_dir: &Path) -> Result<Engine> {
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
+        let store = Store::open(data_dir.join("tempa.db"))?;
+        let engine = Engine::with_store(store, data_dir);
+        engine.recover_interrupted_runs()?;
+        Ok(engine)
+    }
+
+    /// Settles turns that were still in flight when the app last closed.
+    ///
+    /// No agent process survives a restart, so a run recorded as running can
+    /// never finish. Each one is marked interrupted and its thread returns to
+    /// idle. Returns how many threads were settled.
+    ///
+    /// Call this only when no turn is live, which is why [`Engine::open`]
+    /// does it once at startup.
+    pub fn recover_interrupted_runs(&self) -> Result<usize> {
+        let store = &self.inner.store;
+        let mut settled = 0;
+        for project in store.list_projects()? {
+            for mut thread in store.list_threads(&project.id)? {
+                if !matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval
+                ) {
+                    continue;
+                }
+                let now = now_ms();
+                for run in store.list_runs(&thread.id)? {
+                    if run.status == RunStatus::Running {
+                        store.finish_run(&run.id, RunStatus::Interrupted, now)?;
+                    }
+                }
+                thread.status = ThreadStatus::Idle;
+                thread.updated_at = now;
+                store.update_thread(&thread)?;
+                settled += 1;
+            }
+        }
+        Ok(settled)
+    }
+
+    /// Opens the engine on a private in-memory database. `data_dir` is only
+    /// used for worktrees and is created on demand.
+    pub fn in_memory(data_dir: &Path) -> Result<Engine> {
+        Ok(Engine::with_store(Store::open_in_memory()?, data_dir))
+    }
+
+    fn with_store(store: Store, data_dir: &Path) -> Engine {
+        Engine {
+            inner: Arc::new(Inner {
+                store: Arc::new(store),
+                data_dir: data_dir.to_path_buf(),
+            }),
+        }
+    }
+
+    /// The database, for read access by the UI.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.inner.store
+    }
+
+    // ---- projects ----------------------------------------------------------
+
+    /// Adds the directory at `path` as a project. Idempotent on the canonical
+    /// root path: adding the same directory twice returns the same project.
+    /// The project name is the directory name.
+    pub fn add_project(&self, path: &Path) -> Result<Project> {
+        let root = path
+            .canonicalize()
+            .map_err(|e| Error::io(format!("opening project {}", path.display()), e))?;
+        if !root.is_dir() {
+            return Err(Error::Invalid(format!(
+                "not a directory: {}",
+                root.display()
+            )));
+        }
+        let root_path = root.to_string_lossy().into_owned();
+        if let Some(existing) = self
+            .inner
+            .store
+            .list_projects()?
+            .into_iter()
+            .find(|p| p.root_path == root_path)
+        {
+            return Ok(existing);
+        }
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root_path.clone());
+        let project = Project {
+            id: ProjectId::generate(),
+            name,
+            root_path,
+            created_at: now_ms(),
+        };
+        self.inner.store.upsert_project(&project)?;
+        Ok(project)
+    }
+
+    /// All projects, oldest first.
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        Ok(self.inner.store.list_projects()?)
+    }
+
+    /// Removes a project from Tempa. Its threads, items and memories are
+    /// deleted from the database; nothing on disk (the project directory or
+    /// any thread worktree) is touched.
+    pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
+        if self.inner.store.delete_project(project_id)? {
+            Ok(())
+        } else {
+            Err(Error::not_found("project", project_id))
+        }
+    }
+
+    pub(crate) fn project_of(&self, id: &ProjectId) -> Result<Project> {
+        self.inner
+            .store
+            .get_project(id)?
+            .ok_or_else(|| Error::not_found("project", id))
+    }
+
+    pub(crate) fn thread_of(&self, id: &tempa_core::ThreadId) -> Result<Thread> {
+        self.inner
+            .store
+            .get_thread(id)?
+            .ok_or_else(|| Error::not_found("thread", id))
+    }
+
+    // ---- agents ------------------------------------------------------------
+
+    /// The agents to choose from: first the built-in presets (including
+    /// Antigravity, Claude Code, OpenCode, Codex, Gemini, Kiro, Cursor, Fx, Pi),
+    /// then any user-configured custom ACP providers, then the offline demo
+    /// agents built on the bundled mock.
+    pub fn agents(&self) -> Vec<AgentChoice> {
+        let demo = |id: &str, label: &str, model: &str| {
+            let launch = tempa_acp::mock_launch();
+            AgentChoice {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                provider: id.to_owned(),
+                model: model.to_owned(),
+                available: tempa_acp::is_available(&launch),
+                launch,
+                offline: true,
+                models: vec![
+                    PresetModel {
+                        id: "demo-fast".to_owned(),
+                        label: "Demo Fast".to_owned(),
+                    },
+                    PresetModel {
+                        id: "demo-pro".to_owned(),
+                        label: "Demo Pro".to_owned(),
+                    },
+                ],
+                options: vec![PresetOption {
+                    id: "thought_level".to_owned(),
+                    label: "Thinking".to_owned(),
+                    values: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+                    default: "medium".to_owned(),
+                }],
+            }
+        };
+        let mut choices = vec![
+            demo("tempa-demo", "Tempa Demo Agent", "demo"),
+            demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
+        ];
+        let overrides = self
+            .settings()
+            .map(|s| s.provider_overrides)
+            .unwrap_or_default();
+        choices.extend(tempa_acp::presets().into_iter().map(|mut preset| {
+            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
+                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
+                    && !bin.is_empty()
+                {
+                    preset.launch.program = bin.to_owned();
+                }
+                preset.launch.args.extend(over.extra_args.iter().cloned());
+            }
+            let default_model = preset
+                .models
+                .first()
+                .map(|m| m.id.clone())
+                .unwrap_or_else(|| "default".to_owned());
+            AgentChoice {
+                available: tempa_acp::is_available(&preset.launch),
+                id: preset.id.clone(),
+                label: preset.label,
+                provider: preset.id,
+                model: default_model,
+                launch: preset.launch,
+                offline: false,
+                models: preset.models,
+                options: preset.options,
+            }
+        }));
+        if let Ok(custom) = self.custom_providers() {
+            for cfg in custom.into_iter().filter(|c| c.enabled) {
+                if choices.iter().any(|existing| existing.id == cfg.id) {
+                    continue;
+                }
+                let launch = cfg.to_launch();
+                let default_model = cfg.default_model.clone();
+                choices.push(AgentChoice {
+                    available: tempa_acp::is_available(&launch),
+                    id: cfg.id.clone(),
+                    label: cfg.label,
+                    provider: cfg.id,
+                    model: default_model.clone(),
+                    launch,
+                    offline: false,
+                    models: vec![PresetModel {
+                        id: default_model.clone(),
+                        label: default_model,
+                    }],
+                    options: Vec::new(),
+                });
+            }
+        }
+        choices
+    }
+
+    /// Starts the agent in `workdir` and runs the protocol handshake. This
+    /// blocks (up to a minute), so call it off the UI thread. The caller opens
+    /// a native session when the turn plan asks for one.
+    pub fn connect(
+        &self,
+        choice: &AgentChoice,
+        workdir: &Path,
+    ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        Ok(AgentConnection::spawn(
+            choice.launch.clone(),
+            workdir.to_path_buf(),
+            ClientOptions::default(),
+        )?)
+    }
+
+    // ---- change review -----------------------------------------------------
+
+    /// Files changed in the thread's work tree compared with `HEAD`. Empty
+    /// when the work directory is not a git repository.
+    pub fn changes(&self, thread_id: &tempa_core::ThreadId) -> Result<Vec<tempa_git::FileChange>> {
+        let dir = self.workdir_of(thread_id)?;
+        if !is_git_repo(&dir) {
+            return Ok(Vec::new());
+        }
+        Ok(tempa_git::status(&dir)?)
+    }
+
+    /// The unified diff of every change in the thread's work tree. Empty when
+    /// the work directory is not a git repository.
+    pub fn diff(&self, thread_id: &tempa_core::ThreadId) -> Result<String> {
+        let dir = self.workdir_of(thread_id)?;
+        if !is_git_repo(&dir) {
+            return Ok(String::new());
+        }
+        Ok(tempa_git::diff_all(&dir)?)
+    }
+
+    /// Checkpoints of the thread's repository, oldest first. Empty when the
+    /// work directory is not a git repository.
+    pub fn checkpoints(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+    ) -> Result<Vec<tempa_git::Checkpoint>> {
+        let dir = self.workdir_of(thread_id)?;
+        if !is_git_repo(&dir) {
+            return Ok(Vec::new());
+        }
+        Ok(tempa_git::list_checkpoints(&dir)?)
+    }
+
+    /// Makes the thread's work tree match the checkpoint `id`, removing files
+    /// created after it.
+    pub fn restore_checkpoint(&self, thread_id: &tempa_core::ThreadId, id: &str) -> Result<()> {
+        let dir = self.workdir_of(thread_id)?;
+        Ok(tempa_git::restore_checkpoint(&dir, id)?)
+    }
+
+    // ---- git branches, commit, push, PR ------------------------------------
+
+    /// Branches of the thread's repository (local + deduplicated remote).
+    pub fn branches(&self, thread_id: &tempa_core::ThreadId) -> Result<Vec<tempa_git::BranchInfo>> {
+        let dir = self.workdir_of(thread_id)?;
+        if !is_git_repo(&dir) {
+            return Ok(Vec::new());
+        }
+        Ok(tempa_git::list_branches(&dir)?)
+    }
+
+    /// Checks out `branch` in the thread's work directory and updates the
+    /// thread's stored branch name.
+    pub fn checkout_branch(&self, thread_id: &tempa_core::ThreadId, branch: &str) -> Result<()> {
+        let dir = self.workdir_of(thread_id)?;
+        tempa_git::checkout_branch(&dir, branch)?;
+        let mut thread = self.thread_of(thread_id)?;
+        thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
+        thread.updated_at = now_ms();
+        self.inner.store.update_thread(&thread)?;
+        Ok(())
+    }
+
+    /// Creates and checks out a new branch in the thread's work directory.
+    pub fn create_branch(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+        name: &str,
+        start_point: Option<&str>,
+    ) -> Result<()> {
+        let dir = self.workdir_of(thread_id)?;
+        tempa_git::create_branch(&dir, name, start_point)?;
+        let mut thread = self.thread_of(thread_id)?;
+        thread.branch = Some(name.to_owned());
+        thread.updated_at = now_ms();
+        self.inner.store.update_thread(&thread)?;
+        Ok(())
+    }
+
+    /// Stages and commits all working-tree changes with `message`.
+    pub fn commit_all(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        let dir = self.workdir_of(thread_id)?;
+        Ok(tempa_git::commit_all(&dir, message)?)
+    }
+
+    /// Pushes the current branch to its remote (never force-pushes).
+    pub fn push_branch(&self, thread_id: &tempa_core::ThreadId) -> Result<String> {
+        let dir = self.workdir_of(thread_id)?;
+        Ok(tempa_git::push_branch(&dir)?)
+    }
+
+    /// Returns the open PR/MR for the thread's current branch, if any.
+    pub fn current_pr(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+    ) -> Result<Option<tempa_git::PullRequestInfo>> {
+        let dir = self.workdir_of(thread_id)?;
+        if !is_git_repo(&dir) {
+            return Ok(None);
+        }
+        Ok(tempa_git::current_pr(&dir)?)
+    }
+
+    /// Creates a PR/MR for the thread's current branch via `gh` or `glab`.
+    pub fn create_pr(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+        title: &str,
+        body: &str,
+        draft: bool,
+    ) -> Result<String> {
+        let dir = self.workdir_of(thread_id)?;
+        Ok(tempa_git::create_pr(&dir, title, body, draft)?)
+    }
+
+    /// Stages one file in the thread's work directory.
+    pub fn stage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        Ok(tempa_git::stage_file(&self.workdir_of(thread_id)?, path)?)
+    }
+
+    /// Removes one file from the index, keeping its work tree content.
+    pub fn unstage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        Ok(tempa_git::unstage_file(&self.workdir_of(thread_id)?, path)?)
+    }
+
+    /// Throws away the work tree changes of one file. This cannot be undone.
+    pub fn discard_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        Ok(tempa_git::discard_file(&self.workdir_of(thread_id)?, path)?)
+    }
+
+    /// Commits only what is staged and returns the new commit's SHA.
+    pub fn commit_staged(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        Ok(tempa_git::commit_staged(
+            &self.workdir_of(thread_id)?,
+            message,
+        )?)
+    }
+
+    /// Fetches `origin` for the thread's repository.
+    pub fn fetch_origin(&self, thread_id: &tempa_core::ThreadId) -> Result<()> {
+        Ok(tempa_git::fetch_origin(&self.workdir_of(thread_id)?)?)
+    }
+
+    fn workdir_of(&self, thread_id: &tempa_core::ThreadId) -> Result<PathBuf> {
+        let thread = self.thread_of(thread_id)?;
+        self.workdir(&thread)
+    }
+
+    // ---- storage -----------------------------------------------------------
+
+    /// The directory that holds the database and the worktrees.
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.data_dir
+    }
+
+    /// Disk use of the database and the engine-owned worktrees.
+    pub fn storage_stats(&self) -> Result<StorageStats> {
+        let dir = &self.inner.data_dir;
+        let db_bytes = ["tempa.db", "tempa.db-wal", "tempa.db-shm"]
+            .iter()
+            .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
+            .map(|m| m.len())
+            .sum();
+        let root = dir.join("worktrees");
+        let dirs = worktree_dirs(&root);
+        Ok(StorageStats {
+            db_bytes,
+            worktrees_bytes: dirs.iter().map(|d| dir_size(d)).sum(),
+            worktree_count: dirs.len(),
+            data_dir: dir.clone(),
+        })
+    }
+
+    /// Removes engine-owned worktrees that no live (non-archived) thread uses
+    /// and that have no uncommitted changes. A directory whose state cannot be
+    /// checked is left alone. Returns how many were removed.
+    pub fn prune_unused_worktrees(&self) -> Result<usize> {
+        let store = &self.inner.store;
+        let projects = store.list_projects()?;
+        let mut in_use = Vec::new();
+        for project in &projects {
+            for thread in store.list_threads(&project.id)? {
+                if thread.status != ThreadStatus::Archived
+                    && let Some(path) = thread.worktree_path
+                {
+                    in_use.push(canonical(Path::new(&path)));
+                }
+            }
+        }
+        let repos: Vec<_> = projects
+            .iter()
+            .filter_map(|p| tempa_git::Repo::discover(&p.root_path).ok())
+            .collect();
+        let mut removed = 0;
+        for dir in worktree_dirs(&self.inner.data_dir.join("worktrees")) {
+            if in_use.contains(&canonical(&dir)) {
+                continue;
+            }
+            let wt_dir = canonical(&dir);
+            let owner = repos.iter().find(|repo| {
+                repo.list_worktrees().is_ok_and(|list| {
+                    list.iter()
+                        .any(|w| !w.is_main && canonical(&w.path) == wt_dir)
+                })
+            });
+            let clean = tempa_git::status(&dir).is_ok_and(|c| c.is_empty());
+            match owner {
+                // Non-force removal: git itself refuses dirty or locked trees.
+                Some(repo) if clean => match repo.remove_worktree(&dir, false) {
+                    Ok(()) => removed += 1,
+                    Err(error) => log::warn!("keeping worktree {}: {error}", dir.display()),
+                },
+                // Leftover empty directory, not known to git.
+                None if dir_is_empty(&dir) && std::fs::remove_dir(&dir).is_ok() => removed += 1,
+                _ => {}
+            }
+        }
+        Ok(removed)
+    }
+
+    // ---- workflows ---------------------------------------------------------
+
+    /// Starts a thread for the saved workflow `workflow_id` and returns it
+    /// with the workflow prompt to send. Isolation follows `default_worktree`.
+    pub fn start_workflow_thread(
+        &self,
+        workflow_id: &str,
+        project_id: &ProjectId,
+    ) -> Result<(Thread, String)> {
+        let settings = self.settings()?;
+        let wf = settings
+            .workflows
+            .into_iter()
+            .find(|w| w.id == workflow_id)
+            .ok_or_else(|| Error::not_found("workflow", workflow_id))?;
+        let isolation = if settings.default_worktree {
+            crate::Isolation::Worktree
+        } else {
+            crate::Isolation::ProjectRoot
+        };
+        let thread =
+            self.create_thread(project_id, &format!("Workflow: {}", wf.name), isolation)?;
+        Ok((thread, wf.prompt))
+    }
+
+    // ---- search ------------------------------------------------------------
+
+    /// Full-text search over the items of every thread, best match first.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        Ok(self.inner.store.search_items(query, limit)?)
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Worktree directories under `root`, laid out as `<project>/<leaf>`.
+fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
+    subdirs(root).iter().flat_map(|p| subdirs(p)).collect()
+}
+
+fn dir_is_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// Total file size below `dir`; symlinks are counted, never followed.
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Whether `dir` is inside a git work tree.
+pub(crate) fn is_git_repo(dir: &Path) -> bool {
+    tempa_git::Repo::discover(dir).is_ok()
+}

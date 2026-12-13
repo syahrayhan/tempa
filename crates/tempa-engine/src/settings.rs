@@ -1,0 +1,824 @@
+//! Persistent application settings, runtime/interaction modes and custom ACP
+//! provider configurations stored in the SQLite `kv` table.
+
+use serde::{Deserialize, Serialize};
+use tempa_acp::AgentLaunch;
+
+use crate::engine::Engine;
+use crate::error::Result;
+
+const SETTINGS_KEY: &str = "app_settings";
+const CUSTOM_PROVIDERS_KEY: &str = "custom_providers";
+
+/// How tool permission requests from an agent are handled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeMode {
+    /// Prompt the user for every permission request.
+    #[default]
+    ApprovalRequired,
+    /// Automatically approve file edits; prompt for shell/other operations.
+    AutoAcceptEdits,
+    /// Automatically approve standard agent tool calls.
+    Auto,
+    /// Automatically approve all permission requests without prompting.
+    FullAccess,
+}
+
+impl RuntimeMode {
+    pub const ALL: &'static [RuntimeMode] = &[
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+        RuntimeMode::FullAccess,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            RuntimeMode::ApprovalRequired => "approval-required",
+            RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
+            RuntimeMode::Auto => "auto",
+            RuntimeMode::FullAccess => "full-access",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RuntimeMode::ApprovalRequired => "Approval",
+            RuntimeMode::AutoAcceptEdits => "Auto-edits",
+            RuntimeMode::Auto => "Auto",
+            RuntimeMode::FullAccess => "Full access",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            RuntimeMode::ApprovalRequired => "Ask before running tools or editing files",
+            RuntimeMode::AutoAcceptEdits => "Auto-approve file edits; ask for commands",
+            RuntimeMode::Auto => "Auto-approve standard tool requests",
+            RuntimeMode::FullAccess => "Auto-approve all agent permission requests",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "auto-accept-edits" => RuntimeMode::AutoAcceptEdits,
+            "auto" => RuntimeMode::Auto,
+            "full-access" => RuntimeMode::FullAccess,
+            _ => RuntimeMode::ApprovalRequired,
+        }
+    }
+}
+
+/// Conversation interaction mode (mirrors T3 Code's Default vs Plan modes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InteractionMode {
+    #[default]
+    Default,
+    Plan,
+}
+
+impl InteractionMode {
+    pub const ALL: &'static [InteractionMode] = &[InteractionMode::Default, InteractionMode::Plan];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            InteractionMode::Default => "default",
+            InteractionMode::Plan => "plan",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InteractionMode::Default => "Default",
+            InteractionMode::Plan => "Plan",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "plan" => InteractionMode::Plan,
+            _ => InteractionMode::Default,
+        }
+    }
+}
+
+/// Declares a settings enum with a stable kebab-case id, a menu label and
+/// `ALL`/`id`/`label`/`from_id`. Unknown ids map to the default variant.
+macro_rules! settings_enum {
+    ($(#[$meta:meta])* $name:ident { $( $(#[$vm:meta])* $variant:ident => ($id:literal, $label:literal), )+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum $name {
+            $( $(#[$vm])* $variant, )+
+        }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$( $name::$variant ),+];
+
+            pub fn id(self) -> &'static str {
+                match self { $( $name::$variant => $id, )+ }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $( $name::$variant => $label, )+ }
+            }
+
+            pub fn from_id(id: &str) -> Self {
+                match id { $( $id => $name::$variant, )+ _ => Self::default() }
+            }
+        }
+    };
+}
+
+settings_enum! {
+    /// Which key combination sends the composer message.
+    SendShortcut {
+        #[default]
+        Enter => ("enter", "Enter"),
+        CmdEnter => ("cmd-enter", "Cmd+Enter"),
+    }
+}
+
+settings_enum! {
+    /// How streamed assistant text is revealed.
+    StreamingMode {
+        #[default]
+        Live => ("live", "Live"),
+        Paragraphs => ("paragraphs", "By paragraph"),
+        OnFinish => ("on-finish", "When finished"),
+    }
+}
+
+settings_enum! {
+    /// Default layout of the diff viewer.
+    DiffLayout {
+        #[default]
+        Unified => ("unified", "Unified"),
+        Split => ("split", "Split"),
+    }
+}
+
+settings_enum! {
+    /// Row spacing of the sidebar thread list.
+    SidebarDensity {
+        #[default]
+        Comfortable => ("comfortable", "Comfortable"),
+        Compact => ("compact", "Compact"),
+    }
+}
+
+settings_enum! {
+    /// Sort order of projects in the sidebar.
+    ProjectOrder {
+        #[default]
+        Oldest => ("oldest", "Oldest first"),
+        Name => ("name", "Name"),
+        Recent => ("recent", "Recently used"),
+    }
+}
+
+settings_enum! {
+    /// Trade-off between speed and energy use.
+    PowerProfile {
+        #[default]
+        Balanced => ("balanced", "Balanced"),
+        Performance => ("performance", "Performance"),
+        BatterySaver => ("battery-saver", "Battery saver"),
+    }
+}
+
+settings_enum! {
+    /// How quitting the app is triggered.
+    QuitShortcut {
+        #[default]
+        Direct => ("direct", "Quit immediately"),
+        DoublePress => ("double-press", "Press twice to quit"),
+    }
+}
+
+/// A user-configured MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// A user-defined workflow: a named prompt fired by a trigger (for example a
+/// slash command).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowConfig {
+    pub id: String,
+    pub name: String,
+    pub trigger: String,
+    pub prompt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Overrides the launch of a built-in provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderOverride {
+    pub provider_id: String,
+    /// Replaces the preset's program when set and not blank.
+    pub binary_path: Option<String>,
+    /// Appended after the preset's own arguments.
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+/// User-defined ACP provider configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomProviderConfig {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    #[serde(default = "default_model_name")]
+    pub default_model: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_model_name() -> String {
+    "default".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl CustomProviderConfig {
+    pub fn to_launch(&self) -> AgentLaunch {
+        AgentLaunch {
+            name: self.label.clone(),
+            program: self.program.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+        }
+    }
+}
+
+/// User hex overrides (`#RRGGBB`) layered over the active theme preset. An
+/// empty string keeps the preset's own colour.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomThemeColors {
+    pub background: String,
+    pub sidebar: String,
+    pub surface: String,
+    pub accent: String,
+    pub foreground: String,
+}
+
+/// Application-wide user preferences persisted in SQLite `kv`. Every field
+/// falls back to its default, so older saved JSON still loads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    // Appearance
+    pub theme_preset: String,
+    pub dark_mode: bool,
+    pub font_size: u16,
+    pub mono_font_size: u16,
+    pub chat_width: u16,
+    pub default_diff_layout: DiffLayout,
+    pub custom_theme_colors: CustomThemeColors,
+    // Behavior
+    pub runtime_mode: RuntimeMode,
+    pub interaction_mode: InteractionMode,
+    pub send_shortcut: SendShortcut,
+    pub streaming_mode: StreamingMode,
+    pub quit_shortcut: QuitShortcut,
+    pub show_slash_menu: bool,
+    pub queue_follow_ups: bool,
+    // Models
+    pub default_provider_id: Option<String>,
+    pub default_model_id: Option<String>,
+    pub favorite_models: Vec<String>,
+    // Threads & projects
+    pub default_worktree: bool,
+    pub confirm_archive: bool,
+    pub confirm_delete: bool,
+    pub custom_title_instructions: String,
+    pub sidebar_density: SidebarDensity,
+    pub project_order: ProjectOrder,
+    pub pinned_threads: Vec<String>,
+    pub snoozed_threads: Vec<String>,
+    // Git & PR
+    pub start_worktree_from_remote: bool,
+    /// Seconds between automatic `git fetch` runs; 0 disables.
+    pub auto_fetch_secs: u32,
+    pub open_pr_in_browser: bool,
+    // Notifications & power
+    pub desktop_notifications: bool,
+    pub notification_sound: bool,
+    pub power_profile: PowerProfile,
+    // Integrations
+    pub provider_overrides: Vec<ProviderOverride>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub workflows: Vec<WorkflowConfig>,
+    pub linear_workspace: String,
+    pub jira_site: String,
+    // Onboarding
+    pub onboarding_completed: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme_preset: "tempa-forge".to_owned(),
+            dark_mode: true,
+            font_size: 13,
+            mono_font_size: 12,
+            chat_width: 760,
+            default_diff_layout: DiffLayout::default(),
+            custom_theme_colors: CustomThemeColors::default(),
+            runtime_mode: RuntimeMode::default(),
+            interaction_mode: InteractionMode::default(),
+            send_shortcut: SendShortcut::default(),
+            streaming_mode: StreamingMode::default(),
+            quit_shortcut: QuitShortcut::default(),
+            show_slash_menu: true,
+            queue_follow_ups: true,
+            default_provider_id: None,
+            default_model_id: None,
+            favorite_models: Vec::new(),
+            default_worktree: true,
+            confirm_archive: false,
+            confirm_delete: true,
+            custom_title_instructions: String::new(),
+            sidebar_density: SidebarDensity::default(),
+            project_order: ProjectOrder::default(),
+            pinned_threads: Vec::new(),
+            snoozed_threads: Vec::new(),
+            start_worktree_from_remote: false,
+            auto_fetch_secs: 0,
+            open_pr_in_browser: true,
+            desktop_notifications: true,
+            notification_sound: true,
+            power_profile: PowerProfile::default(),
+            provider_overrides: Vec::new(),
+            mcp_servers: Vec::new(),
+            workflows: Vec::new(),
+            linear_workspace: String::new(),
+            jira_site: String::new(),
+            onboarding_completed: false,
+        }
+    }
+}
+
+impl Engine {
+    /// Reads the saved application settings, falling back to defaults when
+    /// absent or unreadable.
+    pub fn settings(&self) -> Result<AppSettings> {
+        let raw = self.inner.store.get_setting(SETTINGS_KEY)?;
+        let Some(raw) = raw else {
+            return Ok(AppSettings::default());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    /// Persists application settings.
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let json = serde_json::to_string(settings)
+            .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
+        self.inner.store.set_setting(SETTINGS_KEY, &json)?;
+        Ok(())
+    }
+
+    /// Lists user-configured custom ACP providers.
+    pub fn custom_providers(&self) -> Result<Vec<CustomProviderConfig>> {
+        let raw = self.inner.store.get_setting(CUSTOM_PROVIDERS_KEY)?;
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    /// Replaces the saved list of custom ACP providers.
+    pub fn save_custom_providers(&self, providers: &[CustomProviderConfig]) -> Result<()> {
+        let json = serde_json::to_string(providers)
+            .map_err(|e| crate::error::Error::Invalid(format!("serializing providers: {e}")))?;
+        self.inner.store.set_setting(CUSTOM_PROVIDERS_KEY, &json)?;
+        Ok(())
+    }
+
+    /// Adds or replaces a custom ACP provider by `id`.
+    pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
+        let mut list = self.custom_providers()?;
+        if let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) {
+            *existing = provider;
+        } else {
+            list.push(provider);
+        }
+        self.save_custom_providers(&list)
+    }
+
+    /// Removes a custom ACP provider by `id`.
+    pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
+        let mut list = self.custom_providers()?;
+        list.retain(|p| p.id != id);
+        self.save_custom_providers(&list)
+    }
+
+    /// Adds `model_key` to the favorite models, or removes it when present.
+    pub fn toggle_favorite_model(&self, model_key: &str) -> Result<AppSettings> {
+        self.update_settings(|s| toggle(&mut s.favorite_models, model_key))
+    }
+
+    /// Pins `thread_id`, or unpins it when already pinned.
+    pub fn toggle_pin_thread(&self, thread_id: &str) -> Result<AppSettings> {
+        self.update_settings(|s| toggle(&mut s.pinned_threads, thread_id))
+    }
+
+    /// Marks first-run onboarding as done.
+    pub fn complete_onboarding(&self) -> Result<AppSettings> {
+        self.update_settings(|s| s.onboarding_completed = true)
+    }
+
+    /// Clears the onboarding flag so the wizard shows again.
+    pub fn reset_onboarding(&self) -> Result<AppSettings> {
+        self.update_settings(|s| s.onboarding_completed = false)
+    }
+
+    /// Enabled MCP servers from the settings, as ACP `session/new` specs.
+    /// Unreadable settings yield no servers.
+    pub fn enabled_mcp_specs(&self) -> Vec<tempa_acp::McpServerSpec> {
+        let Ok(settings) = self.settings() else {
+            return Vec::new();
+        };
+        settings
+            .mcp_servers
+            .into_iter()
+            .filter(|m| m.enabled)
+            .map(|m| tempa_acp::McpServerSpec {
+                name: m.name,
+                command: m.command,
+                args: m.args,
+                env: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
+        let mut settings = self.settings()?;
+        change(&mut settings);
+        self.save_settings(&settings)?;
+        Ok(settings)
+    }
+
+    /// Shows a desktop notification when `desktop_notifications` is on.
+    /// Only macOS is supported; elsewhere this does nothing. Title and body
+    /// reach `osascript` as argv, never as script text.
+    pub fn notify_desktop(&self, title: &str, body: &str) {
+        if !cfg!(target_os = "macos") || !self.settings().is_ok_and(|s| s.desktop_notifications) {
+            return;
+        }
+        let child = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                title,
+                body,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match child {
+            // Reap the child off-thread so it does not linger as a zombie.
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => log::warn!("desktop notification failed: {error}"),
+        }
+    }
+}
+
+fn toggle(list: &mut Vec<String>, value: &str) {
+    match list.iter().position(|v| v == value) {
+        Some(i) => {
+            list.remove(i);
+        }
+        None => list.push(value.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_mode_round_trip() {
+        for mode in RuntimeMode::ALL {
+            assert_eq!(RuntimeMode::from_id(mode.id()), *mode);
+            assert!(!mode.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn interaction_mode_round_trip() {
+        for mode in InteractionMode::ALL {
+            assert_eq!(InteractionMode::from_id(mode.id()), *mode);
+            assert!(!mode.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn settings_and_custom_providers_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut settings = engine.settings().unwrap();
+        assert_eq!(settings.runtime_mode, RuntimeMode::ApprovalRequired);
+        settings.runtime_mode = RuntimeMode::AutoAcceptEdits;
+        settings.theme_preset = "zed-one-dark".to_owned();
+        settings.dark_mode = true;
+        engine.save_settings(&settings).unwrap();
+        assert_eq!(engine.settings().unwrap(), settings);
+
+        let custom = CustomProviderConfig {
+            id: "my-acp".into(),
+            label: "My ACP".into(),
+            program: "/usr/local/bin/my-agent".into(),
+            args: vec!["--acp".into()],
+            env: vec![],
+            default_model: "v1".into(),
+            enabled: true,
+        };
+        engine.upsert_custom_provider(custom.clone()).unwrap();
+        assert_eq!(engine.custom_providers().unwrap(), vec![custom]);
+        engine.remove_custom_provider("my-acp").unwrap();
+        assert!(engine.custom_providers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn new_enums_round_trip() {
+        fn check<T: Copy + PartialEq + std::fmt::Debug>(
+            all: &[T],
+            id: fn(T) -> &'static str,
+            label: fn(T) -> &'static str,
+            from_id: fn(&str) -> T,
+        ) {
+            for v in all {
+                assert_eq!(from_id(id(*v)), *v);
+                assert!(!label(*v).is_empty());
+            }
+        }
+        check(
+            SendShortcut::ALL,
+            SendShortcut::id,
+            SendShortcut::label,
+            SendShortcut::from_id,
+        );
+        check(
+            StreamingMode::ALL,
+            StreamingMode::id,
+            StreamingMode::label,
+            StreamingMode::from_id,
+        );
+        check(
+            DiffLayout::ALL,
+            DiffLayout::id,
+            DiffLayout::label,
+            DiffLayout::from_id,
+        );
+        check(
+            SidebarDensity::ALL,
+            SidebarDensity::id,
+            SidebarDensity::label,
+            SidebarDensity::from_id,
+        );
+        check(
+            ProjectOrder::ALL,
+            ProjectOrder::id,
+            ProjectOrder::label,
+            ProjectOrder::from_id,
+        );
+        check(
+            PowerProfile::ALL,
+            PowerProfile::id,
+            PowerProfile::label,
+            PowerProfile::from_id,
+        );
+        check(
+            QuitShortcut::ALL,
+            QuitShortcut::id,
+            QuitShortcut::label,
+            QuitShortcut::from_id,
+        );
+        assert_eq!(SendShortcut::from_id("bogus"), SendShortcut::Enter);
+        assert_eq!(SendShortcut::CmdEnter.id(), "cmd-enter");
+        assert_eq!(
+            serde_json::to_string(&PowerProfile::BatterySaver).unwrap(),
+            "\"battery-saver\""
+        );
+    }
+
+    #[test]
+    fn old_saved_json_loads_with_defaults() {
+        let old = r#"{"theme_preset":"zed-one-dark","dark_mode":true,"favorite_models":["a/b"]}"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.theme_preset, "zed-one-dark");
+        assert!(s.dark_mode);
+        assert_eq!(s.favorite_models, vec!["a/b"]);
+        assert_eq!(s.font_size, 13);
+        assert_eq!(s.mono_font_size, 12);
+        assert_eq!(s.chat_width, 760);
+        assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
+        assert!(s.confirm_delete && !s.confirm_archive);
+        assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
+        assert_eq!(s.auto_fetch_secs, 0);
+        let empty: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            empty,
+            AppSettings {
+                theme_preset: "tempa-forge".into(),
+                ..AppSettings::default()
+            }
+        );
+        let d = AppSettings::default();
+        assert_eq!(d.theme_preset, "tempa-forge");
+        assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn all_new_settings_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let settings = AppSettings {
+            font_size: 15,
+            mono_font_size: 13,
+            chat_width: 900,
+            default_diff_layout: DiffLayout::Split,
+            send_shortcut: SendShortcut::CmdEnter,
+            streaming_mode: StreamingMode::OnFinish,
+            quit_shortcut: QuitShortcut::DoublePress,
+            show_slash_menu: false,
+            queue_follow_ups: false,
+            confirm_archive: true,
+            confirm_delete: false,
+            custom_title_instructions: "short titles".into(),
+            sidebar_density: SidebarDensity::Compact,
+            project_order: ProjectOrder::Recent,
+            pinned_threads: vec!["t1".into()],
+            snoozed_threads: vec!["t2".into()],
+            start_worktree_from_remote: true,
+            auto_fetch_secs: 120,
+            open_pr_in_browser: false,
+            desktop_notifications: false,
+            notification_sound: false,
+            power_profile: PowerProfile::BatterySaver,
+            provider_overrides: vec![ProviderOverride {
+                provider_id: "codex".into(),
+                binary_path: Some("/opt/codex".into()),
+                extra_args: vec!["--x".into()],
+            }],
+            mcp_servers: vec![McpServerConfig {
+                id: "fs".into(),
+                name: "Files".into(),
+                command: "mcp-fs".into(),
+                args: vec!["--ro".into()],
+                enabled: true,
+            }],
+            workflows: vec![WorkflowConfig {
+                id: "w".into(),
+                name: "Review".into(),
+                trigger: "/review".into(),
+                prompt: "review the diff".into(),
+                enabled: false,
+            }],
+            linear_workspace: "acme".into(),
+            jira_site: "acme.atlassian.net".into(),
+            ..AppSettings::default()
+        };
+        engine.save_settings(&settings).unwrap();
+        assert_eq!(engine.settings().unwrap(), settings);
+
+        let mcp: McpServerConfig =
+            serde_json::from_str(r#"{"id":"a","name":"A","command":"c"}"#).unwrap();
+        assert!(mcp.enabled && mcp.args.is_empty());
+    }
+
+    #[test]
+    fn custom_theme_colors_persist_and_default_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert_eq!(
+            engine.settings().unwrap().custom_theme_colors,
+            CustomThemeColors::default()
+        );
+        let mut s = engine.settings().unwrap();
+        s.custom_theme_colors = CustomThemeColors {
+            accent: "#F0883E".into(),
+            ..CustomThemeColors::default()
+        };
+        engine.save_settings(&s).unwrap();
+        assert_eq!(
+            engine.settings().unwrap().custom_theme_colors.accent,
+            "#F0883E"
+        );
+        let partial: CustomThemeColors = serde_json::from_str(r##"{"accent":"#123456"}"##).unwrap();
+        assert!(partial.background.is_empty() && partial.accent == "#123456");
+    }
+
+    #[test]
+    fn onboarding_flag_and_mcp_specs() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert!(!engine.settings().unwrap().onboarding_completed);
+        assert!(engine.complete_onboarding().unwrap().onboarding_completed);
+        assert!(engine.settings().unwrap().onboarding_completed);
+        assert!(!engine.reset_onboarding().unwrap().onboarding_completed);
+
+        let mcp = |id: &str, enabled| McpServerConfig {
+            id: id.into(),
+            name: id.into(),
+            command: format!("mcp-{id}"),
+            args: vec!["--x".into()],
+            enabled,
+        };
+        let mut s = engine.settings().unwrap();
+        s.mcp_servers = vec![mcp("a", true), mcp("b", false)];
+        engine.save_settings(&s).unwrap();
+        let specs = engine.enabled_mcp_specs();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "a");
+        assert_eq!(specs[0].command, "mcp-a");
+        assert_eq!(specs[0].args, vec!["--x"]);
+    }
+
+    #[test]
+    fn favorite_and_pin_toggle() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let s = engine.toggle_favorite_model("claude/opus").unwrap();
+        assert_eq!(s.favorite_models, vec!["claude/opus"]);
+        let s = engine.toggle_favorite_model("codex/gpt").unwrap();
+        assert_eq!(s.favorite_models.len(), 2);
+        let s = engine.toggle_favorite_model("claude/opus").unwrap();
+        assert_eq!(s.favorite_models, vec!["codex/gpt"]);
+        assert_eq!(engine.settings().unwrap(), s);
+
+        let s = engine.toggle_pin_thread("t1").unwrap();
+        assert_eq!(s.pinned_threads, vec!["t1"]);
+        let s = engine.toggle_pin_thread("t1").unwrap();
+        assert!(s.pinned_threads.is_empty());
+    }
+
+    #[test]
+    fn provider_overrides_change_agent_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let id = tempa_acp::presets().remove(0).id;
+        let base = engine.agents().into_iter().find(|a| a.id == id).unwrap();
+
+        let mut s = engine.settings().unwrap();
+        s.provider_overrides = vec![ProviderOverride {
+            provider_id: id.clone(),
+            binary_path: Some("/definitely/not/here".into()),
+            extra_args: vec!["--extra".into()],
+        }];
+        engine.save_settings(&s).unwrap();
+        let over = engine.agents().into_iter().find(|a| a.id == id).unwrap();
+        assert_eq!(over.launch.program, "/definitely/not/here");
+        assert!(!over.available);
+        let mut expected = base.launch.args.clone();
+        expected.push("--extra".into());
+        assert_eq!(over.launch.args, expected);
+
+        // A blank path keeps the preset program; only the args change.
+        s.provider_overrides[0].binary_path = Some("  ".into());
+        engine.save_settings(&s).unwrap();
+        let blank = engine.agents().into_iter().find(|a| a.id == id).unwrap();
+        assert_eq!(blank.launch.program, base.launch.program);
+        assert_eq!(blank.available, base.available);
+    }
+
+    #[test]
+    fn notify_desktop_is_a_no_op_when_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut s = engine.settings().unwrap();
+        s.desktop_notifications = false;
+        engine.save_settings(&s).unwrap();
+        engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+}

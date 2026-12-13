@@ -1,0 +1,44 @@
+//! Git integration for Tempa: worktrees, change listing, diffs, hunk revert and shadow
+//! checkpoints.
+//!
+//! Everything shells out to the system `git` binary (no libgit2). Each call runs
+//! `git -C <dir> -c core.quotepath=off ...` with `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`,
+//! never through a shell, and with paths passed as separate arguments after `--` (and literal
+//! pathspecs). Failures are reported as [`Error`], carrying git's stderr. The API is
+//! synchronous; call it from a background executor.
+//!
+//! Branches, per-file staging, staged commits, safe (never forced) pushes and GitHub/GitLab
+//! pull request status and creation (through the `gh` / `glab` CLIs) are free functions too.
+//!
+//! Free functions such as [`status`] take any directory inside the work tree they operate on.
+
+mod branch;
+mod changes;
+mod checkpoint;
+mod commit;
+mod error;
+mod git;
+mod patch;
+mod pr;
+mod repo;
+
+pub use branch::{
+    BranchInfo, checkout_branch, create_branch, is_protected_branch, list_branches,
+    sanitize_branch_name,
+};
+pub use changes::{ChangeKind, FileChange, diff_all, diff_between, diff_file, status};
+pub use checkpoint::{
+    Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, restore_checkpoint,
+};
+pub use commit::{
+    commit_all, commit_staged, discard_file, fetch_origin, push_branch, stage_file, unstage_file,
+};
+pub use error::{Error, Result};
+pub use git::is_git_available;
+pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
+pub use pr::{
+    PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
+    list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
+    pr_checks, pr_host_from_url,
+};
+pub use repo::{Repo, Worktree};

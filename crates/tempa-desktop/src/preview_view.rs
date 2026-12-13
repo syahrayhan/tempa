@@ -1,0 +1,1522 @@
+//! A rich preview panel for one file: images, rendered Markdown, HTML and
+//! Mermaid sources with a browser hand-off, extracted document text (macOS),
+//! and plain code. The owner decides what to do with `MentionFile` and `Close`.
+
+use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::fs::File;
+use std::hash::{Hash as _, Hasher as _};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    text::TextView,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
+    prelude::FluentBuilder as _, px,
+};
+
+use crate::theme::{self, Palette};
+
+/// Images larger than this are refused instead of decoded.
+const IMAGE_CAP: u64 = 16 * 1024 * 1024;
+/// Text sources stop at this many bytes...
+const TEXT_BYTES: u64 = 128 * 1024;
+/// ...or this many lines, whichever comes first.
+const TEXT_LINES: usize = 600;
+/// Zoom factors the image toolbar steps through (1.0 is actual size).
+const ZOOM_STEPS: [f32; 9] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
+/// Pinned: the Mermaid viewer page loads the library from this CDN.
+const MERMAID_MODULE: &str = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+
+/// Events a [`PreviewView`] emits for its owner.
+#[derive(Clone, Debug)]
+pub enum PreviewEvent {
+    Close,
+    /// Insert `@path` into the composer (relative to the root when inside it).
+    MentionFile(String),
+}
+
+/// How a file is previewed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    Image,
+    Markdown,
+    Html,
+    Mermaid,
+    Document,
+    Code,
+}
+
+impl PreviewKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Markdown => "Markdown",
+            Self::Html => "HTML",
+            Self::Mermaid => "Mermaid",
+            Self::Document => "Document",
+            Self::Code => "Code",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Image => IconName::Image,
+            Self::Markdown => IconName::BookOpen,
+            Self::Html => IconName::Globe,
+            Self::Mermaid => IconName::Network,
+            Self::Document => IconName::FileText,
+            Self::Code => IconName::Code,
+        }
+    }
+}
+
+/// Picks the preview for `path` from its extension (case-insensitive).
+pub fn detect_preview_kind(path: &Path) -> PreviewKind {
+    match extension(path).as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => PreviewKind::Image,
+        "md" | "markdown" | "mdx" => PreviewKind::Markdown,
+        "html" | "htm" => PreviewKind::Html,
+        "mmd" | "mermaid" => PreviewKind::Mermaid,
+        "pdf" | "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
+        _ => PreviewKind::Code,
+    }
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Capped text lines of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TextBody {
+    lines: Vec<String>,
+    /// The byte or line cap cut the text short.
+    truncated: bool,
+}
+
+/// What the panel shows for the open file.
+#[derive(Clone, Debug)]
+enum Content {
+    Loading,
+    Failed(String),
+    Image {
+        image: Arc<Image>,
+        format: &'static str,
+        dims: Option<(u32, u32)>,
+    },
+    Markdown {
+        source: SharedString,
+        body: TextBody,
+    },
+    Html(TextBody),
+    Mermaid {
+        source: String,
+        summary: MermaidSummary,
+        body: TextBody,
+    },
+    Document {
+        body: Option<TextBody>,
+        meta: Vec<(String, String)>,
+        note: Option<String>,
+    },
+    Code(TextBody),
+}
+
+pub struct PreviewView {
+    root: PathBuf,
+    path: Option<PathBuf>,
+    kind: PreviewKind,
+    content: Content,
+    file_size: Option<u64>,
+    /// Markdown shows its source instead of the rendered text.
+    markdown_source: bool,
+    /// Image zoom factor; `None` fits the image to the panel.
+    zoom: Option<f32>,
+    /// Result of the last open-in-browser or open-externally action.
+    status: Option<String>,
+    /// Bumped by every load; older answers are dropped.
+    revision: u64,
+    _load_task: Task<()>,
+}
+
+impl EventEmitter<PreviewEvent> for PreviewView {}
+
+impl PreviewView {
+    pub fn new(
+        root: PathBuf,
+        initial_file: Option<PathBuf>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            root,
+            path: None,
+            kind: PreviewKind::Code,
+            content: Content::Loading,
+            file_size: None,
+            markdown_source: false,
+            zoom: None,
+            status: None,
+            revision: 0,
+            _load_task: Task::ready(()),
+        };
+        if let Some(path) = initial_file {
+            this.open_file(path, cx);
+        }
+        this
+    }
+
+    /// Previews `path` (relative paths resolve against the root). The file is read on
+    /// the background executor; a newer open drops this answer.
+    pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let path = if path.is_relative() {
+            self.root.join(path)
+        } else {
+            path
+        };
+        let kind = detect_preview_kind(&path);
+        self.kind = kind;
+        self.path = Some(path.clone());
+        self.content = Content::Loading;
+        self.file_size = None;
+        self.zoom = None;
+        self.status = None;
+        self.revision += 1;
+        let revision = self.revision;
+        self._load_task = cx.spawn(async move |this, cx| {
+            let (size, content) = cx.background_spawn(async move { load(&path, kind) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision == revision {
+                    this.file_size = Some(size);
+                    this.content = content;
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Preview".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.open_file(path, cx));
+        })
+        .detach();
+    }
+
+    /// `path` relative to the root with `/` separators, or the full path outside it.
+    fn mention_path(&self) -> Option<String> {
+        let path = self.path.as_ref()?;
+        let shown = path.strip_prefix(&self.root).unwrap_or(path);
+        Some(shown.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// Opens the file with the system handler and reports the outcome in the toolbar.
+    fn open_system(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.run_open(label, move || Ok(path), cx);
+    }
+
+    /// Writes the Mermaid viewer page and opens it in the default browser.
+    fn render_mermaid_in_browser(&mut self, cx: &mut Context<Self>) {
+        let Content::Mermaid { source, .. } = &self.content else {
+            return;
+        };
+        let source = source.clone();
+        self.run_open(
+            "Opened diagram in browser",
+            move || write_mermaid_page(&source),
+            cx,
+        );
+    }
+
+    /// Runs `target` then the system opener on the background executor.
+    fn run_open(
+        &mut self,
+        done: &'static str,
+        target: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = Some("Opening\u{2026}".to_string());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { target().and_then(|path| open_path(&path)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = Some(match result {
+                    Ok(()) => done.to_string(),
+                    Err(error) => format!("Can't open: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn zoom_by(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.zoom = Some(step_zoom(self.zoom, up));
+        cx.notify();
+    }
+
+    fn render_header(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No file open".to_string());
+        let has_file = self.path.is_some();
+        h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(44.))
+            .px_3()
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("preview-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .tooltip("Back")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close))),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(self.kind.icon())
+                            .small()
+                            .flex_none()
+                            .text_color(palette.file),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .font_medium()
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .rounded(cx.theme().radius)
+                            .bg(palette.accent_surface)
+                            .text_xs()
+                            .text_color(palette.accent)
+                            .child(self.kind.label()),
+                    ),
+            )
+            .child(
+                Button::new("preview-pick")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Open file\u{2026}")
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
+            )
+            .child(
+                Button::new("preview-mention")
+                    .ghost()
+                    .small()
+                    .icon(IconName::AtSign)
+                    .label("Mention @file")
+                    .disabled(!has_file)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(path) = this.mention_path() {
+                            cx.emit(PreviewEvent::MentionFile(path));
+                        }
+                    })),
+            )
+            .child(
+                Button::new("preview-external")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .label("Open externally")
+                    .disabled(!has_file)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_system("Opened with the system viewer", cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The per-kind action row: zoom, Markdown mode, browser hand-offs and file facts.
+    fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut bar = h_flex()
+            .items_center()
+            .gap_2()
+            .min_h(px(34.))
+            .px_3()
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        let facts = self.facts();
+        match &self.content {
+            Content::Image { dims, .. } => {
+                let sized = dims.is_some();
+                let level = match self.zoom {
+                    Some(zoom) => format!("{}%", (zoom * 100.).round()),
+                    None => "Fit".to_string(),
+                };
+                bar = bar
+                    .child(
+                        Button::new("preview-zoom-out")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ZoomOut)
+                            .tooltip("Zoom out")
+                            .disabled(!sized)
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(false, cx))),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.))
+                            .text_center()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(level),
+                    )
+                    .child(
+                        Button::new("preview-zoom-in")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ZoomIn)
+                            .tooltip("Zoom in")
+                            .disabled(!sized)
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(true, cx))),
+                    )
+                    .child(
+                        Button::new("preview-zoom-fit")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Maximize2)
+                            .label("Fit")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.zoom = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("preview-zoom-actual")
+                            .ghost()
+                            .small()
+                            .label("100%")
+                            .disabled(!sized)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.zoom = Some(1.0);
+                                cx.notify();
+                            })),
+                    );
+            }
+            Content::Markdown { .. } => {
+                let source = self.markdown_source;
+                let mode = |id: &'static str, label: &'static str, active: bool| {
+                    let button = Button::new(id).small().label(label);
+                    if active {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    }
+                };
+                bar =
+                    bar.child(mode("preview-md-rendered", "Rendered", !source).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.markdown_source = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        mode("preview-md-source", "Source", source).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.markdown_source = true;
+                                cx.notify();
+                            },
+                        )),
+                    );
+            }
+            Content::Html(_) => {
+                bar = bar.child(
+                    Button::new("preview-html-browser")
+                        .primary()
+                        .small()
+                        .icon(IconName::Globe)
+                        .label("Open in Browser")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.open_system("Opened in browser", cx)),
+                        ),
+                );
+            }
+            Content::Mermaid { summary, .. } => {
+                bar = bar
+                    .child(
+                        Button::new("preview-mermaid-browser")
+                            .primary()
+                            .small()
+                            .icon(IconName::Globe)
+                            .label("Render in Browser")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.render_mermaid_in_browser(cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(summary.describe()),
+                    );
+            }
+            Content::Document { .. } => {
+                bar = bar.child(
+                    Button::new("preview-document-open")
+                        .primary()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .label("Open in Preview.app")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_system("Opened in Preview.app", cx)
+                        })),
+                );
+            }
+            Content::Code(_) | Content::Loading | Content::Failed(_) => {}
+        }
+        let status = self.status.clone();
+        let has_buttons = !matches!(
+            self.content,
+            Content::Code(_) | Content::Loading | Content::Failed(_)
+        );
+        if !has_buttons && facts.is_none() && status.is_none() {
+            return None;
+        }
+        Some(
+            bar.child(div().flex_1())
+                .when_some(status, |this, status| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.accent)
+                            .child(status),
+                    )
+                })
+                .when_some(facts, |this, facts| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(palette.text_faint)
+                            .child(facts),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Size, dimensions and line count for the toolbar's right edge.
+    fn facts(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        match &self.content {
+            Content::Image { format, dims, .. } => {
+                parts.push((*format).to_string());
+                if let Some((w, h)) = dims {
+                    parts.push(format!("{w}\u{d7}{h}"));
+                }
+            }
+            Content::Markdown { body, .. }
+            | Content::Html(body)
+            | Content::Mermaid { body, .. }
+            | Content::Code(body) => parts.push(line_count(body)),
+            Content::Document { .. } | Content::Loading | Content::Failed(_) => {}
+        }
+        if !matches!(self.content, Content::Loading | Content::Failed(_)) {
+            parts.extend(self.file_size.map(human_size));
+        }
+        (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+    }
+
+    fn render_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        match &self.content {
+            Content::Loading => centered("Loading\u{2026}", palette),
+            Content::Failed(error) => centered(&format!("Can't preview file: {error}"), palette),
+            Content::Image { image, dims, .. } => match (self.zoom, dims) {
+                (Some(zoom), Some((w, h))) => h_flex()
+                    .min_w_full()
+                    .min_h_full()
+                    .p_4()
+                    .child(
+                        img(image.clone())
+                            .w(px(*w as f32 * zoom))
+                            .h(px(*h as f32 * zoom))
+                            .flex_none()
+                            .m_auto(),
+                    )
+                    .into_any_element(),
+                _ => div()
+                    .size_full()
+                    .p_4()
+                    .child(img(image.clone()).size_full())
+                    .into_any_element(),
+            },
+            Content::Markdown { source, body } => {
+                if self.markdown_source {
+                    render_lines(body, palette, mono)
+                } else {
+                    v_flex()
+                        .p_4()
+                        .child(
+                            TextView::markdown("preview-markdown", source.clone()).selectable(true),
+                        )
+                        .when(body.truncated, |this| this.child(truncated_note(palette)))
+                        .into_any_element()
+                }
+            }
+            Content::Html(body) | Content::Code(body) => render_lines(body, palette, mono),
+            Content::Mermaid { summary, body, .. } => v_flex()
+                .child(
+                    v_flex()
+                        .m_3()
+                        .p_3()
+                        .gap_1()
+                        .rounded(cx.theme().radius)
+                        .bg(palette.surface)
+                        .child(div().text_sm().font_medium().child(summary.diagram.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_secondary)
+                                .child(summary.describe()),
+                        ),
+                )
+                .child(render_lines(body, palette, mono))
+                .into_any_element(),
+            Content::Document { body, meta, note } => v_flex()
+                .p_4()
+                .gap_3()
+                .when(!meta.is_empty(), |this| {
+                    this.child(v_flex().gap_1().children(meta.iter().map(|(key, value)| {
+                        h_flex()
+                            .gap_3()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .w(px(96.))
+                                    .flex_none()
+                                    .text_color(palette.text_faint)
+                                    .child(key.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(palette.text_secondary)
+                                    .child(value.clone()),
+                            )
+                    })))
+                })
+                .when_some(note.clone(), |this, note| {
+                    this.child(
+                        div()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .bg(palette.warning_surface)
+                            .text_xs()
+                            .text_color(palette.warning)
+                            .child(note),
+                    )
+                })
+                .when_some(body.clone(), |this, body| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .children(body.lines.iter().map(|line| {
+                                div().text_sm().child(SharedString::from(line.clone()))
+                            }))
+                            .when(body.truncated, |this| this.child(truncated_note(palette))),
+                    )
+                })
+                .into_any_element(),
+        }
+    }
+}
+
+impl Render for PreviewView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let header = self.render_header(palette, cx);
+        let toolbar = self.render_toolbar(palette, cx);
+        let body = self.render_body(palette, cx);
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .child(header)
+            .children(toolbar)
+            .child(
+                div()
+                    .id("preview-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .child(body),
+            )
+    }
+}
+
+fn centered(text: &str, palette: Palette) -> AnyElement {
+    div()
+        .p_4()
+        .text_sm()
+        .text_color(palette.text_faint)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn truncated_note(palette: Palette) -> AnyElement {
+    div()
+        .pt_2()
+        .text_xs()
+        .text_color(palette.text_faint)
+        .child("Preview truncated")
+        .into_any_element()
+}
+
+/// Monospace lines with a line-number gutter.
+fn render_lines(body: &TextBody, palette: Palette, mono: SharedString) -> AnyElement {
+    let width = body.lines.len().to_string().len();
+    v_flex()
+        .p_2()
+        .text_xs()
+        .font_family(mono)
+        .children(body.lines.iter().enumerate().map(|(i, line)| {
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(8. * width as f32))
+                        .text_right()
+                        .text_color(palette.text_faint)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(div().child(SharedString::from(line.clone())))
+        }))
+        .when(body.truncated, |this| this.child(truncated_note(palette)))
+        .into_any_element()
+}
+
+fn line_count(body: &TextBody) -> String {
+    let more = if body.truncated { "+" } else { "" };
+    format!("{}{more} lines", body.lines.len())
+}
+
+/// The next zoom factor above (or below) `current`; no zoom counts as 1.0.
+fn step_zoom(current: Option<f32>, up: bool) -> f32 {
+    let current = current.unwrap_or(1.0);
+    if up {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > current + 0.001)
+            .unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < current - 0.001)
+            .unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const K: f64 = 1024.;
+    let value = bytes as f64;
+    if value < K {
+        format!("{bytes} B")
+    } else if value < K * K {
+        format!("{:.1} KB", value / K)
+    } else {
+        format!("{:.1} MB", value / (K * K))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Loading (runs on the background executor)
+// ---------------------------------------------------------------------------
+
+/// Reads `path` for `kind`; returns the file size and what to show.
+fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
+    let size = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => return (0, Content::Failed("Not a regular file".to_string())),
+        Err(error) => return (0, Content::Failed(error.to_string())),
+    };
+    let content = match kind {
+        PreviewKind::Image => load_image(path, size),
+        PreviewKind::Markdown => read_text(path).map(|(text, cut)| Content::Markdown {
+            body: text_body(&text, cut),
+            source: text.into(),
+        }),
+        PreviewKind::Html => {
+            read_text(path).map(|(text, cut)| Content::Html(text_body(&text, cut)))
+        }
+        PreviewKind::Mermaid => read_text(path).map(|(text, cut)| Content::Mermaid {
+            summary: mermaid_summary(&text),
+            body: text_body(&text, cut),
+            source: text,
+        }),
+        PreviewKind::Document => Ok(load_document(path)),
+        PreviewKind::Code => {
+            read_text(path).map(|(text, cut)| Content::Code(text_body(&text, cut)))
+        }
+    };
+    (size, content.unwrap_or_else(Content::Failed))
+}
+
+/// Up to [`TEXT_BYTES`] of `path` as text, and whether the byte cap cut it short.
+fn read_text(path: &Path) -> Result<(String, bool), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let total = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut buf = Vec::new();
+    file.take(TEXT_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.contains(&0) {
+        return Err("Binary file".to_string());
+    }
+    Ok((
+        String::from_utf8_lossy(&buf).into_owned(),
+        total > TEXT_BYTES,
+    ))
+}
+
+fn text_body(text: &str, cut: bool) -> TextBody {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let truncated = cut || lines.len() > TEXT_LINES;
+    lines.truncate(TEXT_LINES);
+    TextBody { lines, truncated }
+}
+
+fn image_format(ext: &str) -> Option<(ImageFormat, &'static str)> {
+    match ext {
+        "png" => Some((ImageFormat::Png, "PNG")),
+        "jpg" | "jpeg" => Some((ImageFormat::Jpeg, "JPEG")),
+        "gif" => Some((ImageFormat::Gif, "GIF")),
+        "webp" => Some((ImageFormat::Webp, "WebP")),
+        "bmp" => Some((ImageFormat::Bmp, "BMP")),
+        _ => None,
+    }
+}
+
+fn load_image(path: &Path, size: u64) -> Result<Content, String> {
+    let (format, label) = image_format(&extension(path)).ok_or("Unsupported image type")?;
+    if size > IMAGE_CAP {
+        return Err(format!(
+            "Image is {} (limit {})",
+            human_size(size),
+            human_size(IMAGE_CAP)
+        ));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(IMAGE_CAP).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(Content::Image {
+        dims: image_dimensions(&bytes),
+        image: Arc::new(Image::from_bytes(format, bytes)),
+        format: label,
+    })
+}
+
+/// Pixel size read from the file header, so the zoom controls can show real sizes.
+fn image_dimensions(b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as u32;
+    let le16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u32;
+    let le24 = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], 0]);
+    let le32 = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let dims = if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() >= 24 {
+        let be32 = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        Some((be32(16), be32(20)))
+    } else if (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) && b.len() >= 10 {
+        Some((le16(6), le16(8)))
+    } else if b.starts_with(b"BM") && b.len() >= 26 {
+        // BMP height is negative for top-down bitmaps.
+        Some((le32(18), (le32(22) as i32).unsigned_abs()))
+    } else if b.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        let mut found = None;
+        while i + 4 <= b.len() {
+            if b[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = b[i + 1];
+            if marker == 0xFF {
+                i += 1;
+            } else if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+                i += 2;
+            } else {
+                // Start-of-frame markers carry the size; DHT, JPG and DAC do not.
+                if (0xC0..=0xCF).contains(&marker)
+                    && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+                    && i + 9 <= b.len()
+                {
+                    found = Some((be16(i + 7), be16(i + 5)));
+                    break;
+                }
+                i += 2 + be16(i + 2) as usize;
+            }
+        }
+        found
+    } else if b.len() >= 30 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        match &b[12..16] {
+            b"VP8 " => Some((le16(26) & 0x3fff, le16(28) & 0x3fff)),
+            b"VP8L" => {
+                let bits = le32(21);
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+            }
+            b"VP8X" => Some((le24(24) + 1, le24(27) + 1)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    dims.filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+/// Documents: `textutil` text for formats it reads, Spotlight metadata for all.
+/// Anything unavailable degrades to a note; the Preview.app button still works.
+fn load_document(path: &Path) -> Content {
+    if !cfg!(target_os = "macos") {
+        return Content::Document {
+            body: None,
+            meta: Vec::new(),
+            note: Some("Text extraction needs macOS. Use Open externally.".to_string()),
+        };
+    }
+    let ext = extension(path);
+    let mut note = None;
+    let mut body = None;
+    if matches!(ext.as_str(), "docx" | "rtf" | "odt") {
+        match extract_text(path) {
+            Ok((text, cut)) => body = Some(text_body(&text, cut)),
+            Err(error) => note = Some(format!("Couldn't extract text: {error}")),
+        }
+    } else {
+        note = Some(format!(
+            "No text extractor for .{ext} files. Open in Preview.app to read it."
+        ));
+    }
+    Content::Document {
+        body,
+        meta: spotlight_metadata(path),
+        note,
+    }
+}
+
+/// `textutil` plain text of `path`, cut to [`TEXT_BYTES`]; the flag says it was cut.
+fn extract_text(path: &Path) -> Result<(String, bool), String> {
+    let output = Command::new("textutil")
+        .args(["-convert", "txt", "-stdout"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("textutil unavailable ({e})"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let cut = text.len() as u64 > TEXT_BYTES;
+    if cut {
+        let mut end = TEXT_BYTES as usize;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    Ok((text, cut))
+}
+
+fn spotlight_metadata(path: &Path) -> Vec<(String, String)> {
+    let mut command = Command::new("mdls");
+    for name in [
+        "kMDItemKind",
+        "kMDItemTitle",
+        "kMDItemAuthors",
+        "kMDItemNumberOfPages",
+        "kMDItemContentModificationDate",
+    ] {
+        command.args(["-name", name]);
+    }
+    match command.arg(path).output() {
+        Ok(output) if output.status.success() => {
+            parse_mdls(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Turns `mdls` output (`key = value`, arrays as `(` ... `)`) into label/value rows.
+fn parse_mdls(output: &str) -> Vec<(String, String)> {
+    let unquote = |s: &str| s.trim().trim_matches('"').to_string();
+    let mut rows = Vec::new();
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
+        let Some((key, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        let label = match key.trim().trim_start_matches("kMDItem") {
+            "NumberOfPages" => "Pages",
+            "ContentModificationDate" => "Modified",
+            other => other,
+        }
+        .to_string();
+        let value = if value.trim() == "(" {
+            let mut items = Vec::new();
+            for item in lines.by_ref() {
+                let item = item.trim();
+                if item == ")" {
+                    break;
+                }
+                items.push(unquote(item.trim_end_matches(',')));
+            }
+            items.join(", ")
+        } else {
+            unquote(value)
+        };
+        if !value.is_empty() && value != "(null)" {
+            rows.push((label, value));
+        }
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Opening in other apps
+// ---------------------------------------------------------------------------
+
+/// Hands `path` to the system opener (`open` on macOS) and waits for it to return.
+fn open_path(path: &Path) -> Result<(), String> {
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]);
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    let status = command.arg(path).status().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("opener exited with {status}"))
+    }
+}
+
+/// A standalone page that renders `source` with Mermaid. The library comes from a CDN,
+/// so the page needs network access when opened.
+fn mermaid_page(source: &str) -> String {
+    let escaped = source
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Mermaid preview</title>\n\
+         <style>body{{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#fff}}\
+         .mermaid{{display:flex;justify-content:center}}</style></head>\n\
+         <body><pre class=\"mermaid\">\n{escaped}\n</pre>\n\
+         <script type=\"module\">import mermaid from \"{MERMAID_MODULE}\";\
+         mermaid.initialize({{startOnLoad:true}});</script></body></html>\n"
+    )
+}
+
+fn write_mermaid_page(source: &str) -> Result<PathBuf, String> {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let path = std::env::temp_dir().join(format!("tempa-mermaid-{:x}.html", hasher.finish()));
+    std::fs::write(&path, mermaid_page(source)).map_err(|e| format!("write failed: {e}"))?;
+    Ok(path)
+}
+
+// ---------------------------------------------------------------------------
+// Mermaid summary
+// ---------------------------------------------------------------------------
+
+/// A quick read of a Mermaid source: diagram type and, where cheap to count, its size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MermaidSummary {
+    /// Friendly diagram name, `Unknown` when the header isn't recognised.
+    pub diagram: String,
+    /// Distinct nodes (flowchart, state) or participants (sequence).
+    pub nodes: Option<usize>,
+    /// Edges, transitions or messages.
+    pub edges: Option<usize>,
+    /// Non-blank, non-comment lines after the header.
+    pub statements: usize,
+}
+
+impl MermaidSummary {
+    pub fn describe(&self) -> String {
+        let mut parts = vec![self.diagram.clone()];
+        parts.extend(self.nodes.map(|n| format!("{n} nodes")));
+        parts.extend(self.edges.map(|n| format!("{n} edges")));
+        parts.push(format!("{} statements", self.statements));
+        parts.join(" \u{b7} ")
+    }
+}
+
+fn diagram_name(token: &str) -> Option<&'static str> {
+    Some(match token.to_lowercase().as_str() {
+        "flowchart" | "graph" | "flowchart-elk" => "Flowchart",
+        "sequencediagram" => "Sequence diagram",
+        "classdiagram" | "classdiagram-v2" => "Class diagram",
+        "statediagram" | "statediagram-v2" => "State diagram",
+        "erdiagram" => "ER diagram",
+        "gantt" => "Gantt chart",
+        "pie" => "Pie chart",
+        "journey" => "User journey",
+        "gitgraph" => "Git graph",
+        "mindmap" => "Mind map",
+        "timeline" => "Timeline",
+        "quadrantchart" => "Quadrant chart",
+        "requirementdiagram" => "Requirement diagram",
+        "c4context" | "c4container" | "c4component" | "c4dynamic" | "c4deployment" => "C4 diagram",
+        "sankey-beta" => "Sankey diagram",
+        "xychart-beta" => "XY chart",
+        "block-beta" => "Block diagram",
+        "architecture-beta" => "Architecture diagram",
+        "kanban" => "Kanban board",
+        "packet-beta" => "Packet diagram",
+        _ => return None,
+    })
+}
+
+/// Summarises Mermaid `source`. Front matter and `%%` comments are skipped.
+pub fn mermaid_summary(source: &str) -> MermaidSummary {
+    let mut lines = source.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut header = lines.next();
+    if header == Some("---") {
+        // YAML front matter: skip to the closing fence.
+        header = lines
+            .by_ref()
+            .find(|l| *l == "---")
+            .and_then(|_| lines.by_ref().find(|l| !l.starts_with("%%")));
+    } else {
+        while header.is_some_and(|l| l.starts_with("%%")) {
+            header = lines.next();
+        }
+    }
+    let Some(header) = header else {
+        return MermaidSummary {
+            diagram: "Unknown".to_string(),
+            nodes: None,
+            edges: None,
+            statements: 0,
+        };
+    };
+    let first = header.split_whitespace().next().unwrap_or("");
+    let diagram = diagram_name(first);
+    let body: Vec<&str> = lines.filter(|l| !l.starts_with("%%")).collect();
+    let (nodes, edges) = match diagram {
+        Some("Flowchart") => flow_stats(&body, false),
+        Some("State diagram") => flow_stats(&body, true),
+        Some("Sequence diagram") => sequence_stats(&body),
+        _ => (None, None),
+    };
+    MermaidSummary {
+        diagram: diagram.unwrap_or("Unknown").to_string(),
+        nodes,
+        edges,
+        statements: body.len(),
+    }
+}
+
+/// Counts distinct node ids and arrows in flowchart or state-diagram lines.
+/// shortcut: shapes with unusual syntax (`A@{ shape: ... }`) and `--o`/`--x` heads
+/// written without a space after the arrow may miscount; upgrade to a real parser.
+fn flow_stats(body: &[&str], colon_label: bool) -> (Option<usize>, Option<usize>) {
+    let mut ids = HashSet::new();
+    let mut edges = 0;
+    for line in body {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if matches!(
+            first,
+            "subgraph"
+                | "end"
+                | "direction"
+                | "classDef"
+                | "class"
+                | "style"
+                | "linkStyle"
+                | "click"
+                | "title"
+                | "accTitle"
+                | "accDescr"
+                | "note"
+                | "state"
+        ) {
+            continue;
+        }
+        let line = if colon_label {
+            line.split(':').next().unwrap_or("")
+        } else {
+            line
+        };
+        let flat = strip_labels(line);
+        let chars: Vec<char> = flat.chars().collect();
+        let mut text = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if "-=.~<>".contains(c) {
+                let start = i;
+                while i < chars.len() && "-=.~<>".contains(chars[i]) {
+                    i += 1;
+                }
+                if i - start >= 2 {
+                    edges += 1;
+                    text.push(' ');
+                    // Arrow heads `o` and `x` hug the arrow: `A --o B`.
+                    if i < chars.len()
+                        && matches!(chars[i], 'o' | 'x')
+                        && chars.get(i + 1).is_none_or(|n| !n.is_alphanumeric())
+                    {
+                        i += 1;
+                    }
+                } else {
+                    text.push(c);
+                }
+            } else {
+                text.push(if c == '&' { ' ' } else { c });
+                i += 1;
+            }
+        }
+        for token in text.split_whitespace() {
+            if token.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                ids.insert(token.to_string());
+            }
+        }
+    }
+    (Some(ids.len()), Some(edges))
+}
+
+/// Drops `[..]`, `(..)`, `{..}`, `"..."`, `|..|` label text and `:::class` shorthand.
+fn strip_labels(line: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut piped = false;
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if quoted {
+            quoted = c != '"';
+        } else if c == '"' {
+            quoted = true;
+        } else if piped {
+            piped = c != '|';
+        } else if depth == 0 && c == '|' {
+            piped = true;
+        } else if "[({".contains(c) {
+            depth += 1;
+        } else if "])}".contains(c) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 {
+            if c == ':' && chars[i..].starts_with(&[':', ':', ':']) {
+                i += 3;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Counts participants and messages in sequence-diagram lines.
+fn sequence_stats(body: &[&str]) -> (Option<usize>, Option<usize>) {
+    const ARROWS: [&str; 8] = ["-->>", "->>", "-->", "->", "--x", "-x", "--)", "-)"];
+    let mut names = HashSet::new();
+    let mut messages = 0;
+    for line in body {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("participant" | "actor") => {
+                names.extend(words.next().map(str::to_string));
+            }
+            Some("Note" | "note") => {}
+            _ => {
+                let hit = ARROWS
+                    .iter()
+                    .filter_map(|arrow| line.find(arrow).map(|at| (at, arrow.len())))
+                    .min_by_key(|(at, _)| *at);
+                if let Some((at, len)) = hit {
+                    messages += 1;
+                    let left = &line[..at];
+                    let right = line[at + len..].split(':').next().unwrap_or("");
+                    for name in [left, right] {
+                        let name = name.trim().trim_matches(['+', '-']).trim();
+                        if !name.is_empty() {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (Some(names.len()), Some(messages))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(name: &str) -> PreviewKind {
+        detect_preview_kind(Path::new(name))
+    }
+
+    #[test]
+    fn detects_kinds_by_extension() {
+        for name in ["a.png", "a.jpg", "a.JPEG", "dir/a.gif", "a.webp", "a.BMP"] {
+            assert_eq!(kind(name), PreviewKind::Image, "{name}");
+        }
+        for name in ["README.md", "a.markdown", "a.mdx"] {
+            assert_eq!(kind(name), PreviewKind::Markdown, "{name}");
+        }
+        assert_eq!(kind("index.html"), PreviewKind::Html);
+        assert_eq!(kind("a.HTM"), PreviewKind::Html);
+        assert_eq!(kind("a.mmd"), PreviewKind::Mermaid);
+        assert_eq!(kind("a.mermaid"), PreviewKind::Mermaid);
+        for name in ["a.pdf", "a.docx", "a.rtf", "a.odt", "a.epub"] {
+            assert_eq!(kind(name), PreviewKind::Document, "{name}");
+        }
+        for name in ["main.rs", "Makefile", ".gitignore", "a.svg", "a.tar.gz"] {
+            assert_eq!(kind(name), PreviewKind::Code, "{name}");
+        }
+    }
+
+    #[test]
+    fn summarises_flowcharts() {
+        let summary = mermaid_summary(
+            "flowchart TD\n  A[Start] --> B{Ok?}\n  B -->|yes| C[Done]\n  B -.->|no| A\n",
+        );
+        assert_eq!(summary.diagram, "Flowchart");
+        assert_eq!(summary.nodes, Some(3));
+        assert_eq!(summary.edges, Some(3));
+        assert_eq!(summary.statements, 3);
+        assert_eq!(
+            summary.describe(),
+            "Flowchart \u{b7} 3 nodes \u{b7} 3 edges \u{b7} 3 statements"
+        );
+    }
+
+    #[test]
+    fn summarises_sequence_diagrams() {
+        let summary = mermaid_summary(
+            "sequenceDiagram\n  participant A as Alice\n  A->>B: hi\n  B-->>A: yo\n  Note over A,B: a->b\n",
+        );
+        assert_eq!(summary.diagram, "Sequence diagram");
+        assert_eq!(summary.nodes, Some(2));
+        assert_eq!(summary.edges, Some(2));
+    }
+
+    #[test]
+    fn skips_front_matter_and_comments() {
+        let summary = mermaid_summary("---\ntitle: x\n---\n%% note\ngraph LR\nA-->B\nB-->C\n");
+        assert_eq!(summary.diagram, "Flowchart");
+        assert_eq!(summary.nodes, Some(3));
+        assert_eq!(summary.edges, Some(2));
+        let summary = mermaid_summary("%% only\n%% comments\n");
+        assert_eq!(summary.diagram, "Unknown");
+        assert_eq!(summary.statements, 0);
+    }
+
+    #[test]
+    fn summarises_state_and_other_diagrams() {
+        let state = mermaid_summary("stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy : start\n");
+        assert_eq!(state.diagram, "State diagram");
+        assert_eq!(state.nodes, Some(2));
+        assert_eq!(state.edges, Some(2));
+        let pie = mermaid_summary("pie title Pets\n  \"Dogs\" : 3\n");
+        assert_eq!(pie.diagram, "Pie chart");
+        assert_eq!((pie.nodes, pie.edges, pie.statements), (None, None, 1));
+        assert_eq!(mermaid_summary("hello\nworld").diagram, "Unknown");
+    }
+
+    #[test]
+    fn mermaid_page_escapes_source() {
+        let page = mermaid_page("graph TD\nA[\"<b>&\"] --> B");
+        assert!(page.contains("&lt;b&gt;&amp;"));
+        assert!(page.contains(MERMAID_MODULE));
+        assert!(!page.contains("<b>"));
+    }
+
+    #[test]
+    fn steps_zoom_within_bounds() {
+        assert_eq!(step_zoom(None, true), 1.5);
+        assert_eq!(step_zoom(None, false), 0.75);
+        assert_eq!(step_zoom(Some(4.0), true), 4.0);
+        assert_eq!(step_zoom(Some(0.1), false), 0.1);
+        assert_eq!(step_zoom(Some(0.5), true), 0.75);
+    }
+
+    #[test]
+    fn formats_sizes() {
+        assert_eq!(human_size(12), "12 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn reads_image_dimensions() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        assert_eq!(image_dimensions(&png), Some((640, 480)));
+
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[0x20, 0x01, 0x10, 0x00]);
+        assert_eq!(image_dimensions(&gif), Some((288, 16)));
+
+        // SOI, an APP0 segment to skip, then SOF0 with height 300 and width 500.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x01, 0xF4, 0x03]);
+        assert_eq!(image_dimensions(&jpeg), Some((500, 300)));
+
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\n\0\0\0\0\0\0\0".to_vec();
+        webp.extend_from_slice(&[99, 0, 0, 49, 0, 0]);
+        assert_eq!(image_dimensions(&webp), Some((100, 50)));
+
+        assert_eq!(image_dimensions(b"not an image at all, really not"), None);
+        assert_eq!(image_dimensions(b""), None);
+    }
+
+    #[test]
+    fn parses_mdls_output() {
+        let rows = parse_mdls(
+            "kMDItemAuthors = (\n    \"Ada\",\n    \"Grace\"\n)\n\
+             kMDItemKind = \"PDF document\"\nkMDItemTitle = (null)\n\
+             kMDItemNumberOfPages = 12\n",
+        );
+        assert_eq!(
+            rows,
+            vec![
+                ("Authors".to_string(), "Ada, Grace".to_string()),
+                ("Kind".to_string(), "PDF document".to_string()),
+                ("Pages".to_string(), "12".to_string()),
+            ]
+        );
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tempa-preview-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn loads_text_with_caps_and_refuses_binary() {
+        let dir = fixture("load");
+        std::fs::write(dir.join("long.rs"), "x\n".repeat(TEXT_LINES + 5)).unwrap();
+        let (size, content) = load(&dir.join("long.rs"), PreviewKind::Code);
+        assert_eq!(size, 2 * (TEXT_LINES as u64 + 5));
+        match content {
+            Content::Code(body) => {
+                assert_eq!(body.lines.len(), TEXT_LINES);
+                assert!(body.truncated);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        std::fs::write(dir.join("small.md"), "# Hi\n").unwrap();
+        match load(&dir.join("small.md"), PreviewKind::Markdown).1 {
+            Content::Markdown { source, body } => {
+                assert_eq!(source.as_ref(), "# Hi\n");
+                assert!(!body.truncated);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        std::fs::write(dir.join("bin.rs"), b"a\0b").unwrap();
+        assert!(matches!(
+            load(&dir.join("bin.rs"), PreviewKind::Code).1,
+            Content::Failed(_)
+        ));
+        assert!(matches!(
+            load(&dir.join("missing.rs"), PreviewKind::Code).1,
+            Content::Failed(_)
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn loads_image_and_mermaid() {
+        let dir = fixture("image");
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&2u32.to_be_bytes());
+        png.extend_from_slice(&3u32.to_be_bytes());
+        std::fs::write(dir.join("a.png"), &png).unwrap();
+        match load(&dir.join("a.png"), PreviewKind::Image).1 {
+            Content::Image { format, dims, .. } => {
+                assert_eq!(format, "PNG");
+                assert_eq!(dims, Some((2, 3)));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        std::fs::write(dir.join("d.mmd"), "graph TD\nA-->B\n").unwrap();
+        match load(&dir.join("d.mmd"), PreviewKind::Mermaid).1 {
+            Content::Mermaid {
+                summary, source, ..
+            } => {
+                assert_eq!(summary.diagram, "Flowchart");
+                assert_eq!(source, "graph TD\nA-->B\n");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,469 @@
+//! Threads: creation with optional worktree isolation, listing, renaming,
+//! archiving, the combined thread view and paged item reads.
+
+use std::path::{Path, PathBuf};
+
+use tempa_core::{
+    HandoffRecord, Item, ItemId, Project, ProjectId, ProviderSession, Thread, ThreadId,
+    ThreadStatus, now_ms,
+};
+
+use crate::engine::{Engine, is_git_repo};
+use crate::error::{Error, Result};
+
+/// How a new thread gets its working directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Isolation {
+    /// A fresh git worktree on its own `tempa/...` branch. Falls back to
+    /// [`Isolation::ProjectRoot`] when the project is not a git repository
+    /// or has no commits yet.
+    Worktree,
+    /// Edit the project's main checkout directly.
+    ProjectRoot,
+}
+
+/// Everything the UI needs to draw one thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadView {
+    /// The thread itself.
+    pub thread: Thread,
+    /// The project it belongs to.
+    pub project: Project,
+    /// All items in chronological order, handoff markers included.
+    pub items: Vec<Item>,
+    /// Every provider session of the thread, oldest first.
+    pub sessions: Vec<ProviderSession>,
+    /// Every recorded handoff, oldest first.
+    pub handoffs: Vec<HandoffRecord>,
+    /// The session new prompts go to, if any.
+    pub active_session: Option<ProviderSession>,
+}
+
+/// One page of an item's text, see [`Engine::thread_read`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadReadChunk {
+    /// The page, at most `max_chars` characters.
+    pub text: String,
+    /// Byte offset of the next page, or `None` when the text is exhausted.
+    pub next_text_offset: Option<usize>,
+}
+
+/// Characters of the thread id that end up in the branch name.
+const BRANCH_ID_CHARS: usize = 6;
+
+impl Engine {
+    /// Creates a thread in `project_id`. With [`Isolation::Worktree`] the
+    /// thread gets the branch `tempa/<sanitized title>-<6 id chars>` checked
+    /// out under `data_dir/worktrees/<project name>/<branch leaf>`.
+    pub fn create_thread(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        isolation: Isolation,
+    ) -> Result<Thread> {
+        let project = self.project_of(project_id)?;
+        let id = ThreadId::generate();
+        let (worktree_path, branch) = match isolation {
+            Isolation::ProjectRoot => (None, None),
+            Isolation::Worktree => self.try_create_worktree(&project, &id, title)?,
+        };
+        let now = now_ms();
+        let thread = Thread {
+            id,
+            project_id: project.id.clone(),
+            title: title.to_owned(),
+            worktree_path: worktree_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            branch,
+            parent_thread_id: None,
+            forked_from_item_id: None,
+            active_session_id: None,
+            status: ThreadStatus::Idle,
+            created_at: now,
+            updated_at: now,
+        };
+        if let Err(error) = self.inner.store.insert_thread(&thread) {
+            if let Some(path) = &worktree_path {
+                remove_worktree_quietly(&project, path);
+            }
+            return Err(error.into());
+        }
+        Ok(thread)
+    }
+
+    /// Creates the worktree, or reports `None` when the project cannot have
+    /// one (not a git repository, no commits).
+    fn try_create_worktree(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        title: &str,
+    ) -> Result<(Option<PathBuf>, Option<String>)> {
+        let root = Path::new(&project.root_path);
+        let Ok(repo) = tempa_git::Repo::discover(root) else {
+            return Ok((None, None));
+        };
+        if repo.head_commit()?.is_none() {
+            return Ok((None, None));
+        }
+        let compact = id.as_str().replace('-', "");
+        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
+        let leaf = format!("{}-{suffix}", tempa_git::sanitize_branch_name(title));
+        let branch = format!("tempa/{leaf}");
+        let dir = self
+            .inner
+            .data_dir
+            .join("worktrees")
+            .join(path_component(&project.name))
+            .join(&leaf);
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
+        }
+        let base = self.remote_base(&repo, root);
+        let worktree = repo.create_worktree(&dir, &branch, base.as_deref())?;
+        Ok((Some(worktree.path), Some(branch)))
+    }
+
+    /// `origin/<default>` when `start_worktree_from_remote` is on and that
+    /// remote branch exists locally; `None` otherwise.
+    fn remote_base(&self, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
+        if !self
+            .settings()
+            .ok()
+            .is_some_and(|s| s.start_worktree_from_remote)
+        {
+            return None;
+        }
+        let remote = format!("origin/{}", repo.default_branch().ok()?);
+        tempa_git::list_branches(root)
+            .ok()?
+            .iter()
+            .any(|b| b.name == remote)
+            .then_some(remote)
+    }
+
+    /// The project's threads, most recently updated first. Archived threads
+    /// are left out.
+    pub fn threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
+        Ok(self
+            .inner
+            .store
+            .list_threads(project_id)?
+            .into_iter()
+            .filter(|t| t.status != ThreadStatus::Archived)
+            .collect())
+    }
+
+    /// Changes a thread's title. The branch name does not change.
+    pub fn rename_thread(&self, thread_id: &ThreadId, title: &str) -> Result<()> {
+        let mut thread = self.thread_of(thread_id)?;
+        thread.title = title.to_owned();
+        thread.updated_at = now_ms();
+        Ok(self.inner.store.update_thread(&thread)?)
+    }
+
+    /// Archives a thread (it disappears from [`Engine::threads`] but keeps
+    /// its history). With `remove_worktree` the thread's worktree directory
+    /// is removed too, unless another live thread (a fork) still uses it; the
+    /// branch is kept.
+    pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
+        let mut thread = self.thread_of(thread_id)?;
+        if remove_worktree && let Some(path) = thread.worktree_path.clone() {
+            let shared = self
+                .inner
+                .store
+                .list_threads(&thread.project_id)?
+                .iter()
+                .any(|other| {
+                    other.id != thread.id
+                        && other.status != ThreadStatus::Archived
+                        && other.worktree_path.as_deref() == Some(path.as_str())
+                });
+            if !shared && Path::new(&path).exists() {
+                let project = self.project_of(&thread.project_id)?;
+                let repo = tempa_git::Repo::discover(&project.root_path)?;
+                repo.remove_worktree(Path::new(&path), true)?;
+            }
+        }
+        thread.status = ThreadStatus::Archived;
+        thread.updated_at = now_ms();
+        Ok(self.inner.store.update_thread(&thread)?)
+    }
+
+    /// Restores an archived thread to [`ThreadStatus::Idle`].
+    pub fn unarchive_thread(&self, thread_id: &ThreadId) -> Result<()> {
+        let mut thread = self.thread_of(thread_id)?;
+        thread.status = ThreadStatus::Idle;
+        thread.updated_at = now_ms();
+        Ok(self.inner.store.update_thread(&thread)?)
+    }
+
+    /// The project's archived threads, most recently updated first.
+    pub fn archived_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
+        Ok(self
+            .inner
+            .store
+            .list_threads(project_id)?
+            .into_iter()
+            .filter(|t| t.status == ThreadStatus::Archived)
+            .collect())
+    }
+
+    /// Permanently deletes a thread and all its runs, items, sessions and
+    /// handoffs. With `remove_worktree`, also removes its git worktree if no
+    /// other live thread shares it. A worktree with uncommitted changes is
+    /// left on disk untouched, and deleting the thread still succeeds.
+    pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
+        let thread = self.thread_of(thread_id)?;
+        if remove_worktree && let Some(path) = thread.worktree_path.clone() {
+            let shared = self
+                .inner
+                .store
+                .list_threads(&thread.project_id)?
+                .iter()
+                .any(|other| {
+                    other.id != thread.id
+                        && other.status != ThreadStatus::Archived
+                        && other.worktree_path.as_deref() == Some(path.as_str())
+                });
+            let wt = Path::new(&path);
+            if !shared && wt.exists() {
+                // Unknown status counts as dirty: never delete what we cannot inspect.
+                let clean = tempa_git::status(wt).is_ok_and(|changes| changes.is_empty());
+                let project = self.project_of(&thread.project_id)?;
+                if clean && let Ok(repo) = tempa_git::Repo::discover(&project.root_path) {
+                    if let Err(error) = repo.remove_worktree(wt, false) {
+                        log::warn!("kept worktree {}: {error}", wt.display());
+                    }
+                } else {
+                    log::info!("kept worktree {} (uncommitted changes)", wt.display());
+                }
+            }
+        }
+        self.inner.store.delete_thread(thread_id)?;
+        Ok(())
+    }
+
+    /// The directory the thread works in: its worktree, or the project root.
+    pub fn workdir(&self, thread: &Thread) -> Result<PathBuf> {
+        match &thread.worktree_path {
+            Some(path) => Ok(PathBuf::from(path)),
+            None => Ok(PathBuf::from(
+                self.project_of(&thread.project_id)?.root_path,
+            )),
+        }
+    }
+
+    /// The thread with everything needed to render it.
+    pub fn thread_view(&self, thread_id: &ThreadId) -> Result<ThreadView> {
+        let store = &self.inner.store;
+        let thread = self.thread_of(thread_id)?;
+        let project = self.project_of(&thread.project_id)?;
+        let sessions = store.list_sessions(thread_id)?;
+        let active_session = thread
+            .active_session_id
+            .as_ref()
+            .and_then(|id| sessions.iter().find(|s| &s.id == id))
+            .cloned();
+        Ok(ThreadView {
+            items: store.list_items(thread_id)?,
+            handoffs: store.list_handoffs(thread_id)?,
+            thread,
+            project,
+            sessions,
+            active_session,
+        })
+    }
+
+    /// Reads one page of an item's text, so an agent can recover items a
+    /// handoff left out. `text_offset` is a byte offset (the value of a
+    /// previous [`ThreadReadChunk::next_text_offset`], or 0); an offset inside
+    /// a multi-byte character moves forward to the next character boundary.
+    /// The page holds at most `max_chars` characters (at least one).
+    ///
+    /// Fails when the item does not exist or belongs to another thread.
+    pub fn thread_read(
+        &self,
+        thread_id: &ThreadId,
+        item_id: &ItemId,
+        max_chars: usize,
+        text_offset: usize,
+    ) -> Result<ThreadReadChunk> {
+        let item = self
+            .inner
+            .store
+            .get_item(item_id)?
+            .filter(|item| &item.thread_id == thread_id)
+            .ok_or_else(|| Error::not_found("item", item_id))?;
+        Ok(page_text(&item.text, max_chars, text_offset))
+    }
+
+    /// The setting key that flags a pending merge-back on a thread.
+    fn merge_key(thread_id: &ThreadId) -> String {
+        format!("merge_back_pending:{thread_id}")
+    }
+
+    pub(crate) fn merge_back_pending(&self, thread_id: &ThreadId) -> Result<bool> {
+        Ok(self
+            .inner
+            .store
+            .get_setting(&Self::merge_key(thread_id))?
+            .as_deref()
+            == Some("1"))
+    }
+
+    pub(crate) fn set_merge_back_pending(&self, thread_id: &ThreadId, pending: bool) -> Result<()> {
+        Ok(self
+            .inner
+            .store
+            .set_setting(&Self::merge_key(thread_id), if pending { "1" } else { "0" })?)
+    }
+
+    /// Whether the thread's work directory is a git repository.
+    pub(crate) fn is_repo(&self, thread: &Thread) -> bool {
+        self.workdir(thread).is_ok_and(|dir| is_git_repo(&dir))
+    }
+}
+
+/// Slices `text` into one page; see [`Engine::thread_read`].
+pub(crate) fn page_text(text: &str, max_chars: usize, text_offset: usize) -> ThreadReadChunk {
+    let mut start = text_offset.min(text.len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let rest = &text[start..];
+    let end = rest
+        .char_indices()
+        .nth(max_chars.max(1))
+        .map_or(rest.len(), |(index, _)| index);
+    ThreadReadChunk {
+        text: rest[..end].to_owned(),
+        next_text_offset: (end < rest.len()).then_some(start + end),
+    }
+}
+
+/// A project name made safe to use as one path component.
+fn path_component(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '\0') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "project".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn remove_worktree_quietly(project: &Project, path: &Path) {
+    if let Ok(repo) = tempa_git::Repo::discover(&project.root_path)
+        && let Err(error) = repo.remove_worktree(path, true)
+    {
+        log::warn!("could not clean up worktree {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> (tempfile::TempDir, Engine, Project) {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        (tmp, engine, project)
+    }
+
+    #[test]
+    fn delete_thread_keeps_dirty_worktree_but_deletes_row() {
+        let (_tmp, engine, project) = demo();
+        let thread = engine
+            .create_thread(&project.id, "dirty", Isolation::Worktree)
+            .unwrap();
+        let wt = PathBuf::from(thread.worktree_path.as_deref().unwrap());
+        std::fs::write(wt.join("scratch.txt"), "precious").unwrap();
+        engine.delete_thread(&thread.id, true).unwrap();
+        assert!(engine.thread_view(&thread.id).is_err());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("scratch.txt")).unwrap(),
+            "precious"
+        );
+    }
+
+    #[test]
+    fn archive_unarchive_and_remove_project() {
+        let (_tmp, engine, project) = demo();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap();
+        engine.archive_thread(&thread.id, false).unwrap();
+        assert!(engine.threads(&project.id).unwrap().is_empty());
+        assert_eq!(engine.archived_threads(&project.id).unwrap().len(), 1);
+        engine.unarchive_thread(&thread.id).unwrap();
+        assert!(engine.archived_threads(&project.id).unwrap().is_empty());
+        assert_eq!(engine.threads(&project.id).unwrap().len(), 1);
+        engine.remove_project(&project.id).unwrap();
+        assert!(engine.thread_view(&thread.id).is_err());
+        assert!(Path::new(&project.root_path).exists());
+        assert!(engine.remove_project(&project.id).is_err());
+    }
+
+    #[test]
+    fn pages_cover_multibyte_text_exactly() {
+        let text = "aé日本語🎉z";
+        let mut offset = 0;
+        let mut collected = String::new();
+        let mut pages = 0;
+        loop {
+            let chunk = page_text(text, 2, offset);
+            assert!(chunk.text.chars().count() <= 2);
+            collected.push_str(&chunk.text);
+            pages += 1;
+            match chunk.next_text_offset {
+                Some(next) => {
+                    assert!(text.is_char_boundary(next));
+                    assert!(next > offset);
+                    offset = next;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(collected, text);
+        assert_eq!(pages, 4);
+    }
+
+    #[test]
+    fn offsets_inside_a_character_move_forward() {
+        let chunk = page_text("é!", 5, 1);
+        assert_eq!(chunk.text, "!");
+        assert_eq!(chunk.next_text_offset, None);
+        let past_end = page_text("abc", 5, 99);
+        assert_eq!(past_end.text, "");
+        assert_eq!(past_end.next_text_offset, None);
+    }
+
+    #[test]
+    fn zero_max_chars_still_makes_progress() {
+        let chunk = page_text("ab", 0, 0);
+        assert_eq!(chunk.text, "a");
+        assert_eq!(chunk.next_text_offset, Some(1));
+    }
+
+    #[test]
+    fn project_names_become_one_path_component() {
+        assert_eq!(path_component("my/project"), "my-project");
+        assert_eq!(path_component(".."), "project");
+        assert_eq!(path_component("fine name"), "fine name");
+    }
+}

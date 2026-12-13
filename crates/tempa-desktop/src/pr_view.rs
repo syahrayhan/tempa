@@ -1,0 +1,878 @@
+//! Pull request / merge request panel: the open PRs of the repository, the selected PR with
+//! its CI checks, checkout, open-in-browser, and a collapsible "Create PR" form.
+//!
+//! Every `gh` / `glab` / `git` call runs on the background executor. Each load carries a
+//! revision number and each action an action number, so a slow answer can never overwrite
+//! newer state or state that belongs to a previous worktree.
+
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputState, Textarea, TextareaState},
+    list::ListItem,
+    resizable::{h_resizable, resizable_panel},
+    spinner::Spinner,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+};
+use tempa_git::{PrCheck, PrHost, PullRequestInfo};
+
+use crate::theme::{self, Palette};
+
+/// How many open PRs the left pane asks for.
+const LIST_LIMIT: usize = 30;
+
+/// Events a [`PrView`] emits for its owner.
+#[derive(Clone, Debug)]
+pub enum PrViewEvent {
+    /// The user asked to leave the panel.
+    Close,
+    /// `gh pr checkout` / `glab mr checkout` succeeded for this PR number.
+    CheckedOut(u64),
+}
+
+/// How a CI check state is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Success,
+    Failure,
+    Pending,
+    Neutral,
+}
+
+/// Maps a raw `gh` check state to a colour class.
+fn check_tone(state: &str) -> Tone {
+    match state.to_ascii_uppercase().as_str() {
+        "SUCCESS" => Tone::Success,
+        "FAILURE" | "ERROR" => Tone::Failure,
+        "PENDING" | "IN_PROGRESS" | "QUEUED" | "WAITING" | "EXPECTED" => Tone::Pending,
+        _ => Tone::Neutral,
+    }
+}
+
+/// Short label of the detected host for the header badge.
+fn host_label(host: PrHost) -> &'static str {
+    match host {
+        PrHost::GitHub => "GitHub",
+        PrHost::GitLab => "GitLab",
+        PrHost::Bitbucket => "Bitbucket",
+        PrHost::Forgejo => "Forgejo",
+        PrHost::AzureDevOps => "Azure DevOps",
+        PrHost::Other => "No host",
+    }
+}
+
+/// Only GitHub and GitLab have CLI support in `tempa-git`.
+fn host_supported(host: PrHost) -> bool {
+    matches!(host, PrHost::GitHub | PrHost::GitLab)
+}
+
+/// What the PR list shows when it is empty.
+fn empty_list_hint(host: Option<PrHost>) -> &'static str {
+    match host {
+        Some(h) if !host_supported(h) => {
+            "Pull requests are only supported for GitHub and GitLab remotes."
+        }
+        _ => {
+            "No open pull requests. If you expected some, check that `gh` or `glab` is installed and signed in."
+        }
+    }
+}
+
+/// Result of the "current branch" request.
+struct Overview {
+    host: PrHost,
+    current: Result<Option<PullRequestInfo>, String>,
+    checks: Result<Vec<PrCheck>, String>,
+}
+
+/// A panel that lists, inspects, checks out and creates pull requests.
+pub struct PrView {
+    worktree: PathBuf,
+    host: Option<PrHost>,
+    prs: Vec<PullRequestInfo>,
+    list_loading: bool,
+    list_error: Option<SharedString>,
+    /// The PR of the checked-out branch.
+    current: Option<PullRequestInfo>,
+    current_error: Option<SharedString>,
+    checks: Vec<PrCheck>,
+    checks_error: Option<SharedString>,
+    detail_loading: bool,
+    /// PR chosen in the list; `None` shows the current branch's PR.
+    selected: Option<u64>,
+    /// PR number being checked out.
+    checking_out: Option<u64>,
+    form_open: bool,
+    title_input: Entity<InputState>,
+    body_input: Entity<TextareaState>,
+    draft: bool,
+    creating: bool,
+    /// Outcome of the last checkout or create: `(is_error, text)`.
+    status: Option<(bool, SharedString)>,
+    /// Bumped by every load; older answers are dropped.
+    revision: u64,
+    /// Bumped by every worktree switch; answers of actions for an old worktree are dropped.
+    action_revision: u64,
+    _list_task: Task<()>,
+    _detail_task: Task<()>,
+    _action_task: Task<()>,
+}
+
+impl EventEmitter<PrViewEvent> for PrView {}
+
+impl PrView {
+    /// Creates the panel and starts reading the PRs of `worktree` in the background.
+    pub fn new(worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Pull request title"));
+        let body_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("Describe the change")
+        });
+        let mut this = Self {
+            worktree,
+            host: None,
+            prs: Vec::new(),
+            list_loading: false,
+            list_error: None,
+            current: None,
+            current_error: None,
+            checks: Vec::new(),
+            checks_error: None,
+            detail_loading: false,
+            selected: None,
+            checking_out: None,
+            form_open: false,
+            title_input,
+            body_input,
+            draft: false,
+            creating: false,
+            status: None,
+            revision: 0,
+            action_revision: 0,
+            _list_task: Task::ready(()),
+            _detail_task: Task::ready(()),
+            _action_task: Task::ready(()),
+        };
+        this.load(cx);
+        this
+    }
+
+    /// Points the panel at another worktree and reads it from scratch.
+    pub fn set_worktree(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
+        self.worktree = worktree;
+        self.host = None;
+        self.prs.clear();
+        self.list_error = None;
+        self.current = None;
+        self.current_error = None;
+        self.checks.clear();
+        self.checks_error = None;
+        self.selected = None;
+        self.checking_out = None;
+        self.creating = false;
+        self.status = None;
+        // Invalidate every action that belongs to the previous worktree.
+        self.action_revision += 1;
+        self._action_task = Task::ready(());
+        self.load(cx);
+    }
+
+    /// Reads the PR list, the current branch's PR and its checks again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        let revision = self.revision;
+        self.list_loading = true;
+        self.detail_loading = true;
+        let list_dir = self.worktree.clone();
+        let detail_dir = self.worktree.clone();
+        self._list_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::list_open_prs(&list_dir, LIST_LIMIT).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                this.list_loading = false;
+                match result {
+                    Ok(prs) => {
+                        this.prs = prs;
+                        this.list_error = None;
+                    }
+                    Err(error) => this.list_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+        self._detail_task = cx.spawn(async move |this, cx| {
+            let overview = cx
+                .background_spawn(async move {
+                    let host = tempa_git::detect_pr_host(&detail_dir);
+                    let current = tempa_git::current_pr(&detail_dir).map_err(|e| e.to_string());
+                    let checks = match &current {
+                        Ok(Some(_)) => tempa_git::pr_checks(&detail_dir).map_err(|e| e.to_string()),
+                        _ => Ok(Vec::new()),
+                    };
+                    Overview {
+                        host,
+                        current,
+                        checks,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision != revision {
+                    return;
+                }
+                this.detail_loading = false;
+                this.host = Some(overview.host);
+                match overview.current {
+                    Ok(current) => {
+                        this.current = current;
+                        this.current_error = None;
+                    }
+                    Err(error) => {
+                        this.current = None;
+                        this.current_error = Some(error.into());
+                    }
+                }
+                match overview.checks {
+                    Ok(checks) => {
+                        this.checks = checks;
+                        this.checks_error = None;
+                    }
+                    Err(error) => {
+                        this.checks.clear();
+                        this.checks_error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// The PR the right pane shows.
+    fn shown_pr(&self) -> Option<&PullRequestInfo> {
+        match self.selected {
+            Some(number) => self
+                .prs
+                .iter()
+                .find(|pr| pr.number == number)
+                .or_else(|| self.current.as_ref().filter(|pr| pr.number == number)),
+            None => self.current.as_ref(),
+        }
+    }
+
+    fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
+        if self.checking_out.is_some() {
+            return;
+        }
+        self.checking_out = Some(number);
+        self.status = None;
+        let action = self.action_revision;
+        let worktree = self.worktree.clone();
+        self._action_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::checkout_pr(&worktree, number).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.action_revision != action {
+                    return;
+                }
+                this.checking_out = None;
+                match result {
+                    Ok(_) => {
+                        this.status = Some((false, format!("Checked out #{number}.").into()));
+                        // The checked-out branch's PR is now the current one.
+                        this.selected = None;
+                        this.load(cx);
+                        cx.emit(PrViewEvent::CheckedOut(number));
+                    }
+                    Err(error) => this.status = Some((true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating {
+            return;
+        }
+        let title = self.title_input.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            self.status = Some((true, "Write a title first.".into()));
+            cx.notify();
+            return;
+        }
+        let body = self.body_input.read(cx).value().trim().to_string();
+        let draft = self.draft;
+        self.creating = true;
+        self.status = None;
+        let action = self.action_revision;
+        let worktree = self.worktree.clone();
+        self._action_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::push_branch(&worktree).map_err(|e| e.to_string())?;
+                    tempa_git::create_pr(&worktree, &title, &body, draft).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.action_revision != action {
+                    return;
+                }
+                this.creating = false;
+                match result {
+                    Ok(url) => {
+                        this.status = Some((false, format!("PR created: {}", url.trim()).into()));
+                        this.form_open = false;
+                        this.draft = false;
+                        this.title_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        this.body_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        this.selected = None;
+                        this.load(cx);
+                    }
+                    Err(error) => this.status = Some((true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        h_flex()
+            .h(px(40.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("pr-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("Back to chat")
+                    .tooltip("Back to chat")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::Close))),
+            )
+            .child(div().text_sm().font_medium().child("Pull requests"))
+            .when_some(self.host, |this, host| {
+                this.child(badge(
+                    host_label(host),
+                    palette.text_secondary,
+                    palette.inset,
+                ))
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("pr-refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("Refresh")
+                    .loading(self.list_loading || self.detail_loading)
+                    .tooltip("Reload pull requests and checks")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                Button::new("pr-new")
+                    .outline()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("New PR")
+                    .selected(self.form_open)
+                    .tooltip("Open the create pull request form")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.form_open = !this.form_open;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let palette = theme::palette(cx);
+        self.status.clone().map(|(is_error, text)| {
+            div()
+                .flex_none()
+                .px_3()
+                .py_1p5()
+                .text_xs()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_color(if is_error {
+                    palette.removed
+                } else {
+                    palette.added
+                })
+                .child(text)
+                .into_any_element()
+        })
+    }
+
+    fn render_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let creating = self.creating;
+        v_flex()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(Icon::new(IconName::ChevronDown).xsmall())
+                    .child(div().text_sm().font_medium().child("Create PR"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Pushes the current branch, then opens the PR."),
+                    ),
+            )
+            .child(Input::new(&self.title_input))
+            .child(Textarea::new(&self.body_input))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Switch::new("pr-draft")
+                            .checked(self.draft)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_sm().child("Draft"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("pr-create")
+                            .primary()
+                            .small()
+                            .label("Create")
+                            .loading(creating)
+                            .disabled(creating)
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let shown = self.shown_pr().map(|pr| pr.number);
+        let body = if self.prs.is_empty() {
+            let content = if self.list_loading {
+                v_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(Spinner::new())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Loading pull requests\u{2026}"),
+                    )
+                    .into_any_element()
+            } else if let Some(error) = self.list_error.clone() {
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(palette.removed)
+                    .child(error)
+                    .into_any_element()
+            } else {
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(muted)
+                    .child(empty_list_hint(self.host))
+                    .into_any_element()
+            };
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .child(content)
+                .into_any_element()
+        } else {
+            let rows = self.prs.iter().map(|pr| {
+                let number = pr.number;
+                ListItem::new(SharedString::from(format!("pr-row:{number}")))
+                    .selected(shown == Some(number))
+                    .px_3()
+                    .py_1p5()
+                    .w_full()
+                    .min_w_0()
+                    .accessibility_label(format!("#{number} {}", pr.title))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(number);
+                        cx.notify();
+                    }))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .font_family(mono.clone())
+                                            .text_color(muted)
+                                            .child(format!("#{number}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .truncate()
+                                            .child(pr.title.clone()),
+                                    )
+                                    .when(pr.is_draft, |this| {
+                                        this.child(badge(
+                                            "Draft",
+                                            palette.text_secondary,
+                                            palette.inset,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .font_family(mono.clone())
+                                    .text_color(muted)
+                                    .child(format!(
+                                        "{} \u{2192} {}",
+                                        pr.head_branch, pr.base_branch
+                                    )),
+                            ),
+                    )
+            });
+            v_flex()
+                .id("pr-list")
+                .size_full()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(muted)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(format!("Open ({})", self.prs.len())),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let Some(pr) = self.shown_pr().cloned() else {
+            let text: SharedString = if self.detail_loading {
+                "Loading\u{2026}".into()
+            } else if let Some(error) = self.current_error.clone() {
+                error
+            } else if self.prs.is_empty() {
+                "No pull request for the current branch. Use New PR to open one.".into()
+            } else {
+                "Select a pull request.".into()
+            };
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .child(div().text_sm().text_center().text_color(muted).child(text))
+                .into_any_element();
+        };
+        let number = pr.number;
+        let url = pr.url.clone();
+        let busy = self.checking_out.is_some();
+        let is_current = self.current.as_ref().is_some_and(|c| c.number == number);
+        let state_color = match pr.state.as_str() {
+            "OPEN" => palette.added,
+            "MERGED" => palette.accent,
+            _ => palette.removed,
+        };
+        let mono = cx.theme().mono_font_family.clone();
+        v_flex()
+            .id("pr-detail")
+            .size_full()
+            .overflow_y_scroll()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_family(mono.clone())
+                                    .text_color(muted)
+                                    .child(format!("#{number}")),
+                            )
+                            .child(badge(&pr.state, state_color, palette.inset))
+                            .when(pr.is_draft, |this| {
+                                this.child(badge("Draft", palette.text_secondary, palette.inset))
+                            }),
+                    )
+                    .child(div().text_base().font_semibold().child(pr.title.clone()))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_xs()
+                            .font_family(mono)
+                            .text_color(muted)
+                            .child(Icon::new(IconName::GitBranch).xsmall())
+                            .child(format!("{} \u{2192} {}", pr.head_branch, pr.base_branch)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("pr-checkout")
+                            .primary()
+                            .small()
+                            .icon(IconName::Download)
+                            .label("Checkout PR")
+                            .loading(self.checking_out == Some(number))
+                            .disabled(busy)
+                            .tooltip("Check out this pull request in the worktree")
+                            .on_click(cx.listener(move |this, _, _, cx| this.checkout(number, cx))),
+                    )
+                    .child(
+                        Button::new("pr-open")
+                            .outline()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .label("Open in Browser")
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    ),
+            )
+            .child(self.render_checks(is_current, &palette, cx))
+            .into_any_element()
+    }
+
+    fn render_checks(
+        &self,
+        is_current: bool,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: SharedString| div().text_sm().text_color(muted).child(text);
+        let body: AnyElement = if self.host != Some(PrHost::GitHub) && self.host.is_some() {
+            note("CI checks are available for GitHub only.".into()).into_any_element()
+        } else if !is_current {
+            note(
+                "Checks are shown for the checked-out branch. Check out this PR to see them."
+                    .into(),
+            )
+            .into_any_element()
+        } else if self.detail_loading {
+            h_flex()
+                .gap_2()
+                .child(Spinner::new())
+                .child(note("Loading checks\u{2026}".into()))
+                .into_any_element()
+        } else if let Some(error) = self.checks_error.clone() {
+            div()
+                .text_sm()
+                .text_color(palette.removed)
+                .child(error)
+                .into_any_element()
+        } else if self.checks.is_empty() {
+            note("No checks reported.".into()).into_any_element()
+        } else {
+            v_flex()
+                .gap_1()
+                .children(
+                    self.checks
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, check)| check_row(ix, check, palette, cx)),
+                )
+                .into_any_element()
+        };
+        v_flex()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().text_sm().font_medium().child("CI Checks"))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for PrView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("pr-view")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_header(cx))
+            .children(self.render_status(cx))
+            .when(self.form_open, |this| this.child(self.render_form(cx)))
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("pr-panes")
+                        .child(
+                            resizable_panel()
+                                .size(px(300.))
+                                .size_range(px(220.)..px(480.))
+                                .child(self.render_list(cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(320.)..px(4000.))
+                                .child(self.render_detail(cx)),
+                        ),
+                ),
+            )
+    }
+}
+
+/// A small rounded label.
+fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .text_xs()
+        .text_color(fg)
+        .bg(bg)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// One row of the CI checks list: name, status badge and an optional link.
+fn check_row(ix: usize, check: &PrCheck, palette: &Palette, cx: &mut App) -> AnyElement {
+    let (color, surface) = match check_tone(&check.state) {
+        Tone::Success => (palette.added, palette.added_surface),
+        Tone::Failure => (palette.removed, palette.removed.opacity(0.15)),
+        Tone::Pending => (palette.warning, palette.warning_surface),
+        Tone::Neutral => (palette.text_secondary, palette.inset),
+    };
+    let link = check.link.clone();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .truncate()
+                .child(check.name.clone()),
+        )
+        .child(badge(&check.state, color, surface))
+        .when_some(link, |this, url| {
+            this.child(
+                Button::new(("pr-check-link", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ExternalLink)
+                    .accessibility_label(format!("Open {} details", check.name))
+                    .tooltip("Open check details")
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+        })
+        .text_color(cx.theme().foreground)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_states_map_to_tones() {
+        for (state, tone) in [
+            ("SUCCESS", Tone::Success),
+            ("success", Tone::Success),
+            ("FAILURE", Tone::Failure),
+            ("ERROR", Tone::Failure),
+            ("PENDING", Tone::Pending),
+            ("IN_PROGRESS", Tone::Pending),
+            ("SKIPPED", Tone::Neutral),
+            ("", Tone::Neutral),
+        ] {
+            assert_eq!(check_tone(state), tone, "{state}");
+        }
+    }
+
+    #[test]
+    fn host_labels_and_support() {
+        assert_eq!(host_label(PrHost::AzureDevOps), "Azure DevOps");
+        assert_eq!(host_label(PrHost::GitHub), "GitHub");
+        assert!(host_supported(PrHost::GitLab));
+        assert!(!host_supported(PrHost::Bitbucket));
+        assert!(empty_list_hint(Some(PrHost::Forgejo)).contains("only supported"));
+        assert!(empty_list_hint(Some(PrHost::GitHub)).contains("`gh`"));
+    }
+}

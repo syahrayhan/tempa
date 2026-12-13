@@ -1,0 +1,4 @@
+# gpui-pre 0.3.16 uses std APIs stabilised after 1.98.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

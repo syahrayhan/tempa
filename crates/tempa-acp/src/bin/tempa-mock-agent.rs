@@ -1,0 +1,648 @@
+//! Scripted offline ACP agent used by the tests and as a demo agent in the app.
+//!
+//! Speaks newline-delimited JSON-RPC 2.0 on stdio, needs no network or API key.
+//! On `session/prompt` it streams a thought, a few message chunks, a plan, an
+//! `execute` tool call and a usage update, then ends the turn.
+//!
+//! Trigger words in the prompt text (whole words, case-insensitive):
+//! - `edit`: asks for permission, then writes `TEMPA_MOCK.md` in the session
+//!   cwd through `fs/write_text_file` and reports the diff.
+//! - `outside`: tries to write `../TEMPA_ESCAPE.md` and reports how the client
+//!   answered (used to test workspace confinement).
+//! - `unknown`: also sends an update kind and a notification no client knows.
+//! - `crash`: exits with code 3 in the middle of the turn.
+//!
+//! `session/new` also reports models (`demo-fast`, `demo-pro`), modes and the
+//! config options `model` and `thought_level`. `session/set_model`,
+//! `session/set_mode` and `session/set_config_option` change them; the latter
+//! answers with the updated `configOptions`.
+//!
+//! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
+//! `session/cancel` ends the running turn with stop reason `cancelled`.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const EDIT_FILE: &str = "TEMPA_MOCK.md";
+const EDIT_CONTENT: &str = "# Tempa mock agent\n\nThis file was written by the offline demo agent to show how file edits are reviewed.\n";
+
+/// Why a turn stopped early.
+enum Stop {
+    Cancelled,
+    Closed,
+}
+
+type Step = Result<(), Stop>;
+
+const MODELS: [(&str, &str); 2] = [("demo-fast", "Demo Fast"), ("demo-pro", "Demo Pro")];
+const MODES: [(&str, &str); 4] = [
+    ("approval-required", "Approval required"),
+    ("auto-accept-edits", "Auto-accept edits"),
+    ("auto", "Auto"),
+    ("full-access", "Full access"),
+];
+const THOUGHT_LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+struct Session {
+    cwd: PathBuf,
+    model: String,
+    mode: String,
+    thought_level: String,
+}
+
+impl Session {
+    fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            model: MODELS[0].0.to_owned(),
+            mode: MODES[0].0.to_owned(),
+            thought_level: "medium".to_owned(),
+        }
+    }
+
+    fn config_options(&self) -> Value {
+        let model_choices: Vec<Value> = MODELS
+            .iter()
+            .map(|(value, name)| json!({"value": value, "name": name}))
+            .collect();
+        let level_choices: Vec<Value> = THOUGHT_LEVELS
+            .iter()
+            .map(|v| json!({"value": v, "name": v}))
+            .collect();
+        json!([
+            {
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": self.model, "options": model_choices,
+            },
+            {
+                "id": "thought_level", "name": "Thought level", "category": "thought_level",
+                "type": "select", "currentValue": self.thought_level, "options": level_choices,
+            },
+        ])
+    }
+
+    fn new_result(&self, session_id: &str) -> Value {
+        let models: Vec<Value> = MODELS
+            .iter()
+            .map(|(id, name)| json!({"modelId": id, "name": name}))
+            .collect();
+        let modes: Vec<Value> = MODES
+            .iter()
+            .map(|(id, name)| json!({"id": id, "name": name}))
+            .collect();
+        json!({
+            "sessionId": session_id,
+            "models": {"currentModelId": self.model, "availableModels": models},
+            "modes": {"currentModeId": self.mode, "availableModes": modes},
+            "configOptions": self.config_options(),
+        })
+    }
+}
+
+struct Mock {
+    rx: mpsc::Receiver<Value>,
+    backlog: VecDeque<Value>,
+    next_id: u64,
+    next_session: u64,
+    sessions: HashMap<String, Session>,
+    can_write: bool,
+    delay: Duration,
+    used_tokens: u64,
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+fn send(value: &Value) {
+    let mut out = io::stdout().lock();
+    // A closed pipe means the client is gone; the read side then ends the run.
+    let _ = writeln!(out, "{value}");
+    let _ = out.flush();
+}
+
+fn respond(id: &Value, result: Value) {
+    send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+fn respond_error(id: &Value, code: i64, message: &str) {
+    send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn is_cancel(message: &Value, session_id: &str) -> bool {
+    message.get("method").and_then(Value::as_str) == Some("session/cancel")
+        && message.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id)
+}
+
+impl Mock {
+    fn update(&self, session_id: &str, update: Value) {
+        send(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": session_id, "update": update},
+        }));
+    }
+
+    fn chunk(&self, session_id: &str, kind: &str, text: &str) {
+        self.update(
+            session_id,
+            json!({"sessionUpdate": kind, "content": text_block(text)}),
+        );
+    }
+
+    fn tool_update(&self, session_id: &str, tool_call_id: &str, fields: Value) {
+        let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": tool_call_id});
+        if let (Some(target), Some(extra)) = (update.as_object_mut(), fields.as_object()) {
+            target.extend(extra.clone());
+        }
+        self.update(session_id, update);
+    }
+
+    /// Sleep for `duration` while watching for a cancel of this session.
+    fn pause(&mut self, session_id: &str, duration: Duration) -> Step {
+        let deadline = Instant::now() + duration;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(remaining) {
+                Ok(message) if is_cancel(&message, session_id) => return Err(Stop::Cancelled),
+                Ok(message) => self.backlog.push_back(message),
+                Err(RecvTimeoutError::Timeout) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Closed),
+            }
+        }
+    }
+
+    fn beat(&mut self, session_id: &str) -> Step {
+        self.pause(session_id, self.delay)
+    }
+
+    /// Send a request to the client and wait for its response.
+    fn call(&mut self, session_id: &str, method: &str, params: Value) -> Result<Value, Stop> {
+        self.next_id += 1;
+        let id = json!(self.next_id);
+        send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let message = self.rx.recv().map_err(|_| Stop::Closed)?;
+            if message.get("method").is_none() && message.get("id") == Some(&id) {
+                return Ok(message);
+            }
+            if is_cancel(&message, session_id) {
+                return Err(Stop::Cancelled);
+            }
+            self.backlog.push_back(message);
+        }
+    }
+
+    fn next_message(&mut self) -> Option<Value> {
+        self.backlog.pop_front().or_else(|| self.rx.recv().ok())
+    }
+
+    fn handle(&mut self, message: Value) {
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let Some(id) = message.get("id").cloned() else {
+            return; // notifications and stray responses need no answer
+        };
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        match method {
+            "initialize" => {
+                self.can_write = params
+                    .pointer("/clientCapabilities/fs/writeTextFile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                respond(
+                    &id,
+                    json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": {"loadSession": false, "promptCapabilities": {}},
+                        "agentInfo": {
+                            "name": "tempa-mock-agent",
+                            "title": "Tempa Mock Agent",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        },
+                        "authMethods": [],
+                    }),
+                );
+            }
+            "authenticate" => respond(&id, json!({})),
+            "session/new" => {
+                let cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+                match cwd {
+                    Some(cwd) => {
+                        self.next_session += 1;
+                        let session_id = format!("mock-session-{}", self.next_session);
+                        let session = Session::new(cwd);
+                        respond(&id, session.new_result(&session_id));
+                        self.sessions.insert(session_id, session);
+                    }
+                    None => respond_error(&id, -32602, "session/new requires a cwd"),
+                }
+            }
+            "session/prompt" => self.handle_prompt(&id, &params),
+            "session/set_model" => self.handle_set_model(&id, &params),
+            "session/set_mode" => self.handle_set_mode(&id, &params),
+            "session/set_config_option" => self.handle_set_config_option(&id, &params),
+            other => respond_error(&id, -32601, &format!("method not found: {other}")),
+        }
+    }
+
+    /// The session named by `params`, or an error response when unknown.
+    fn session_mut(&mut self, id: &Value, params: &Value) -> Option<(String, &mut Session)> {
+        let session_id = params.get("sessionId").and_then(Value::as_str)?.to_owned();
+        let session = self.sessions.get_mut(&session_id);
+        if session.is_none() {
+            respond_error(id, -32602, "unknown session");
+        }
+        session.map(|s| (session_id, s))
+    }
+
+    fn handle_set_model(&mut self, id: &Value, params: &Value) {
+        let Some(model) = params.get("modelId").and_then(Value::as_str) else {
+            respond_error(id, -32602, "session/set_model requires a modelId");
+            return;
+        };
+        if !MODELS.iter().any(|(m, _)| *m == model) {
+            respond_error(id, -32602, &format!("unknown model: {model}"));
+            return;
+        }
+        let Some((session_id, session)) = self.session_mut(id, params) else {
+            return;
+        };
+        session.model = model.to_owned();
+        let options = session.config_options();
+        respond(id, json!({}));
+        self.update(
+            &session_id,
+            json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+        );
+    }
+
+    fn handle_set_mode(&mut self, id: &Value, params: &Value) {
+        let Some(mode) = params.get("modeId").and_then(Value::as_str) else {
+            respond_error(id, -32602, "session/set_mode requires a modeId");
+            return;
+        };
+        if !MODES.iter().any(|(m, _)| *m == mode) {
+            respond_error(id, -32602, &format!("unknown mode: {mode}"));
+            return;
+        }
+        let Some((session_id, session)) = self.session_mut(id, params) else {
+            return;
+        };
+        session.mode = mode.to_owned();
+        respond(id, json!({}));
+        self.update(
+            &session_id,
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}),
+        );
+    }
+
+    fn handle_set_config_option(&mut self, id: &Value, params: &Value) {
+        let (Some(config), Some(value)) = (
+            params.get("configId").and_then(Value::as_str),
+            params.get("value").and_then(Value::as_str),
+        ) else {
+            respond_error(
+                id,
+                -32602,
+                "session/set_config_option requires configId and value",
+            );
+            return;
+        };
+        let Some((_, session)) = self.session_mut(id, params) else {
+            return;
+        };
+        let valid = match config {
+            "model" => MODELS.iter().any(|(m, _)| *m == value),
+            "thought_level" => THOUGHT_LEVELS.contains(&value),
+            _ => {
+                respond_error(id, -32602, &format!("unknown config option: {config}"));
+                return;
+            }
+        };
+        if !valid {
+            respond_error(id, -32602, &format!("invalid value for {config}: {value}"));
+            return;
+        }
+        match config {
+            "model" => session.model = value.to_owned(),
+            _ => session.thought_level = value.to_owned(),
+        }
+        respond(id, json!({"configOptions": session.config_options()}));
+    }
+
+    fn handle_prompt(&mut self, id: &Value, params: &Value) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let Some(cwd) = self.sessions.get(&session_id).map(|s| s.cwd.clone()) else {
+            respond_error(id, -32602, "unknown session");
+            return;
+        };
+        let text = params
+            .get("prompt")
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        match self.script(&session_id, &cwd, &text) {
+            Ok(()) => respond(id, json!({"stopReason": "end_turn"})),
+            Err(Stop::Cancelled) => respond(id, json!({"stopReason": "cancelled"})),
+            Err(Stop::Closed) => std::process::exit(0),
+        }
+    }
+
+    fn script(&mut self, session_id: &str, cwd: &std::path::Path, text: &str) -> Step {
+        let s = session_id;
+        self.chunk(
+            s,
+            "agent_thought_chunk",
+            "Let me think about what you asked. ",
+        );
+        if has_word(text, "unknown") {
+            self.update(
+                s,
+                json!({"sessionUpdate": "tempa_unknown_kind", "payload": {"n": 1}}),
+            );
+            send(&json!({"jsonrpc": "2.0", "method": "tempa/unknown_notification", "params": {}}));
+        }
+        self.update(s, plan_update(["in_progress", "pending", "pending"]));
+        self.beat(s)?;
+        self.chunk(
+            s,
+            "agent_thought_chunk",
+            "There is no model behind me, so I will follow a fixed script.",
+        );
+        self.beat(s)?;
+
+        // Tempa puts project context and any handoff ahead of the user's own
+        // words, so the last paragraph is what the person typed.
+        let said = text
+            .rsplit("\n\n")
+            .map(str::trim)
+            .find(|part| !part.is_empty())
+            .unwrap_or_default();
+        let said = said.strip_prefix("User message:").unwrap_or(said).trim();
+        let echo: String = said.chars().take(80).collect();
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            "Hello! I am the Tempa mock agent. ",
+        );
+        if has_word(text, "crash") {
+            std::process::exit(3);
+        }
+        self.beat(s)?;
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            "I run entirely offline, so no network or API key is involved, ",
+        );
+        self.beat(s)?;
+        self.chunk(s, "agent_message_chunk", "but I stream my work the way a real agent does: thoughts, text, tool calls and file edits.\n\n");
+        self.beat(s)?;
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("You said: \"{echo}\". Let me run a quick command. "),
+        );
+        self.beat(s)?;
+
+        self.update(
+            s,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_1",
+                "title": "Run `echo hello`",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {"command": "echo hello"},
+            }),
+        );
+        self.beat(s)?;
+        self.tool_update(s, "call_1", json!({"status": "in_progress"}));
+        self.beat(s)?;
+        self.tool_update(
+            s,
+            "call_1",
+            json!({
+                "status": "completed",
+                "content": [{"type": "content", "content": text_block("hello")}],
+            }),
+        );
+        self.update(s, plan_update(["completed", "in_progress", "pending"]));
+        self.beat(s)?;
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            "The command finished and printed \"hello\". ",
+        );
+
+        if has_word(text, "outside") {
+            self.try_write_outside(s, cwd)?;
+        }
+        if has_word(text, "edit") {
+            self.edit_flow(s, cwd)?;
+        } else {
+            self.chunk(
+                s,
+                "agent_message_chunk",
+                "Ask me to edit a file to see a permission request and a diff.",
+            );
+        }
+
+        self.update(s, plan_update(["completed", "completed", "completed"]));
+        self.used_tokens += 1234;
+        self.update(
+            s,
+            json!({"sessionUpdate": "usage_update", "used": self.used_tokens, "size": 200_000}),
+        );
+        Ok(())
+    }
+
+    fn try_write_outside(&mut self, s: &str, cwd: &std::path::Path) -> Step {
+        let path = cwd.join("..").join("TEMPA_ESCAPE.md");
+        let response = self.call(
+            s,
+            "fs/write_text_file",
+            json!({
+                "sessionId": s,
+                "path": path,
+                "content": "This file must never be created.\n",
+            }),
+        )?;
+        let note = match response.pointer("/error/message").and_then(Value::as_str) {
+            Some(reason) => {
+                format!("The client refused my write outside the workspace: {reason}. ")
+            }
+            None => "The client accepted a write outside the workspace, which it should not. "
+                .to_owned(),
+        };
+        self.chunk(s, "agent_message_chunk", &note);
+        Ok(())
+    }
+
+    fn edit_flow(&mut self, s: &str, cwd: &std::path::Path) -> Step {
+        let path = cwd.join(EDIT_FILE);
+        let call_id = "call_edit";
+        let title = format!("Edit {EDIT_FILE}");
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("I would like to create {EDIT_FILE}. "),
+        );
+        self.update(
+            s,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": title,
+                "kind": "edit",
+                "status": "pending",
+                "locations": [{"path": path}],
+                "rawInput": {"path": path, "content": EDIT_CONTENT},
+            }),
+        );
+        let response = self.call(s, "session/request_permission", json!({
+            "sessionId": s,
+            "toolCall": {"toolCallId": call_id, "title": title, "kind": "edit", "status": "pending"},
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+            ],
+        }))?;
+
+        match response
+            .pointer("/result/outcome/outcome")
+            .and_then(Value::as_str)
+        {
+            Some("selected")
+                if response
+                    .pointer("/result/outcome/optionId")
+                    .and_then(Value::as_str)
+                    == Some("allow") => {}
+            Some("selected") => {
+                self.tool_update(s, call_id, json!({"status": "failed"}));
+                self.chunk(
+                    s,
+                    "agent_message_chunk",
+                    "Understood, I left your files untouched.",
+                );
+                return Ok(());
+            }
+            _ => {
+                self.tool_update(s, call_id, json!({"status": "failed"}));
+                return Err(Stop::Cancelled);
+            }
+        }
+
+        self.tool_update(s, call_id, json!({"status": "in_progress"}));
+        if !self.can_write {
+            self.tool_update(s, call_id, json!({"status": "failed"}));
+            self.chunk(
+                s,
+                "agent_message_chunk",
+                "I cannot write files because this client did not offer file access.",
+            );
+            return Ok(());
+        }
+        let response = self.call(
+            s,
+            "fs/write_text_file",
+            json!({
+                "sessionId": s,
+                "path": path,
+                "content": EDIT_CONTENT,
+            }),
+        )?;
+        if let Some(reason) = response.pointer("/error/message").and_then(Value::as_str) {
+            self.tool_update(s, call_id, json!({"status": "failed"}));
+            self.chunk(
+                s,
+                "agent_message_chunk",
+                &format!("The client refused the write: {reason}."),
+            );
+        } else {
+            self.tool_update(s, call_id, json!({
+                "status": "completed",
+                "content": [{"type": "diff", "path": path, "oldText": null, "newText": EDIT_CONTENT}],
+            }));
+            self.chunk(
+                s,
+                "agent_message_chunk",
+                &format!("Done, I created {EDIT_FILE} in your workspace."),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn plan_update(statuses: [&str; 3]) -> Value {
+    let steps = [
+        "Understand the request",
+        "Run a command",
+        "Summarize the result",
+    ];
+    let entries: Vec<Value> = steps
+        .iter()
+        .zip(statuses)
+        .map(
+            |(content, status)| json!({"content": content, "priority": "medium", "status": status}),
+        )
+        .collect();
+    json!({"sessionUpdate": "plan", "entries": entries})
+}
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            match serde_json::from_str::<Value>(&line) {
+                Ok(message) => {
+                    if tx.send(message).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => eprintln!("tempa-mock-agent: ignoring invalid JSON: {e}"),
+            }
+        }
+        // Dropping `tx` tells the main loop that stdin is closed.
+    });
+
+    let delay_ms = std::env::var("TEMPA_MOCK_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    let mut mock = Mock {
+        rx,
+        backlog: VecDeque::new(),
+        next_id: 0,
+        next_session: 0,
+        sessions: HashMap::new(),
+        can_write: false,
+        delay: Duration::from_millis(delay_ms),
+        used_tokens: 0,
+    };
+    eprintln!("tempa-mock-agent: ready");
+    while let Some(message) = mock.next_message() {
+        mock.handle(message);
+    }
+}

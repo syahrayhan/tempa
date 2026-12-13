@@ -1,0 +1,1691 @@
+//! Review of an agent's working-tree changes: a changed-files list, the diff of the
+//! selected file, and revert actions per hunk and per file.
+//!
+//! All git work runs on the background executor. Every request carries a revision number
+//! so a slow answer can never overwrite a newer selection or a newer refresh.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _, WindowExt as _,
+    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
+    diff::{Diff, DiffFile, DiffMode, DiffState},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    list::ListItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    resizable::{h_resizable, resizable_panel},
+    scroll::Scrollbar,
+    spinner::Spinner,
+    v_flex,
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    uniform_list,
+};
+use tempa_git::{ChangeKind, DiffLineKind, FileChange};
+
+use crate::theme::{self, Palette};
+
+/// Events a [`ReviewView`] emits for its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewEvent {
+    /// The user asked to leave the review and go back to the chat.
+    Closed,
+    /// A hunk or a whole file was reverted on disk.
+    ChangesReverted,
+    /// The user asked to send the collected review comments to the agent. Carries the
+    /// comments formatted as Markdown.
+    SendReviewComments(String),
+}
+
+/// A note the user left on a changed file during review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewComment {
+    id: usize,
+    /// Repository-relative path of the file the note is about.
+    path: String,
+    text: String,
+}
+
+/// Where the list of changed files stands.
+#[derive(Clone, Debug)]
+enum Phase {
+    /// The first read of a worktree is running.
+    Loading,
+    /// The list is usable; a refresh may be running on top of it.
+    Ready,
+    /// The first read failed.
+    Failed(SharedString),
+}
+
+/// What the right-hand pane shows for the selected file.
+#[derive(Clone, Debug)]
+enum Pane {
+    /// Nothing is selected.
+    Empty,
+    /// The patch of the selected file is being read.
+    Loading,
+    /// The file is binary; there is nothing to show.
+    Binary,
+    /// The patch is installed in the diff state (it may have no lines).
+    Ready,
+    /// Reading or parsing the patch failed.
+    Failed(SharedString),
+}
+
+/// A hunk of the selected file, as shown in the "Revert hunk" menu.
+#[derive(Clone, Debug)]
+struct HunkSummary {
+    header: SharedString,
+    additions: usize,
+    deletions: usize,
+}
+
+/// The parsed patch of one file, produced off the UI thread.
+struct FileDiff {
+    files: Vec<DiffFile>,
+    hunks: Vec<HunkSummary>,
+}
+
+/// A view that lets the user inspect and revert the changes an agent made in a worktree.
+pub struct ReviewView {
+    worktree: PathBuf,
+    phase: Phase,
+    changes: Arc<Vec<FileChange>>,
+    /// Path of the selected file, relative to the repository root.
+    selected: Option<String>,
+    /// Path whose patch is currently installed in `diff`.
+    shown_path: Option<String>,
+    pane: Pane,
+    hunks: Arc<Vec<HunkSummary>>,
+    diff: Entity<DiffState>,
+    refreshing: bool,
+    reverting: bool,
+    /// Commit message typed in the commit bar.
+    commit_message: Entity<InputState>,
+    /// A commit or push is running in the background.
+    committing: bool,
+    /// Outcome of the last commit or push: `(is_error, text)`.
+    commit_status: Option<(bool, SharedString)>,
+    /// Review notes not yet sent to the agent, in the order they were added.
+    comments: Vec<ReviewComment>,
+    next_comment_id: usize,
+    /// Text of the note being typed for the selected file.
+    comment_input: Entity<InputState>,
+    /// Filter box above the changed-files list.
+    filter_input: Entity<InputState>,
+    /// Lower-cased, trimmed text of `filter_input`.
+    filter_query: String,
+    /// Hide test and spec files from the changed-files list.
+    hide_tests: bool,
+    action_error: Option<SharedString>,
+    /// Checkpoints of the worktree, newest first; reloaded with the change list.
+    checkpoints: Vec<tempa_git::Checkpoint>,
+    /// Bumped by every change-list request; older answers are dropped.
+    revision: u64,
+    /// Bumped by every diff request; older answers are dropped.
+    diff_revision: u64,
+    files_focus: FocusHandle,
+    files_scroll: UniformListScrollHandle,
+    _changes_task: Task<()>,
+    _checkpoints_task: Task<()>,
+    _diff_task: Task<()>,
+    _revert_task: Task<()>,
+    _git_task: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ReviewEvent> for ReviewView {}
+
+impl ReviewView {
+    /// Creates the view and starts reading the changes of `worktree` in the background.
+    pub fn new(worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified));
+        let commit_message = cx.new(|cx| InputState::new(window, cx).placeholder("Commit message"));
+        let comment_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add a review comment on this file\u{2026}")
+        });
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
+        let files_focus = cx.focus_handle().tab_stop(true);
+        files_focus.focus(window, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &filter_input,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.filter_query = state.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &comment_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.add_comment(window, cx);
+                    }
+                },
+            ),
+            cx.on_focus(&files_focus, window, |_, _, cx| cx.notify()),
+            cx.on_blur(&files_focus, window, |_, _, cx| cx.notify()),
+            cx.observe(&diff, |_, _, cx| cx.notify()),
+        ];
+        let mut this = Self {
+            worktree,
+            phase: Phase::Loading,
+            changes: Arc::default(),
+            selected: None,
+            shown_path: None,
+            pane: Pane::Empty,
+            hunks: Arc::default(),
+            diff,
+            refreshing: false,
+            reverting: false,
+            commit_message,
+            committing: false,
+            commit_status: None,
+            comments: Vec::new(),
+            next_comment_id: 0,
+            comment_input,
+            filter_input,
+            filter_query: String::new(),
+            hide_tests: false,
+            action_error: None,
+            checkpoints: Vec::new(),
+            revision: 0,
+            diff_revision: 0,
+            files_focus,
+            files_scroll: UniformListScrollHandle::new(),
+            _changes_task: Task::ready(()),
+            _checkpoints_task: Task::ready(()),
+            _diff_task: Task::ready(()),
+            _revert_task: Task::ready(()),
+            _git_task: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        this.load_changes(cx);
+        this
+    }
+
+    /// Points the view at another worktree and reads it from scratch.
+    pub fn set_worktree(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
+        self.worktree = worktree;
+        self.phase = Phase::Loading;
+        self.changes = Arc::default();
+        self.checkpoints.clear();
+        self.selected = None;
+        self.pane = Pane::Empty;
+        self.clear_diff(cx);
+        self.committing = false;
+        self.commit_status = None;
+        self.comments.clear();
+        self._git_task = Task::ready(());
+        // Invalidate every request that belongs to the previous worktree.
+        self.diff_revision += 1;
+        self._diff_task = Task::ready(());
+        self.load_changes(cx);
+    }
+
+    /// Reads the status and the selected diff again. The selection is kept when the file still
+    /// has changes.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_changes(cx);
+    }
+
+    /// Switches the diff between unified and split layout.
+    pub fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        self.diff.update(cx, |state, cx| state.set_mode(mode, cx));
+        cx.notify();
+    }
+
+    /// Selects the changed file at `path` (repository-relative). Unknown paths are ignored.
+    pub fn select_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.changes.iter().any(|change| change.path == path) {
+            return;
+        }
+        let in_flight_or_shown = matches!(self.pane, Pane::Loading | Pane::Ready | Pane::Binary);
+        if self.selected.as_deref() == Some(path) && in_flight_or_shown {
+            return;
+        }
+        self.selected = Some(path.to_string());
+        self.action_error = None;
+        self.load_diff(path.to_string(), cx);
+        cx.notify();
+    }
+
+    /// The number of changed files currently listed.
+    pub fn change_count(&self) -> usize {
+        self.changes.len()
+    }
+
+    fn load_changes(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        let revision = self.revision;
+        self.refreshing = true;
+        self.action_error = None;
+        let worktree = self.worktree.clone();
+        let checkpoint_worktree = worktree.clone();
+        self._changes_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::status(&worktree).map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.install_changes(revision, result, cx));
+        });
+        self._checkpoints_task = cx.spawn(async move |this, cx| {
+            // A failed listing just hides the menu; the change list reports real git problems.
+            let checkpoints = cx
+                .background_spawn(async move {
+                    tempa_git::list_checkpoints(&checkpoint_worktree).unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision == revision {
+                    this.checkpoints = checkpoints;
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    fn install_changes(
+        &mut self,
+        revision: u64,
+        result: Result<Vec<FileChange>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.revision != revision {
+            return;
+        }
+        self.refreshing = false;
+        match result {
+            Ok(changes) => {
+                self.changes = Arc::new(changes);
+                self.phase = Phase::Ready;
+                let keep = self
+                    .selected
+                    .as_ref()
+                    .filter(|path| self.changes.iter().any(|change| &change.path == *path))
+                    .cloned();
+                let first_visible = self
+                    .visible_indices()
+                    .first()
+                    .map(|&ix| self.changes[ix].path.clone());
+                match keep.or(first_visible) {
+                    Some(path) => {
+                        self.selected = Some(path.clone());
+                        self.load_diff(path, cx);
+                    }
+                    None => {
+                        self.selected = None;
+                        self.pane = Pane::Empty;
+                        self.diff_revision += 1;
+                        self._diff_task = Task::ready(());
+                        self.clear_diff(cx);
+                    }
+                }
+            }
+            Err(error) => match self.phase {
+                // Keep showing what we have; report the failed refresh next to it.
+                Phase::Ready => self.action_error = Some(error.into()),
+                _ => self.phase = Phase::Failed(error.into()),
+            },
+        }
+        cx.notify();
+    }
+
+    fn clear_diff(&mut self, cx: &mut Context<Self>) {
+        self.diff.update(cx, |state, cx| state.set_files([], cx));
+        self.hunks = Arc::default();
+        self.shown_path = None;
+    }
+
+    fn load_diff(&mut self, path: String, cx: &mut Context<Self>) {
+        self.diff_revision += 1;
+        let revision = self.diff_revision;
+        let binary = self
+            .changes
+            .iter()
+            .any(|change| change.path == path && change.binary);
+        if binary {
+            self.clear_diff(cx);
+            self.pane = Pane::Binary;
+            self._diff_task = Task::ready(());
+            return;
+        }
+        // Keep the current patch on screen while the same file reloads; anything else
+        // would flash on every refresh.
+        if self.shown_path.as_deref() != Some(path.as_str()) || !matches!(self.pane, Pane::Ready) {
+            self.clear_diff(cx);
+            self.pane = Pane::Loading;
+        }
+        let worktree = self.worktree.clone();
+        self._diff_task = cx.spawn(async move |this, cx| {
+            let key = path.clone();
+            let result = cx
+                .background_spawn(async move { read_file_diff(&worktree, &path) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.install_diff(revision, key, result, cx));
+        });
+    }
+
+    fn install_diff(
+        &mut self,
+        revision: u64,
+        path: String,
+        result: Result<FileDiff, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff_revision != revision {
+            return;
+        }
+        match result {
+            Ok(file_diff) => {
+                self.diff
+                    .update(cx, |state, cx| state.set_files(file_diff.files, cx));
+                self.hunks = Arc::new(file_diff.hunks);
+                self.shown_path = Some(path);
+                self.pane = Pane::Ready;
+            }
+            Err(error) => {
+                self.clear_diff(cx);
+                self.pane = Pane::Failed(error.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let visible = self.visible_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|path| {
+                visible
+                    .iter()
+                    .position(|&ix| &self.changes[ix].path == path)
+            })
+            .unwrap_or(0);
+        let ix = current
+            .saturating_add_signed(direction)
+            .min(visible.len() - 1);
+        self.files_scroll
+            .scroll_to_item(ix, ScrollStrategy::Nearest);
+        let path = self.changes[visible[ix]].path.clone();
+        self.select_path(&path, cx);
+    }
+
+    /// Indices into `changes` of the files that pass the path filter and the test toggle.
+    fn visible_indices(&self) -> Vec<usize> {
+        self.changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| {
+                (self.filter_query.is_empty()
+                    || change.path.to_lowercase().contains(&self.filter_query))
+                    && !(self.hide_tests && is_test_path(&change.path))
+            })
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
+    /// Saves the typed note against the selected file.
+    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        let text = self.comment_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let id = self.next_comment_id;
+        self.next_comment_id += 1;
+        self.comments.push(ReviewComment { id, path, text });
+        self.comment_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn delete_comment(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.comments.retain(|comment| comment.id != id);
+        cx.notify();
+    }
+
+    /// Hands every note to the owner as Markdown and empties the list.
+    fn send_comments(&mut self, cx: &mut Context<Self>) {
+        if self.comments.is_empty() {
+            return;
+        }
+        let message = format_review_comments(&self.comments);
+        self.comments.clear();
+        cx.emit(ReviewEvent::SendReviewComments(message));
+        cx.notify();
+    }
+
+    fn selected_change(&self) -> Option<&FileChange> {
+        let path = self.selected.as_ref()?;
+        self.changes.iter().find(|change| &change.path == path)
+    }
+
+    fn revert_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.shown_path.clone() else {
+            return;
+        };
+        self.run_revert(
+            move |worktree| {
+                tempa_git::revert_hunk(&worktree, &path, index).map_err(|e| e.to_string())
+            },
+            cx,
+        );
+    }
+
+    fn revert_file(&mut self, change: FileChange, cx: &mut Context<Self>) {
+        self.run_revert(move |worktree| revert_whole_file(&worktree, &change), cx);
+    }
+
+    /// Runs a destructive git job in the background, then refreshes and reports the outcome.
+    fn run_revert(
+        &mut self,
+        job: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reverting {
+            return;
+        }
+        self.reverting = true;
+        self.action_error = None;
+        let worktree = self.worktree.clone();
+        self._revert_task = cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { job(worktree) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reverting = false;
+                // Reload even after a failure: a file revert may have gone halfway.
+                this.load_changes(cx);
+                match result {
+                    Ok(()) => cx.emit(ReviewEvent::ChangesReverted),
+                    Err(error) => this.action_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn confirm_revert_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(change) = self.selected_change().cloned() else {
+            return;
+        };
+        let owner = cx.entity().downgrade();
+        let deletes = deletes_on_revert(change.kind);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let change = change.clone();
+            let title = if deletes {
+                format!("Delete {}?", change.path)
+            } else {
+                format!("Revert {}?", change.path)
+            };
+            let description = if deletes {
+                "The agent added this file. Reverting deletes it from the working tree. \
+                 This can't be undone."
+            } else {
+                "This discards every change to the file and restores it to the last commit. \
+                 This can't be undone."
+            };
+            alert
+                .title(title)
+                .description(description)
+                .confirm()
+                .ok_text(if deletes {
+                    "Delete file"
+                } else {
+                    "Revert file"
+                })
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let change = change.clone();
+                    let _ = owner.update(cx, |this, cx| this.revert_file(change, cx));
+                    true
+                })
+        });
+    }
+
+    /// Commits every change (`push == false`) or pushes the current branch, off the UI thread.
+    fn run_git(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.committing {
+            return;
+        }
+        let message = self.commit_message.read(cx).value().trim().to_string();
+        if !push && message.is_empty() {
+            self.commit_status = Some((true, "Write a commit message first.".into()));
+            cx.notify();
+            return;
+        }
+        self.committing = true;
+        self.commit_status = None;
+        let worktree = self.worktree.clone();
+        self._git_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if push {
+                        tempa_git::push_branch(&worktree)
+                    } else {
+                        if let Ok(repo) = tempa_git::Repo::discover(&worktree)
+                            && let Ok(Some(branch)) = repo.current_branch()
+                            && tempa_git::is_protected_branch(&branch)
+                        {
+                            return Err(format!(
+                                "Refusing to commit directly to protected branch `{branch}`. Switch to a feature branch first."
+                            ));
+                        }
+                        tempa_git::commit_all(&worktree, &message)
+                    }
+                    .map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.committing = false;
+                match result {
+                    Ok(output) => {
+                        let output = output.trim();
+                        let text = if push { "Pushed." } else { "Committed." };
+                        let text = match output.lines().next() {
+                            Some(line) if !line.is_empty() && push => format!("{text} {line}"),
+                            _ => text.to_string(),
+                        };
+                        this.commit_status = Some((false, text.into()));
+                        if !push {
+                            this.commit_message
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            this.load_changes(cx);
+                            cx.emit(ReviewEvent::ChangesReverted);
+                        }
+                    }
+                    Err(error) => this.commit_status = Some((true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn confirm_restore_checkpoint(
+        &mut self,
+        checkpoint: tempa_git::Checkpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let checkpoint = checkpoint.clone();
+            alert
+                .title(format!("Restore checkpoint {}?", short_id(&checkpoint.id)))
+                .description(
+                    "The working tree goes back to this snapshot. Files changed or created \
+                     since then are overwritten or deleted. This can't be undone.",
+                )
+                .confirm()
+                .ok_text("Restore")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let id = checkpoint.id.clone();
+                    let _ = owner.update(cx, |this, cx| {
+                        this.run_revert(
+                            move |worktree| {
+                                tempa_git::restore_checkpoint(&worktree, &id)
+                                    .map_err(|error| error.to_string())
+                            },
+                            cx,
+                        )
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Opens a pull request for the pushed branch, titled with the commit message in the
+    /// bar or else the branch name.
+    fn run_create_pr(&mut self, cx: &mut Context<Self>) {
+        if self.committing {
+            return;
+        }
+        let message = self.commit_message.read(cx).value().trim().to_string();
+        self.committing = true;
+        self.commit_status = None;
+        let worktree = self.worktree.clone();
+        self._git_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let title = if message.is_empty() {
+                        tempa_git::Repo::discover(&worktree)
+                            .and_then(|repo| repo.current_branch())
+                            .map_err(|error| error.to_string())?
+                            .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?
+                    } else {
+                        message
+                    };
+                    tempa_git::create_pr(&worktree, &title, "", false)
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.committing = false;
+                this.commit_status = Some(match result {
+                    Ok(url) => (false, format!("PR created: {}", url.trim()).into()),
+                    Err(error) => (true, error.into()),
+                });
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn render_commit_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        h_flex()
+            .flex_none()
+            .px_2()
+            .py_1p5()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.commit_message)),
+            )
+            .when_some(self.commit_status.clone(), |this, (is_error, text)| {
+                this.child(
+                    div()
+                        .max_w(px(320.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(if is_error {
+                            palette.removed
+                        } else {
+                            palette.added
+                        })
+                        .child(text),
+                )
+            })
+            .child(
+                Button::new("review-commit")
+                    .primary()
+                    .small()
+                    .label("Commit all")
+                    .loading(self.committing)
+                    .disabled(self.committing || self.reverting)
+                    .on_click(cx.listener(|this, _, window, cx| this.run_git(false, window, cx))),
+            )
+            .child(
+                Button::new("review-push")
+                    .outline()
+                    .small()
+                    .label("Push")
+                    .disabled(self.committing || self.reverting)
+                    .on_click(cx.listener(|this, _, window, cx| this.run_git(true, window, cx))),
+            )
+            .child(
+                Button::new("review-create-pr")
+                    .outline()
+                    .small()
+                    .label("Create PR")
+                    .tooltip("Open a pull request for the pushed branch")
+                    .disabled(self.committing || self.reverting)
+                    .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let (additions, deletions) = self.changes.iter().fold((0, 0), |(a, d), change| {
+            (a + change.additions, d + change.deletions)
+        });
+        let count = self.changes.len();
+        let mode = self.diff.read(cx).mode();
+        let checkpoints = self.checkpoints.clone();
+        let owner = cx.entity().downgrade();
+        let busy = self.reverting || self.committing;
+        h_flex()
+            .h(px(40.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("review-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("Back to chat")
+                    .tooltip("Back to chat")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Closed))),
+            )
+            .child(div().text_sm().font_medium().child("Review"))
+            .when(matches!(self.phase, Phase::Ready) && count > 0, |this| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "{count} {},",
+                            if count == 1 { "file" } else { "files" }
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(
+                                    div()
+                                        .text_color(if additions > 0 {
+                                            palette.added
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .child(format!("+{additions}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(if deletions > 0 {
+                                            palette.removed
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .child(format!("\u{2212}{deletions}")),
+                                ),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .when(!self.comments.is_empty(), |this| {
+                let n = self.comments.len();
+                this.child(
+                    Button::new("review-send-comments")
+                        .primary()
+                        .small()
+                        .label(format!(
+                            "Send {n} {} to agent",
+                            if n == 1 { "comment" } else { "comments" }
+                        ))
+                        .tooltip("Send every review comment to the agent as one message")
+                        .on_click(cx.listener(|this, _, _, cx| this.send_comments(cx))),
+                )
+            })
+            .when(!checkpoints.is_empty(), |this| {
+                this.child(
+                    Button::new("review-checkpoints")
+                        .ghost()
+                        .small()
+                        .label("Checkpoints")
+                        .dropdown_caret(true)
+                        .disabled(busy)
+                        .tooltip("Restore the working tree to a checkpoint")
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let now = tempa_core::now_ms().max(0) as u64;
+                            let mut menu = menu.min_w(px(300.)).accessibility_label("Checkpoints");
+                            for checkpoint in checkpoints.iter() {
+                                let owner = owner.clone();
+                                let target = checkpoint.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(checkpoint_label(checkpoint, now)).on_click(
+                                        move |_, window, cx| {
+                                            let target = target.clone();
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.confirm_restore_checkpoint(target, window, cx)
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
+            .child(
+                Button::new("review-refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .loading(self.refreshing)
+                    .accessibility_label("Refresh changes")
+                    .tooltip("Refresh changes")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                ButtonGroup::new("review-mode")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("review-mode-unified")
+                            .label("Unified")
+                            .selected(mode == DiffMode::Unified),
+                    )
+                    .child(
+                        Button::new("review-mode-split")
+                            .label("Split")
+                            .selected(mode == DiffMode::Split),
+                    )
+                    .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
+                        let mode = match selected.first() {
+                            Some(1) => DiffMode::Split,
+                            _ => DiffMode::Unified,
+                        };
+                        this.set_diff_mode(mode, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_centered(&self, cx: &mut Context<Self>, content: impl IntoElement) -> AnyElement {
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_color(cx.theme().foreground)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_loading(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        self.render_centered(
+            cx,
+            v_flex().items_center().gap_3().child(Spinner::new()).child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            ),
+        )
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_centered(
+            cx,
+            v_flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_sm().font_medium().child("No changes yet"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Files the agent edits will appear here."),
+                ),
+        )
+    }
+
+    fn render_failure(
+        &self,
+        title: &'static str,
+        message: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_centered(
+            cx,
+            v_flex()
+                .items_center()
+                .gap_3()
+                .max_w(px(420.))
+                .px_6()
+                .child(div().text_sm().font_medium().child(title))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(message),
+                )
+                .child(
+                    Button::new("review-retry")
+                        .small()
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| match this.selected.clone() {
+                            Some(path) if matches!(this.pane, Pane::Failed(_)) => {
+                                this.load_diff(path, cx);
+                                cx.notify();
+                            }
+                            _ => this.refresh(cx),
+                        })),
+                ),
+        )
+    }
+
+    /// Filter box and "Hide tests" toggle above the changed-files list.
+    fn render_file_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .px_2()
+            .py_1p5()
+            .gap_1p5()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.filter_input)),
+            )
+            .child(
+                Button::new("review-hide-tests")
+                    .outline()
+                    .small()
+                    .label("Hide tests")
+                    .selected(self.hide_tests)
+                    .tooltip("Hide test and spec files from the list")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hide_tests = !this.hide_tests;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let changes = self.changes.clone();
+        let visible = Arc::new(self.visible_indices());
+        let selected = self.selected.clone();
+        let owner = cx.entity().downgrade();
+        let focused = self.files_focus.is_focused(window) && window.last_input_was_keyboard();
+        let muted = cx.theme().muted_foreground;
+        let rows = visible.len();
+        let list = div()
+            .id("review-files")
+            .relative()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .track_focus(&self.files_focus)
+            .role(gpui_kit::Role::List)
+            .aria_label("Changed files")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.files_focus.focus(window, cx)),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "down" => this.move_selection(1, cx),
+                    "up" => this.move_selection(-1, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .when(rows == 0, |this| {
+                this.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_4()
+                        .text_sm()
+                        .text_center()
+                        .text_color(muted)
+                        .child("No files match the filter."),
+                )
+            })
+            .when(rows > 0, |this| {
+                this.child(
+                    uniform_list("review-file-rows", rows, move |range, _, cx| {
+                        range
+                            .map(|ix| {
+                                let change = &changes[visible[ix]];
+                                let is_selected = selected.as_deref() == Some(change.path.as_str());
+                                file_row(
+                                    change,
+                                    is_selected,
+                                    focused && is_selected,
+                                    &owner,
+                                    &palette,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    })
+                    .size_full()
+                    .track_scroll(&self.files_scroll),
+                )
+                .child(Scrollbar::vertical(&self.files_scroll))
+            });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(cx.theme().sidebar)
+            .child(self.render_file_filter(cx))
+            .child(list)
+            .into_any_element()
+    }
+
+    /// Notes for the selected file plus the box to add one, under the diff.
+    fn render_comment_bar(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let notes: Vec<&ReviewComment> = self
+            .comments
+            .iter()
+            .filter(|comment| comment.path == path)
+            .collect();
+        v_flex()
+            .flex_none()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .when(!notes.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .id("review-comment-list")
+                        .max_h(px(132.))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .pt_2()
+                        .gap_1p5()
+                        .children(notes.into_iter().map(|comment| {
+                            let id = comment.id;
+                            h_flex()
+                                .items_start()
+                                .gap_2()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .bg(cx.theme().muted)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .child(comment.text.clone()),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "review-comment-delete-{id}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .accessibility_label("Delete comment")
+                                    .tooltip("Delete comment")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_comment(id, cx)
+                                    })),
+                                )
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.comment_input)),
+                    )
+                    .child(
+                        Button::new("review-add-comment")
+                            .outline()
+                            .small()
+                            .label("Add note")
+                            .tooltip("Save a note on this file; send all notes from the header")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_comment(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_path_bar(&self, change: &FileChange, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let hunks = self.hunks.clone();
+        let owner = cx.entity().downgrade();
+        let ready = matches!(self.pane, Pane::Ready);
+        let busy = self.reverting;
+        // A tracked binary file has no hunks, so there is nothing to restore it from here.
+        let revertable = !(change.binary && !deletes_on_revert(change.kind));
+        let deletes = deletes_on_revert(change.kind);
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(palette.text_secondary)
+                            .child(change.path.clone()),
+                    )
+                    .when_some(change.old_path.clone(), |this, old| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("renamed from {old}")),
+                        )
+                    }),
+            )
+            .when_some(self.action_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(palette.removed)
+                        .child(error),
+                )
+            })
+            .when(ready && hunks.len() > 1, |this| {
+                this.child(
+                    Button::new("review-revert-hunk")
+                        .ghost()
+                        .small()
+                        .label("Revert hunk")
+                        .dropdown_caret(true)
+                        .disabled(busy)
+                        .tooltip("Revert a single hunk of this file")
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let mut menu = menu.min_w(px(280.)).accessibility_label("Revert hunk");
+                            for (index, hunk) in hunks.iter().enumerate() {
+                                let owner = owner.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(format!(
+                                        "{}  +{} \u{2212}{}",
+                                        hunk.header, hunk.additions, hunk.deletions
+                                    ))
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let _ = owner
+                                                .update(cx, |this, cx| this.revert_hunk(index, cx));
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
+            })
+            .child(
+                Button::new("review-revert-file")
+                    .outline()
+                    .danger()
+                    .small()
+                    .icon(IconName::Undo2)
+                    .label("Revert file")
+                    .loading(busy)
+                    .disabled(busy || !revertable)
+                    .tooltip(if deletes {
+                        "Delete this new file from the working tree"
+                    } else {
+                        "Restore this file to the last commit"
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.confirm_revert_file(window, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_diff_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(change) = self.selected_change().cloned() else {
+            return self.render_empty(cx);
+        };
+        let body = match &self.pane {
+            Pane::Loading | Pane::Empty => self.render_loading("Reading diff\u{2026}", cx),
+            Pane::Binary => self.render_centered(
+                cx,
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Binary file not shown"),
+            ),
+            Pane::Failed(message) => {
+                self.render_failure("Couldn't read this diff", message.clone(), cx)
+            }
+            Pane::Ready if self.diff.read(cx).files().is_empty() => self.render_centered(
+                cx,
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("This file has no changes."),
+            ),
+            Pane::Ready => Diff::new(&self.diff)
+                .line_number(true)
+                .header_visible(false)
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_path_bar(&change, cx))
+            .child(div().flex_1().min_h_0().min_w_0().child(body))
+            .child(self.render_comment_bar(&change.path, cx))
+            .into_any_element()
+    }
+}
+
+impl Render for ReviewView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match &self.phase {
+            Phase::Loading => self.render_loading("Reading changes\u{2026}", cx),
+            Phase::Failed(message) => {
+                self.render_failure("Couldn't read the changes", message.clone(), cx)
+            }
+            Phase::Ready if self.changes.is_empty() => self.render_empty(cx),
+            Phase::Ready => h_resizable("review-panes")
+                .child(
+                    resizable_panel()
+                        .size(px(250.))
+                        .size_range(px(200.)..px(420.))
+                        .child(self.render_files(window, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(320.)..px(4000.))
+                        .child(self.render_diff_pane(cx)),
+                )
+                .into_any_element(),
+        };
+        v_flex()
+            .id("review")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_header(cx))
+            .child(div().flex_1().min_h_0().child(body))
+            .when(
+                matches!(self.phase, Phase::Ready) && !self.changes.is_empty(),
+                |this| this.child(self.render_commit_bar(cx)),
+            )
+    }
+}
+
+/// One row of the changed-files list.
+fn file_row(
+    change: &FileChange,
+    selected: bool,
+    focused: bool,
+    owner: &WeakEntity<ReviewView>,
+    palette: &Palette,
+    cx: &mut App,
+) -> AnyElement {
+    let path = change.path.clone();
+    let (directory, name) = split_path(&path);
+    let (letter, letter_color) = match change.kind {
+        ChangeKind::Added => ("A", palette.added),
+        ChangeKind::Modified => ("M", palette.warning),
+        ChangeKind::Deleted => ("D", palette.removed),
+        ChangeKind::Renamed => ("R", palette.text_secondary),
+        ChangeKind::Untracked => ("U", palette.added),
+    };
+    let owner = owner.clone();
+    let click_path = path.clone();
+    let mono = cx.theme().mono_font_family.clone();
+    let muted = cx.theme().muted_foreground;
+    ListItem::new(SharedString::from(format!("review-file:{path}")))
+        .selected(selected)
+        .secondary_selected(focused)
+        .h(px(46.))
+        .px_3()
+        .w_full()
+        .min_w_0()
+        .accessibility_label(format!(
+            "{path}, {}, +{} \u{2212}{}",
+            kind_name(change.kind),
+            change.additions,
+            change.deletions
+        ))
+        .child(
+            h_flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::FileText)
+                        .small()
+                        .flex_none()
+                        .text_color(palette.file),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().truncate().child(name.to_string()))
+                        .when(!directory.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(muted)
+                                    .child(directory.to_string()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(letter_color)
+                        .child(letter),
+                )
+                .child(if change.binary {
+                    div()
+                        .w(px(60.))
+                        .flex_none()
+                        .text_right()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("binary")
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .w(px(60.))
+                        .flex_none()
+                        .justify_end()
+                        .gap_1()
+                        .text_xs()
+                        .font_family(mono)
+                        .child(
+                            div()
+                                .text_color(if change.additions > 0 {
+                                    palette.added
+                                } else {
+                                    muted
+                                })
+                                .child(format!("+{}", change.additions)),
+                        )
+                        .child(
+                            div()
+                                .text_color(if change.deletions > 0 {
+                                    palette.removed
+                                } else {
+                                    muted
+                                })
+                                .child(format!("\u{2212}{}", change.deletions)),
+                        )
+                        .into_any_element()
+                }),
+        )
+        .on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.files_focus.focus(window, cx);
+                this.select_path(&click_path, cx);
+            });
+        })
+        .into_any_element()
+}
+
+/// The first seven characters of a commit id.
+fn short_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
+
+/// `"1h ago"`-style age of `then_ms` as seen at `now_ms`.
+fn relative_age(now_ms: u64, then_ms: u64) -> String {
+    let secs = now_ms.saturating_sub(then_ms) / 1000;
+    match secs {
+        0..60 => "just now".to_string(),
+        60..3600 => format!("{}m ago", secs / 60),
+        3600..86_400 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+/// One menu row: short id, age and the label when there is one.
+fn checkpoint_label(checkpoint: &tempa_git::Checkpoint, now_ms: u64) -> String {
+    let base = format!(
+        "{}  {}",
+        short_id(&checkpoint.id),
+        relative_age(now_ms, checkpoint.created_at_ms)
+    );
+    if checkpoint.label.trim().is_empty() {
+        base
+    } else {
+        format!("{base}  {}", checkpoint.label.trim())
+    }
+}
+
+/// Whether `path` looks like a test or spec file: a `test`/`tests`/`spec`/`specs`/`__tests__`
+/// directory, a `_test.`, `.test.`, `_spec.` or `.spec.` file name, a `test_` prefix, or a
+/// `Test`/`Tests` class-file suffix. Matches whole segments, so `latest.rs` stays visible.
+fn is_test_path(path: &str) -> bool {
+    let mut segments = path.split('/');
+    let name = segments.next_back().unwrap_or("");
+    if segments.any(|dir| {
+        matches!(
+            dir.to_lowercase().as_str(),
+            "test" | "tests" | "spec" | "specs" | "__tests__"
+        )
+    }) {
+        return true;
+    }
+    let lower = name.to_lowercase();
+    let stem = name.split('.').next().unwrap_or(name);
+    ["_test.", ".test.", "_spec.", ".spec."]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || lower.starts_with("test_")
+        || stem.ends_with("Test")
+        || stem.ends_with("Tests")
+}
+
+/// Formats review notes as the Markdown message sent to the agent.
+fn format_review_comments(comments: &[ReviewComment]) -> String {
+    let mut out = String::from("Review comments:");
+    for comment in comments {
+        // Keep a multi-line note inside its list item.
+        out.push_str(&format!(
+            "\n- `{}`: {}",
+            comment.path,
+            comment.text.trim().replace('\n', "\n  ")
+        ));
+    }
+    out
+}
+
+fn split_path(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn kind_name(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "added",
+        ChangeKind::Modified => "modified",
+        ChangeKind::Deleted => "deleted",
+        ChangeKind::Renamed => "renamed",
+        ChangeKind::Untracked => "untracked",
+    }
+}
+
+/// New files have no committed version to restore, so reverting them deletes them.
+fn deletes_on_revert(kind: ChangeKind) -> bool {
+    matches!(kind, ChangeKind::Added | ChangeKind::Untracked)
+}
+
+/// Reads and parses the patch of one file. Runs on the background executor.
+fn read_file_diff(worktree: &Path, path: &str) -> Result<FileDiff, String> {
+    let patch = tempa_git::diff_file(worktree, path).map_err(|error| error.to_string())?;
+    if patch.is_empty() {
+        return Ok(FileDiff {
+            files: Vec::new(),
+            hunks: Vec::new(),
+        });
+    }
+    let files = DiffFile::parse(&patch).map_err(|error| format!("Invalid diff: {error}"))?;
+    let hunks = tempa_git::parse_patch(&patch)
+        .into_iter()
+        .next()
+        .map(|file| {
+            file.hunks
+                .into_iter()
+                .map(|hunk| HunkSummary {
+                    additions: hunk
+                        .lines
+                        .iter()
+                        .filter(|line| line.kind == DiffLineKind::Add)
+                        .count(),
+                    deletions: hunk
+                        .lines
+                        .iter()
+                        .filter(|line| line.kind == DiffLineKind::Remove)
+                        .count(),
+                    header: hunk.header.into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(FileDiff { files, hunks })
+}
+
+/// Restores a file to `HEAD`, or deletes it when the agent created it.
+///
+/// Hunks are reverted from last to first, so the indices of the hunks still to revert stay
+/// valid. A rename touches two paths: the new one is deleted and the old one is restored.
+fn revert_whole_file(worktree: &Path, change: &FileChange) -> Result<(), String> {
+    revert_path(worktree, &change.path, deletes_on_revert(change.kind))?;
+    // The new side of a rename is a new file, so it is deleted like an untracked one.
+    if let Some(old_path) = &change.old_path {
+        revert_path(worktree, old_path, false)?;
+    }
+    Ok(())
+}
+
+fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String> {
+    let patch = tempa_git::diff_file(worktree, path).map_err(|error| error.to_string())?;
+    let hunk_count = tempa_git::parse_patch(&patch)
+        .first()
+        .map_or(0, |file| file.hunks.len());
+    for index in (0..hunk_count).rev() {
+        tempa_git::revert_hunk(worktree, path, index).map_err(|error| error.to_string())?;
+    }
+    if hunk_count > 0 {
+        return Ok(());
+    }
+    if new_file {
+        // An empty or binary new file has no hunk to reverse: remove it directly.
+        let root = tempa_git::Repo::discover(worktree)
+            .map_err(|error| error.to_string())?
+            .root()
+            .to_path_buf();
+        return match std::fs::remove_file(root.join(path)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Couldn't delete {path}: {error}")),
+        };
+    }
+    if patch.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{path} has no text changes to revert (binary file or mode change)."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_test_paths() {
+        for path in [
+            "tests/a.rs",
+            "crates/x/tests/it.rs",
+            "src/foo_test.go",
+            "src/foo.test.ts",
+            "src/foo.spec.ts",
+            "spec/models/user_spec.rb",
+            "test_utils.py",
+            "app/FooTest.java",
+            "src/__tests__/a.js",
+        ] {
+            assert!(is_test_path(path), "{path}");
+        }
+        for path in [
+            "src/latest.rs",
+            "src/inspector.rs",
+            "crates/tempa-desktop/src/review_view.rs",
+            "README.md",
+            "src/contest/mod.rs",
+        ] {
+            assert!(!is_test_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn formats_review_comments_as_markdown() {
+        let comments = vec![
+            ReviewComment {
+                id: 0,
+                path: "src/a.rs".into(),
+                text: " rename this ".into(),
+            },
+            ReviewComment {
+                id: 1,
+                path: "src/b.rs".into(),
+                text: "line one\nline two".into(),
+            },
+        ];
+        assert_eq!(
+            format_review_comments(&comments),
+            "Review comments:\n- `src/a.rs`: rename this\n- `src/b.rs`: line one\n  line two"
+        );
+    }
+
+    #[test]
+    fn formats_checkpoint_rows() {
+        assert_eq!(relative_age(100_000, 99_000), "just now");
+        assert_eq!(relative_age(1_000_000, 1_000_000 - 5 * 60_000), "5m ago");
+        assert_eq!(relative_age(10_000_000, 0), "2h ago");
+        assert_eq!(relative_age(0, 5_000), "just now", "future clamps");
+        let cp = tempa_git::Checkpoint {
+            id: "0123456789abcdef".into(),
+            reference: "refs/tempa/checkpoints/1".into(),
+            label: " before refactor ".into(),
+            created_at_ms: 0,
+        };
+        assert_eq!(
+            checkpoint_label(&cp, 3_600_000),
+            "0123456  1h ago  before refactor"
+        );
+    }
+}

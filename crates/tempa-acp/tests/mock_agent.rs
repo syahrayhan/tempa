@@ -1,0 +1,543 @@
+//! End-to-end tests: the client against the scripted `tempa-mock-agent`.
+
+mod common;
+
+use common::{Harness, message_text, stop_reason};
+use tempa_acp::{
+    AcpError, AgentConnection, AgentEvent, ClientOptions, PermissionDecision, PermissionKind,
+    ToolKind, ToolStatus, mock_launch,
+};
+
+fn is_permission_request(e: &AgentEvent) -> bool {
+    matches!(e, AgentEvent::PermissionRequest { .. })
+}
+
+fn permission_id(event: &AgentEvent) -> String {
+    match event {
+        AgentEvent::PermissionRequest { request_id, .. } => request_id.clone(),
+        other => panic!("expected PermissionRequest, got {other:?}"),
+    }
+}
+
+#[test]
+fn initialize_handshake_is_the_first_event() {
+    let mut h = Harness::start();
+    match h.next_event() {
+        AgentEvent::Initialized {
+            agent_name,
+            agent_version,
+            protocol_version,
+            can_load_session,
+        } => {
+            assert_eq!(agent_name, "tempa-mock-agent");
+            assert_eq!(agent_version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(protocol_version, 1);
+            assert!(!can_load_session);
+        }
+        other => panic!("expected Initialized, got {other:?}"),
+    }
+}
+
+#[test]
+fn load_session_is_rejected_when_the_agent_cannot() {
+    let h = Harness::start();
+    let err = h.conn.load_session("abc", h.cwd.clone()).unwrap_err();
+    assert!(matches!(err, AcpError::LoadSessionUnsupported), "{err:?}");
+}
+
+#[test]
+fn prompt_streams_in_order_and_ends_with_end_turn() {
+    let mut h = Harness::start();
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let session = h.new_session();
+    let events = h.run_prompt(&session, "hello there");
+
+    let pos =
+        |pred: &dyn Fn(&AgentEvent) -> bool| events.iter().position(pred).expect("event present");
+    let thought = pos(&|e| matches!(e, AgentEvent::ThoughtChunk { .. }));
+    let first_chunk = pos(&|e| matches!(e, AgentEvent::MessageChunk { .. }));
+    let tool_call = pos(&|e| matches!(e, AgentEvent::ToolCall { .. }));
+    let tool_done = pos(&|e| {
+        matches!(
+            e,
+            AgentEvent::ToolCallUpdate {
+                status: Some(ToolStatus::Completed),
+                ..
+            }
+        )
+    });
+    assert!(thought < first_chunk && first_chunk < tool_call && tool_call < tool_done);
+
+    let chunks = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::MessageChunk { .. }))
+        .count();
+    assert!(chunks >= 3, "expected several chunks, got {chunks}");
+    let text = message_text(&events);
+    assert!(
+        text.starts_with("Hello! I am the Tempa mock agent."),
+        "{text}"
+    );
+    assert!(text.contains("hello there"), "{text}");
+
+    match &events[tool_call] {
+        AgentEvent::ToolCall {
+            session_id,
+            tool_call_id,
+            kind,
+            status,
+            raw_input,
+            ..
+        } => {
+            assert_eq!(session_id, &session);
+            assert_eq!(tool_call_id, "call_1");
+            assert_eq!(*kind, ToolKind::Execute);
+            assert_eq!(*status, ToolStatus::Pending);
+            assert_eq!(raw_input["command"], "echo hello");
+        }
+        other => panic!("{other:?}"),
+    }
+    match &events[tool_done] {
+        AgentEvent::ToolCallUpdate { content_text, .. } => {
+            assert_eq!(content_text.as_deref(), Some("hello"))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Plan { entries, .. } if entries.len() == 3))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Usage {
+            context_window: 200_000,
+            ..
+        }
+    )));
+    assert_eq!(stop_reason(&events), "end_turn");
+}
+
+#[test]
+fn permission_allowed_writes_the_file_inside_the_workspace() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "please edit something").unwrap();
+
+    let before = h.collect_until(is_permission_request);
+    let request = before.last().unwrap();
+    match request {
+        AgentEvent::PermissionRequest {
+            session_id,
+            tool_call_id,
+            title,
+            options,
+            ..
+        } => {
+            assert_eq!(session_id, &session);
+            assert_eq!(tool_call_id, "call_edit");
+            assert_eq!(title, "Edit TEMPA_MOCK.md");
+            let kinds: Vec<_> = options.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+            assert_eq!(
+                kinds,
+                [
+                    ("allow", PermissionKind::AllowOnce),
+                    ("reject", PermissionKind::RejectOnce)
+                ]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !h.cwd.join("TEMPA_MOCK.md").exists(),
+        "nothing is written before approval"
+    );
+
+    h.conn
+        .respond_permission(
+            &permission_id(request),
+            PermissionDecision::Selected("allow".into()),
+        )
+        .unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    let expected = h.cwd.canonicalize().unwrap().join("TEMPA_MOCK.md");
+    assert!(
+        after
+            .iter()
+            .any(|e| matches!(e, AgentEvent::FileWritten { path } if path == &expected)),
+        "{after:#?}"
+    );
+    assert!(
+        std::fs::read_to_string(&expected)
+            .unwrap()
+            .starts_with("# Tempa mock agent")
+    );
+    let diff = after
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolCallUpdate {
+                diff: Some(d),
+                status: Some(ToolStatus::Completed),
+                ..
+            } => Some(d),
+            _ => None,
+        })
+        .expect("completed update with a diff");
+    assert!(diff.path.ends_with("TEMPA_MOCK.md"));
+    assert_eq!(diff.old_text, None);
+    assert!(diff.new_text.starts_with("# Tempa mock agent"));
+    assert_eq!(stop_reason(&after), "end_turn");
+
+    // An answered request cannot be answered twice.
+    let again = h
+        .conn
+        .respond_permission(&permission_id(request), PermissionDecision::Cancelled);
+    assert!(matches!(again, Err(AcpError::UnknownPermissionRequest(_))));
+}
+
+#[test]
+fn permission_cancelled_writes_nothing() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "edit it").unwrap();
+    let before = h.collect_until(is_permission_request);
+    h.conn
+        .respond_permission(
+            &permission_id(before.last().unwrap()),
+            PermissionDecision::Cancelled,
+        )
+        .unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    assert_eq!(stop_reason(&after), "cancelled");
+    assert!(
+        !after
+            .iter()
+            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
+    );
+    assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
+}
+
+#[test]
+fn permission_rejected_writes_nothing_and_ends_the_turn_normally() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "edit it").unwrap();
+    let before = h.collect_until(is_permission_request);
+    h.conn
+        .respond_permission(
+            &permission_id(before.last().unwrap()),
+            PermissionDecision::Selected("reject".into()),
+        )
+        .unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    assert_eq!(stop_reason(&after), "end_turn");
+    assert!(message_text(&after).contains("untouched"));
+    assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
+}
+
+#[test]
+fn write_outside_the_workspace_is_rejected() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    let events = h.run_prompt(&session, "try to write outside");
+
+    let escaped = h.cwd.parent().unwrap().join("TEMPA_ESCAPE.md");
+    assert!(!escaped.exists(), "file escaped the workspace");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { message } if message.contains("outside the workspace"))),
+        "{events:#?}"
+    );
+    // The agent saw the JSON-RPC error and reported it in its reply.
+    assert!(message_text(&events).contains("refused my write outside the workspace"));
+    assert_eq!(stop_reason(&events), "end_turn");
+}
+
+#[test]
+fn file_write_is_refused_when_the_client_does_not_allow_it() {
+    let options = ClientOptions {
+        allow_fs_write: false,
+        ..ClientOptions::default()
+    };
+    let mut h = Harness::start_with(&[], options);
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "edit it").unwrap();
+    let before = h.collect_until(is_permission_request);
+    h.conn
+        .respond_permission(
+            &permission_id(before.last().unwrap()),
+            PermissionDecision::Selected("allow".into()),
+        )
+        .unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    assert!(message_text(&after).contains("cannot write files"));
+    assert!(
+        !after
+            .iter()
+            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
+    );
+    assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
+}
+
+#[test]
+fn cancel_mid_prompt_finishes_with_cancelled() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_DELAY_MS", "300")], ClientOptions::default());
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "tell me a long story").unwrap();
+    h.collect_until(|e| matches!(e, AgentEvent::MessageChunk { .. }));
+    h.conn.cancel(&session).unwrap();
+    let rest = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    assert_eq!(stop_reason(&rest), "cancelled");
+    assert!(
+        !rest.iter().any(|e| matches!(e, AgentEvent::Usage { .. })),
+        "the script must stop before its last step: {rest:#?}"
+    );
+}
+
+#[test]
+fn cancel_while_a_permission_is_open_answers_it_as_cancelled() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "edit it").unwrap();
+    let before = h.collect_until(is_permission_request);
+    h.conn.cancel(&session).unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+
+    assert_eq!(stop_reason(&after), "cancelled");
+    assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
+    // The request was already answered by cancel.
+    let late = h.conn.respond_permission(
+        &permission_id(before.last().unwrap()),
+        PermissionDecision::Selected("allow".into()),
+    );
+    assert!(matches!(late, Err(AcpError::UnknownPermissionRequest(_))));
+}
+
+#[test]
+fn shutdown_produces_exited_and_closes_the_channel() {
+    let mut h = Harness::start();
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    h.conn.shutdown();
+    match h.next_event() {
+        AgentEvent::Exited { code } => assert_eq!(code, Some(0)),
+        other => panic!("expected Exited, got {other:?}"),
+    }
+    // Exited is the last event; the channel closes after it.
+    let deadline = std::time::Instant::now() + common::TIMEOUT;
+    loop {
+        match h.rx.try_recv() {
+            Err(async_channel::TryRecvError::Closed) => break,
+            Err(async_channel::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => panic!("expected the channel to close, got {other:?}"),
+        }
+    }
+    assert!(matches!(h.conn.prompt("s", "late"), Err(AcpError::Closed)));
+}
+
+#[test]
+fn agent_crash_produces_exited_with_its_code() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "please crash").unwrap();
+    let events = h.collect_until(|e| matches!(e, AgentEvent::Exited { .. }));
+    assert!(
+        matches!(events.last(), Some(AgentEvent::Exited { code: Some(3) })),
+        "{events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PromptFinished { .. }))
+    );
+}
+
+#[test]
+fn unknown_updates_and_notifications_are_ignored() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    let events = h.run_prompt(&session, "something unknown please");
+
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+        "{events:#?}"
+    );
+    assert!(message_text(&events).starts_with("Hello!"));
+    assert_eq!(stop_reason(&events), "end_turn");
+    // The connection still works afterwards.
+    let second = h.run_prompt(&session, "again");
+    assert_eq!(stop_reason(&second), "end_turn");
+}
+
+#[test]
+fn spawning_a_missing_program_fails() {
+    let launch = tempa_acp::AgentLaunch {
+        name: "missing".into(),
+        program: "/definitely/not/here/tempa-agent".into(),
+        args: vec![],
+        env: vec![],
+    };
+    let result = AgentConnection::spawn(launch, std::env::temp_dir(), ClientOptions::default());
+    assert!(matches!(result, Err(AcpError::Spawn { .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn spawning_a_program_that_is_not_an_agent_fails_when_it_exits() {
+    let launch = tempa_acp::AgentLaunch {
+        name: "true".into(),
+        program: "/usr/bin/true".into(),
+        args: vec![],
+        env: vec![],
+    };
+    let result = AgentConnection::spawn(launch, std::env::temp_dir(), ClientOptions::default());
+    assert!(matches!(result, Err(AcpError::Initialize(_))), "{result:?}");
+}
+
+#[test]
+fn mock_launch_resolves_the_built_binary() {
+    let launch = mock_launch();
+    assert_eq!(launch.program, env!("CARGO_BIN_EXE_tempa-mock-agent"));
+    assert!(tempa_acp::is_available(&launch));
+}
+
+fn option<'a>(options: &'a [tempa_acp::ConfigOption], id: &str) -> &'a tempa_acp::ConfigOption {
+    options.iter().find(|o| o.id == id).expect("config option")
+}
+
+#[test]
+fn session_config_arrives_before_session_started() {
+    let mut h = Harness::start();
+    h.new_session_after_init();
+    let kinds: Vec<_> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SessionConfig { .. } => Some("config"),
+            AgentEvent::SessionStarted { .. } => Some("started"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["config", "started"]);
+}
+
+#[test]
+fn new_session_reports_models_modes_and_config_options() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    let (config_session, config) = h.session_config.clone().expect("SessionConfig");
+    assert_eq!(config_session, session);
+    assert_eq!(config.current_model_id.as_deref(), Some("demo-fast"));
+    let models: Vec<_> = config
+        .available_models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(models, ["demo-fast", "demo-pro"]);
+    assert_eq!(config.current_mode_id.as_deref(), Some("approval-required"));
+    let modes: Vec<_> = config
+        .available_modes
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+        ]
+    );
+    assert_eq!(
+        option(&config.config_options, "model").current_value,
+        "demo-fast"
+    );
+    let level = option(&config.config_options, "thought_level");
+    assert_eq!(level.category.as_deref(), Some("thought_level"));
+    assert_eq!(level.current_value, "medium");
+    assert_eq!(level.options.len(), 3);
+}
+
+#[test]
+fn set_model_updates_the_config_options() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.set_model(&session, "demo-pro").unwrap();
+    match h.next_event() {
+        AgentEvent::ConfigOptionsUpdated {
+            session_id,
+            config_options,
+        } => {
+            assert_eq!(session_id, session);
+            assert_eq!(option(&config_options, "model").current_value, "demo-pro");
+        }
+        other => panic!("expected ConfigOptionsUpdated, got {other:?}"),
+    }
+}
+
+#[test]
+fn set_model_with_an_unknown_model_reports_an_error() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.set_model(&session, "nope").unwrap();
+    match h.next_event() {
+        AgentEvent::Error { message } => {
+            assert!(message.starts_with("session/set_model failed"), "{message}")
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+#[test]
+fn set_mode_reports_the_new_mode() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.set_mode(&session, "auto").unwrap();
+    // The mock answers the RPC before it sends `current_mode_update`, so the
+    // first event is the one the response itself produced.
+    assert_eq!(
+        h.next_event(),
+        AgentEvent::ModeUpdated {
+            session_id: session,
+            mode_id: "auto".into()
+        }
+    );
+}
+
+#[test]
+fn set_config_option_returns_the_updated_options() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn
+        .set_config_option(&session, "thought_level", "high")
+        .unwrap();
+    match h.next_event() {
+        AgentEvent::ConfigOptionsUpdated {
+            session_id,
+            config_options,
+        } => {
+            assert_eq!(session_id, session);
+            assert_eq!(
+                option(&config_options, "thought_level").current_value,
+                "high"
+            );
+            assert_eq!(option(&config_options, "model").current_value, "demo-fast");
+        }
+        other => panic!("expected ConfigOptionsUpdated, got {other:?}"),
+    }
+    h.conn
+        .set_config_option(&session, "thought_level", "bogus")
+        .unwrap();
+    assert!(matches!(h.next_event(), AgentEvent::Error { .. }));
+}

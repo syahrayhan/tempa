@@ -1,0 +1,645 @@
+//! Lenient parsing of agent messages into [`AgentEvent`]s.
+//!
+//! Field names follow the ACP schema (`agent-client-protocol-schema` v1). All
+//! structs ignore unknown fields, and unknown or malformed `session/update`
+//! kinds produce no events instead of errors.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::event::{
+    AgentEvent, ConfigOption, ConfigSelectOption, ModeOption, ModelOption, PermissionKind,
+    PermissionOption, PlanEntry, PlanStatus, SessionConfig, ToolDiff, ToolKind, ToolStatus,
+};
+
+/// Protocol version this client speaks.
+pub(crate) const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateParams {
+    session_id: String,
+    update: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolCallWire {
+    tool_call_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "default_kind")]
+    kind: ToolKind,
+    #[serde(default = "default_status")]
+    status: ToolStatus,
+    #[serde(default)]
+    raw_input: Value,
+    #[serde(default)]
+    locations: Vec<Value>,
+    #[serde(default)]
+    content: Vec<Value>,
+}
+
+fn default_kind() -> ToolKind {
+    ToolKind::Other
+}
+
+fn default_status() -> ToolStatus {
+    ToolStatus::Pending
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolCallUpdateWire {
+    tool_call_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    status: Option<ToolStatus>,
+    #[serde(default)]
+    content: Option<Vec<Value>>,
+}
+
+#[derive(Deserialize)]
+struct PlanWire {
+    #[serde(default)]
+    entries: Vec<PlanEntryWire>,
+}
+
+#[derive(Deserialize)]
+struct PlanEntryWire {
+    #[serde(default)]
+    content: String,
+    #[serde(default = "default_plan_status")]
+    status: PlanStatus,
+}
+
+fn default_plan_status() -> PlanStatus {
+    PlanStatus::Pending
+}
+
+#[derive(Deserialize)]
+struct UsageWire {
+    used: u64,
+    size: u64,
+}
+
+fn str_field(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn model_options(models: &Value) -> Vec<ModelOption> {
+    let list = models.get("availableModels").and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = str_field(m, "modelId").or_else(|| str_field(m, "id"))?;
+            Some(ModelOption {
+                name: str_field(m, "name").unwrap_or_else(|| id.clone()),
+                description: str_field(m, "description"),
+                id,
+            })
+        })
+        .collect()
+}
+
+fn mode_options(modes: &Value) -> Vec<ModeOption> {
+    let list = modes.get("availableModes").and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = str_field(m, "id")?;
+            Some(ModeOption {
+                name: str_field(m, "name").unwrap_or_else(|| id.clone()),
+                description: str_field(m, "description"),
+                id,
+            })
+        })
+        .collect()
+}
+
+fn select_option(v: &Value, group: Option<&str>) -> Option<ConfigSelectOption> {
+    let value = str_field(v, "value")?;
+    Some(ConfigSelectOption {
+        name: str_field(v, "name").unwrap_or_else(|| value.clone()),
+        description: str_field(v, "description"),
+        group: group.map(str::to_owned),
+        value,
+    })
+}
+
+/// Parse a `configOptions` array. Non-select options and malformed entries
+/// are skipped. Select choices are either flat `{value, name}` or grouped
+/// `{group, name?, options: [...]}`; groups are flattened and each choice
+/// keeps its group label (`name`, falling back to the group id).
+pub(crate) fn parse_config_options(value: &Value) -> Vec<ConfigOption> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            if o.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t != "select")
+            {
+                return None;
+            }
+            let id = str_field(o, "id")?;
+            let mut options = Vec::new();
+            for item in o
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                match item.get("options").and_then(Value::as_array) {
+                    Some(inner) => {
+                        let label = str_field(item, "name").or_else(|| str_field(item, "group"));
+                        options.extend(
+                            inner
+                                .iter()
+                                .filter_map(|i| select_option(i, label.as_deref())),
+                        );
+                    }
+                    None => options.extend(select_option(item, None)),
+                }
+            }
+            Some(ConfigOption {
+                name: str_field(o, "name").unwrap_or_else(|| id.clone()),
+                category: str_field(o, "category"),
+                current_value: str_field(o, "currentValue").unwrap_or_default(),
+                options,
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Parse the `models`, `modes` and `configOptions` of a `session/new` or
+/// `session/load` result.
+pub(crate) fn parse_session_config(result: &Value) -> SessionConfig {
+    let models = result.get("models").unwrap_or(&Value::Null);
+    let modes = result.get("modes").unwrap_or(&Value::Null);
+    SessionConfig {
+        current_model_id: str_field(models, "currentModelId"),
+        available_models: model_options(models),
+        current_mode_id: str_field(modes, "currentModeId"),
+        available_modes: mode_options(modes),
+        config_options: result
+            .get("configOptions")
+            .map(parse_config_options)
+            .unwrap_or_default(),
+    }
+}
+
+/// Text of a content block, `None` for non-text blocks.
+fn block_text(block: &Value) -> Option<String> {
+    if block.get("type")?.as_str()? != "text" {
+        return None;
+    }
+    Some(block.get("text")?.as_str()?.to_owned())
+}
+
+/// Collect the text and the first diff out of tool call content items.
+fn tool_content(items: &[Value]) -> (Option<String>, Option<ToolDiff>) {
+    let mut texts = Vec::new();
+    let mut diff = None;
+    for item in items {
+        match item.get("type").and_then(Value::as_str) {
+            Some("content") => {
+                if let Some(text) = item.get("content").and_then(block_text) {
+                    texts.push(text);
+                }
+            }
+            Some("diff") if diff.is_none() => {
+                if let (Some(path), Some(new_text)) = (
+                    item.get("path").and_then(Value::as_str),
+                    item.get("newText").and_then(Value::as_str),
+                ) {
+                    diff = Some(ToolDiff {
+                        path: path.to_owned(),
+                        old_text: item
+                            .get("oldText")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        new_text: new_text.to_owned(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = (!texts.is_empty()).then(|| texts.join("\n"));
+    (text, diff)
+}
+
+/// Convert the params of a `session/update` notification into events.
+///
+/// Returns an empty list for unknown update kinds and malformed payloads.
+pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
+    let Ok(UpdateParams { session_id, update }) =
+        serde_json::from_value::<UpdateParams>(params.clone())
+    else {
+        log::debug!("ignoring session/update without sessionId/update");
+        return Vec::new();
+    };
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let events = match kind.as_str() {
+        "agent_message_chunk" => update
+            .get("content")
+            .and_then(block_text)
+            .map(|text| vec![AgentEvent::MessageChunk { session_id, text }]),
+        "agent_thought_chunk" => update
+            .get("content")
+            .and_then(block_text)
+            .map(|text| vec![AgentEvent::ThoughtChunk { session_id, text }]),
+        "tool_call" => serde_json::from_value::<ToolCallWire>(update)
+            .ok()
+            .map(|t| {
+                let (content_text, diff) = tool_content(&t.content);
+                let locations = t
+                    .locations
+                    .iter()
+                    .filter_map(|l| l.get("path").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                let mut events = vec![AgentEvent::ToolCall {
+                    session_id: session_id.clone(),
+                    tool_call_id: t.tool_call_id.clone(),
+                    title: t.title,
+                    kind: t.kind,
+                    status: t.status,
+                    raw_input: t.raw_input,
+                    locations,
+                }];
+                // The ToolCall event has no content fields; surface initial
+                // content as an update so diffs and output are not lost.
+                if content_text.is_some() || diff.is_some() {
+                    events.push(AgentEvent::ToolCallUpdate {
+                        session_id,
+                        tool_call_id: t.tool_call_id,
+                        status: None,
+                        title: None,
+                        content_text,
+                        diff,
+                    });
+                }
+                events
+            }),
+        "tool_call_update" => serde_json::from_value::<ToolCallUpdateWire>(update)
+            .ok()
+            .map(|t| {
+                let (content_text, diff) = t.content.as_deref().map_or((None, None), tool_content);
+                vec![AgentEvent::ToolCallUpdate {
+                    session_id,
+                    tool_call_id: t.tool_call_id,
+                    status: t.status,
+                    title: t.title,
+                    content_text,
+                    diff,
+                }]
+            }),
+        "plan" => serde_json::from_value::<PlanWire>(update).ok().map(|p| {
+            let entries = p
+                .entries
+                .into_iter()
+                .map(|e| PlanEntry {
+                    content: e.content,
+                    status: e.status,
+                })
+                .collect();
+            vec![AgentEvent::Plan {
+                session_id,
+                entries,
+            }]
+        }),
+        "usage_update" => serde_json::from_value::<UsageWire>(update).ok().map(|u| {
+            vec![AgentEvent::Usage {
+                session_id,
+                used_tokens: u.used,
+                context_window: u.size,
+            }]
+        }),
+        "config_option_update" => update.get("configOptions").map(|c| {
+            vec![AgentEvent::ConfigOptionsUpdated {
+                session_id,
+                config_options: parse_config_options(c),
+            }]
+        }),
+        "current_mode_update" => str_field(&update, "currentModeId")
+            .or_else(|| str_field(&update, "modeId"))
+            .map(|mode_id| {
+                vec![AgentEvent::ModeUpdated {
+                    session_id,
+                    mode_id,
+                }]
+            }),
+        other => {
+            log::debug!("ignoring session/update kind `{other}`");
+            None
+        }
+    };
+    events.unwrap_or_default()
+}
+
+/// Parsed `session/request_permission` parameters.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PermissionParams {
+    pub(crate) session_id: String,
+    tool_call: PermissionToolCall,
+    #[serde(default)]
+    options: Vec<PermissionOptionWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionToolCall {
+    tool_call_id: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionOptionWire {
+    option_id: String,
+    name: String,
+    kind: PermissionKind,
+}
+
+impl PermissionParams {
+    /// Build the event for this request under the client-side `request_id`.
+    pub(crate) fn into_event(self, request_id: String) -> AgentEvent {
+        AgentEvent::PermissionRequest {
+            request_id,
+            session_id: self.session_id,
+            tool_call_id: self.tool_call.tool_call_id,
+            title: self.tool_call.title.unwrap_or_default(),
+            options: self
+                .options
+                .into_iter()
+                .map(|o| PermissionOption {
+                    id: o.option_id,
+                    label: o.name,
+                    kind: o.kind,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Parsed `fs/read_text_file` parameters.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReadParams {
+    pub(crate) session_id: String,
+    pub(crate) path: String,
+    #[serde(default)]
+    pub(crate) line: Option<u32>,
+    #[serde(default)]
+    pub(crate) limit: Option<u32>,
+}
+
+/// Parsed `fs/write_text_file` parameters.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WriteParams {
+    pub(crate) session_id: String,
+    pub(crate) path: String,
+    pub(crate) content: String,
+}
+
+/// The parts of an `initialize` result this client uses.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InitializeResult {
+    pub(crate) protocol_version: u32,
+    #[serde(default)]
+    agent_capabilities: AgentCapabilities,
+    #[serde(default)]
+    agent_info: Option<AgentInfo>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AgentCapabilities {
+    #[serde(default)]
+    load_session: bool,
+}
+
+#[derive(Deserialize)]
+struct AgentInfo {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+}
+
+impl InitializeResult {
+    pub(crate) fn can_load_session(&self) -> bool {
+        self.agent_capabilities.load_session
+    }
+
+    /// `(name, version)` from `agentInfo`, falling back to `fallback_name`.
+    pub(crate) fn agent(&self, fallback_name: &str) -> (String, String) {
+        match &self.agent_info {
+            Some(info) if !info.name.is_empty() => (info.name.clone(), info.version.clone()),
+            Some(info) => (fallback_name.to_owned(), info.version.clone()),
+            None => (fallback_name.to_owned(), String::new()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn events(update: Value) -> Vec<AgentEvent> {
+        session_update_events(&json!({"sessionId": "s1", "update": update}))
+    }
+
+    #[test]
+    fn message_and_thought_chunks() {
+        let e = events(
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+        );
+        assert_eq!(
+            e,
+            vec![AgentEvent::MessageChunk {
+                session_id: "s1".into(),
+                text: "hi".into()
+            }]
+        );
+        let e = events(
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+        );
+        assert_eq!(
+            e,
+            vec![AgentEvent::ThoughtChunk {
+                session_id: "s1".into(),
+                text: "hm".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn unknown_and_malformed_updates_are_ignored() {
+        assert!(events(json!({"sessionUpdate": "from_the_future", "x": 1})).is_empty());
+        assert!(events(json!({"nothing": true})).is_empty());
+        assert!(events(json!({"sessionUpdate": "tool_call"})).is_empty());
+        assert!(
+            events(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}}))
+                .is_empty()
+        );
+        assert!(session_update_events(&json!("garbage")).is_empty());
+    }
+
+    #[test]
+    fn tool_call_with_unknown_kind_and_initial_diff() {
+        let e = events(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "teleport",
+            "status": "in_progress", "rawInput": {"a": 1}, "locations": [{"path": "/w/a.rs", "line": 3}],
+            "content": [{"type": "diff", "path": "/w/a.rs", "oldText": null, "newText": "x"}],
+            "extraField": true
+        }));
+        assert_eq!(e.len(), 2);
+        assert!(
+            matches!(&e[0], AgentEvent::ToolCall { kind: ToolKind::Other, status: ToolStatus::InProgress, locations, .. } if locations == &["/w/a.rs"])
+        );
+        assert!(
+            matches!(&e[1], AgentEvent::ToolCallUpdate { diff: Some(d), .. } if d.old_text.is_none() && d.new_text == "x")
+        );
+    }
+
+    #[test]
+    fn tool_call_update_joins_text_content() {
+        let e = events(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "a"}},
+                {"type": "terminal", "terminalId": "x"},
+                {"type": "content", "content": {"type": "text", "text": "b"}}
+            ]
+        }));
+        assert!(
+            matches!(&e[0], AgentEvent::ToolCallUpdate { status: Some(ToolStatus::Completed), content_text: Some(t), .. } if t == "a\nb")
+        );
+    }
+
+    #[test]
+    fn plan_and_usage() {
+        let e = events(
+            json!({"sessionUpdate": "plan", "entries": [{"content": "a", "priority": "high", "status": "in_progress"}]}),
+        );
+        assert_eq!(
+            e,
+            vec![AgentEvent::Plan {
+                session_id: "s1".into(),
+                entries: vec![PlanEntry {
+                    content: "a".into(),
+                    status: PlanStatus::InProgress
+                }],
+            }]
+        );
+        let e = events(json!({"sessionUpdate": "usage_update", "used": 5, "size": 10}));
+        assert_eq!(
+            e,
+            vec![AgentEvent::Usage {
+                session_id: "s1".into(),
+                used_tokens: 5,
+                context_window: 10
+            }]
+        );
+    }
+
+    #[test]
+    fn session_config_parses_models_modes_and_options() {
+        let c = parse_session_config(&json!({
+            "sessionId": "s1",
+            "models": {"currentModelId": "m2", "availableModels": [
+                {"modelId": "m1", "name": "One", "description": "fast"},
+                {"modelId": "m2"},
+                {"name": "no id"}
+            ]},
+            "modes": {"currentModeId": "ask", "availableModes": [
+                {"id": "ask", "name": "Ask"}, {"id": "code", "name": "Code", "description": "d"}
+            ]},
+            "configOptions": [
+                {"id": "level", "name": "Level", "category": "thought_level", "type": "select",
+                 "currentValue": "low", "options": [
+                    {"value": "low", "name": "Low"}, {"value": "high", "name": "High", "description": "x"}]},
+                {"id": "flag", "name": "Flag", "type": "boolean", "currentValue": true},
+                {"name": "no id"}
+            ]
+        }));
+        assert_eq!(c.current_model_id.as_deref(), Some("m2"));
+        assert_eq!(c.available_models.len(), 2);
+        assert_eq!(c.available_models[0].description.as_deref(), Some("fast"));
+        assert_eq!(c.available_models[1].name, "m2");
+        assert_eq!(c.current_mode_id.as_deref(), Some("ask"));
+        assert_eq!(c.available_modes[1].description.as_deref(), Some("d"));
+        assert_eq!(c.config_options.len(), 1);
+        let level = &c.config_options[0];
+        assert_eq!(level.category.as_deref(), Some("thought_level"));
+        assert_eq!(level.current_value, "low");
+        assert_eq!(level.options.len(), 2);
+        assert_eq!(level.options[1].description.as_deref(), Some("x"));
+        assert!(level.options.iter().all(|o| o.group.is_none()));
+    }
+
+    #[test]
+    fn grouped_config_options_are_flattened_with_group_labels() {
+        let o = parse_config_options(&json!([{
+            "id": "model", "name": "Model", "type": "select", "currentValue": "a",
+            "options": [
+                {"group": "g1", "name": "Group One", "options": [{"value": "a", "name": "A"}]},
+                {"group": "g2", "options": [{"value": "b", "name": "B"}]},
+                {"value": "c", "name": "C"}
+            ]
+        }]));
+        let groups: Vec<_> = o[0]
+            .options
+            .iter()
+            .map(|x| (x.value.as_str(), x.group.as_deref()))
+            .collect();
+        assert_eq!(
+            groups,
+            [("a", Some("Group One")), ("b", Some("g2")), ("c", None)]
+        );
+    }
+
+    #[test]
+    fn empty_result_gives_empty_session_config() {
+        assert!(parse_session_config(&json!({"sessionId": "s1"})).is_empty());
+        assert!(parse_session_config(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn config_and_mode_updates() {
+        let e = events(
+            json!({"sessionUpdate": "config_option_update", "configOptions": [
+                {"id": "level", "name": "Level", "currentValue": "high", "options": [{"value": "high", "name": "High"}]}
+            ]}),
+        );
+        assert!(
+            matches!(&e[..], [AgentEvent::ConfigOptionsUpdated { session_id, config_options }]
+            if session_id == "s1" && config_options[0].current_value == "high")
+        );
+        let e = events(json!({"sessionUpdate": "current_mode_update", "currentModeId": "code"}));
+        assert_eq!(
+            e,
+            vec![AgentEvent::ModeUpdated {
+                session_id: "s1".into(),
+                mode_id: "code".into()
+            }]
+        );
+        assert!(events(json!({"sessionUpdate": "current_mode_update"})).is_empty());
+        assert!(events(json!({"sessionUpdate": "config_option_update"})).is_empty());
+    }
+}

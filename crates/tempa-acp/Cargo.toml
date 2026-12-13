@@ -1,0 +1,17 @@
+[package]
+name = "tempa-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agent Client Protocol (ACP) client for Tempa: launches a coding agent CLI and speaks JSON-RPC over its stdio."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+async-channel.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

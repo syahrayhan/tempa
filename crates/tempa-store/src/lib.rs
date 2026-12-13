@@ -1,0 +1,119 @@
+//! Local-first persistence for Tempa: one SQLite database (WAL mode, FTS5
+//! search) holding projects, threads, provider sessions, runs, items,
+//! handoffs, memories and app settings.
+//!
+//! The API is synchronous. [`Store`] wraps a single connection in a mutex, so
+//! it is `Send + Sync` and is meant to be shared behind an `Arc` by the UI
+//! thread and background agent threads. Every method takes the lock for the
+//! duration of one statement or one transaction.
+//!
+//! Domain types come from `tempa-core` and are persisted as-is. Item ids,
+//! timestamps and run ordinals are supplied by the caller.
+
+mod convert;
+mod error;
+mod handoffs;
+mod items;
+mod memories;
+mod projects;
+mod schema;
+mod search;
+mod threads;
+
+#[cfg(test)]
+mod tests;
+
+pub use error::{Result, StoreError};
+pub use search::SearchHit;
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+/// How long a statement waits on a lock held by another connection or
+/// process before failing with `SQLITE_BUSY`.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// Handle to the Tempa database. Cheap to share: wrap it in an `Arc`.
+#[derive(Debug)]
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    /// Opens (creating if needed) the database file at `path`, enables WAL
+    /// mode and foreign keys, and applies any pending schema migrations.
+    ///
+    /// The parent directory must already exist.
+    pub fn open(path: impl AsRef<Path>) -> Result<Store> {
+        Self::init(Connection::open(path)?)
+    }
+
+    /// Opens a private in-memory database. Intended for tests and previews.
+    pub fn open_in_memory() -> Result<Store> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Store> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // `journal_mode` returns a row ("wal", or "memory" for in-memory
+        // databases), so it cannot go through `pragma_update`.
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&mut conn)?;
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Locks the connection. A panic in another thread cannot leave a
+    /// half-applied transaction behind (it is rolled back on drop), so a
+    /// poisoned mutex is safe to keep using.
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `f` with the connection locked.
+    pub(crate) fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        f(&self.lock())
+    }
+
+    /// Runs `f` inside a write transaction that commits when `f` returns
+    /// `Ok` and rolls back otherwise.
+    pub(crate) fn with_tx<R>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<R>) -> Result<R> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+}
+
+/// Applies every migration newer than `PRAGMA user_version`, each in its own
+/// transaction. Safe to run repeatedly and from several processes at once.
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let supported = schema::MIGRATIONS.len() as i64;
+    for (index, sql) in schema::MIGRATIONS.iter().enumerate() {
+        let target = index as i64 + 1;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Re-read inside the write lock: another process may have migrated
+        // between our check and our lock.
+        let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if current > supported {
+            return Err(StoreError::SchemaTooNew {
+                found: current,
+                supported,
+            });
+        }
+        if current >= target {
+            continue;
+        }
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", target)?;
+        tx.commit()?;
+        log::info!("tempa-store: migrated schema to version {target}");
+    }
+    Ok(())
+}

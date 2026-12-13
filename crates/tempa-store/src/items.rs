@@ -1,0 +1,223 @@
+//! Items: the ordered history of a thread.
+
+use crate::convert::{decode_error, parse_enum};
+use crate::error::expect_changed;
+use crate::{Result, Store, StoreError};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use tempa_core::{Item, ItemId, ItemKind, ItemStatus, RunStatus, ThreadId};
+
+/// Item columns, in the order [`item_from_row`] reads them. `run_status` is
+/// not stored on the item: it comes from the joined run.
+pub(crate) const ITEM_COLS: &str = "i.id, i.thread_id, i.run_id, i.run_ordinal, i.session_id, \
+     i.kind, i.text, i.detail, i.status, r.status, i.created_at";
+
+/// Table expression matching [`ITEM_COLS`].
+pub(crate) const ITEM_FROM: &str = "items i LEFT JOIN runs r ON r.id = i.run_id";
+
+/// Chronological order: creation time, then insertion order.
+const ITEM_ORDER: &str = "ORDER BY i.created_at, i.seq";
+
+/// Kinds that are replayed to another provider during a handoff.
+const HANDOFF_KINDS: &str = "('user_message', 'assistant_message', 'command_execution', \
+     'error', 'run_interrupt_result', 'file_change', 'proposed_plan')";
+
+pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
+    let detail = row
+        .get::<_, Option<String>>(7)?
+        .map(|json| serde_json::from_str(&json).map_err(|err| decode_error(7, err)))
+        .transpose()?;
+    let run_status = row
+        .get::<_, Option<String>>(9)?
+        .map(|value| parse_enum(9, &value, RunStatus::parse))
+        .transpose()?;
+    Ok(Item {
+        id: row.get::<_, String>(0)?.into(),
+        thread_id: row.get::<_, String>(1)?.into(),
+        run_id: row.get::<_, Option<String>>(2)?.map(Into::into),
+        run_ordinal: row.get(3)?,
+        session_id: row.get::<_, Option<String>>(4)?.map(Into::into),
+        kind: parse_enum(5, &row.get::<_, String>(5)?, ItemKind::parse)?,
+        text: row.get(6)?,
+        detail,
+        status: parse_enum(8, &row.get::<_, String>(8)?, ItemStatus::parse)?,
+        run_status,
+        created_at: row.get(10)?,
+    })
+}
+
+fn insert_item_row(conn: &Connection, item: &Item) -> Result<()> {
+    let detail = item
+        .detail
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    conn.execute(
+        "INSERT INTO items (id, thread_id, run_id, run_ordinal, session_id, kind, text, detail,
+                            status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            item.id.as_str(),
+            item.thread_id.as_str(),
+            item.run_id.as_ref().map(|id| id.as_str()),
+            item.run_ordinal,
+            item.session_id.as_ref().map(|id| id.as_str()),
+            item.kind.as_str(),
+            item.text,
+            detail,
+            item.status.as_str(),
+            item.created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Appends an item to a thread. `item.run_status` is ignored: it is
+    /// derived from the run the item belongs to when read back.
+    pub fn insert_item(&self, item: &Item) -> Result<()> {
+        self.with_conn(|conn| insert_item_row(conn, item))
+    }
+
+    /// Replaces the text and status of an item (for example when a streamed
+    /// message completes). Fails with `NotFound` if the item does not exist.
+    pub fn update_item_text_status(
+        &self,
+        item_id: &ItemId,
+        text: &str,
+        status: ItemStatus,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE items SET text = ?2, status = ?3 WHERE id = ?1",
+                params![item_id.as_str(), text, status.as_str()],
+            )?;
+            expect_changed(changed, "item", item_id.as_str())
+        })
+    }
+
+    /// Appends `chunk` to the text of an item, for streaming output. The
+    /// search index is re-written with the full text on every call, so
+    /// prefer chunks of reasonable size. Fails with `NotFound` if the item
+    /// does not exist.
+    pub fn append_item_text(&self, item_id: &ItemId, chunk: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE items SET text = text || ?2 WHERE id = ?1",
+                params![item_id.as_str(), chunk],
+            )?;
+            expect_changed(changed, "item", item_id.as_str())
+        })
+    }
+
+    /// All items of a thread in chronological order (creation time, then
+    /// insertion order).
+    pub fn list_items(&self, thread_id: &ThreadId) -> Result<Vec<Item>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ITEM_COLS} FROM {ITEM_FROM} WHERE i.thread_id = ?1 {ITEM_ORDER}"
+            ))?;
+            let rows = stmt.query_map([thread_id.as_str()], item_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The item with this id, if any.
+    pub fn get_item(&self, item_id: &ItemId) -> Result<Option<Item>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {ITEM_COLS} FROM {ITEM_FROM} WHERE i.id = ?1"),
+                    [item_id.as_str()],
+                    item_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Items eligible for a handoff: runs `from_ordinal..=to_ordinal`, only
+    /// the kinds `user_message`, `assistant_message`, `command_execution`,
+    /// `error`, `run_interrupt_result`, `file_change` and `proposed_plan`,
+    /// and never items of a run that was rolled back. Chronological order.
+    pub fn handoff_items(
+        &self,
+        thread_id: &ThreadId,
+        from_ordinal: u32,
+        to_ordinal: u32,
+    ) -> Result<Vec<Item>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ITEM_COLS} FROM {ITEM_FROM}
+                 WHERE i.thread_id = ?1
+                   AND i.run_ordinal BETWEEN ?2 AND ?3
+                   AND i.kind IN {HANDOFF_KINDS}
+                   AND (r.status IS NULL OR r.status != 'rolled_back')
+                 {ITEM_ORDER}"
+            ))?;
+            let rows = stmt.query_map(
+                params![thread_id.as_str(), from_ordinal, to_ordinal],
+                item_from_row,
+            )?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Copies the history of `parent_thread` up to and including
+    /// `up_to_item_id` into `child_thread` (which must already exist) and
+    /// returns the new items.
+    ///
+    /// Copies get fresh ids and keep their kind, text, detail, status,
+    /// session, `run_ordinal` and `created_at`. They are detached from the
+    /// parent's runs (`run_id` is `None`, since runs belong to one thread),
+    /// so items of a run that was rolled back are left out rather than
+    /// copied without their rollback marker. Fails with `NotFound` if
+    /// `up_to_item_id` is not an item of `parent_thread`. All or nothing.
+    pub fn copy_items_for_fork(
+        &self,
+        parent_thread: &ThreadId,
+        up_to_item_id: &ItemId,
+        child_thread: &ThreadId,
+    ) -> Result<Vec<Item>> {
+        self.with_tx(|tx| {
+            let (created_at, seq): (i64, i64) = tx
+                .query_row(
+                    "SELECT created_at, seq FROM items WHERE id = ?1 AND thread_id = ?2",
+                    [up_to_item_id.as_str(), parent_thread.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound {
+                    entity: "item",
+                    id: up_to_item_id.to_string(),
+                })?;
+
+            let originals = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {ITEM_COLS} FROM {ITEM_FROM}
+                     WHERE i.thread_id = ?1
+                       AND (i.created_at < ?2 OR (i.created_at = ?2 AND i.seq <= ?3))
+                       AND (r.status IS NULL OR r.status != 'rolled_back')
+                     {ITEM_ORDER}"
+                ))?;
+                let rows = stmt.query_map(
+                    params![parent_thread.as_str(), created_at, seq],
+                    item_from_row,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            let mut copies = Vec::with_capacity(originals.len());
+            for original in originals {
+                let copy = Item {
+                    id: ItemId::generate(),
+                    thread_id: child_thread.clone(),
+                    run_id: None,
+                    run_status: None,
+                    ..original
+                };
+                insert_item_row(tx, &copy)?;
+                copies.push(copy);
+            }
+            Ok(copies)
+        })
+    }
+}

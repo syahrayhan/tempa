@@ -1,0 +1,89 @@
+//! Storage stats, worktree pruning and the per-file git helpers.
+
+mod common;
+
+use common::{Fixture, git};
+use tempa_engine::Isolation;
+use tempa_git::ChangeKind;
+
+#[test]
+fn storage_stats_count_worktrees_and_pruning_keeps_live_and_dirty_ones() {
+    let fx = Fixture::new();
+    assert_eq!(fx.engine.data_dir(), fx.data_dir);
+    assert_eq!(fx.engine.storage_stats().unwrap().worktree_count, 0);
+
+    let live = fx.thread("Live", Isolation::Worktree);
+    let gone = fx.thread("Gone", Isolation::Worktree);
+    let dirty = fx.thread("Dirty", Isolation::Worktree);
+    let gone_dir = std::path::PathBuf::from(gone.worktree_path.clone().unwrap());
+    let dirty_dir = std::path::PathBuf::from(dirty.worktree_path.clone().unwrap());
+
+    let stats = fx.engine.storage_stats().unwrap();
+    assert_eq!(stats.worktree_count, 3);
+    assert!(stats.worktrees_bytes > 0);
+    assert_eq!(stats.data_dir, fx.data_dir);
+
+    // Nothing is unused yet.
+    assert_eq!(fx.engine.prune_unused_worktrees().unwrap(), 0);
+
+    // Archive without removing the worktrees; one of them also gets dirty.
+    fx.engine.archive_thread(&gone.id, false).unwrap();
+    fx.engine.archive_thread(&dirty.id, false).unwrap();
+    std::fs::write(dirty_dir.join("scratch.txt"), "work in progress").unwrap();
+
+    assert_eq!(fx.engine.prune_unused_worktrees().unwrap(), 1);
+    assert!(!gone_dir.exists());
+    assert!(dirty_dir.exists());
+    assert!(
+        std::path::Path::new(live.worktree_path.as_deref().unwrap()).exists(),
+        "live worktree stays"
+    );
+    assert_eq!(fx.engine.storage_stats().unwrap().worktree_count, 2);
+}
+
+#[test]
+fn stage_unstage_discard_and_commit_staged() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Git helpers", Isolation::Worktree);
+    let dir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+
+    fx.engine.stage_file(&thread.id, "a.txt").unwrap();
+    assert!(git(&dir, &["status", "--porcelain"]).contains("A  a.txt"));
+    fx.engine.unstage_file(&thread.id, "a.txt").unwrap();
+    assert!(git(&dir, &["status", "--porcelain"]).contains("?? a.txt"));
+
+    // Commit only what is staged: b.txt stays out of the commit.
+    fx.engine.stage_file(&thread.id, "a.txt").unwrap();
+    let sha = fx.engine.commit_staged(&thread.id, "add a").unwrap();
+    assert!(!sha.is_empty());
+    let changes = fx.engine.changes(&thread.id).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, "b.txt");
+    assert_eq!(changes[0].kind, ChangeKind::Untracked);
+
+    fx.engine.discard_file(&thread.id, "b.txt").unwrap();
+    assert!(!dir.join("b.txt").exists());
+    assert!(fx.engine.changes(&thread.id).unwrap().is_empty());
+
+    // Nothing staged: committing fails.
+    assert!(fx.engine.commit_staged(&thread.id, "empty").is_err());
+}
+
+#[test]
+fn fetch_origin_works_with_a_remote_and_fails_without() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Fetch", Isolation::Worktree);
+    let dir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+    assert!(fx.engine.fetch_origin(&thread.id).is_err());
+
+    let remote = fx._tmp.path().join("remote.git");
+    git(
+        fx._tmp.path(),
+        &["init", "--bare", remote.to_str().unwrap()],
+    );
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    fx.engine.fetch_origin(&thread.id).unwrap();
+}
