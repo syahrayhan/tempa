@@ -453,6 +453,16 @@ impl Workspace {
                     live.answered.insert(request_id.clone());
                 }
             }
+            AgentEvent::AuthRequired { .. } => {
+                // The key is `<thread id>:<agent id>`.
+                let label = key
+                    .rsplit_once(':')
+                    .and_then(|(_, id)| self.agents.iter().find(|a| a.id == id))
+                    .map_or("the agent", |agent| agent.label.as_str());
+                notice = Some(format!(
+                    "Sign-in required for {label}. Open Settings → Providers."
+                ));
+            }
             AgentEvent::Exited { .. } => {
                 if let Some(recorder) = live.recorder.as_mut() {
                     recorder.finish_if_needed();

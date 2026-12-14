@@ -268,6 +268,17 @@ fn child_sees_term_and_custom_env() {
 }
 
 #[test]
+fn env_remove_unsets_inherited_variable() {
+    assert!(std::env::var_os("HOME").is_some(), "test needs HOME set");
+    let (term, _rx) = Terminal::spawn(TerminalConfig {
+        env_remove: vec!["HOME".into()],
+        ..sh_config("echo home=[${HOME-unset}]")
+    })
+    .expect("spawn");
+    wait_for_text(&term, "home=[unset]");
+}
+
+#[test]
 fn kill_terminates_a_running_child() {
     let (term, rx) = spawn_script("sleep 30");
     assert!(term.is_alive());

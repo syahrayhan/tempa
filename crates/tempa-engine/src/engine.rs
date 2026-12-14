@@ -345,8 +345,13 @@ impl Engine {
                 .first()
                 .map(|m| m.id.clone())
                 .unwrap_or_else(|| "default".to_owned());
+            let default_account = tempa_acp::Profile {
+                dir: None,
+                mode: tempa_acp::AuthMode::OfficialCli,
+            };
+            tempa_acp::isolate(&preset.id, &mut preset.launch, &default_account);
             AgentChoice {
-                available: tempa_acp::is_available(&preset.launch),
+                available: tempa_acp::is_preset_available(&preset),
                 id: preset.id.clone(),
                 label: preset.label,
                 provider: preset.id,

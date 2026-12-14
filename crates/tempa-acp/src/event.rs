@@ -225,6 +225,17 @@ impl SessionConfig {
     }
 }
 
+/// A way to sign in that the agent advertised in `initialize` (`authMethods`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthMethod {
+    /// Id to pass to [`crate::AgentConnection::authenticate`].
+    pub id: String,
+    /// Label to show.
+    pub name: String,
+    /// What the method does, when the agent says.
+    pub description: Option<String>,
+}
+
 /// Everything the connection reports to the GUI.
 ///
 /// Events arrive in the order the agent produced them. The last event is
@@ -376,5 +387,16 @@ pub enum AgentEvent {
     Exited {
         /// Exit code, `None` when killed by a signal.
         code: Option<i32>,
+    },
+    /// A request failed because the agent is not signed in (error code
+    /// -32000). An [`AgentEvent::Error`] follows for the failed request.
+    AuthRequired {
+        /// Sign-in methods the agent advertised, possibly empty.
+        methods: Vec<AuthMethod>,
+    },
+    /// [`crate::AgentConnection::authenticate`] succeeded.
+    Authenticated {
+        /// The method that was used.
+        method_id: String,
     },
 }

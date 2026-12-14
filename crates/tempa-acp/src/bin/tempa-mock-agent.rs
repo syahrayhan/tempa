@@ -17,6 +17,13 @@
 //! `session/set_mode` and `session/set_config_option` change them; the latter
 //! answers with the updated `configOptions`.
 //!
+//! With `TEMPA_MOCK_REQUIRE_AUTH=1` the agent advertises the auth method
+//! `mock-login` and answers `session/new` with error -32000 until the client
+//! called `authenticate` with it.
+//!
+//! `TEMPA_MOCK_ECHO_ENV=A,B` makes every turn start with a message chunk
+//! `[env A=<value>;B=<unset>] ` reporting those environment variables.
+//!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
 //! `session/cancel` ends the running turn with stop reason `cancelled`.
 
@@ -29,6 +36,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+const AUTH_METHOD: &str = "mock-login";
+const AUTH_REQUIRED: i64 = -32000;
 const EDIT_FILE: &str = "TEMPA_MOCK.md";
 const EDIT_CONTENT: &str = "# Tempa mock agent\n\nThis file was written by the offline demo agent to show how file edits are reviewed.\n";
 
@@ -114,6 +123,8 @@ struct Mock {
     can_write: bool,
     delay: Duration,
     used_tokens: u64,
+    require_auth: bool,
+    authenticated: bool,
 }
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -204,6 +215,14 @@ impl Mock {
         }
     }
 
+    fn auth_methods(&self) -> Value {
+        if self.require_auth {
+            json!([{"id": AUTH_METHOD, "name": "Mock login"}])
+        } else {
+            json!([])
+        }
+    }
+
     fn next_message(&mut self) -> Option<Value> {
         self.backlog.pop_front().or_else(|| self.rx.recv().ok())
     }
@@ -230,11 +249,23 @@ impl Mock {
                             "title": "Tempa Mock Agent",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
-                        "authMethods": [],
+                        "authMethods": self.auth_methods(),
                     }),
                 );
             }
-            "authenticate" => respond(&id, json!({})),
+            "authenticate" => {
+                if self.require_auth
+                    && params.get("methodId").and_then(Value::as_str) != Some(AUTH_METHOD)
+                {
+                    respond_error(&id, -32602, "unknown auth method");
+                } else {
+                    self.authenticated = true;
+                    respond(&id, json!({}));
+                }
+            }
+            "session/new" if self.require_auth && !self.authenticated => {
+                respond_error(&id, AUTH_REQUIRED, "Authentication required");
+            }
             "session/new" => {
                 let cwd = params.get("cwd").and_then(Value::as_str).map(PathBuf::from);
                 match cwd {
@@ -367,6 +398,17 @@ impl Mock {
             .any(|b| b.get("type").and_then(Value::as_str) == Some("image"))
         {
             self.chunk(&session_id, "agent_message_chunk", "[image received] ");
+        }
+        if let Ok(names) = std::env::var("TEMPA_MOCK_ECHO_ENV") {
+            let report: Vec<String> = names
+                .split(',')
+                .map(|name| {
+                    let value = std::env::var(name).unwrap_or_else(|_| "<unset>".to_owned());
+                    format!("{name}={value}")
+                })
+                .collect();
+            let text = format!("[env {}] ", report.join(";"));
+            self.chunk(&session_id, "agent_message_chunk", &text);
         }
         match self.script(&session_id, &cwd, &text) {
             Ok(()) => respond(id, json!({"stopReason": "end_turn"})),
@@ -646,6 +688,8 @@ fn main() {
         can_write: false,
         delay: Duration::from_millis(delay_ms),
         used_tokens: 0,
+        require_auth: std::env::var("TEMPA_MOCK_REQUIRE_AUTH").is_ok_and(|v| v == "1"),
+        authenticated: false,
     };
     eprintln!("tempa-mock-agent: ready");
     while let Some(message) = mock.next_message() {

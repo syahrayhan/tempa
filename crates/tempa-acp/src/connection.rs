@@ -17,13 +17,16 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::{AcpError, Result};
-use crate::event::{AgentEvent, McpServerSpec, PermissionDecision, PromptBlock};
+use crate::event::{AgentEvent, AuthMethod, McpServerSpec, PermissionDecision, PromptBlock};
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
+use crate::shell_env::{login_path, resolve_program};
 use crate::wire::{self, PROTOCOL_VERSION};
 
 /// How long [`AgentConnection::spawn`] waits for the `initialize` answer.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+/// JSON-RPC error code agents use for "authentication required".
+const AUTH_REQUIRED_CODE: i64 = -32000;
 /// How long a shut down agent gets to exit on stdin EOF before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
@@ -78,6 +81,9 @@ enum Pending {
     SetConfigOption {
         session_id: String,
     },
+    Authenticate {
+        method_id: String,
+    },
 }
 
 impl Pending {
@@ -90,6 +96,7 @@ impl Pending {
             Pending::SetModel { .. } => "session/set_model",
             Pending::SetMode { .. } => "session/set_mode",
             Pending::SetConfigOption { .. } => "session/set_config_option",
+            Pending::Authenticate { .. } => "authenticate",
         }
     }
 }
@@ -106,6 +113,7 @@ struct State {
     permissions: HashMap<String, PendingPermission>,
     session_roots: HashMap<String, PathBuf>,
     next_permission: u64,
+    auth_methods: Vec<AuthMethod>,
 }
 
 struct Core {
@@ -359,6 +367,15 @@ impl Core {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown error");
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            if code == AUTH_REQUIRED_CODE
+                && !matches!(
+                    pending,
+                    Pending::Initialize(_) | Pending::Authenticate { .. }
+                )
+            {
+                let methods = lock(&self.state).auth_methods.clone();
+                self.emit(AgentEvent::AuthRequired { methods });
+            }
             self.fail_pending(pending, format!("{text} (code {code})"));
             return;
         }
@@ -410,6 +427,9 @@ impl Core {
                         config_options: wire::parse_config_options(options),
                     });
                 }
+            }
+            Pending::Authenticate { method_id } => {
+                self.emit(AgentEvent::Authenticated { method_id });
             }
             Pending::Prompt { session_id } => {
                 let stop_reason = result
@@ -468,6 +488,7 @@ impl Core {
             .store(init.can_load_session(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
+        lock(&self.state).auth_methods = init.auth_methods();
         let (agent_name, agent_version) = init.agent(&self.launch_name);
         self.emit(AgentEvent::Initialized {
             agent_name,
@@ -568,8 +589,19 @@ impl AgentConnection {
             source,
         };
 
-        let mut child = Command::new(&launch.program)
-            .args(&launch.args)
+        let program = resolve_program(&launch.program)
+            .map_or_else(|| launch.program.clone().into(), PathBuf::into_os_string);
+        let mut command = Command::new(program);
+        command.args(&launch.args);
+        // A GUI app inherits a bare PATH; use the login shell's unless the
+        // launch sets its own.
+        if !launch.env.iter().any(|(k, _)| k == "PATH") {
+            command.env("PATH", login_path());
+        }
+        for key in &launch.env_remove {
+            command.env_remove(key);
+        }
+        let mut child = command
             .envs(launch.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&root)
             .stdin(Stdio::piped())
@@ -647,6 +679,24 @@ impl AgentConnection {
             },
             events_rx,
         ))
+    }
+
+    /// The sign-in methods the agent advertised in `initialize`.
+    pub fn auth_methods(&self) -> Vec<AuthMethod> {
+        lock(&self.core.state).auth_methods.clone()
+    }
+
+    /// Sign in with one of [`AgentConnection::auth_methods`] (`authenticate`).
+    /// Success arrives as [`AgentEvent::Authenticated`], failure as
+    /// [`AgentEvent::Error`].
+    pub fn authenticate(&self, method_id: &str) -> Result<()> {
+        self.core.send_request(
+            "authenticate",
+            json!({"methodId": method_id}),
+            Pending::Authenticate {
+                method_id: method_id.to_owned(),
+            },
+        )
     }
 
     /// Whether the agent advertised `agentCapabilities.promptCapabilities.image`.

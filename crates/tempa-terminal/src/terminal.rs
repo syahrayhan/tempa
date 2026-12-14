@@ -42,6 +42,9 @@ pub struct TerminalConfig {
     /// Extra environment variables. They are applied after the defaults
     /// `TERM=xterm-256color` and `COLORTERM=truecolor` and may override them.
     pub env: Vec<(String, String)>,
+    /// Variables removed from the inherited environment before [`env`](Self::env)
+    /// is applied, so an entry in both lists ends up set.
+    pub env_remove: Vec<String>,
     /// Initial height in rows.
     pub rows: u16,
     /// Initial width in columns.
@@ -57,6 +60,7 @@ impl Default for TerminalConfig {
             program: None,
             args: Vec::new(),
             env: Vec::new(),
+            env_remove: Vec::new(),
             rows: 24,
             cols: 80,
             scrollback: 5_000,
@@ -290,6 +294,9 @@ impl Terminal {
             }
         };
         cmd.cwd(&config.cwd);
+        for key in &config.env_remove {
+            cmd.env_remove(key);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         for (key, value) in &config.env {

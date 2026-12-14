@@ -12,6 +12,8 @@
 mod providers;
 mod tabs;
 
+use std::collections::HashMap;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _,
@@ -24,9 +26,10 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_acp::AgentLaunch;
+use tempa_acp::AuthStatus;
 use tempa_engine::{AgentChoice, AppSettings, CustomProviderConfig, Engine, StorageStats};
 
 use crate::terminal_view::TerminalView;
@@ -227,6 +230,22 @@ fn parse_env_pairs(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the last status probe of a built-in provider found.
+struct AuthProbe {
+    /// The vendor CLI, `None` when it is not installed.
+    cli: Option<std::path::PathBuf>,
+    status: AuthStatus,
+}
+
+/// The inline terminal that runs a vendor CLI sign-in or sign-out.
+struct AuthTerminal {
+    /// The command shown in the terminal header.
+    title: SharedString,
+    view: Entity<TerminalView>,
+    /// Re-probes the provider when the CLI exits. Dropping it unsubscribes.
+    _exited: Option<Subscription>,
+}
+
 /// Settings view rendered inside the main workspace area.
 pub struct SettingsView {
     engine: Engine,
@@ -243,8 +262,14 @@ pub struct SettingsView {
     override_provider: Option<String>,
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
-    /// Open sign-in terminal: the command shown in its header and the view.
-    auth_terminal: Option<(SharedString, Entity<TerminalView>)>,
+    auth_terminal: Option<AuthTerminal>,
+    /// Latest status probe per built-in provider id. A new probe keeps the
+    /// previous result (and its CLI path) until it finishes.
+    auth: HashMap<String, AuthProbe>,
+    /// Probe in flight (or finished) per provider id; replacing one cancels it.
+    auth_tasks: HashMap<String, Task<()>>,
+    /// Provider whose sign-out awaits confirmation.
+    confirm_signout: Option<String>,
     // Appearance
     color_background: Entity<InputState>,
     color_sidebar: Entity<InputState>,
@@ -269,6 +294,8 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    /// Sign-out in flight (or finished) per provider id.
+    signout_tasks: HashMap<String, Task<()>>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
     /// Neutral confirmation text.
@@ -334,6 +361,9 @@ impl SettingsView {
             override_path,
             override_args,
             auth_terminal: None,
+            auth: HashMap::new(),
+            auth_tasks: HashMap::new(),
+            confirm_signout: None,
             color_background,
             color_sidebar,
             color_surface,
@@ -354,10 +384,12 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            signout_tasks: HashMap::new(),
             notice: None,
             status: None,
         };
         view.refresh_agents();
+        view.probe_all_auth(cx);
         view
     }
 
@@ -371,6 +403,7 @@ impl SettingsView {
                     program: tool.to_owned(),
                     args: Vec::new(),
                     env: Vec::new(),
+                    env_remove: Vec::new(),
                 };
                 (tool, tempa_acp::is_available(&launch))
             })
@@ -385,6 +418,9 @@ impl SettingsView {
                 self.refresh_agents();
             }
             _ => {}
+        }
+        if tab == SettingsTab::Providers {
+            self.probe_all_auth(cx);
         }
         if tab == SettingsTab::Storage {
             self.refresh_stats(cx);
@@ -558,7 +594,6 @@ fn slugify(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::providers::auth_command;
     use super::*;
 
     #[test]
@@ -575,13 +610,6 @@ mod tests {
         assert_eq!(normalize_hex(" f0883e "), Some("#F0883E".to_owned()));
         assert_eq!(normalize_hex("#0d0f12"), Some("#0D0F12".to_owned()));
         assert_eq!(normalize_hex("#xyz"), None);
-    }
-
-    #[test]
-    fn auth_commands_map_providers() {
-        assert_eq!(auth_command("claude-code", "npx"), "claude");
-        assert_eq!(auth_command("agy", "agy"), "agy");
-        assert_eq!(auth_command("custom-foo", "/bin/foo"), "/bin/foo");
     }
 
     #[test]

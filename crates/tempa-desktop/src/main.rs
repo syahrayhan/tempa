@@ -69,6 +69,10 @@ fn main() {
         }
     };
     let settings = engine.settings().unwrap_or_default();
+    // Start the login shell now so the first agent spawn does not wait for it.
+    std::thread::spawn(|| {
+        tempa_acp::login_path();
+    });
     let mode = match std::env::var("TEMPA_THEME").as_deref() {
         Ok("dark") => ThemeMode::Dark,
         Ok("light") => ThemeMode::Light,

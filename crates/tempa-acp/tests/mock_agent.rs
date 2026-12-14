@@ -386,6 +386,7 @@ fn spawning_a_missing_program_fails() {
         program: "/definitely/not/here/tempa-agent".into(),
         args: vec![],
         env: vec![],
+        env_remove: vec![],
     };
     let result = AgentConnection::spawn(launch, std::env::temp_dir(), ClientOptions::default());
     assert!(matches!(result, Err(AcpError::Spawn { .. })));
@@ -399,6 +400,7 @@ fn spawning_a_program_that_is_not_an_agent_fails_when_it_exits() {
         program: "/usr/bin/true".into(),
         args: vec![],
         env: vec![],
+        env_remove: vec![],
     };
     let result = AgentConnection::spawn(launch, std::env::temp_dir(), ClientOptions::default());
     assert!(matches!(result, Err(AcpError::Initialize(_))), "{result:?}");
@@ -585,4 +587,85 @@ fn new_session_with_mcp_env_succeeds() {
             other => panic!("expected SessionConfig or SessionStarted, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn auth_required_then_authenticate_then_session_starts() {
+    let mut h = Harness::start_with(
+        &[("TEMPA_MOCK_REQUIRE_AUTH", "1")],
+        ClientOptions::default(),
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let methods = h.conn.auth_methods();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].id, "mock-login");
+    assert_eq!(methods[0].name, "Mock login");
+
+    h.conn.new_session(h.cwd.clone()).expect("new_session");
+    match h.next_event() {
+        AgentEvent::AuthRequired { methods: sent } => assert_eq!(sent, methods),
+        other => panic!("expected AuthRequired, got {other:?}"),
+    }
+    match h.next_event() {
+        AgentEvent::Error { message } => assert!(message.contains("code -32000"), "{message}"),
+        other => panic!("expected Error, got {other:?}"),
+    }
+
+    h.conn.authenticate("mock-login").expect("authenticate");
+    match h.next_event() {
+        AgentEvent::Authenticated { method_id } => assert_eq!(method_id, "mock-login"),
+        other => panic!("expected Authenticated, got {other:?}"),
+    }
+    let session = h.new_session();
+    assert!(session.starts_with("mock-session-"), "{session}");
+}
+
+#[test]
+fn authenticate_with_an_unknown_method_reports_an_error() {
+    let mut h = Harness::start_with(
+        &[("TEMPA_MOCK_REQUIRE_AUTH", "1")],
+        ClientOptions::default(),
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    h.conn.authenticate("nope").expect("authenticate");
+    match h.next_event() {
+        AgentEvent::Error { message } => {
+            assert!(message.starts_with("authenticate failed"), "{message}")
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+/// What the mock agent reports for its environment variables on one turn.
+fn reported_env(launch: tempa_acp::AgentLaunch) -> String {
+    let mut h = Harness::start_launch(launch, ClientOptions::default());
+    let session = h.new_session_after_init();
+    message_text(&h.run_prompt(&session, "hello"))
+}
+
+#[test]
+fn launch_env_remove_and_path_are_applied_to_the_child() {
+    let launch = |env: &[(&str, &str)]| {
+        let mut launch =
+            common::mock_agent_launch(&[("TEMPA_MOCK_ECHO_ENV", "HOME,TEMPA_BOTH,PATH")]);
+        launch
+            .env
+            .extend(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        // HOME is always inherited; TEMPA_BOTH is also set by the launch.
+        launch.env_remove = vec!["HOME".to_owned(), "TEMPA_BOTH".to_owned()];
+        launch
+    };
+
+    let text = reported_env(launch(&[("TEMPA_BOTH", "kept")]));
+    assert!(
+        text.contains("HOME=<unset>"),
+        "removed var survived: {text}"
+    );
+    assert!(text.contains("TEMPA_BOTH=kept"), "launch env lost: {text}");
+    let login = tempa_acp::login_path().to_string_lossy().into_owned();
+    assert!(text.contains(&format!("PATH={login}]")), "{text}");
+
+    let text = reported_env(launch(&[("PATH", "/tempa/own/path")]));
+    assert!(text.contains("PATH=/tempa/own/path]"), "{text}");
+    assert!(text.contains("TEMPA_BOTH=<unset>"), "{text}");
 }

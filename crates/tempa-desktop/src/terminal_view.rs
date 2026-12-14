@@ -82,11 +82,19 @@ enum Status {
     Failed(SharedString),
 }
 
+/// Emitted once when the terminal's child process exits; `None` when it was
+/// killed by a signal.
+pub struct TerminalExited(pub Option<i32>);
+
 /// A GPUI view of an embedded terminal session.
 pub struct TerminalView {
     cwd: PathBuf,
     /// `None` runs the user's login shell; otherwise the program and arguments.
     command: Option<(String, Vec<String>)>,
+    /// Extra environment for the child.
+    env: Vec<(String, String)>,
+    /// Inherited variables removed from the child's environment.
+    env_remove: Vec<String>,
     terminal: Option<Terminal>,
     status: Status,
     screen: Screen,
@@ -106,10 +114,12 @@ pub struct TerminalView {
     _events: Task<()>,
 }
 
+impl EventEmitter<TerminalExited> for TerminalView {}
+
 impl TerminalView {
     /// Starts a login shell in `cwd`.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(cwd, None, window, cx)
+        Self::build(cwd, None, Vec::new(), Vec::new(), window, cx)
     }
 
     /// Starts `program args` instead of a shell (used by the example and tests).
@@ -124,12 +134,32 @@ impl TerminalView {
             program.to_string(),
             args.iter().map(|arg| (*arg).to_string()).collect(),
         );
-        Self::build(cwd, Some(command), window, cx)
+        Self::build(cwd, Some(command), Vec::new(), Vec::new(), window, cx)
+    }
+
+    /// Like [`Self::with_command`], with `env` added to and `env_remove`
+    /// removed from the child's environment.
+    pub fn with_command_env(
+        cwd: PathBuf,
+        program: &str,
+        args: &[&str],
+        env: Vec<(String, String)>,
+        env_remove: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let command = (
+            program.to_string(),
+            args.iter().map(|arg| (*arg).to_string()).collect(),
+        );
+        Self::build(cwd, Some(command), env, env_remove, window, cx)
     }
 
     fn build(
         cwd: PathBuf,
         command: Option<(String, Vec<String>)>,
+        env: Vec<(String, String)>,
+        env_remove: Vec<String>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -137,6 +167,8 @@ impl TerminalView {
         let mut view = Self {
             cwd,
             command,
+            env,
+            env_remove,
             terminal: None,
             status: Status::Running,
             screen: Screen::default(),
@@ -213,6 +245,8 @@ impl TerminalView {
 
         let mut config = TerminalConfig {
             cwd: self.cwd.clone(),
+            env: self.env.clone(),
+            env_remove: self.env_remove.clone(),
             ..TerminalConfig::default()
         };
         if let Some((program, args)) = &self.command {
@@ -256,6 +290,7 @@ impl TerminalView {
             TerminalEvent::Exited { code } => {
                 self.status = Status::Exited(code);
                 self.refresh();
+                cx.emit(TerminalExited(code));
             }
         }
         cx.notify();

@@ -12,10 +12,20 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, IntoElement as _, ParentElement as _, SharedString,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tempa_acp::{
+    AgentPreset, AuthMode, AuthStatus, CliCommand, Profile, login_command, logout, logout_command,
+    resolve_program,
+};
 use tempa_engine::{AgentChoice, CustomProviderConfig, ProviderOverride};
 
-use super::{Look, SettingsEvent, SettingsView, card, clear_input, read_text, section, slugify};
-use crate::terminal_view::TerminalView;
+use super::{
+    AuthProbe, AuthTerminal, Look, SettingsEvent, SettingsView, card, clear_input, read_text,
+    section, slugify,
+};
+use crate::terminal_view::{TerminalExited, TerminalView};
 
 /// Auth shortcuts shown as a quick row: `(button label, command line)`.
 const QUICK_AUTH: [(&str, &str); 2] = [
@@ -23,18 +33,56 @@ const QUICK_AUTH: [(&str, &str); 2] = [
     ("glab auth login", "glab auth login"),
 ];
 
-/// The shell command that signs in to the provider with preset id `id`.
-/// Custom and unlisted providers run their own binary.
-pub(super) fn auth_command(id: &str, program: &str) -> String {
-    match id {
-        "agy" => "agy",
-        "claude-code" => "claude",
-        "opencode" => "opencode",
-        "gemini" => "gemini",
-        "codex" => "codex login",
-        _ => program,
+/// How long a status probe may run before it reports "unknown".
+const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The user's default account: the only one managed from this tab.
+const DEFAULT_ACCOUNT: Profile<'static> = Profile {
+    dir: None,
+    mode: AuthMode::OfficialCli,
+};
+
+/// The program to resolve for `preset`'s vendor CLI. A binary override replaces
+/// it, except for adapter presets (`npx`): the override then replaces the
+/// adapter, not the CLI.
+fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) -> &'a str {
+    match binary_override {
+        Some(binary) if preset.launch.program != "npx" => binary,
+        _ => &preset.cli,
     }
-    .to_owned()
+}
+
+/// Resolves the CLI and asks it for the account status. Blocks: run it off
+/// the UI thread.
+fn probe(preset: &AgentPreset, binary_override: Option<&str>) -> AuthProbe {
+    let cli = resolve_program(cli_program(preset, binary_override));
+    let status = match &cli {
+        Some(cli) => tempa_acp::status(&preset.id, cli, &DEFAULT_ACCOUNT, STATUS_TIMEOUT),
+        None => AuthStatus::Unknown {
+            reason: "the CLI is not installed".to_owned(),
+        },
+    };
+    AuthProbe { cli, status }
+}
+
+/// The badge text of an installed provider.
+fn status_label(status: &AuthStatus) -> String {
+    match status {
+        AuthStatus::SignedIn { detail: Some(d) } => format!("Signed in · {d}"),
+        AuthStatus::SignedIn { detail: None } => "Signed in".to_owned(),
+        AuthStatus::SignedOut => "Signed out".to_owned(),
+        AuthStatus::Unknown { .. } => "Status unknown".to_owned(),
+    }
+}
+
+fn command_line(program: &Path, args: &[String]) -> String {
+    let name = program
+        .file_name()
+        .map_or_else(|| program.to_string_lossy(), |n| n.to_string_lossy());
+    std::iter::once(name.into_owned())
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl SettingsView {
@@ -151,20 +199,149 @@ impl SettingsView {
         }
         self.save_settings(cx);
         self.refresh_agents();
+        self.probe_all_auth(cx);
         cx.emit(SettingsEvent::ProvidersChanged);
     }
 
-    /// Opens (or replaces) the inline terminal and types `command` into it.
-    fn open_auth_terminal(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| self.engine.data_dir().to_path_buf());
+    fn terminal_cwd(&self) -> PathBuf {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.engine.data_dir().to_path_buf())
+    }
+
+    /// The saved binary override of provider `id`, if any.
+    fn binary_override(&self, id: &str) -> Option<String> {
+        self.settings
+            .provider_overrides
+            .iter()
+            .find(|o| o.provider_id == id)
+            .and_then(|o| o.binary_path.as_deref())
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Re-reads every built-in provider's account status off the UI thread.
+    pub(super) fn probe_all_auth(&mut self, cx: &mut Context<Self>) {
+        for preset in tempa_acp::presets() {
+            self.probe_auth(&preset.id, cx);
+        }
+    }
+
+    /// Re-reads one built-in provider's account status off the UI thread.
+    fn probe_auth(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(preset) = tempa_acp::presets().into_iter().find(|p| p.id == id) else {
+            return;
+        };
+        let binary = self.binary_override(id);
+        let id = id.to_owned();
+        let key = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { probe(&preset, binary.as_deref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.auth.insert(id, result);
+                cx.notify();
+            });
+        });
+        self.auth_tasks.insert(key, task);
+        cx.notify();
+    }
+
+    /// Opens (or replaces) the inline terminal on the vendor CLI `command`,
+    /// run directly without a shell. The provider is re-probed when it exits.
+    fn open_cli_terminal(
+        &mut self,
+        provider: &str,
+        command: CliCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = command_line(&command.program, &command.args);
+        let program = command.program.to_string_lossy().into_owned();
+        let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
+        let cwd = self.terminal_cwd();
+        let view = cx.new(|cx| {
+            TerminalView::with_command_env(
+                cwd,
+                &program,
+                &args,
+                command.env,
+                command.env_remove,
+                window,
+                cx,
+            )
+        });
+        let provider = provider.to_owned();
+        let exited = cx.subscribe(&view, move |this, _, _: &TerminalExited, cx| {
+            this.probe_auth(&provider, cx)
+        });
+        window.focus(&view.read(cx).focus_handle(), cx);
+        self.auth_terminal = Some(AuthTerminal {
+            title: title.into(),
+            view,
+            _exited: Some(exited),
+        });
+        cx.notify();
+    }
+
+    /// Opens (or replaces) the inline shell terminal and types `command` into it.
+    fn open_shell_terminal(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.terminal_cwd();
         let view = cx.new(|cx| TerminalView::new(cwd, window, cx));
         view.update(cx, |terminal, _| {
             terminal.send_text(&format!("{command}\n"))
         });
         window.focus(&view.read(cx).focus_handle(), cx);
-        self.auth_terminal = Some((command.into(), view));
+        self.auth_terminal = Some(AuthTerminal {
+            title: command.into(),
+            view,
+            _exited: None,
+        });
+        cx.notify();
+    }
+
+    /// Signs provider `id` out through its CLI (off the UI thread). A CLI that
+    /// needs interaction runs in the auth terminal instead.
+    fn sign_out(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_signout = None;
+        let Some(cli) = self.auth.get(id).and_then(|p| p.cli.clone()) else {
+            self.notice = Some("Couldn't sign out: the CLI was not found. Check again.".into());
+            cx.notify();
+            return;
+        };
+        let id = id.to_owned();
+        let key = id.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let (job_id, job_cli) = (id.clone(), cli.clone());
+            let result = cx
+                .background_spawn(async move { logout(&job_id, &job_cli, &DEFAULT_ACCOUNT) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status = Some("Signed out.".into());
+                        this.notice = None;
+                        this.probe_auth(&id, cx);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                        match logout_command(&id, &cli, &DEFAULT_ACCOUNT) {
+                            Some(command) => this.open_cli_terminal(&id, command, window, cx),
+                            None => this.notice = Some("This provider has no sign-out.".into()),
+                        }
+                    }
+                    Err(e) => this.notice = Some(format!("Couldn't sign out: {e}").into()),
+                }
+                cx.notify();
+            });
+        });
+        self.signout_tasks.insert(key, task);
         cx.notify();
     }
 
@@ -173,58 +350,109 @@ impl SettingsView {
         let mono = look.mono.clone();
         let muted = look.muted;
 
-        let agent_rows = self
-            .agents
-            .iter()
-            .map(|agent| {
-                let cmd = if agent.launch.args.is_empty() {
-                    agent.launch.program.clone()
-                } else {
-                    format!("{} {}", agent.launch.program, agent.launch.args.join(" "))
-                };
-                let (badge, color) = if agent.offline {
-                    ("Offline demo", look.muted)
-                } else if agent.available {
-                    ("Installed", look.added)
-                } else {
-                    ("Not found", look.faint)
-                };
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_sm().font_medium().child(agent.label.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(mono.clone())
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(cmd),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(color).child(badge))
-                    .when(!agent.offline, |row| {
-                        let command = auth_command(&agent.id, &agent.launch.program);
-                        row.child(
-                            Button::new(SharedString::from(format!("auth-{}", agent.id)))
-                                .outline()
-                                .small()
-                                .label("Sign in / Auth")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_auth_terminal(command.clone(), window, cx)
-                                })),
+        let agent_rows =
+            self.agents
+                .iter()
+                .map(|agent| {
+                    let cmd = if agent.launch.args.is_empty() {
+                        agent.launch.program.clone()
+                    } else {
+                        format!("{} {}", agent.launch.program, agent.launch.args.join(" "))
+                    };
+                    let probe = self.auth.get(&agent.id);
+                    let (badge, color) = if agent.offline {
+                        ("Offline demo".to_owned(), look.muted)
+                    } else if !agent.available || probe.is_some_and(|p| p.cli.is_none()) {
+                        ("Not found".to_owned(), look.faint)
+                    } else if let Some(probe) = probe {
+                        let color = if matches!(probe.status, AuthStatus::SignedIn { .. }) {
+                            look.added
+                        } else {
+                            look.muted
+                        };
+                        (status_label(&probe.status), color)
+                    } else if self.auth_tasks.contains_key(&agent.id) {
+                        ("Checking…".to_owned(), look.muted)
+                    } else {
+                        ("Installed".to_owned(), look.added)
+                    };
+                    let cli = probe.and_then(|p| p.cli.as_deref());
+                    let login = cli.and_then(|cli| login_command(&agent.id, cli, &DEFAULT_ACCOUNT));
+                    let can_logout = cli.is_some_and(|cli| {
+                        logout_command(&agent.id, cli, &DEFAULT_ACCOUNT).is_some()
+                    });
+                    let confirming = self.confirm_signout.as_deref() == Some(agent.id.as_str());
+                    let button = |action: &str| {
+                        Button::new(SharedString::from(format!("{action}-{}", agent.id)))
+                            .outline()
+                            .small()
+                    };
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(div().text_sm().font_medium().child(agent.label.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(cmd),
+                                ),
                         )
-                    })
-                    .items_center()
-                    .into_any_element()
-            })
-            .collect();
+                        .child(div().text_xs().text_color(color).child(badge))
+                        .when_some(login, |row, command| {
+                            let id = agent.id.clone();
+                            row.child(button("signin").label("Sign in").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_cli_terminal(&id, command.clone(), window, cx)
+                                },
+                            )))
+                        })
+                        .when(can_logout && !confirming, |row| {
+                            let id = agent.id.clone();
+                            row.child(button("signout").label("Sign out").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.confirm_signout = Some(id.clone());
+                                    cx.notify();
+                                },
+                            )))
+                        })
+                        .when(can_logout && confirming, |row| {
+                            let id = agent.id.clone();
+                            row.child(
+                                button("signout-confirm")
+                                    .danger()
+                                    .label("Confirm sign out")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.sign_out(&id, window, cx)
+                                    })),
+                            )
+                            .child(
+                                button("signout-cancel")
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_signout = None;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(probe.is_some() && !agent.offline, |row| {
+                            let id = agent.id.clone();
+                            row.child(button("check").label("Check").on_click(
+                                cx.listener(move |this, _, _, cx| this.probe_auth(&id, cx)),
+                            ))
+                        })
+                        .items_center()
+                        .into_any_element()
+                })
+                .collect();
 
         let quick_auth = h_flex()
             .gap_2()
@@ -236,10 +464,11 @@ impl SettingsView {
                     .small()
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_auth_terminal(command.to_owned(), window, cx)
+                        this.open_shell_terminal(command.to_owned(), window, cx)
                     }))
             }));
-        let auth_panel = self.auth_terminal.as_ref().map(|(command, terminal)| {
+        let auth_panel = self.auth_terminal.as_ref().map(|auth| {
+            let (command, terminal) = (&auth.title, &auth.view);
             v_flex()
                 .rounded(look.radius)
                 .border_1()
@@ -410,6 +639,7 @@ impl SettingsView {
                                     .label("Refresh")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_agents();
+                                        this.probe_all_auth(cx);
                                         cx.notify();
                                     })),
                             ),
@@ -463,5 +693,53 @@ impl SettingsView {
                     .into_any_element(),
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset(id: &str) -> AgentPreset {
+        tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("preset exists")
+    }
+
+    #[test]
+    fn override_replaces_the_cli_unless_the_preset_runs_through_npx() {
+        let agy = preset("antigravity");
+        assert_eq!(cli_program(&agy, None), "agy");
+        assert_eq!(cli_program(&agy, Some("/opt/agy")), "/opt/agy");
+        let claude = preset("claude-code");
+        assert_eq!(claude.launch.program, "npx");
+        assert_eq!(cli_program(&claude, Some("/opt/adapter")), "claude");
+    }
+
+    #[test]
+    fn badges_follow_the_status() {
+        let signed_in = AuthStatus::SignedIn {
+            detail: Some("a@b.c".to_owned()),
+        };
+        assert_eq!(status_label(&signed_in), "Signed in · a@b.c");
+        assert_eq!(
+            status_label(&AuthStatus::SignedIn { detail: None }),
+            "Signed in"
+        );
+        assert_eq!(status_label(&AuthStatus::SignedOut), "Signed out");
+        let unknown = AuthStatus::Unknown {
+            reason: String::new(),
+        };
+        assert_eq!(status_label(&unknown), "Status unknown");
+    }
+
+    #[test]
+    fn terminal_title_drops_the_cli_directory() {
+        let args = ["auth".to_owned(), "login".to_owned()];
+        assert_eq!(
+            command_line(Path::new("/usr/local/bin/claude"), &args),
+            "claude auth login"
+        );
     }
 }

@@ -269,6 +269,7 @@ impl CustomProviderConfig {
             program: self.program.clone(),
             args: self.args.clone(),
             env: self.env.clone(),
+            env_remove: Vec::new(),
         }
     }
 }

@@ -8,8 +8,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::event::{
-    AgentEvent, ConfigOption, ConfigSelectOption, ModeOption, ModelOption, PermissionKind,
-    PermissionOption, PlanEntry, PlanStatus, SessionConfig, ToolDiff, ToolKind, ToolStatus,
+    AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption, ModelOption,
+    PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig, ToolDiff, ToolKind,
+    ToolStatus,
 };
 
 /// Protocol version this client speaks.
@@ -422,6 +423,8 @@ pub(crate) struct InitializeResult {
     agent_capabilities: AgentCapabilities,
     #[serde(default)]
     agent_info: Option<AgentInfo>,
+    #[serde(default)]
+    auth_methods: Vec<AuthMethodWire>,
 }
 
 #[derive(Deserialize, Default)]
@@ -431,6 +434,19 @@ struct AgentCapabilities {
     load_session: bool,
     #[serde(default)]
     prompt_capabilities: PromptCapabilities,
+    /// Auth capabilities such as `{"logout": {}}`; kept raw, not used yet.
+    #[allow(dead_code)]
+    #[serde(default)]
+    auth: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct AuthMethodWire {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -455,6 +471,22 @@ impl InitializeResult {
 
     pub(crate) fn supports_images(&self) -> bool {
         self.agent_capabilities.prompt_capabilities.image
+    }
+
+    /// The sign-in methods the agent advertised; the name falls back to the id.
+    pub(crate) fn auth_methods(&self) -> Vec<AuthMethod> {
+        self.auth_methods
+            .iter()
+            .map(|m| AuthMethod {
+                id: m.id.clone(),
+                name: if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                },
+                description: m.description.clone(),
+            })
+            .collect()
     }
 
     /// `(name, version)` from `agentInfo`, falling back to `fallback_name`.
@@ -625,6 +657,38 @@ mod tests {
             groups,
             [("a", Some("Group One")), ("b", Some("g2")), ("c", None)]
         );
+    }
+
+    #[test]
+    fn initialize_result_parses_auth_methods() {
+        let init: InitializeResult = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {"auth": {"logout": {}}},
+            "authMethods": [
+                {"id": "oauth-personal", "name": "Google OAuth", "description": "Sign in"},
+                {"id": "gemini-api-key"}
+            ]
+        }))
+        .expect("parses");
+        assert_eq!(
+            init.auth_methods(),
+            vec![
+                AuthMethod {
+                    id: "oauth-personal".into(),
+                    name: "Google OAuth".into(),
+                    description: Some("Sign in".into())
+                },
+                AuthMethod {
+                    id: "gemini-api-key".into(),
+                    name: "gemini-api-key".into(),
+                    description: None
+                },
+            ]
+        );
+        assert!(init.agent_capabilities.auth.is_some());
+        let bare: InitializeResult =
+            serde_json::from_value(json!({"protocolVersion": 1})).expect("parses");
+        assert!(bare.auth_methods().is_empty());
     }
 
     #[test]
