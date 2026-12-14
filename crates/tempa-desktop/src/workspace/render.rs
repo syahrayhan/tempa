@@ -211,7 +211,6 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let stale = self.stale_memories();
         let open_id = self.open.as_ref().map(|open| open.thread.id.clone());
         let now = now_ms();
 
@@ -448,13 +447,13 @@ impl Workspace {
                             .w_full()
                             .gap_2()
                             .child(Icon::new(IconName::Database).small())
-                            .child(div().flex_1().text_sm().child("Shared memory"))
-                            .when(stale > 0, |this| {
+                            .child(div().flex_1().text_sm().child("Project memory"))
+                            .when(!self.memories.is_empty(), |this| {
                                 this.child(
                                     div()
                                         .text_xs()
-                                        .text_color(palette.warning)
-                                        .child(format!("{stale} to verify")),
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(self.memories.len().to_string()),
                                 )
                             }),
                     ),
@@ -1238,17 +1237,109 @@ impl Workspace {
         let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
 
         match item.kind {
-            ItemKind::UserMessage => div()
-                .px_3()
-                .py_2()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(palette.surface)
-                .shadow_xs()
-                .text_sm()
-                .child(item.text.clone())
-                .into_any_element(),
+            ItemKind::UserMessage => {
+                let bubble = div()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .shadow_xs()
+                    .text_sm()
+                    .child(item.text.clone());
+                let used = memories_used(item);
+                if used.is_empty() {
+                    return bubble.into_any_element();
+                }
+                // One element per item keeps the transcript 1:1 with `open.items`.
+                let muted = cx.theme().muted_foreground;
+                let label = match used.len() {
+                    1 => "Used 1 project memory".to_string(),
+                    n => format!("Used {n} project memories"),
+                };
+                let pill = h_flex()
+                    .id(element_id("memories-used"))
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::Sparkles).xsmall())
+                    .child(label)
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall(),
+                    )
+                    .on_click(toggle);
+                let card = expanded.then(|| {
+                    let rows = used.iter().map(|mem| {
+                        let forgettable = self.memories.iter().any(|m| m.id == mem.id);
+                        let forget_id = mem.id.clone();
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_xs().child(mem.text.clone()))
+                                    .when(mem.anchor_path.is_some() || mem.stale, |this| {
+                                        this.child(
+                                            h_flex()
+                                                .gap_2()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .when_some(mem.anchor_path.clone(), |this, path| {
+                                                    this.child(
+                                                        div().font_family(mono.clone()).child(path),
+                                                    )
+                                                })
+                                                .when(mem.stale, |this| {
+                                                    this.child(div().child("code changed"))
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .when(forgettable, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "used-forget-{}-{}",
+                                        item.id, mem.id
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label("Forget memory")
+                                    .tooltip("Forget memory")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.forget_memory(&forget_id, cx)
+                                    })),
+                                )
+                            })
+                    });
+                    v_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .rounded(cx.theme().radius)
+                        .bg(palette.surface)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .children(rows)
+                });
+                v_flex()
+                    .gap_1()
+                    .child(bubble)
+                    .child(h_flex().px_1().child(pill))
+                    .children(card)
+                    .into_any_element()
+            }
             ItemKind::AssistantMessage => {
                 let streaming = open.running.is_some() && item.status == ItemStatus::InProgress;
                 let text = if streaming {
@@ -2605,67 +2696,106 @@ impl Workspace {
             .iter()
             .filter(|memory| memory_matches(memory, query))
             .collect();
+        let muted = cx.theme().muted_foreground;
         let rows = visible.iter().copied().map(|memory| {
-            let (status, color) = match memory.freshness {
-                MemoryFreshness::Fresh => ("Up to date", palette.added),
-                MemoryFreshness::Stale => ("Code changed", palette.warning),
-                MemoryFreshness::Orphaned => ("Code removed", palette.removed),
-                MemoryFreshness::Unanchored => ("Not tied to code", cx.theme().muted_foreground),
-            };
             let anchor = memory.anchor.as_ref().map(|anchor| match &anchor.symbol {
                 Some(symbol) => format!("{}::{symbol}", anchor.path),
                 None => anchor.path.clone(),
             });
-            let needs_check = matches!(memory.freshness, MemoryFreshness::Stale);
-            let verify_target = memory.clone();
-            let forget_target = memory.clone();
-            h_flex()
+            let row = h_flex()
                 .items_start()
                 .px_3()
                 .py_2p5()
-                .gap_3()
+                .gap_2()
                 .border_t_1()
-                .border_color(cx.theme().border)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().text_sm().child(memory.text.clone()))
-                        .child(
+                .border_color(cx.theme().border);
+            if self.editing_memory.as_ref() == Some(&memory.id) {
+                return div()
+                    .on_action(cx.listener(
+                        |this, _: &gpui_kit::component::input::Escape, _, cx| {
+                            this.cancel_memory_edit(cx)
+                        },
+                    ))
+                    .child(
+                        row.items_center()
+                            .child(div().flex_1().child(Input::new(&self.memory_edit_input)))
+                            .child(
+                                Button::new(SharedString::from(format!("cancel-{}", memory.id)))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label("Cancel editing")
+                                    .tooltip("Cancel")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.cancel_memory_edit(cx)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element();
+            }
+            let stale = memory.freshness == MemoryFreshness::Stale;
+            let orphaned = memory.freshness == MemoryFreshness::Orphaned;
+            let verify_target = memory.clone();
+            let edit_target = memory.clone();
+            let forget_id = memory.id.clone();
+            row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_sm().child(memory.text.clone()))
+                    .when(anchor.is_some() || stale || orphaned, |this| {
+                        this.child(
                             h_flex()
-                                .gap_3()
+                                .gap_2()
                                 .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(div().text_color(color).child(status))
+                                .text_color(muted)
                                 .when_some(anchor, |this, anchor| {
                                     this.child(div().font_family(mono.clone()).child(anchor))
+                                })
+                                .when(stale, |this| this.child(div().child("code changed")))
+                                .when(orphaned, |this| {
+                                    this.child(div().child("file removed · not shared"))
                                 }),
-                        ),
-                )
-                .when(needs_check, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("verify-{}", memory.id)))
-                            .outline()
-                            .small()
-                            .label("Still true")
-                            .tooltip("Keep this memory and anchor it to the current code")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.verify_memory(&verify_target, cx)
-                            })),
-                    )
-                })
-                .child(
-                    Button::new(SharedString::from(format!("forget-{}", memory.id)))
+                        )
+                    }),
+            )
+            .when(stale, |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("verify-{}", memory.id)))
                         .ghost()
-                        .small()
-                        .icon(IconName::Trash)
-                        .accessibility_label("Forget this memory")
-                        .tooltip("Forget")
+                        .xsmall()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("Re-anchor to current code")
+                        .tooltip("Re-anchor to current code")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.forget_memory(&forget_target, cx)
+                            this.verify_memory(&verify_target, cx)
                         })),
                 )
+            })
+            .child(
+                Button::new(SharedString::from(format!("edit-{}", memory.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Pencil)
+                    .accessibility_label("Edit this memory")
+                    .tooltip("Edit")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_memory_edit(&edit_target, window, cx)
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("forget-{}", memory.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Trash)
+                    .accessibility_label("Forget this memory")
+                    .tooltip("Forget")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.forget_memory(&forget_id, cx)),
+                    ),
+            )
+            .into_any_element()
         });
 
         v_flex()
@@ -2691,12 +2821,15 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(div().text_sm().font_medium().child("Shared memory"))
+                    .child(div().text_sm().font_medium().child("Project memory"))
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Given to every agent that joins a thread in this project"),
+                            .child(
+                                "Shared automatically with every agent in this project \
+                             — including active chats.",
+                            ),
                     ),
             )
             .child(
@@ -2717,25 +2850,26 @@ impl Workspace {
                                 h_flex()
                                     .gap_2()
                                     .child(div().flex_1().child(Input::new(&self.memory_text)))
-                                    .child(div().w(px(250.)).child(Input::new(&self.memory_anchor)))
                                     .child(
                                         Button::new("memory-add")
                                             .primary()
-                                            .label("Remember")
+                                            .small()
+                                            .label("Save")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_memory(window, cx)
                                             })),
                                     ),
                             )
-                            .when(!self.memories.is_empty(), |this| {
-                                this.child(Input::new(&self.memory_filter).small())
-                            })
+                            .when(
+                                self.memories.len() > 3 || !self.memory_query.is_empty(),
+                                |this| this.child(Input::new(&self.memory_filter).small()),
+                            )
                             .child(if visible.is_empty() {
                                 let (title, hint) = if self.memories.is_empty() {
                                     (
                                         "Nothing remembered yet",
-                                        "Tie a memory to a function and Tempa flags it \
-                                         when that code changes.",
+                                        "Add a note above or type /remember in chat. \
+                                         Mention a file path to tie it to code.",
                                     )
                                 } else {
                                     ("No memory matches", "Try other words or a file path.")

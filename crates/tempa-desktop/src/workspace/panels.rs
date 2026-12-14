@@ -436,7 +436,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let view = cx.new(|cx| CommandPaletteView::new(self.engine.clone(), window, cx));
+        let project_id = self.open.as_ref().map(|open| open.project.id.clone());
+        let view =
+            cx.new(|cx| CommandPaletteView::new(self.engine.clone(), project_id, window, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -486,40 +488,74 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Saves the note typed in the memory panel.
     pub(super) fn add_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.memory_text.read(cx).value().to_string();
+        self.save_memory(text, None, true, window, cx);
+    }
+
+    /// Saves `text` as a project memory off the UI thread (the engine parses
+    /// code to find an anchor). On failure, `restore_composer` goes back into
+    /// the composer and the panel input keeps its text.
+    pub(super) fn save_memory(
+        &mut self,
+        text: String,
+        restore_composer: Option<String>,
+        clear_panel_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.trim().to_string();
         let Some(open) = &self.open else { return };
-        let text = self.memory_text.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
         }
-        let anchor_text = self.memory_anchor.read(cx).value().trim().to_string();
-        let anchor = (!anchor_text.is_empty()).then(|| match anchor_text.split_once("::") {
-            Some((path, symbol)) => (path.to_string(), Some(symbol.to_string())),
-            None => (anchor_text.clone(), None),
-        });
-        // Anchored to this thread's checkout, the one freshness is checked against.
-        let result = self.engine.add_memory_in(
-            &open.project.id,
-            &open.workdir,
-            &text,
-            anchor
-                .as_ref()
-                .map(|(path, symbol)| (path.as_str(), symbol.as_deref())),
-            MemoryScope::Project,
-            Some(&open.thread.id),
-        );
-        match result {
-            Ok(_) => {
-                self.memory_text
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.memory_anchor
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.notice = None;
-                self.refresh_side_data(cx);
-            }
-            Err(error) => self.fail("Couldn't save the memory", error),
+        let engine = self.engine.clone();
+        let project_id = open.project.id.clone();
+        let workdir = open.workdir.clone();
+        let thread_id = open.thread.id.clone();
+        // Clear the panel input immediately so double-Enter cannot create duplicates.
+        if clear_panel_input {
+            self.memory_text
+                .update(cx, |state, cx| state.set_value("", window, cx));
         }
-        cx.notify();
+        let restore_panel = clear_panel_input.then(|| text.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    // Anchored to this thread's checkout, the one freshness is checked against.
+                    engine.add_memory_in(
+                        &project_id,
+                        &workdir,
+                        &text,
+                        None,
+                        MemoryScope::Project,
+                        Some(&thread_id),
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(_) => {
+                        this.notice = Some("Saved to project memory".into());
+                        this.refresh_side_data(cx);
+                    }
+                    Err(error) => {
+                        if let Some(text) = restore_composer {
+                            this.composer
+                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                        if let Some(text) = restore_panel {
+                            this.memory_text
+                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        }
+                        this.fail("Couldn't save the memory", error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn verify_memory(&mut self, memory: &Memory, cx: &mut Context<Self>) {
@@ -531,23 +567,68 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn forget_memory(&mut self, memory: &Memory, cx: &mut Context<Self>) {
-        if let Err(error) = self.engine.forget_memory(&memory.id) {
+    /// Forgets a memory, from the panel or from a chat message's memory card.
+    pub(super) fn forget_memory(&mut self, id: &MemoryId, cx: &mut Context<Self>) {
+        if self.editing_memory.as_ref() == Some(id) {
+            self.editing_memory = None;
+        }
+        if let Err(error) = self.engine.forget_memory(id) {
             self.fail("Couldn't remove the memory", error);
         }
         self.refresh_side_data(cx);
         cx.notify();
     }
 
-    pub(super) fn stale_memories(&self) -> usize {
-        self.memories
-            .iter()
-            .filter(|memory| {
-                matches!(
-                    memory.freshness,
-                    MemoryFreshness::Stale | MemoryFreshness::Orphaned
-                )
-            })
-            .count()
+    pub(super) fn start_memory_edit(
+        &mut self,
+        memory: &Memory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_memory = Some(memory.id.clone());
+        let text = memory.text.clone();
+        self.memory_edit_input.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn cancel_memory_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_memory = None;
+        cx.notify();
+    }
+
+    /// Saves the rewritten note; the row stays in edit mode if that fails.
+    pub(super) fn commit_memory_edit(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(open)) = (self.editing_memory.clone(), &self.open) else {
+            return;
+        };
+        let text = self.memory_edit_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let engine = self.engine.clone();
+        let workdir = open.workdir.clone();
+        let edited = id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.update_memory(&edited, &text, &workdir) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        if this.editing_memory.as_ref() == Some(&id) {
+                            this.editing_memory = None;
+                        }
+                        this.notice = Some("Updated project memory".into());
+                        this.refresh_side_data(cx);
+                    }
+                    Err(error) => this.fail("Couldn't update the memory", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

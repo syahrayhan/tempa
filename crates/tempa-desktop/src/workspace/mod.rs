@@ -37,8 +37,8 @@ use tempa_acp::{
     PermissionOption, PromptBlock, SessionConfig, ToolKind,
 };
 use tempa_core::{
-    Item, ItemId, ItemKind, ItemStatus, Memory, MemoryFreshness, MemoryScope, Project, ProjectId,
-    ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
+    Item, ItemId, ItemKind, ItemStatus, Memory, MemoryFreshness, MemoryId, MemoryScope, Project,
+    ProjectId, ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
@@ -254,7 +254,9 @@ pub struct Workspace {
     panel: Panel,
     composer: Entity<TextareaState>,
     memory_text: Entity<InputState>,
-    memory_anchor: Entity<InputState>,
+    /// The memory being rewritten in the panel, with its text in `memory_edit_input`.
+    editing_memory: Option<MemoryId>,
+    memory_edit_input: Entity<InputState>,
     memory_filter: Entity<InputState>,
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
@@ -374,11 +376,10 @@ impl Workspace {
                 .submit_on_enter(true)
                 .placeholder("Ask the agent to change, explain or run something")
         });
-        let memory_text =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What should agents remember?"));
-        let memory_anchor = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Code it is about, e.g. src/lib.rs::add")
+        let memory_text = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
         });
+        let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter chats"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
@@ -446,6 +447,24 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
+                &memory_text,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.add_memory(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &memory_edit_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.commit_memory_edit(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &memory_filter,
                 window,
                 |this, state, event: &InputEvent, _, cx| {
@@ -492,7 +511,8 @@ impl Workspace {
             panel: Panel::Chat,
             composer,
             memory_text,
-            memory_anchor,
+            editing_memory: None,
+            memory_edit_input,
             memory_filter,
             memory_query: String::new(),
             transcript_scroll: ScrollHandle::new(),
@@ -648,6 +668,7 @@ impl Workspace {
         self.pr_view = None;
         self.preview_view = None;
         self.memories.clear();
+        self.editing_memory = None;
         self.renaming_thread = None;
         self.hovered_marker = None;
         self.marker_wheel = markers::MarkerWheel::default();

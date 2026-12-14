@@ -301,8 +301,13 @@ fn search_memories_finds_saved_memory() {
         verified_at: None,
     };
     fx.engine.store().insert_memory(&memory).unwrap();
-    let hits = fx.engine.search_memories("pipeline", 5).unwrap();
+    let hits = fx.engine.search_memories("pipeline", None, 5).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, memory.id);
-    assert!(fx.engine.search_memories("zzz", 5).unwrap().is_empty());
+    assert!(
+        fx.engine
+            .search_memories("zzz", None, 5)
+            .unwrap()
+            .is_empty()
+    );
 }

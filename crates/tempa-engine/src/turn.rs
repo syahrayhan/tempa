@@ -14,6 +14,7 @@ use tempa_handoff::{
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
+use crate::memory::UsedMemory;
 use crate::recorder::TurnRecorder;
 
 /// Everything the caller needs to run one turn, see [`Engine::begin_turn`].
@@ -32,9 +33,14 @@ pub struct TurnPlan {
     pub handoff: Option<HandoffRecord>,
     /// The marker item that shows the handoff in the thread.
     pub marker_item: Option<Item>,
-    /// The text to send to the agent: context preamble (for a session without
-    /// a native session), the inline handoff and the user's text.
+    /// The text to send to the agent: for a session without a native session
+    /// the context preamble, for a live one a `[Project memory updated]`
+    /// block when notes are new or edited since its last turn; then the inline
+    /// handoff and the user's text.
     pub prompt_text: String,
+    /// The memories that went into `prompt_text`, also stored as
+    /// `user_item.detail["memories_used"]`. Empty when none did.
+    pub memories_used: Vec<UsedMemory>,
     /// Whether the caller must open a native session before prompting.
     pub needs_new_native_session: bool,
     /// Non-fatal problems met while planning.
@@ -200,16 +206,54 @@ impl Engine {
         };
         let needs_new_native_session = session.native_session_id.is_none();
         let mut prompt_text = body;
+        let mut memories_used = Vec::new();
+        let mut pending_snapshot: Option<(Vec<(tempa_core::MemoryId, u64)>, bool)> = None;
         if needs_new_native_session {
-            match self.context_preamble(&thread.project_id, &workdir, user_text) {
-                Ok(preamble) if !preamble.text.is_empty() => {
-                    prompt_text = format!("{}\n\n{prompt_text}", preamble.text);
+            match self.context_preamble_with_snapshot(&thread.project_id, &workdir, user_text) {
+                Ok((preamble, snapshot)) => {
+                    if !preamble.text.is_empty() {
+                        prompt_text = format!("{}\n\n{prompt_text}", preamble.text);
+                    }
+                    // Snapshot every current project memory so later live turns
+                    // only send notes added or edited after this session began.
+                    pending_snapshot = Some((snapshot, true));
+                    memories_used = preamble.memories;
                 }
-                Ok(_) => {}
                 Err(error) => {
                     warnings.push(format!("could not build the context preamble: {error}"))
                 }
             }
+        } else {
+            match self.memory_delta(&thread.project_id, &workdir, &session.id, user_text) {
+                Ok(delta) if !delta.text.is_empty() => {
+                    prompt_text = format!("{}\n\n{prompt_text}", delta.text);
+                    pending_snapshot = Some((delta.recorded, false));
+                    memories_used = delta.used;
+                }
+                Ok(_) => {}
+                Err(error) => warnings.push(format!("could not check for new memories: {error}")),
+            }
+        }
+
+        // The user's message shows which memories went with it.
+        let mut user_item = user_item;
+        if !memories_used.is_empty() {
+            let used = serde_json::to_value(&memories_used)
+                .map_err(|e| crate::error::Error::Invalid(format!("memories_used: {e}")))?;
+            match &mut user_item.detail {
+                Some(serde_json::Value::Object(map)) => {
+                    map.insert("memories_used".to_owned(), used);
+                }
+                detail => *detail = Some(json!({ "memories_used": used })),
+            }
+            store.update_item_detail(&user_item.id, user_item.detail.as_ref())?;
+            // `new_items[0]` is the user's message (pushed first, above).
+            debug_assert_eq!(new_items[0].id, user_item.id);
+            new_items[0].detail = user_item.detail.clone();
+        }
+        // Record the snapshot only after all DB updates succeed.
+        if let Some((entries, replace)) = pending_snapshot {
+            self.record_injected(&session.id, entries, replace);
         }
 
         Ok(TurnPlan {
@@ -220,6 +264,7 @@ impl Engine {
             handoff,
             marker_item,
             prompt_text,
+            memories_used,
             needs_new_native_session,
             warnings,
             new_items,

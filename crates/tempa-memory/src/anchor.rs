@@ -56,6 +56,88 @@ pub fn anchor_for(root: &Path, rel_path: &str, symbol: Option<&str>) -> Result<C
     })
 }
 
+/// Most whitespace-separated tokens [`detect_anchor`] inspects.
+const MAX_TOKENS: usize = 200;
+/// Punctuation stripped from both ends of a token before parsing it as a path.
+const WRAP_PUNCT: &[char] = &[
+    '`', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '!', '?',
+];
+
+/// Filenames that should never be auto-anchored when mentioned in passing.
+const IGNORED_AUTO_ANCHOR_FILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Gemfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    "composer.lock",
+    "go.sum",
+];
+
+fn is_ignored_auto_anchor(path: &str) -> bool {
+    let p = Path::new(path);
+    if p.components().any(|c| c.as_os_str() == ".git") {
+        return true;
+    }
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| IGNORED_AUTO_ANCHOR_FILES.contains(&name))
+}
+
+/// Finds the first file in `text` that exists under `root` and anchors to it.
+///
+/// Recognises `path`, `path::symbol`, `path:LINE` and `path:LINE:COL`, wrapped
+/// in quotes, backticks or brackets. A token counts only if it contains `/` or
+/// `.`, resolves inside `root` (no `..`, no symlink escaping it) and is a file.
+/// `.git/` internals and lockfiles are skipped. An unknown symbol falls back to
+/// anchoring the whole file. Never errors.
+pub fn detect_anchor(root: &Path, text: &str) -> Option<CodeAnchor> {
+    let canonical_root = root.canonicalize().ok()?;
+    text.split_whitespace().take(MAX_TOKENS).find_map(|token| {
+        let (path, symbol) = parse_token(token)?;
+        if is_ignored_auto_anchor(path) {
+            return None;
+        }
+        let full = resolve(root, path).ok()?;
+        if !full.is_file() || !full.canonicalize().ok()?.starts_with(&canonical_root) {
+            return None;
+        }
+        anchor_for(root, path, symbol)
+            .or_else(|_| anchor_for(root, path, None))
+            .ok()
+    })
+}
+
+/// Splits a token into `(path, symbol)`, or `None` if it cannot be a file path.
+fn parse_token(token: &str) -> Option<(&str, Option<&str>)> {
+    let mut token = token
+        .trim_start_matches(WRAP_PUNCT)
+        .trim_end_matches(|c: char| WRAP_PUNCT.contains(&c) || c == '.' || c == ':');
+    // `path:LINE` and `path:LINE:COL`; digits only, so `path::symbol` is kept.
+    for _ in 0..2 {
+        match token.rsplit_once(':') {
+            Some((head, tail))
+                if !head.is_empty()
+                    && !head.ends_with(':')
+                    && !tail.is_empty()
+                    && tail.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                token = head;
+            }
+            _ => break,
+        }
+    }
+    let (path, symbol) = match token.split_once("::") {
+        Some((path, symbol)) => (path, Some(symbol).filter(|s| !s.is_empty())),
+        None => (token, None),
+    };
+    path.contains(['/', '.']).then_some((path, symbol))
+}
+
 /// Compares a memory's anchor with the code on disk.
 ///
 /// - [`MemoryFreshness::Unanchored`]: the memory has no anchor.
@@ -251,6 +333,97 @@ impl Store {
             anchor_for(dir.path(), "/etc/hosts", None),
             Err(Error::InvalidPath(_))
         ));
+    }
+
+    fn repo_with_lib() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), SOURCE).unwrap();
+        dir
+    }
+
+    fn detected(dir: &tempfile::TempDir, text: &str) -> Option<(String, Option<String>)> {
+        detect_anchor(dir.path(), text).map(|a| (a.path, a.symbol))
+    }
+
+    #[test]
+    fn detect_finds_path() {
+        let dir = repo_with_lib();
+        let anchor = detect_anchor(dir.path(), "check src/lib.rs for details").unwrap();
+        assert_eq!(anchor.path, "src/lib.rs");
+        assert_eq!(anchor.symbol, None);
+        assert_eq!(anchor, anchor_for(dir.path(), "src/lib.rs", None).unwrap());
+        assert_eq!(detected(&dir, "nothing to see, see missing.rs"), None);
+    }
+
+    #[test]
+    fn detect_path_with_symbol() {
+        let dir = repo_with_lib();
+        let found = detected(&dir, "see src/lib.rs::Store::open now");
+        assert_eq!(
+            found,
+            Some(("src/lib.rs".to_owned(), Some("Store::open".to_owned())))
+        );
+    }
+
+    #[test]
+    fn detect_strips_line_and_column() {
+        let dir = repo_with_lib();
+        let whole = Some(("src/lib.rs".to_owned(), None));
+        assert_eq!(detected(&dir, "at src/lib.rs:42"), whole);
+        assert_eq!(detected(&dir, "at src/lib.rs:42:10"), whole);
+        assert_eq!(detected(&dir, "at src/lib.rs:42:10:"), whole);
+    }
+
+    #[test]
+    fn detect_ignores_wrapping_punctuation() {
+        let dir = repo_with_lib();
+        let whole = Some(("src/lib.rs".to_owned(), None));
+        for text in [
+            "see `src/lib.rs`.",
+            "see \"src/lib.rs\",",
+            "see 'src/lib.rs';",
+            "see (src/lib.rs).",
+            "see [src/lib.rs:7]!",
+            "see <src/lib.rs>?",
+        ] {
+            assert_eq!(detected(&dir, text), whole, "{text}");
+        }
+    }
+
+    #[test]
+    fn detect_unknown_symbol_falls_back_to_file() {
+        let dir = repo_with_lib();
+        assert_eq!(
+            detected(&dir, "see src/lib.rs::nope"),
+            Some(("src/lib.rs".to_owned(), None))
+        );
+    }
+
+    #[test]
+    fn detect_skips_rust_paths_and_escapes() {
+        let dir = repo_with_lib();
+        fs::write(dir.path().join("x.rs"), SOURCE).unwrap();
+        assert_eq!(detected(&dir, "use sqlx::query! and std::vec"), None);
+        let nested = dir.path().join("src");
+        assert_eq!(detect_anchor(&nested, "see ../x.rs"), None);
+        assert_eq!(detected(&dir, "see /etc/hosts"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_rejects_symlink_escaping_root() {
+        let dir = repo_with_lib();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.rs"), SOURCE).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.rs"), dir.path().join("link.rs"))
+            .unwrap();
+        assert_eq!(detected(&dir, "see link.rs"), None);
+        // A later valid token still wins.
+        assert_eq!(
+            detected(&dir, "see link.rs and src/lib.rs"),
+            Some(("src/lib.rs".to_owned(), None))
+        );
     }
 
     #[test]

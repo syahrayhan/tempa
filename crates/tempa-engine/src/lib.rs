@@ -38,7 +38,7 @@ mod turn;
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
-pub use memory::ContextPreamble;
+pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,

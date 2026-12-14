@@ -810,6 +810,25 @@ impl Workspace {
                     self.refresh_side_data(cx);
                 }
             }
+            SlashCommand::Remember => {
+                let note = args.trim();
+                if note.is_empty() {
+                    if self.open.is_some() {
+                        self.panel = Panel::Memory;
+                        self.refresh_side_data(cx);
+                        self.memory_text
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                } else {
+                    self.save_memory(
+                        note.to_string(),
+                        Some(format!("/remember {note}")),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+            }
             SlashCommand::Explorer => self.toggle_file_explorer(window, cx),
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),

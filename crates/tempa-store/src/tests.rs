@@ -1132,7 +1132,7 @@ fn list_memories_filters_by_project_and_hides_superseded() {
         vec![global.id.clone(), theirs.id.clone(), new.id.clone()]
     );
     assert!(
-        store.search_memories("make", 10).unwrap().is_empty(),
+        store.search_memories("make", None, 10).unwrap().is_empty(),
         "superseded is not recalled"
     );
 
@@ -1297,24 +1297,137 @@ fn search_memories_ranks_and_handles_punctuation() {
         store.insert_memory(m).unwrap();
     }
 
-    let hits = store.search_memories("cargo", 10).unwrap();
+    let hits = store.search_memories("cargo", None, 10).unwrap();
     assert_eq!(
         hits.iter().map(|m| &m.id).collect::<Vec<_>>(),
         vec![&b.id, &a.id]
     );
     assert_eq!(
         store
-            .search_memories(r#""cargo test" -p"#, 10)
+            .search_memories(r#""cargo test" -p"#, None, 10)
             .unwrap()
             .len(),
         1
     );
-    assert_eq!(store.search_memories("cargo", 1).unwrap().len(), 1);
-    assert!(store.search_memories("(((", 10).unwrap().is_empty());
+    assert_eq!(store.search_memories("cargo", None, 1).unwrap().len(), 1);
+    assert!(store.search_memories("(((", None, 10).unwrap().is_empty());
 
     // Index follows deletes.
     store.delete_memory(&b.id).unwrap();
-    assert_eq!(store.search_memories("cargo", 10).unwrap(), vec![a]);
+    assert_eq!(store.search_memories("cargo", None, 10).unwrap(), vec![a]);
+}
+
+#[test]
+fn search_memories_scopes_to_project_and_user() {
+    let store = store();
+    let mine = project(&store);
+    let other = Project {
+        id: ProjectId::generate(),
+        name: "other".into(),
+        root_path: "/work/other".into(),
+        created_at: 2_000,
+    };
+    store.upsert_project(&other).unwrap();
+    let own = memory(Some(&mine), "deploy with make release", 1);
+    let user = memory(None, "deploy notes apply everywhere", 2);
+    let theirs = memory(Some(&other), "deploy via other pipeline", 3);
+    for m in [&own, &user, &theirs] {
+        store.insert_memory(m).unwrap();
+    }
+
+    let ids = |hits: Vec<Memory>| {
+        let mut ids: Vec<_> = hits.into_iter().map(|m| m.id).collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids
+    };
+    let mut expected = vec![own.id.clone(), user.id.clone()];
+    expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(
+        ids(store.search_memories("deploy", Some(&mine.id), 10).unwrap()),
+        expected
+    );
+    assert_eq!(store.search_memories("deploy", None, 10).unwrap().len(), 3);
+}
+
+#[test]
+fn update_memory_rewrites_text_anchor_and_fts() {
+    let store = store();
+    let project = project(&store);
+    let m = memory(Some(&project), "alpha convention", 1);
+    store.insert_memory(&m).unwrap();
+
+    let anchor = CodeAnchor {
+        path: "src/lib.rs".into(),
+        symbol: Some("run".into()),
+        ast_hash: "h1".into(),
+    };
+    store
+        .update_memory(
+            &m.id,
+            "beta convention",
+            Some(&anchor),
+            MemoryFreshness::Fresh,
+            42,
+        )
+        .unwrap();
+    assert!(store.search_memories("alpha", None, 10).unwrap().is_empty());
+    let hits = store.search_memories("beta", None, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].text, "beta convention");
+    assert_eq!(hits[0].anchor, Some(anchor));
+    assert_eq!(hits[0].freshness, MemoryFreshness::Fresh);
+    assert_eq!(hits[0].verified_at, Some(42));
+
+    store
+        .update_memory(
+            &m.id,
+            "beta convention",
+            None,
+            MemoryFreshness::Unanchored,
+            43,
+        )
+        .unwrap();
+    let got = &store.search_memories("beta", None, 10).unwrap()[0];
+    assert_eq!(got.anchor, None);
+    assert_eq!(got.freshness, MemoryFreshness::Unanchored);
+
+    assert!(matches!(
+        store.update_memory(
+            &MemoryId::generate(),
+            "x",
+            None,
+            MemoryFreshness::Unanchored,
+            1
+        ),
+        Err(StoreError::NotFound {
+            entity: "memory",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn update_item_detail_round_trips() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1);
+    let it = item(&thread, ItemKind::CommandExecution, "$ ls", 1);
+    store.insert_item(&it).unwrap();
+
+    let detail = serde_json::json!({ "exit_code": 0, "argv": ["ls"] });
+    store.update_item_detail(&it.id, Some(&detail)).unwrap();
+    assert_eq!(
+        store.get_item(&it.id).unwrap().unwrap().detail,
+        Some(detail)
+    );
+
+    store.update_item_detail(&it.id, None).unwrap();
+    assert_eq!(store.get_item(&it.id).unwrap().unwrap().detail, None);
+
+    assert!(matches!(
+        store.update_item_detail(&ItemId::generate(), None),
+        Err(StoreError::NotFound { entity: "item", .. })
+    ));
 }
 
 // ---- concurrency ---------------------------------------------------------------

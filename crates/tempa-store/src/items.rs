@@ -95,6 +95,23 @@ impl Store {
         })
     }
 
+    /// Replaces the structured `detail` of an item; `None` clears it. Fails
+    /// with `NotFound` if the item does not exist.
+    pub fn update_item_detail(
+        &self,
+        item_id: &ItemId,
+        detail: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let detail = detail.map(serde_json::to_string).transpose()?;
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE items SET detail = ?2 WHERE id = ?1",
+                params![item_id.as_str(), detail],
+            )?;
+            expect_changed(changed, "item", item_id.as_str())
+        })
+    }
+
     /// Appends `chunk` to the text of an item, for streaming output. The
     /// search index is re-written with the full text on every call, so
     /// prefer chunks of reasonable size. Fails with `NotFound` if the item

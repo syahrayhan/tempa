@@ -7,7 +7,8 @@
 //!   memory describes has changed, ignoring formatting and comments.
 //! - [`build_repo_map`] renders a token-budgeted, ranked map of a repository.
 //! - [`load_rule_files`] reads project rule files such as `AGENTS.md`.
-//! - [`recall`] ranks memories against a query.
+//! - [`detect_anchor`] finds the first file path mentioned in free text.
+//! - [`recall`] selects the memories to show for a query.
 
 mod anchor;
 mod error;
@@ -18,7 +19,7 @@ mod repo_map;
 mod rules;
 mod symbols;
 
-pub use anchor::{anchor_for, check_freshness};
+pub use anchor::{anchor_for, check_freshness, detect_anchor};
 pub use error::{Error, Result};
 pub use hash::ast_hash;
 pub use language::Language;

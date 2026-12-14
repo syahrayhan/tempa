@@ -1,13 +1,17 @@
 //! The [`Engine`] handle: opening, projects, agents, change review, search.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_channel::Receiver;
 use tempa_acp::{
     AgentConnection, AgentEvent, AgentLaunch, ClientOptions, PresetModel, PresetOption,
 };
-use tempa_core::{ItemStatus, Project, ProjectId, RunStatus, Thread, ThreadStatus, now_ms};
+use tempa_core::{
+    ItemStatus, MemoryId, Project, ProjectId, ProviderSessionId, RunStatus, Thread, ThreadStatus,
+    now_ms,
+};
 use tempa_store::{SearchHit, Store};
 
 use crate::error::{Error, Result};
@@ -16,6 +20,10 @@ pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
     /// Root for data owned by the engine; worktrees live below it.
     pub(crate) data_dir: PathBuf,
+    /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
+    /// session, so a live session receives only memories created or edited
+    /// after its last snapshot. Never hold this lock across file or SQLite I/O.
+    pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -160,8 +168,50 @@ impl Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
+                injected_memories: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// The memory snapshot `(id -> fingerprint)` already accounted for by `session`.
+    pub(crate) fn injected_for(&self, session: &ProviderSessionId) -> HashMap<MemoryId, u64> {
+        self.injected_lock()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Records `(id, fingerprint)` pairs accounted for by `session`; `replace`
+    /// resets the snapshot when a fresh native session starts.
+    pub(crate) fn record_injected(
+        &self,
+        session: &ProviderSessionId,
+        entries: impl IntoIterator<Item = (MemoryId, u64)>,
+        replace: bool,
+    ) {
+        let mut injected = self.injected_lock();
+        let entry = injected.entry(session.clone()).or_default();
+        if replace {
+            entry.clear();
+        }
+        entry.extend(entries);
+    }
+
+    /// Forgets `id` from every session's snapshot, so deleted notes leave the
+    /// map and edited notes are guaranteed to be noticed on the next live turn.
+    pub(crate) fn forget_injected(&self, id: &MemoryId) {
+        for map in self.injected_lock().values_mut() {
+            map.remove(id);
+        }
+    }
+
+    fn injected_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<ProviderSessionId, HashMap<MemoryId, u64>>> {
+        self.inner
+            .injected_memories
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The database, for read access by the UI.
@@ -519,9 +569,15 @@ impl Engine {
         Ok(removed)
     }
 
-    /// Full-text search over memories, best match first.
-    pub fn search_memories(&self, query: &str, limit: usize) -> Result<Vec<tempa_core::Memory>> {
-        Ok(self.inner.store.search_memories(query, limit)?)
+    /// Full-text search over memories, best match first. With a `project_id`,
+    /// only that project's memories and the project-less ones match.
+    pub fn search_memories(
+        &self,
+        query: &str,
+        project_id: Option<&ProjectId>,
+        limit: usize,
+    ) -> Result<Vec<tempa_core::Memory>> {
+        Ok(self.inner.store.search_memories(query, project_id, limit)?)
     }
 
     /// Fetches `origin` for the thread's repository.

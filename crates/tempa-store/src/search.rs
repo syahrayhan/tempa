@@ -4,7 +4,7 @@ use crate::items::{ITEM_COLS, item_from_row};
 use crate::memories::{MEMORY_COLS, NOT_SUPERSEDED, memory_from_row};
 use crate::{Result, Store};
 use rusqlite::params;
-use tempa_core::{Item, Memory};
+use tempa_core::{Item, Memory, ProjectId};
 
 /// One item matching a search query.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +63,16 @@ impl Store {
     }
 
     /// Full-text search over memories, best match first (bm25). Memories
-    /// superseded by another are not returned. Query handling is the same as
-    /// in [`Store::search_items`].
-    pub fn search_memories(&self, query: &str, limit: usize) -> Result<Vec<Memory>> {
+    /// superseded by another are not returned. With a `project_id`, only that
+    /// project's memories plus the project-less (user-scope) ones match, as in
+    /// [`Store::list_memories`]; with `None` every memory matches. Query
+    /// handling is the same as in [`Store::search_items`].
+    pub fn search_memories(
+        &self,
+        query: &str,
+        project_id: Option<&ProjectId>,
+        limit: usize,
+    ) -> Result<Vec<Memory>> {
         let Some(fts) = fts_query(query) else {
             return Ok(Vec::new());
         };
@@ -75,10 +82,14 @@ impl Store {
                  FROM memories_fts
                  JOIN memories m ON m.seq = memories_fts.rowid
                  WHERE memories_fts MATCH ?1 AND {NOT_SUPERSEDED}
+                   AND (?3 IS NULL OR m.project_id IS NULL OR m.project_id = ?3)
                  ORDER BY bm25(memories_fts), m.seq
                  LIMIT ?2"
             ))?;
-            let rows = stmt.query_map(params![fts, limit_to_sql(limit)], memory_from_row)?;
+            let rows = stmt.query_map(
+                params![fts, limit_to_sql(limit), project_id.map(|id| id.as_str())],
+                memory_from_row,
+            )?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }

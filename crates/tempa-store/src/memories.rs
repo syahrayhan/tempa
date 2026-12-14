@@ -75,6 +75,36 @@ impl Store {
         })
     }
 
+    /// Rewrites the text, anchor, freshness and verification time of a memory
+    /// (the search index follows through its trigger). `anchor: None` clears
+    /// the anchor. Fails with `NotFound` if the memory does not exist.
+    pub fn update_memory(
+        &self,
+        id: &MemoryId,
+        text: &str,
+        anchor: Option<&CodeAnchor>,
+        freshness: MemoryFreshness,
+        verified_at: TimestampMs,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE memories SET text = ?2, anchor_path = ?3, anchor_symbol = ?4,
+                                     anchor_ast_hash = ?5, freshness = ?6, verified_at = ?7
+                 WHERE id = ?1",
+                params![
+                    id.as_str(),
+                    text,
+                    anchor.map(|a| a.path.as_str()),
+                    anchor.and_then(|a| a.symbol.as_deref()),
+                    anchor.map(|a| a.ast_hash.as_str()),
+                    freshness.as_str(),
+                    verified_at,
+                ],
+            )?;
+            expect_changed(changed, "memory", id.as_str())
+        })
+    }
+
     /// Sets the freshness of a memory. `verified_at` and `new_ast_hash`
     /// leave the stored value untouched when `None`; `new_ast_hash` is also
     /// ignored for memories without an anchor. Fails with `NotFound` if the

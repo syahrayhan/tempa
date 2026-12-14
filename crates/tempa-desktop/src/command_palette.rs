@@ -17,7 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_core::{Memory, ThreadId};
+use tempa_core::{Memory, ProjectId, ThreadId};
 use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
@@ -101,6 +101,8 @@ fn jira_url(site: &str) -> Option<String> {
 /// Interactive command palette and FTS5 search view.
 pub struct CommandPaletteView {
     engine: Engine,
+    /// Memory search stays inside this project when set.
+    project_id: Option<ProjectId>,
     query: Entity<InputState>,
     threads: Vec<ThreadSummary>,
     hits: Vec<SearchHit>,
@@ -114,7 +116,12 @@ pub struct CommandPaletteView {
 impl EventEmitter<PaletteEvent> for CommandPaletteView {}
 
 impl CommandPaletteView {
-    pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Engine,
+        project_id: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let query = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search threads, messages, or commands…")
         });
@@ -128,6 +135,7 @@ impl CommandPaletteView {
 
         let mut this = Self {
             engine,
+            project_id,
             query,
             threads: Vec::new(),
             hits: Vec::new(),
@@ -170,11 +178,14 @@ impl CommandPaletteView {
             return;
         }
         let engine = self.engine.clone();
+        let project_id = self.project_id.clone();
         self._search_task = cx.spawn(async move |this, cx| {
             let (hits, memories) = cx
                 .background_spawn(async move {
                     let hits = engine.search(&text, 12).unwrap_or_default();
-                    let memories = engine.store().search_memories(&text, 8).unwrap_or_default();
+                    let memories = engine
+                        .search_memories(&text, project_id.as_ref(), 8)
+                        .unwrap_or_default();
                     (hits, memories)
                 })
                 .await;
@@ -247,7 +258,7 @@ impl CommandPaletteView {
                 event: PaletteEvent::DelegateSubagent,
             },
             PaletteEntry::Command {
-                label: "Open Shared Memory",
+                label: "Open Project Memory",
                 shortcut: "",
                 icon: IconName::Database,
                 event: PaletteEvent::OpenMemory,

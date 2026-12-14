@@ -307,6 +307,7 @@ pub(super) enum SlashCommand {
     Default,
     Review,
     Memory,
+    Remember,
     Explorer,
     Terminal,
     Settings,
@@ -322,11 +323,12 @@ pub(super) enum SlashCommand {
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 16] = [
+    pub(super) const ALL: [SlashCommand; 17] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
         SlashCommand::Memory,
+        SlashCommand::Remember,
         SlashCommand::Explorer,
         SlashCommand::Terminal,
         SlashCommand::Settings,
@@ -347,6 +349,7 @@ impl SlashCommand {
             SlashCommand::Default => "/default",
             SlashCommand::Review => "/review",
             SlashCommand::Memory => "/memory",
+            SlashCommand::Remember => "/remember",
             SlashCommand::Explorer => "/explorer",
             SlashCommand::Terminal => "/terminal",
             SlashCommand::Settings => "/settings",
@@ -367,7 +370,8 @@ impl SlashCommand {
             SlashCommand::Plan => "Switch to Plan mode",
             SlashCommand::Default => "Switch to Default mode",
             SlashCommand::Review => "Open Diff Review",
-            SlashCommand::Memory => "Open Shared Memory",
+            SlashCommand::Memory => "Open project memory",
+            SlashCommand::Remember => "Remember a note for all agents in this project",
             SlashCommand::Explorer => "Toggle the file explorer",
             SlashCommand::Terminal => "Toggle the terminal",
             SlashCommand::Settings => "Open Settings",
@@ -385,7 +389,10 @@ impl SlashCommand {
 
     /// Whether the command reads text after its name.
     pub(super) fn takes_args(self) -> bool {
-        matches!(self, SlashCommand::Model | SlashCommand::Agent)
+        matches!(
+            self,
+            SlashCommand::Model | SlashCommand::Agent | SlashCommand::Remember
+        )
     }
 }
 
@@ -418,6 +425,16 @@ pub(super) fn slash_parse(text: &str) -> Option<(SlashCommand, String)> {
     let command = slash_exact(name)?;
     let args = args.trim();
     (args.is_empty() || command.takes_args()).then(|| (command, args.to_string()))
+}
+
+/// The memories that went into a user message's prompt, from its `detail`.
+/// Missing or malformed detail yields none.
+pub(super) fn memories_used(item: &Item) -> Vec<tempa_engine::UsedMemory> {
+    item.detail
+        .as_ref()
+        .and_then(|detail| detail.get("memories_used"))
+        .and_then(|used| serde_json::from_value(used.clone()).ok())
+        .unwrap_or_default()
 }
 
 pub(super) const DAY_MS: i64 = 86_400_000;
@@ -863,6 +880,32 @@ mod tests {
     }
 
     #[test]
+    fn memories_used_reads_detail_and_tolerates_bad_json() {
+        let mut message = item(1);
+        assert!(memories_used(&message).is_empty());
+
+        let id = MemoryId::generate();
+        message.detail = Some(serde_json::json!({
+            "memories_used": [{
+                "id": id,
+                "text": "use tabs",
+                "anchor_path": "src/lib.rs",
+                "stale": true
+            }]
+        }));
+        let used = memories_used(&message);
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].id, id);
+        assert_eq!(used[0].anchor_path.as_deref(), Some("src/lib.rs"));
+        assert!(used[0].stale);
+
+        message.detail = Some(serde_json::json!({ "memories_used": "nope" }));
+        assert!(memories_used(&message).is_empty());
+        message.detail = Some(serde_json::json!({ "other": 1 }));
+        assert!(memories_used(&message).is_empty());
+    }
+
+    #[test]
     fn upsert_replaces_by_id_and_keeps_reading_order() {
         let (first, mut second, third) = (item(10), item(20), item(30));
         let mut items = vec![first.clone(), third.clone()];
@@ -1194,6 +1237,14 @@ mod tests {
             Some((SlashCommand::Clear, "".into()))
         );
         assert_eq!(slash_parse("/clear now"), None);
+        assert_eq!(
+            slash_parse("/remember  use tabs in src/lib.rs "),
+            Some((SlashCommand::Remember, "use tabs in src/lib.rs".to_string()))
+        );
+        assert_eq!(
+            slash_parse("/remember"),
+            Some((SlashCommand::Remember, String::new()))
+        );
         assert_eq!(slash_parse("/nope"), None);
         assert_eq!(slash_parse("hello /model"), None);
     }
