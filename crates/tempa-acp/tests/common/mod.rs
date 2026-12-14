@@ -20,6 +20,7 @@ pub fn mock_agent_launch(env: &[(&str, &str)]) -> AgentLaunch {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
+        env_remove: Vec::new(),
     }
 }
 
@@ -42,11 +43,15 @@ impl Harness {
     }
 
     pub fn start_with(env: &[(&str, &str)], options: ClientOptions) -> Self {
+        Self::start_launch(mock_agent_launch(env), options)
+    }
+
+    pub fn start_launch(launch: AgentLaunch, options: ClientOptions) -> Self {
         let outer = tempfile::tempdir().expect("tempdir");
         let cwd = outer.path().join("workspace");
         std::fs::create_dir(&cwd).expect("workspace dir");
-        let (conn, rx) = AgentConnection::spawn(mock_agent_launch(env), cwd.clone(), options)
-            .expect("spawn mock agent");
+        let (conn, rx) =
+            AgentConnection::spawn(launch, cwd.clone(), options).expect("spawn mock agent");
         Self {
             conn,
             rx,

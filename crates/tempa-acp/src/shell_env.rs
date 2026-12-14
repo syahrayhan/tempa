@@ -1,0 +1,411 @@
+//! The login shell's `PATH` and program lookup over it.
+//!
+//! A GUI app started from the Dock or Finder inherits a bare `PATH`, so tools
+//! installed through Homebrew, npm or the vendor installers are not found.
+//! Only `PATH` is taken from the login shell; nothing else is captured.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long the login shell gets to print its `PATH`.
+#[cfg(unix)]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for output pipes after the child ended; a grandchild may
+/// keep them open.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
+#[cfg(unix)]
+const MARKER: &str = "__TEMPA_PATH__";
+
+/// Directories tools commonly live in, appended after the shell's `PATH`.
+fn extra_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.extend([".local/bin", ".cargo/bin", ".bun/bin"].map(|d| home.join(d)));
+    }
+    dirs
+}
+
+/// The text between the two markers of the login shell's output.
+#[cfg(unix)]
+fn parse_marked(output: &str) -> Option<&str> {
+    let rest = &output[output.find(MARKER)? + MARKER.len()..];
+    Some(&rest[..rest.find(MARKER)?])
+}
+
+#[cfg(unix)]
+fn shell_path() -> Option<OsString> {
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
+    let mut command = Command::new(shell);
+    command
+        .args(["-ilc", &format!("printf \"{MARKER}%s{MARKER}\" \"$PATH\"")])
+        .stdin(Stdio::null());
+    // Kill the group afterwards: an rc file may have started a daemon that
+    // keeps the output pipe open.
+    let output = run(&mut command, LOGIN_SHELL_TIMEOUT, true).ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_marked(&text)
+        .filter(|p| !p.is_empty())
+        .map(OsString::from)
+}
+
+#[cfg(not(unix))]
+fn shell_path() -> Option<OsString> {
+    None
+}
+
+/// Login `PATH`, inherited `PATH` and the extra directories, deduplicated in
+/// that order. Relative entries are dropped: they would resolve against
+/// whatever the working directory is.
+fn merge_paths(login: Option<OsString>, inherited: Option<OsString>) -> OsString {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let dirs = [login, inherited]
+        .into_iter()
+        .flatten()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .chain(extra_dirs());
+    for dir in dirs {
+        if dir.is_absolute() && !seen.contains(&dir) {
+            seen.push(dir);
+        }
+    }
+    std::env::join_paths(seen).unwrap_or_default()
+}
+
+static LOGIN_PATH: OnceLock<OsString> = OnceLock::new();
+
+/// The `PATH` to run vendor CLIs and agents with: the login shell's `PATH`
+/// merged with the inherited one and the usual tool directories.
+///
+/// Computed once; the first call can take a few seconds (it starts the login
+/// shell), so warm it up from a background thread.
+pub fn login_path() -> &'static OsStr {
+    LOGIN_PATH.get_or_init(|| {
+        let inherited = std::env::var_os("PATH");
+        if cfg!(unix) {
+            merge_paths(shell_path(), inherited)
+        } else {
+            inherited.unwrap_or_default()
+        }
+    })
+}
+
+/// [`login_path`] when it is ready, else the inherited `PATH` and the usual
+/// tool directories. Never waits for the login shell: safe on the UI thread.
+fn current_path() -> OsString {
+    LOGIN_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| merge_paths(None, std::env::var_os("PATH")))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Find `program`: itself when it contains a path separator and is an
+/// executable file, else the first match over [`login_path`].
+pub fn resolve_program(program: &str) -> Option<PathBuf> {
+    resolve_in(program, login_path())
+}
+
+/// Like [`resolve_program`] but never waits for the login shell; see
+/// [`current_path`]. For availability checks on the UI thread.
+pub(crate) fn resolve_program_nowait(program: &str) -> Option<PathBuf> {
+    resolve_in(program, &current_path())
+}
+
+fn resolve_in(program: &str, paths: &OsStr) -> Option<PathBuf> {
+    let candidate = Path::new(program);
+    if candidate.components().count() > 1 {
+        return is_executable(candidate).then(|| candidate.to_path_buf());
+    }
+    let suffix = std::env::consts::EXE_SUFFIX;
+    std::env::split_paths(paths).find_map(|dir| {
+        let plain = dir.join(program);
+        if is_executable(&plain) {
+            return Some(plain);
+        }
+        let suffixed = dir.join(format!("{program}{suffix}"));
+        (!suffix.is_empty() && is_executable(&suffixed)).then_some(suffixed)
+    })
+}
+
+/// Output of one pipe, filled by a reader thread. What was read stays
+/// available even when the pipe never reaches end of file.
+struct Capture {
+    buf: Arc<Mutex<Vec<u8>>>,
+    eof: mpsc::Receiver<()>,
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> Capture {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (tx, eof) = mpsc::channel();
+    let shared = Arc::clone(&buf);
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => shared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(());
+    });
+    Capture { buf, eof }
+}
+
+impl Capture {
+    /// Wait for end of file until `deadline`, then take what was read.
+    fn collect(self, deadline: Instant) -> Vec<u8> {
+        let _ = self
+            .eof
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Kill every process of the group `pgid`. Uses `kill(1)` to stay free of a
+/// libc dependency.
+#[cfg(unix)]
+fn kill_group(pgid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pgid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Run `cmd` to completion, capturing stdout and stderr. The child is killed
+/// and reaped after `timeout`, and the call then fails with
+/// [`io::ErrorKind::TimedOut`].
+///
+/// On Unix the child leads its own process group and a timeout kills the
+/// whole group, so helpers it started do not outlive the call.
+pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
+    run(cmd, timeout, false)
+}
+
+/// [`run_with_timeout`]; with `kill_group_on_exit` the child's process group
+/// is also killed after a normal exit (shortcut: the group id could be reused
+/// by another process in the microseconds after the child is reaped).
+fn run(cmd: &mut Command, timeout: Duration, kill_group_on_exit: bool) -> io::Result<Output> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdout = child.stdout.take().map(drain);
+    let stderr = child.stderr.take().map(drain);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            kill_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("command did not finish within {} s", timeout.as_secs()),
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    #[cfg(unix)]
+    if kill_group_on_exit {
+        kill_group(child.id());
+    }
+    #[cfg(not(unix))]
+    let _ = kill_group_on_exit;
+    let grace = Instant::now() + PIPE_GRACE;
+    let collect = |capture: Option<Capture>| capture.map(|c| c.collect(grace)).unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout: collect(stdout),
+        stderr: collect(stderr),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn marked_path_is_extracted() {
+        assert_eq!(
+            parse_marked("noise\n__TEMPA_PATH__/a:/b__TEMPA_PATH__tail"),
+            Some("/a:/b")
+        );
+        assert_eq!(parse_marked("__TEMPA_PATH__/a"), None);
+        assert_eq!(parse_marked("no markers"), None);
+    }
+
+    #[test]
+    fn merge_dedupes_and_keeps_order() {
+        let merged = merge_paths(Some("/x:/y".into()), Some("/y:/z".into()));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(
+            &dirs[..3],
+            [
+                PathBuf::from("/x"),
+                PathBuf::from("/y"),
+                PathBuf::from("/z")
+            ]
+        );
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        let mut unique = dirs.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), dirs.len());
+    }
+
+    #[test]
+    fn merge_drops_relative_entries() {
+        let merged = merge_paths(Some("bin:/x:.".into()), Some("../y:/z".into()));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert!(dirs.iter().all(|d| d.is_absolute()), "{dirs:?}");
+        assert_eq!(&dirs[..2], [PathBuf::from("/x"), PathBuf::from("/z")]);
+    }
+
+    #[test]
+    fn login_path_includes_inherited_entries() {
+        let login: Vec<PathBuf> = std::env::split_paths(login_path()).collect();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        for dir in std::env::split_paths(&inherited).filter(|d| d.is_absolute()) {
+            assert!(login.contains(&dir), "{}", dir.display());
+        }
+    }
+
+    #[test]
+    fn resolve_handles_paths_and_missing_programs() {
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(
+            resolve_program(&exe.to_string_lossy()).as_deref(),
+            Some(exe.as_path())
+        );
+        assert!(resolve_program("/definitely/not/here/tempa-agent").is_none());
+        assert!(resolve_program("tempa-definitely-not-installed").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_finds_a_program_in_the_given_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("tempa-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let plain = dir.path().join("tempa-plain");
+        std::fs::write(&plain, "x").expect("write");
+        let paths = std::env::join_paths([dir.path()]).expect("join");
+        assert_eq!(resolve_in("tempa-tool", &paths), Some(tool));
+        assert_eq!(resolve_in("tempa-plain", &paths), None, "not executable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_captures_output_and_kills_slow_commands() {
+        let out = run_with_timeout(
+            Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+            Duration::from_secs(5),
+        )
+        .expect("runs");
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+
+        let started = Instant::now();
+        let err = run_with_timeout(
+            Command::new("sh").args(["-c", "sleep 30"]),
+            Duration::from_millis(200),
+        )
+        .expect_err("times out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_read_before_a_lingering_grandchild_is_kept() {
+        // The background `sleep` holds the pipes open past the child's exit.
+        let started = Instant::now();
+        let out = run_with_timeout(
+            Command::new("sh").args(["-c", "echo out; echo err >&2; sleep 3 &"]),
+            Duration::from_secs(5),
+        )
+        .expect("runs");
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("survivor");
+        let script = format!("(sleep 1; touch '{}') & sleep 30", marker.display());
+        let err = run_with_timeout(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_millis(200),
+        )
+        .expect_err("times out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "grandchild outlived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_is_killed_after_a_normal_exit_when_asked() {
+        let started = Instant::now();
+        let out = run(
+            Command::new("sh").args(["-c", "echo out; sleep 30 &"]),
+            Duration::from_secs(5),
+            true,
+        )
+        .expect("runs");
+        assert_eq!(out.stdout, b"out\n");
+        assert!(started.elapsed() < PIPE_GRACE, "waited for the pipe grace");
+    }
+
+    #[test]
+    fn current_path_never_blocks_and_resolves_inherited_dirs() {
+        let path = current_path();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(resolve_program_nowait("/definitely/not/here/tempa-agent").is_none());
+    }
+}

@@ -1,9 +1,9 @@
 //! How to start an agent: launch descriptions, built-in presets and the mock.
 
-use std::path::Path;
+use crate::shell_env::resolve_program_nowait;
 
 /// A command line that starts an ACP agent speaking over stdio.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentLaunch {
     /// Display name of the agent.
     pub name: String,
@@ -13,6 +13,9 @@ pub struct AgentLaunch {
     pub args: Vec<String>,
     /// Extra environment variables, added to the inherited environment.
     pub env: Vec<(String, String)>,
+    /// Environment variables removed from the inherited environment before
+    /// `env` is applied.
+    pub env_remove: Vec<String>,
 }
 
 /// A model an agent preset offers before any session exists.
@@ -47,6 +50,9 @@ pub struct AgentPreset {
     pub label: String,
     /// How to start it.
     pub launch: AgentLaunch,
+    /// The vendor CLI that signs in and reports the account (`claude`, `agy`,
+    /// ...). Equals `launch.program` unless the agent runs through an adapter.
+    pub cli: String,
     /// Setup hints and caveats to show next to the label.
     pub note: String,
     /// Models to offer before a session reports its own list.
@@ -72,7 +78,9 @@ fn preset(
             program: program.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             env: Vec::new(),
+            env_remove: Vec::new(),
         },
+        cli: program.to_owned(),
         note: note.to_owned(),
         models: models
             .iter()
@@ -90,6 +98,13 @@ fn preset(
                 default: (*default).to_owned(),
             })
             .collect(),
+    }
+}
+
+impl AgentPreset {
+    fn with_cli(mut self, cli: &str) -> Self {
+        self.cli = cli.to_owned();
+        self
     }
 }
 
@@ -137,7 +152,8 @@ pub fn presets() -> Vec<AgentPreset> {
                 &["low", "medium", "high", "max"],
                 "high",
             )],
-        ),
+        )
+        .with_cli("claude"),
         preset(
             "opencode",
             "OpenCode",
@@ -172,7 +188,8 @@ pub fn presets() -> Vec<AgentPreset> {
                 &["low", "medium", "high", "xhigh"],
                 "high",
             )],
-        ),
+        )
+        .with_cli("codex"),
         preset(
             "gemini",
             "Gemini CLI",
@@ -229,40 +246,22 @@ pub fn presets() -> Vec<AgentPreset> {
     ]
 }
 
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+/// Whether the launch program exists: found on the login-shell `PATH`, or an
+/// executable file when `program` contains a path separator.
+///
+/// Never waits for the login shell, so it is safe on the UI thread. Until the
+/// background warm-up (see [`crate::login_path`]) has finished it searches the
+/// inherited `PATH` and the usual tool directories only.
+pub fn is_available(launch: &AgentLaunch) -> bool {
+    resolve_program_nowait(&launch.program).is_some()
 }
 
-/// Whether the launch program exists: found on `PATH`, or an executable file
-/// when `program` contains a path separator.
-pub fn is_available(launch: &AgentLaunch) -> bool {
-    let program = Path::new(&launch.program);
-    if program.components().count() > 1 {
-        return is_executable(program);
-    }
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let suffix = std::env::consts::EXE_SUFFIX;
-    std::env::split_paths(&paths).any(|dir| {
-        is_executable(&dir.join(&launch.program))
-            || (!suffix.is_empty()
-                && is_executable(&dir.join(format!("{}{suffix}", launch.program))))
-    })
+/// Like [`is_available`] for a preset. A preset that runs through `npx` is
+/// only available when its vendor CLI is installed too: `npx` alone says
+/// nothing about the agent.
+pub fn is_preset_available(preset: &AgentPreset) -> bool {
+    is_available(&preset.launch)
+        && (preset.launch.program != "npx" || resolve_program_nowait(&preset.cli).is_some())
 }
 
 /// Launch description of the bundled offline demo agent `tempa-mock-agent`.
@@ -286,6 +285,7 @@ pub fn mock_launch() -> AgentLaunch {
         program: beside.map_or(file_name, |p| p.to_string_lossy().into_owned()),
         args: Vec::new(),
         env: Vec::new(),
+        env_remove: Vec::new(),
     }
 }
 
@@ -381,6 +381,41 @@ mod tests {
     }
 
     #[test]
+    fn every_preset_names_its_vendor_cli() {
+        for p in presets() {
+            assert!(!p.cli.is_empty(), "{}", p.id);
+            if p.launch.program == "npx" {
+                assert_ne!(p.cli, p.launch.program, "{}", p.id);
+            } else {
+                assert_eq!(p.cli, p.launch.program, "{}", p.id);
+            }
+        }
+        let presets = presets();
+        let cli = |id: &str| presets.iter().find(|p| p.id == id).map(|p| p.cli.as_str());
+        assert_eq!(cli("claude-code"), Some("claude"));
+        assert_eq!(cli("codex"), Some("codex"));
+    }
+
+    #[test]
+    fn npx_preset_needs_its_vendor_cli() {
+        let mut p = presets()
+            .into_iter()
+            .find(|p| p.id == "codex")
+            .expect("codex preset");
+        p.launch.program = std::env::current_exe()
+            .expect("current exe")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            is_preset_available(&p),
+            "non-npx launch needs no vendor CLI"
+        );
+        p.launch.program = "npx".to_owned();
+        p.cli = "tempa-definitely-not-installed".to_owned();
+        assert!(!is_preset_available(&p));
+    }
+
+    #[test]
     fn npx_presets_are_marked_unverified() {
         for p in presets() {
             assert_eq!(
@@ -399,6 +434,7 @@ mod tests {
             program: "tempa-definitely-not-installed".into(),
             args: vec![],
             env: vec![],
+            env_remove: vec![],
         };
         assert!(!is_available(&launch));
     }
@@ -411,6 +447,7 @@ mod tests {
             program: exe.to_string_lossy().into_owned(),
             args: vec![],
             env: vec![],
+            env_remove: vec![],
         };
         assert!(is_available(&launch));
     }

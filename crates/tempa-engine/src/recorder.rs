@@ -251,7 +251,9 @@ impl TurnRecorder {
             | AgentEvent::Stderr { .. }
             | AgentEvent::SessionConfig { .. }
             | AgentEvent::ConfigOptionsUpdated { .. }
-            | AgentEvent::ModeUpdated { .. } => {}
+            | AgentEvent::ModeUpdated { .. }
+            | AgentEvent::AuthRequired { .. }
+            | AgentEvent::Authenticated { .. } => {}
         }
         changes
     }

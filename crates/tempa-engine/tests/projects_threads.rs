@@ -79,9 +79,23 @@ fn agents_list_the_offline_demos_before_the_presets() {
     assert_eq!(agents.len(), 2 + presets.len());
     for (choice, preset) in agents[2..].iter().zip(&presets) {
         assert_eq!(choice.id, preset.id);
-        assert_eq!(choice.launch, preset.launch);
+        // Built-in launches also drop credential and session env variables.
+        let mut expected = preset.launch.clone();
+        let default_account = tempa_acp::Profile {
+            dir: None,
+            mode: tempa_acp::AuthMode::OfficialCli,
+        };
+        tempa_acp::isolate(&preset.id, &mut expected, &default_account);
+        assert_eq!(choice.launch, expected);
+        assert!(
+            choice
+                .launch
+                .env_remove
+                .iter()
+                .any(|v| v == "ANTHROPIC_API_KEY")
+        );
         assert!(!choice.offline);
-        assert_eq!(choice.available, tempa_acp::is_available(&preset.launch));
+        assert_eq!(choice.available, tempa_acp::is_preset_available(preset));
     }
 }
 

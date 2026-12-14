@@ -29,20 +29,28 @@
 //! The crate also ships `tempa-mock-agent`, a scripted offline agent used for
 //! tests and as a demo agent; see [`mock_launch`].
 
+pub mod auth;
 mod connection;
 mod error;
 mod event;
 mod fsops;
 mod launch;
+mod shell_env;
 mod wire;
 
+pub use auth::{
+    AuthMode, AuthStatus, CliCommand, Profile, isolate, login_command, logout, logout_command,
+    prepare_profile, status,
+};
 pub use connection::{AgentConnection, ClientOptions};
 pub use error::{AcpError, Result};
 pub use event::{
-    AgentEvent, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption, ModelOption,
-    PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus, PromptBlock,
-    SessionConfig, ToolDiff, ToolKind, ToolStatus,
+    AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption,
+    ModelOption, PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
+    PromptBlock, SessionConfig, ToolDiff, ToolKind, ToolStatus,
 };
 pub use launch::{
-    AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, mock_launch, presets,
+    AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
+    mock_launch, presets,
 };
+pub use shell_env::{login_path, resolve_program};
