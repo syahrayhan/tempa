@@ -897,42 +897,17 @@ impl Workspace {
             _ => None,
         };
         let group = SharedString::from(format!("row-{section}-{}", thread.id));
+        let show_actions = selected || self.hovered_row.as_ref() == Some(&group);
         let owner = cx.entity().downgrade();
         let (confirm_archive, confirm_delete) =
             (self.settings.confirm_archive, self.settings.confirm_delete);
         let (menu_owner, menu_id) = (owner.clone(), thread.id.clone());
-        let (context_owner, context_id) = (owner.clone(), thread.id.clone());
-        let (delete_owner, delete_id) = (owner, thread.id.clone());
+        let (context_owner, context_id) = (owner, thread.id.clone());
         // Clicking an action must never fall through to the row's own click.
         let actions = h_flex()
             .flex_none()
             .gap_px()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!selected, |this| {
-                this.hidden()
-                    .group_hover(group.clone(), |style| style.flex())
-            })
-            .child(
-                Button::new(SharedString::from(format!(
-                    "thread-delete-{section}-{}",
-                    thread.id
-                )))
-                .ghost()
-                .xsmall()
-                .icon(IconName::Trash)
-                .accessibility_label("Delete thread")
-                .tooltip("Delete thread")
-                .on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &delete_owner,
-                        delete_id.clone(),
-                        true,
-                        confirm_delete,
-                        window,
-                        cx,
-                    )
-                }),
-            )
             .child(
                 Button::new(SharedString::from(format!(
                     "thread-actions-{section}-{}",
@@ -964,6 +939,19 @@ impl Workspace {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_thread(&thread_id, window, cx)),
             )
+            .on_hover(cx.listener({
+                let key = group.clone();
+                move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_row = Some(key.clone());
+                    } else if this.hovered_row.as_ref() == Some(&key) {
+                        this.hovered_row = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                }
+            }))
             .child(
                 h_flex()
                     .group(group.clone())
@@ -1000,19 +988,22 @@ impl Workspace {
                         Some((label, color)) => {
                             this.child(div().flex_none().text_xs().text_color(color).child(label))
                         }
-                        None => this.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_color(palette.text_faint)
-                                .when(!selected, |this| {
-                                    this.group_hover(group.clone(), |style| style.hidden())
-                                })
-                                .child(age(now, thread.updated_at)),
-                        ),
+                        None => this.when(!show_actions, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_color(palette.text_faint)
+                                    .child(age(now, thread.updated_at)),
+                            )
+                        }),
                     })
-                    .child(actions),
+                    // Hover is tracked in state, not toggled with `group_hover` on
+                    // `display`: a child that is hidden in prepaint but shown in paint
+                    // was never prepainted, and gpui aborts with "must call prepaint
+                    // before paint".
+                    .when(show_actions, |this| this.child(actions)),
             )
             .context_menu(move |menu, _, _| {
                 Self::thread_menu(
@@ -2498,25 +2489,31 @@ impl Workspace {
         let column = || v_flex().w_full().max_w(max_width).mx_auto();
         let empty = open.items.is_empty();
 
-        let mut transcript = column().px_5().pt_4().pb_3().gap_3();
-        for item in &open.items {
-            transcript = transcript.child(self.render_item(open, item, cx));
-        }
+        // One direct child of `#transcript` per item, so the scroll handle's item
+        // index is the index into `open.items` (the marker rail relies on it).
+        let row = |el: AnyElement| div().flex_none().w_full().child(column().px_5().child(el));
+        let mut rows: Vec<AnyElement> = open
+            .items
+            .iter()
+            .map(|item| row(self.render_item(open, item, cx)).into_any_element())
+            .collect();
         if open.running.is_some() && open.permission.is_none() {
-            transcript = transcript.child(
-                h_flex()
+            rows.push(
+                row(h_flex()
                     .gap_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(Spinner::new().small())
-                    .child("Working"),
+                    .child("Working")
+                    .into_any_element())
+                .into_any_element(),
             );
         }
         if let Some(permission) = &open.permission {
-            transcript = transcript.child(self.render_permission(permission, cx));
+            rows.push(row(self.render_permission(permission, cx)).into_any_element());
         }
         if !open.changes.is_empty() && open.running.is_none() {
-            transcript = transcript.child(self.render_changes_card(open, cx));
+            rows.push(row(self.render_changes_card(open, cx)).into_any_element());
         }
 
         let subagents = self.render_subagents(open, cx);
@@ -2540,13 +2537,23 @@ impl Workspace {
             .child(if empty {
                 self.render_start_screen(open, cx)
             } else {
-                div()
+                let scroll = div()
                     .id("transcript")
-                    .flex_1()
-                    .min_h_0()
+                    .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.transcript_scroll)
-                    .child(transcript)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .pt_4()
+                    .pb_3()
+                    .children(rows);
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll)
+                    .children(self.render_marker_overlay(open, cx))
                     .into_any_element()
             })
             .child(

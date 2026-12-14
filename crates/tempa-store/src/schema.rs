@@ -4,7 +4,7 @@
 
 /// Migration `n` (1-based) moves the database from `user_version = n - 1` to
 /// `n`.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -152,4 +152,11 @@ CREATE TRIGGER memories_fts_au AFTER UPDATE OF text ON memories BEGIN
     INSERT INTO memories_fts(memories_fts, rowid, text) VALUES ('delete', old.seq, old.text);
     INSERT INTO memories_fts(rowid, text) VALUES (new.seq, new.text);
 END;
+"#;
+
+const MIGRATION_2: &str = r#"
+CREATE TABLE item_bookmarks (
+    item_id    TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
 "#;

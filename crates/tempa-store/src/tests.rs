@@ -1427,3 +1427,110 @@ fn two_connections_to_one_file_can_write_concurrently() {
     assert_eq!(b.get_setting("a-49").unwrap().as_deref(), Some("v"));
     assert_eq!(b.get_project(&project.id).unwrap(), Some(project));
 }
+
+// ---- bookmarks ------------------------------------------------------------------
+
+#[test]
+fn bookmark_toggle_round_trips() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1);
+    let it = item(&thread, ItemKind::AssistantMessage, "keep me", 2);
+    store.insert_item(&it).unwrap();
+
+    assert!(
+        store
+            .list_bookmarked_items_for_thread(&thread.id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.toggle_item_bookmark(&it.id, 10).unwrap());
+    assert_eq!(
+        store.list_bookmarked_items_for_thread(&thread.id).unwrap(),
+        vec![it.id.clone()]
+    );
+    assert!(!store.toggle_item_bookmark(&it.id, 11).unwrap());
+    assert!(
+        store
+            .list_bookmarked_items_for_thread(&thread.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn bookmark_unknown_item_is_not_found() {
+    let store = store();
+    assert!(matches!(
+        store.toggle_item_bookmark(&ItemId::generate(), 1),
+        Err(StoreError::NotFound { entity: "item", .. })
+    ));
+}
+
+#[test]
+fn bookmarks_are_scoped_to_thread_and_chronological() {
+    let store = store();
+    let project = project(&store);
+    let a = thread_in(&store, &project, "a", 1);
+    let b = thread_in(&store, &project, "b", 2);
+    let first = item(&a, ItemKind::UserMessage, "first", 10);
+    let second = item(&a, ItemKind::AssistantMessage, "second", 20);
+    let other = item(&b, ItemKind::UserMessage, "other", 15);
+    for it in [&second, &first, &other] {
+        store.insert_item(it).unwrap();
+    }
+    // Bookmark in reverse order: result must follow item order, not bookmark order.
+    for (it, at) in [(&second, 1), (&first, 2), (&other, 3)] {
+        assert!(store.toggle_item_bookmark(&it.id, at).unwrap());
+    }
+
+    assert_eq!(
+        store.list_bookmarked_items_for_thread(&a.id).unwrap(),
+        vec![first.id.clone(), second.id.clone()]
+    );
+    assert_eq!(
+        store.list_bookmarked_items_for_thread(&b.id).unwrap(),
+        vec![other.id.clone()]
+    );
+}
+
+#[test]
+fn bookmarks_cascade_when_thread_deleted() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1);
+    let it = item(&thread, ItemKind::UserMessage, "bye", 2);
+    store.insert_item(&it).unwrap();
+    assert!(store.toggle_item_bookmark(&it.id, 3).unwrap());
+
+    assert!(store.delete_thread(&thread.id).unwrap());
+    let rows: i64 = store
+        .with_conn(|conn| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM item_bookmarks", [], |r| r.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn v1_database_upgrades_to_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v1.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::schema::MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let version: i64 = store
+        .with_conn(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(version, 2);
+
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1);
+    let it = item(&thread, ItemKind::UserMessage, "x", 2);
+    store.insert_item(&it).unwrap();
+    assert!(store.toggle_item_bookmark(&it.id, 3).unwrap());
+}

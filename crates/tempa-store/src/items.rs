@@ -121,6 +121,47 @@ impl Store {
         })
     }
 
+    /// Flips the bookmark on an item and returns whether it is now
+    /// bookmarked. `at` is the creation time of a new bookmark. Fails with
+    /// `NotFound` if the item does not exist.
+    pub fn toggle_item_bookmark(&self, item_id: &ItemId, at: i64) -> Result<bool> {
+        self.with_tx(|tx| {
+            let removed = tx.execute(
+                "DELETE FROM item_bookmarks WHERE item_id = ?1",
+                [item_id.as_str()],
+            )?;
+            if removed > 0 {
+                return Ok(false);
+            }
+            let added = tx.execute(
+                "INSERT INTO item_bookmarks (item_id, created_at)
+                 SELECT id, ?2 FROM items WHERE id = ?1",
+                params![item_id.as_str(), at],
+            )?;
+            if added == 0 {
+                return Err(StoreError::NotFound {
+                    entity: "item",
+                    id: item_id.as_str().to_owned(),
+                });
+            }
+            Ok(true)
+        })
+    }
+
+    /// Ids of the bookmarked items of a thread, chronological.
+    pub fn list_bookmarked_items_for_thread(&self, thread_id: &ThreadId) -> Result<Vec<ItemId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT b.item_id FROM item_bookmarks b JOIN items i ON i.id = b.item_id
+                 WHERE i.thread_id = ?1 {ITEM_ORDER}"
+            ))?;
+            let rows = stmt.query_map([thread_id.as_str()], |row| {
+                row.get::<_, String>(0).map(ItemId::from)
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// The item with this id, if any.
     pub fn get_item(&self, item_id: &ItemId) -> Result<Option<Item>> {
         self.with_conn(|conn| {

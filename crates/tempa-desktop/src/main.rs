@@ -25,8 +25,39 @@ fn data_dir() -> PathBuf {
     }
 }
 
+/// Appends every panic to `crash.log` in the data folder, then runs the default
+/// hook. A panic inside an AppKit callback aborts the process, and a Finder
+/// launch has no stderr, so this file is the only record of the message.
+fn install_panic_hook(data_dir: &std::path::Path) {
+    let log_path = data_dir.join("crash.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write as _;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let thread = std::thread::current();
+        let entry = format!(
+            "=== panic at unix {secs} (tempa {}) on thread {}\n{info}\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            thread.name().unwrap_or("<unnamed>"),
+            std::backtrace::Backtrace::force_capture(),
+        );
+        let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(&log_path));
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let _ = file.write_all(entry.as_bytes());
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
     let data_dir = data_dir();
+    install_panic_hook(&data_dir);
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
         Err(error) => {

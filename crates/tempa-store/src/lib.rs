@@ -1,6 +1,6 @@
 //! Local-first persistence for Tempa: one SQLite database (WAL mode, FTS5
 //! search) holding projects, threads, provider sessions, runs, items,
-//! handoffs, memories and app settings.
+//! handoffs, memories, item bookmarks and app settings.
 //!
 //! The API is synchronous. [`Store`] wraps a single connection in a mutex, so
 //! it is `Send + Sync` and is meant to be shared behind an `Arc` by the UI

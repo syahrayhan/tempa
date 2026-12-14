@@ -221,6 +221,8 @@ struct OpenThread {
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
+    /// Prompts the reader bookmarked from the marker rail.
+    bookmarks: HashSet<ItemId>,
     /// Whether the changed-files summary card in the chat is expanded.
     changes_expanded: bool,
     permission: Option<Permission>,
@@ -257,6 +259,9 @@ pub struct Workspace {
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
     transcript_scroll: ScrollHandle,
+    /// The marker-rail dash under the pointer, whose hover card is open.
+    hovered_marker: Option<ItemId>,
+    marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(Entity<CommandPaletteView>, Subscription)>,
@@ -307,6 +312,8 @@ pub struct Workspace {
     queued_prompt: Option<(ThreadId, String)>,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
+    hovered_row: Option<SharedString>,
     rename_input: Entity<InputState>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
@@ -320,6 +327,7 @@ pub struct Workspace {
 }
 
 mod git;
+mod markers;
 mod panels;
 mod render;
 mod threads;
@@ -488,6 +496,8 @@ impl Workspace {
             memory_filter,
             memory_query: String::new(),
             transcript_scroll: ScrollHandle::new(),
+            hovered_marker: None,
+            marker_wheel: markers::MarkerWheel::default(),
             review: None,
             settings_view: None,
             palette: None,
@@ -524,6 +534,7 @@ impl Workspace {
             attached_files: Vec::new(),
             queued_prompt: None,
             renaming_thread: None,
+            hovered_row: None,
             rename_input,
             branch_bar_open: false,
             branch_input,
@@ -627,6 +638,7 @@ impl Workspace {
             current_pr: None,
             pr_checks: Vec::new(),
             expanded: HashSet::new(),
+            bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
             permission,
             running,
@@ -637,6 +649,8 @@ impl Workspace {
         self.preview_view = None;
         self.memories.clear();
         self.renaming_thread = None;
+        self.hovered_marker = None;
+        self.marker_wheel = markers::MarkerWheel::default();
         self.branch_bar_open = false;
         self.delegate_bar_open = false;
         if self.terminal_open {

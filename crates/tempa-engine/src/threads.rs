@@ -37,6 +37,8 @@ pub struct ThreadView {
     pub handoffs: Vec<HandoffRecord>,
     /// The session new prompts go to, if any.
     pub active_session: Option<ProviderSession>,
+    /// Bookmarked items of the thread, chronological.
+    pub bookmarked_items: Vec<ItemId>,
 }
 
 /// One page of an item's text, see [`Engine::thread_read`].
@@ -270,11 +272,18 @@ impl Engine {
         Ok(ThreadView {
             items: store.list_items(thread_id)?,
             handoffs: store.list_handoffs(thread_id)?,
+            bookmarked_items: store.list_bookmarked_items_for_thread(thread_id)?,
             thread,
             project,
             sessions,
             active_session,
         })
+    }
+
+    /// Flips the bookmark on an item and returns whether it is now
+    /// bookmarked. Fails when the item does not exist.
+    pub fn toggle_item_bookmark(&self, item_id: &ItemId) -> Result<bool> {
+        Ok(self.inner.store.toggle_item_bookmark(item_id, now_ms())?)
     }
 
     /// Reads one page of an item's text, so an agent can recover items a
@@ -465,5 +474,49 @@ mod tests {
         assert_eq!(path_component("my/project"), "my-project");
         assert_eq!(path_component(".."), "project");
         assert_eq!(path_component("fine name"), "fine name");
+    }
+
+    #[test]
+    fn toggle_item_bookmark_flips_and_shows_in_thread_view() {
+        let (_tmp, engine, project) = demo();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap();
+        let item = Item {
+            id: ItemId::generate(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: tempa_core::ItemKind::UserMessage,
+            text: "mark me".into(),
+            detail: None,
+            status: tempa_core::ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        engine.store().insert_item(&item).unwrap();
+
+        assert!(
+            engine
+                .thread_view(&thread.id)
+                .unwrap()
+                .bookmarked_items
+                .is_empty()
+        );
+        assert!(engine.toggle_item_bookmark(&item.id).unwrap());
+        assert_eq!(
+            engine.thread_view(&thread.id).unwrap().bookmarked_items,
+            vec![item.id.clone()]
+        );
+        assert!(!engine.toggle_item_bookmark(&item.id).unwrap());
+        assert!(
+            engine
+                .thread_view(&thread.id)
+                .unwrap()
+                .bookmarked_items
+                .is_empty()
+        );
+        assert!(engine.toggle_item_bookmark(&ItemId::generate()).is_err());
     }
 }
