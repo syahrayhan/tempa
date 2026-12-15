@@ -39,6 +39,7 @@ mod memory;
 mod recorder;
 mod registry;
 mod resume;
+mod schedule;
 mod settings;
 mod sha256;
 mod threads;
@@ -62,6 +63,7 @@ pub use registry::{
     registry_provider_id, safe_auth_env,
 };
 pub use resume::RESTORE_TIMEOUT;
+pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,

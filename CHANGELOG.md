@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Scheduled workflows: a workflow can repeat `every 30m`, `daily 09:00` or `weekdays 09:00` (local time) while Tempa is open. Each run starts a new thread in the workflow's project and sends its prompt; runs missed while the app was closed or asleep are not made up, and runs that come due while Settings or another panel is open wait until you are back in the chat.
 - The agent process also gets the thread's `TEMPA_PORT` and other `TEMPA_*` variables, so dev servers it starts use the worktree's own ports, and threads started by a workflow run the setup script on a "Setup" tab like new chats do.
 - Ready-to-run worktrees from a per-project `tempa.json`: a setup script runs on a "Setup" terminal tab when a worktree is created, a title-bar Run/Stop button drives the run script on a "Run" tab, configured git-ignored files (such as `.env*`) are copied into new worktrees, and each working directory gets a stable block of 10 ports exposed as `TEMPA_PORT` together with `TEMPA_ROOT_PATH`, `TEMPA_WORKSPACE_PATH`, `TEMPA_WORKSPACE_NAME` and `TEMPA_BRANCH`.
 - Tempa-owned provider accounts for Claude Code and Antigravity: Tempa signs in through the vendor CLI into its own private config home per account (`CLAUDE_CONFIG_DIR`, `--gemini-dir`), so the login in the user's terminal is never used, signed out or changed. Several accounts per provider, one in use at a time; add, sign in, switch, sign out and remove from Settings → Providers.

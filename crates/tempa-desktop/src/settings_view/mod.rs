@@ -32,6 +32,7 @@ use gpui_kit::{
 };
 use tempa_acp::AgentLaunch;
 use tempa_acp::AuthStatus;
+use tempa_core::{Project, ProjectId};
 use tempa_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
@@ -299,7 +300,13 @@ pub struct SettingsView {
     new_mcp_env: Entity<InputState>,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
+    wf_schedule: Entity<InputState>,
     wf_prompt: Entity<InputState>,
+    /// Project open when settings were opened; a new scheduled workflow
+    /// starts its threads there.
+    current_project: Option<ProjectId>,
+    /// Known projects, to name the project of each scheduled workflow.
+    projects: Vec<Project>,
     linear: Entity<InputState>,
     jira: Entity<InputState>,
     // Storage
@@ -314,13 +321,22 @@ pub struct SettingsView {
     notice: Option<SharedString>,
     /// Neutral confirmation text.
     status: Option<SharedString>,
+    /// Shows only the provider sign-in (agents, accounts and the auth
+    /// terminal), for the onboarding's sign-in step.
+    sign_in_only: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Engine,
+        current_project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = engine.settings().unwrap_or_default();
+        let projects = engine.projects().unwrap_or_default();
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
@@ -356,7 +372,13 @@ impl SettingsView {
         let mcp_args = new_input(window, cx, "Args", "");
         let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
         let wf_name = new_input(window, cx, "Name", "");
-        let wf_trigger = new_input(window, cx, "Trigger (e.g. /review)", "");
+        let wf_trigger = new_input(window, cx, "Trigger (e.g. /review, optional)", "");
+        let wf_schedule = new_input(
+            window,
+            cx,
+            "Schedule (optional: every 30m, daily 09:00, weekdays 09:00)",
+            "",
+        );
         let wf_prompt = new_input(window, cx, "Prompt", "");
         let linear = new_input(
             window,
@@ -407,7 +429,10 @@ impl SettingsView {
             new_mcp_env,
             wf_name,
             wf_trigger,
+            wf_schedule,
             wf_prompt,
+            current_project,
+            projects,
             linear,
             jira,
             stats: None,
@@ -418,11 +443,21 @@ impl SettingsView {
             signout_tasks: HashMap::new(),
             notice: None,
             status: None,
+            sign_in_only: false,
         };
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
         view
+    }
+
+    /// The provider sign-in alone: the same agents, Tempa accounts and
+    /// sign-in terminal as Settings → Providers, without the rest of Settings.
+    pub fn sign_in_panel(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            sign_in_only: true,
+            ..Self::new(engine, None, window, cx)
+        }
     }
 
     fn refresh_agents(&mut self) {
@@ -541,6 +576,21 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
+        if self.sign_in_only {
+            let muted = cx.theme().muted_foreground;
+            return v_flex()
+                .w_full()
+                .gap_3()
+                .when_some(self.notice.clone(), |this, notice| {
+                    this.child(div().text_xs().text_color(palette.removed).child(notice))
+                })
+                .when_some(self.status.clone(), |this, status| {
+                    this.child(div().text_xs().text_color(muted).child(status))
+                })
+                .child(self.render_agents_section(cx))
+                .child(self.render_auth_terminal_section(cx))
+                .into_any_element();
+        }
         let body = match self.tab {
             SettingsTab::Providers => self.render_providers_tab(cx),
             SettingsTab::Appearance => self.render_appearance_tab(cx),
@@ -587,31 +637,38 @@ impl Render for SettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             }));
 
-        h_flex().size_full().min_h_0().child(rail).child(
-            div()
-                .id("settings-scroll")
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_y_scroll()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(760.))
-                        .mx_auto()
-                        .px_5()
-                        .py_4()
-                        .gap_3()
-                        .child(div().text_lg().font_semibold().child(self.tab.label()))
-                        .when_some(self.notice.clone(), |this, notice| {
-                            this.child(div().text_xs().text_color(palette.removed).child(notice))
-                        })
-                        .when_some(self.status.clone(), |this, status| {
-                            this.child(div().text_xs().text_color(muted).child(status))
-                        })
-                        .child(body),
-                ),
-        )
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .child(rail)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(760.))
+                            .mx_auto()
+                            .px_5()
+                            .py_4()
+                            .gap_3()
+                            .child(div().text_lg().font_semibold().child(self.tab.label()))
+                            .when_some(self.notice.clone(), |this, notice| {
+                                this.child(
+                                    div().text_xs().text_color(palette.removed).child(notice),
+                                )
+                            })
+                            .when_some(self.status.clone(), |this, status| {
+                                this.child(div().text_xs().text_color(muted).child(status))
+                            })
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

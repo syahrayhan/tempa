@@ -17,6 +17,7 @@ use gpui_kit::{
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
     QuitShortcut, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
+    WorkflowSchedule,
 };
 
 use super::{
@@ -142,12 +143,28 @@ impl SettingsView {
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = read_text(&self.wf_name, cx);
         let trigger = read_text(&self.wf_trigger, cx);
+        let schedule_text = read_text(&self.wf_schedule, cx);
         let prompt = read_text(&self.wf_prompt, cx);
-        if name.is_empty() || trigger.is_empty() || prompt.is_empty() {
-            self.notice = Some("Enter a workflow name, trigger and prompt.".into());
+        if name.is_empty() || prompt.is_empty() || (trigger.is_empty() && schedule_text.is_empty())
+        {
+            self.notice =
+                Some("Enter a workflow name, a prompt, and a trigger or schedule.".into());
             cx.notify();
             return;
         }
+        let schedule = if schedule_text.is_empty() {
+            None
+        } else {
+            match WorkflowSchedule::parse(&schedule_text) {
+                Ok(schedule) => Some(schedule),
+                Err(message) => {
+                    self.notice = Some(message.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let project_id = schedule.and(self.current_project.clone());
         let id = format!("wf-{}", slugify(&name));
         self.settings.workflows.retain(|w| w.id != id);
         self.settings.workflows.push(WorkflowConfig {
@@ -156,15 +173,40 @@ impl SettingsView {
             trigger,
             prompt,
             enabled: true,
+            schedule,
+            project_id,
         });
         for input in [
             self.wf_name.clone(),
             self.wf_trigger.clone(),
+            self.wf_schedule.clone(),
             self.wf_prompt.clone(),
         ] {
             clear_input(&input, window, cx);
         }
         self.save_settings(cx);
+    }
+
+    /// The second line of a workflow row: trigger, schedule (with its
+    /// project) and prompt.
+    fn workflow_summary(&self, workflow: &WorkflowConfig) -> String {
+        let mut parts = Vec::new();
+        if !workflow.trigger.is_empty() {
+            parts.push(workflow.trigger.clone());
+        }
+        if let Some(schedule) = workflow.schedule {
+            let project = workflow
+                .project_id
+                .as_ref()
+                .and_then(|id| self.projects.iter().find(|p| p.id == *id))
+                .map(|p| p.name.as_str());
+            parts.push(match project {
+                Some(name) => format!("{schedule} in {name}"),
+                None => format!("{schedule} in the open project"),
+            });
+        }
+        parts.push(workflow.prompt.clone());
+        parts.join("  ·  ")
     }
     // ----- Storage -----------------------------------------------------------
 
@@ -866,7 +908,7 @@ impl SettingsView {
                                     .font_family(look.mono.clone())
                                     .text_color(muted)
                                     .truncate()
-                                    .child(format!("{}  {}", workflow.trigger, workflow.prompt)),
+                                    .child(self.workflow_summary(workflow)),
                             ),
                     )
                     .child(
@@ -973,7 +1015,8 @@ impl SettingsView {
                         h_flex()
                             .gap_2()
                             .child(div().w(px(160.)).child(Input::new(&self.wf_name)))
-                            .child(div().flex_1().child(Input::new(&self.wf_trigger)))
+                            .child(div().w(px(160.)).child(Input::new(&self.wf_trigger)))
+                            .child(div().flex_1().child(Input::new(&self.wf_schedule)))
                             .into_any_element(),
                         h_flex()
                             .gap_2()

@@ -3,9 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 use tempa_acp::AgentLaunch;
+use tempa_core::ProjectId;
 
 use crate::engine::Engine;
 use crate::error::Result;
+use crate::schedule::WorkflowSchedule;
 
 const SETTINGS_KEY: &str = "app_settings";
 const CUSTOM_PROVIDERS_KEY: &str = "custom_providers";
@@ -216,15 +218,25 @@ pub struct McpServerConfig {
 }
 
 /// A user-defined workflow: a named prompt fired by a trigger (for example a
-/// slash command).
+/// slash command) or on a schedule while the app is open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowConfig {
     pub id: String,
     pub name: String,
+    /// Slash command that names the workflow; may be empty for a workflow
+    /// that only runs on its schedule.
+    #[serde(default)]
     pub trigger: String,
     pub prompt: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// When set, the workflow also runs on this schedule while Tempa is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<WorkflowSchedule>,
+    /// Project a scheduled run starts its thread in. `None` uses the project
+    /// open at the time of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
 }
 
 /// Overrides the launch of a built-in provider.
@@ -750,6 +762,12 @@ mod tests {
                 trigger: "/review".into(),
                 prompt: "review the diff".into(),
                 enabled: false,
+                schedule: Some(WorkflowSchedule::Daily {
+                    hour: 9,
+                    minute: 30,
+                    weekdays_only: true,
+                }),
+                project_id: Some("p1".into()),
             }],
             linear_workspace: "acme".into(),
             jira_site: "acme.atlassian.net".into(),
@@ -761,6 +779,11 @@ mod tests {
         let mcp: McpServerConfig =
             serde_json::from_str(r#"{"id":"a","name":"A","command":"c"}"#).unwrap();
         assert!(mcp.enabled && mcp.args.is_empty());
+
+        // Workflows saved before schedules existed still load.
+        let wf: WorkflowConfig =
+            serde_json::from_str(r#"{"id":"w","name":"W","trigger":"/w","prompt":"p"}"#).unwrap();
+        assert!(wf.enabled && wf.schedule.is_none() && wf.project_id.is_none());
     }
 
     #[test]
