@@ -24,6 +24,8 @@ pub(crate) struct Inner {
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
+    /// How to start Tempa's own MCP server, when the host app can run it.
+    pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -165,6 +167,34 @@ impl Engine {
 
     /// Opens the engine on a private in-memory database. `data_dir` is only
     /// used for worktrees and is created on demand.
+    /// Opens the database in `data_dir` for a helper process that runs next
+    /// to the app, such as the MCP server: unlike [`Engine::open`] it leaves
+    /// runs the app may still be recording alone.
+    pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
+        let store = Store::open(data_dir.join("tempa.db"))?;
+        Ok(Engine::with_store(store, data_dir))
+    }
+
+    /// Sets how agents start Tempa's own MCP server (see
+    /// [`crate::serve_mcp`]); `None` when the host app can't run it. Agents
+    /// get it while the `share_chats_with_agents` setting is on.
+    pub fn set_builtin_mcp(&self, spec: Option<tempa_acp::McpServerSpec>) {
+        *self
+            .inner
+            .builtin_mcp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spec;
+    }
+
+    /// The spec [`Engine::set_builtin_mcp`] set.
+    pub fn builtin_mcp(&self) -> Option<tempa_acp::McpServerSpec> {
+        self.inner
+            .builtin_mcp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn in_memory(data_dir: &Path) -> Result<Engine> {
         Ok(Engine::with_store(Store::open_in_memory()?, data_dir))
     }
@@ -175,6 +205,7 @@ impl Engine {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
                 injected_memories: Mutex::new(HashMap::new()),
+                builtin_mcp: Mutex::new(None),
             }),
         }
     }

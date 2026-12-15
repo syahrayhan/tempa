@@ -55,8 +55,45 @@ fn install_panic_hook(data_dir: &std::path::Path) {
     }));
 }
 
+/// `tempa mcp-server`: serves Tempa's own MCP server on stdin/stdout for an
+/// agent, reading the same database as the app.
+fn serve_mcp(data_dir: &std::path::Path) -> ! {
+    let engine = match Engine::open_for_helper(data_dir) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!(
+                "tempa mcp-server: can't open {}: {error}",
+                data_dir.display()
+            );
+            std::process::exit(1);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.to_path_buf());
+    let stdin = std::io::stdin();
+    let result = tempa_engine::serve_mcp(&engine, &cwd, stdin.lock(), std::io::stdout().lock());
+    std::process::exit(i32::from(result.is_err()));
+}
+
+/// How agents start [`serve_mcp`]: this executable with `mcp-server`, and
+/// the data folder in `TEMPA_DATA_DIR`.
+fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<tempa_acp::McpServerSpec> {
+    let exe = std::env::current_exe().ok()?;
+    Some(tempa_acp::McpServerSpec {
+        name: tempa_engine::MCP_SERVER_NAME.to_owned(),
+        command: exe.to_string_lossy().into_owned(),
+        args: vec![tempa_engine::MCP_SERVER_ARG.to_owned()],
+        env: vec![(
+            "TEMPA_DATA_DIR".to_owned(),
+            data_dir.to_string_lossy().into_owned(),
+        )],
+    })
+}
+
 fn main() {
     let data_dir = data_dir();
+    if std::env::args().nth(1).as_deref() == Some(tempa_engine::MCP_SERVER_ARG) {
+        serve_mcp(&data_dir);
+    }
     install_panic_hook(&data_dir);
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
@@ -68,6 +105,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
     let settings = engine.settings().unwrap_or_default();
     // Start the login shell now so the first agent spawn does not wait for it.
     std::thread::spawn(|| {

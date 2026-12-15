@@ -572,6 +572,12 @@ impl SettingsView {
             |s, v| s.resume_after_limit = v,
             cx,
         );
+        let share_chats = self.toggle(
+            "share-chats-with-agents",
+            s.share_chats_with_agents,
+            |s, v| s.share_chats_with_agents = v,
+            cx,
+        );
         let quit = self.segmented(
             "quit",
             &[
@@ -624,6 +630,15 @@ impl SettingsView {
                             .into(),
                     ),
                     resume,
+                ),
+                setting_row(
+                    &look,
+                    "Let agents search your chats",
+                    Some(
+                        "Give every agent Tempa's MCP server, so it can find and read earlier chats with any agent"
+                            .into(),
+                    ),
+                    share_chats,
                 ),
                 setting_row(&look, "Quit shortcut", None, quit),
             ],
