@@ -1878,10 +1878,17 @@ fn checkpoint_label(checkpoint: &tempa_git::Checkpoint, now_ms: u64) -> String {
         short_id(&checkpoint.id),
         relative_age(now_ms, checkpoint.created_at_ms)
     );
-    if checkpoint.label.trim().is_empty() {
+    // A turn's checkpoint is labelled "run-N <thread id>"; the id only helps
+    // a rewind find it.
+    let label = checkpoint.label.trim();
+    let label = match label.split_once(' ') {
+        Some((run, _)) if run.starts_with("run-") => run,
+        _ => label,
+    };
+    if label.is_empty() {
         base
     } else {
-        format!("{base}  {}", checkpoint.label.trim())
+        format!("{base}  {label}")
     }
 }
 

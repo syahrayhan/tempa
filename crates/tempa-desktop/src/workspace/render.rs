@@ -1314,12 +1314,87 @@ impl Workspace {
                     .shadow_xs()
                     .text_sm()
                     .child(item.text.clone());
+                // Rewind and edit sit under the bubble while it is hovered.
+                let hover_key = SharedString::from(format!("user-{}", item.id));
+                let on_hover = cx.listener({
+                    let key = hover_key.clone();
+                    move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_row = Some(key.clone());
+                        } else if this.hovered_row.as_ref() == Some(&key) {
+                            this.hovered_row = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }
+                });
+                let rewindable = item.run_id.is_some()
+                    && open.running.is_none()
+                    && !self.preparing.contains(&open.thread.id);
+                let actions =
+                    (rewindable && self.hovered_row.as_ref() == Some(&hover_key)).then(|| {
+                        let owner = cx.entity().downgrade();
+                        let drops_later = Self::rewind_drops_later_turns(open, &item.id);
+                        let edit_id = item.id.clone();
+                        let edit_owner = owner.clone();
+                        let files_id = item.id.clone();
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(element_id("edit-from-here"))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Pencil)
+                                    .accessibility_label("Edit from here")
+                                    .tooltip(
+                                        "Take this message and everything after it out of the \
+                                         thread and edit it. Files stay as they are.",
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        Self::ask_rewind(
+                                            &edit_owner,
+                                            edit_id.clone(),
+                                            false,
+                                            drops_later,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new(element_id("rewind-files"))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Undo2)
+                                    .accessibility_label("Rewind chat and files")
+                                    .tooltip(
+                                        "Rewind the thread and put the files back to before \
+                                         this message",
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        Self::ask_rewind(
+                                            &owner,
+                                            files_id.clone(),
+                                            true,
+                                            drops_later,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    });
                 let used = memories_used(item);
                 if used.is_empty() {
-                    return h_flex()
+                    return v_flex()
+                        .id(element_id("user-turn"))
                         .w_full()
-                        .justify_end()
+                        .items_end()
+                        .gap_1()
+                        .on_hover(on_hover)
                         .child(bubble)
+                        .children(actions)
                         .into_any_element();
                 }
                 // One element per item keeps the transcript 1:1 with `open.items`.
@@ -1407,11 +1482,13 @@ impl Workspace {
                 // The memory label and its card belong to the user's turn, so they
                 // follow the bubble to the right edge.
                 v_flex()
+                    .id(element_id("user-turn"))
                     .w_full()
                     .items_end()
                     .gap_1()
+                    .on_hover(on_hover)
                     .child(bubble)
-                    .child(h_flex().px_1().child(pill))
+                    .child(h_flex().px_1().gap_2().child(pill).children(actions))
                     .children(card)
                     .into_any_element()
             }

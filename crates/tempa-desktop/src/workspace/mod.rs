@@ -353,6 +353,7 @@ mod markers;
 mod panels;
 mod queue;
 mod render;
+mod rewind;
 mod scripts;
 mod threads;
 mod turn;

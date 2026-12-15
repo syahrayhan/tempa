@@ -38,6 +38,7 @@ mod fork;
 mod memory;
 mod recorder;
 mod resume;
+mod rewind;
 mod schedule;
 mod settings;
 mod threads;
@@ -55,6 +56,7 @@ pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use resume::RESTORE_TIMEOUT;
+pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
