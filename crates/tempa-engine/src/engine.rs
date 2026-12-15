@@ -75,6 +75,12 @@ pub struct AgentChoice {
     pub models: Vec<PresetModel>,
     /// Curated session options (effort, thought_level, agent, variant, ...).
     pub options: Vec<PresetOption>,
+    /// The Tempa account the agent runs on, for providers that only run on
+    /// Tempa's own accounts (see [`crate::is_managed_provider`]).
+    pub account: Option<crate::ProviderAccount>,
+    /// The provider only runs on Tempa's own accounts and none is set up yet:
+    /// [`Engine::connect`] refuses until one is added in Settings.
+    pub needs_account: bool,
 }
 
 impl AgentChoice {
@@ -321,6 +327,8 @@ impl Engine {
                     values: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
                     default: "medium".to_owned(),
                 }],
+                account: None,
+                needs_account: false,
             }
         };
         let mut choices = vec![
@@ -345,12 +353,23 @@ impl Engine {
                 .first()
                 .map(|m| m.id.clone())
                 .unwrap_or_else(|| "default".to_owned());
-            let default_account = tempa_acp::Profile {
-                dir: None,
+            // Claude Code and Antigravity run on Tempa's own account, never on
+            // the one signed in to in the user's terminal.
+            let managed = crate::is_managed_provider(&preset.id);
+            let account = managed
+                .then(|| self.active_provider_account(&preset.id).ok().flatten())
+                .flatten();
+            let account_dir = account
+                .as_ref()
+                .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
+            let profile = tempa_acp::Profile {
+                dir: account_dir.as_deref(),
                 mode: tempa_acp::AuthMode::OfficialCli,
             };
-            tempa_acp::isolate(&preset.id, &mut preset.launch, &default_account);
+            tempa_acp::isolate(&preset.id, &mut preset.launch, &profile);
             AgentChoice {
+                needs_account: managed && account_dir.is_none(),
+                account,
                 available: tempa_acp::is_preset_available(&preset),
                 id: preset.id.clone(),
                 label: preset.label,
@@ -382,6 +401,8 @@ impl Engine {
                         label: default_model,
                     }],
                     options: Vec::new(),
+                    account: None,
+                    needs_account: false,
                 });
             }
         }
@@ -396,6 +417,12 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        if choice.needs_account {
+            return Err(Error::Invalid(format!(
+                "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
+                choice.label
+            )));
+        }
         Ok(AgentConnection::spawn(
             choice.launch.clone(),
             workdir.to_path_buf(),

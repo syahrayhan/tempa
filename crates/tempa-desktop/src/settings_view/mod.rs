@@ -1,6 +1,7 @@
 //! Application settings surface (`Cmd+,` / `Ctrl+,`): a navigation rail and a
 //! scrollable pane with eight tabs.
-//! - **Providers**: ACP agents, per-provider binary overrides, custom providers.
+//! - **Providers**: ACP agents, Tempa's own provider accounts, per-provider
+//!   binary overrides, custom providers.
 //! - **Appearance**: colour mode, theme presets, typography, chat width, diff layout.
 //! - **Behavior**: send shortcut, streaming, default modes, composer toggles.
 //! - **Threads & Projects**: isolation, confirmations, sidebar, title prompt.
@@ -31,7 +32,9 @@ use gpui_kit::{
 use tempa_acp::AgentLaunch;
 use tempa_acp::AuthStatus;
 use tempa_core::{Project, ProjectId};
-use tempa_engine::{AgentChoice, AppSettings, CustomProviderConfig, Engine, StorageStats};
+use tempa_engine::{
+    AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
+};
 
 use crate::terminal_view::TerminalView;
 use crate::theme;
@@ -269,8 +272,14 @@ pub struct SettingsView {
     auth: HashMap<String, AuthProbe>,
     /// Probe in flight (or finished) per provider id; replacing one cancels it.
     auth_tasks: HashMap<String, Task<()>>,
-    /// Provider whose sign-out awaits confirmation.
+    /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
+    /// Tempa's own accounts per managed provider id.
+    accounts: HashMap<String, Vec<ProviderAccount>>,
+    /// Name for the next account added to a managed provider.
+    new_account_label: Entity<InputState>,
+    /// Auth key of the account whose removal awaits confirmation.
+    confirm_remove: Option<String>,
     // Appearance
     color_background: Entity<InputState>,
     color_sidebar: Entity<InputState>,
@@ -301,7 +310,7 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
-    /// Sign-out in flight (or finished) per provider id.
+    /// Sign-out or account removal in flight (or finished) per auth key.
     signout_tasks: HashMap<String, Task<()>>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
@@ -325,6 +334,7 @@ impl SettingsView {
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
         let new_args = new_input(window, cx, "Args (e.g. --acp)", "");
         let new_model = new_input(window, cx, "Default model (default)", "");
+        let new_account_label = new_input(window, cx, "Account name (optional, e.g. Work)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
         let title_instructions = new_input(
@@ -383,6 +393,9 @@ impl SettingsView {
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             confirm_signout: None,
+            accounts: HashMap::new(),
+            new_account_label,
+            confirm_remove: None,
             color_background,
             color_sidebar,
             color_surface,
@@ -417,6 +430,16 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.agents = self.engine.agents();
+        self.accounts = tempa_engine::MANAGED_PROVIDERS
+            .iter()
+            .map(|&id| {
+                let list = self.engine.provider_accounts(id).unwrap_or_else(|e| {
+                    log::warn!("reading {id} accounts failed: {e}");
+                    Vec::new()
+                });
+                (id.to_owned(), list)
+            })
+            .collect();
         self.clis = CLI_TOOLS
             .iter()
             .map(|&tool| {
