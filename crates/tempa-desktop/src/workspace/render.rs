@@ -99,6 +99,26 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("toggle-compare")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Sparkles)
+                                .toggled(self.compare_bar_open)
+                                .selected(self.compare_bar_open)
+                                .accessibility_label("Compare agents")
+                                .tooltip("Send one task to several agents and compare the results")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.compare_bar_open {
+                                        this.compare_bar_open = false;
+                                        cx.notify();
+                                    } else {
+                                        this.open_compare_bar("", window, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when(self.open.is_some(), |this| this.child(title_divider(cx)))
                     .child(
                         Button::new("toggle-explorer")
@@ -2488,6 +2508,125 @@ impl Workspace {
                                 this.queued_prompt = None;
                                 cx.notify();
                             })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(comparison) = &self.open_comparison
+            && let Some(open) = &self.open
+        {
+            let others = comparison.candidates.len().saturating_sub(1);
+            let text = match &comparison.winner {
+                Some(winner) if *winner == open.thread.id => {
+                    format!(
+                        "You kept this result over {others} other {}.",
+                        agents_word(others)
+                    )
+                }
+                Some(_) => "Another agent's result was kept for this task.".to_string(),
+                None => format!("{others} other {} got the same task.", agents_word(others)),
+            };
+            out.push(
+                h_flex()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .text_xs()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .text_color(palette.text_secondary)
+                    .child(Icon::new(IconName::Sparkles).xsmall())
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .child(
+                        Button::new("compare-open-review")
+                            .ghost()
+                            .xsmall()
+                            .label("Compare results")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_review(window, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if self.compare_bar_open {
+            let picks = self.compare_picks.clone();
+            let chips = self
+                .agents
+                .iter()
+                .enumerate()
+                .filter(|(_, agent)| can_compare(agent))
+                .map(|(ix, agent)| {
+                    let picked = picks.contains(&agent.id);
+                    let id = agent.id.clone();
+                    Button::new(("compare-agent", ix))
+                        .xsmall()
+                        .when(picked, |b| b.primary())
+                        .when(!picked, |b| b.ghost())
+                        .label(agent.label.clone())
+                        .selected(picked)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_compare_pick(&id, cx)),
+                        )
+                });
+            let count = picks.len();
+            out.push(
+                v_flex()
+                    .px_3()
+                    .py_1p5()
+                    .gap_1p5()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .mr_1()
+                                    .child("Compare"),
+                            )
+                            .children(chips),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Icon::new(IconName::Sparkles).xsmall())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.compare_input).small()),
+                            )
+                            .child(
+                                Button::new("compare-submit")
+                                    .primary()
+                                    .xsmall()
+                                    .label(format!("Run {count} {}", agents_word(count)))
+                                    .disabled(count < tempa_engine::MIN_COMPARE_AGENTS)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_comparison_from_input(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("compare-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.compare_bar_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .into_any_element(),
             );

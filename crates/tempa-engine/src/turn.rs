@@ -70,9 +70,10 @@ impl Engine {
     /// work tree and works out what history the agent needs.
     ///
     /// `native_alive` says whether the agent process behind the session's
-    /// native session is still running. When it is not, the provider remembers
-    /// nothing, so the native session id is cleared and the whole thread is
-    /// handed over.
+    /// native session is still running, or was brought back on a restarted
+    /// process with [`Engine::restore_native_session`]. When it is not, the
+    /// provider remembers nothing, so the native session id is cleared and the
+    /// whole thread is handed over.
     ///
     /// A handoff happens only when something has to be carried or omitted;
     /// it is stored as `Pending` and becomes `Inline` when the turn finishes

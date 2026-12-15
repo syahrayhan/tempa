@@ -1,0 +1,500 @@
+//! Tempa-owned provider accounts.
+//!
+//! For the providers in [`MANAGED_PROVIDERS`] Tempa never uses the account the
+//! user signed in to in their terminal. Each Tempa account is a private config
+//! home under `data_dir/accounts/<provider>/<account>`, and the vendor CLI is
+//! pointed at it through its own variables and flags (see
+//! [`tempa_acp::isolate`]). The CLI signs in, stores and refreshes its own
+//! credentials there (or, for Claude Code on macOS, in a Keychain item scoped
+//! to that directory); Tempa only starts the CLI and never reads them.
+//!
+//! A provider can have several accounts; one of them is active and every new
+//! agent connection of that provider runs on it.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+
+const ACCOUNTS_KEY: &str = "provider_accounts";
+const ACCOUNTS_BACKUP_KEY: &str = "provider_accounts_corrupt_backup";
+/// Folder under the data directory that holds every account's config home.
+const ACCOUNTS_DIR: &str = "accounts";
+
+/// Providers whose agents only run on Tempa's own accounts.
+pub const MANAGED_PROVIDERS: [&str; 2] = ["claude-code", "antigravity"];
+
+/// Whether `provider` runs on Tempa's own accounts instead of the terminal's.
+pub fn is_managed_provider(provider: &str) -> bool {
+    MANAGED_PROVIDERS.contains(&provider)
+}
+
+/// One Tempa account of a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderAccount {
+    /// Stable id, unique within the provider; also the folder name.
+    pub id: String,
+    /// Provider preset id, such as `claude-code`.
+    pub provider_id: String,
+    /// Name shown in menus.
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ActiveAccount {
+    provider_id: String,
+    account_id: String,
+}
+
+/// Everything stored under [`ACCOUNTS_KEY`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct AccountBook {
+    accounts: Vec<ProviderAccount>,
+    active: Vec<ActiveAccount>,
+}
+
+impl AccountBook {
+    fn active_id(&self, provider: &str) -> Option<&str> {
+        self.active
+            .iter()
+            .find(|a| a.provider_id == provider)
+            .map(|a| a.account_id.as_str())
+            .filter(|id| self.find(provider, id).is_some())
+    }
+
+    fn find(&self, provider: &str, id: &str) -> Option<&ProviderAccount> {
+        self.accounts
+            .iter()
+            .find(|a| a.provider_id == provider && a.id == id)
+    }
+
+    fn set_active(&mut self, provider: &str, id: Option<&str>) {
+        self.active.retain(|a| a.provider_id != provider);
+        if let Some(id) = id {
+            self.active.push(ActiveAccount {
+                provider_id: provider.to_owned(),
+                account_id: id.to_owned(),
+            });
+        }
+    }
+
+    /// The first `accountN` id not taken in `provider`.
+    fn next_id(&self, provider: &str) -> (String, usize) {
+        (1..)
+            .map(|n| (format!("account{n}"), n))
+            .find(|(id, _)| self.find(provider, id).is_none())
+            .expect("an unbounded range always has a free id")
+    }
+}
+
+/// Ids become folder names, so only plain ones are accepted.
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn ensure_managed(provider: &str) -> Result<()> {
+    if is_managed_provider(provider) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "{provider} does not use Tempa accounts"
+        )))
+    }
+}
+
+/// Config home of `account` under `data_dir`.
+pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Option<PathBuf> {
+    (is_managed_provider(&account.provider_id) && is_safe_id(&account.id)).then(|| {
+        data_dir
+            .join(ACCOUNTS_DIR)
+            .join(&account.provider_id)
+            .join(&account.id)
+    })
+}
+
+impl Engine {
+    fn account_book(&self) -> Result<AccountBook> {
+        let Some(raw) = self.inner.store.get_setting(ACCOUNTS_KEY)? else {
+            return Ok(AccountBook::default());
+        };
+        match serde_json::from_str::<AccountBook>(&raw) {
+            Ok(mut book) => {
+                // Never hand out a path built from a tampered entry.
+                book.accounts
+                    .retain(|a| is_managed_provider(&a.provider_id) && is_safe_id(&a.id));
+                Ok(book)
+            }
+            Err(e) => {
+                if let Err(e) = self.inner.store.set_setting(ACCOUNTS_BACKUP_KEY, &raw) {
+                    log::warn!("backing up corrupt provider accounts failed: {e}");
+                }
+                Err(Error::Invalid(format!(
+                    "stored provider accounts are unreadable ({e}); raw copy kept under `{ACCOUNTS_BACKUP_KEY}`"
+                )))
+            }
+        }
+    }
+
+    fn save_account_book(&self, book: &AccountBook) -> Result<()> {
+        let json = serde_json::to_string(book)
+            .map_err(|e| Error::Invalid(format!("serializing provider accounts: {e}")))?;
+        self.inner.store.set_setting(ACCOUNTS_KEY, &json)?;
+        Ok(())
+    }
+
+    /// The Tempa accounts of `provider`, in the order they were added.
+    pub fn provider_accounts(&self, provider: &str) -> Result<Vec<ProviderAccount>> {
+        Ok(self
+            .account_book()?
+            .accounts
+            .into_iter()
+            .filter(|a| a.provider_id == provider)
+            .collect())
+    }
+
+    /// The account new connections of `provider` run on, if any.
+    pub fn active_provider_account(&self, provider: &str) -> Result<Option<ProviderAccount>> {
+        let book = self.account_book()?;
+        Ok(book
+            .active_id(provider)
+            .and_then(|id| book.find(provider, id))
+            .cloned())
+    }
+
+    /// The config home the vendor CLI uses for `account`.
+    pub fn provider_account_dir(&self, account: &ProviderAccount) -> Result<PathBuf> {
+        account_dir_in(&self.inner.data_dir, account)
+            .ok_or_else(|| Error::Invalid(format!("invalid account `{}`", account.id)))
+    }
+
+    /// Adds a Tempa account to `provider` and creates its private config home.
+    /// An empty `label` becomes `Account N`. The first account of a provider
+    /// becomes its active one. The account still has to sign in.
+    pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
+        ensure_managed(provider)?;
+        let mut book = self.account_book()?;
+        let (id, n) = book.next_id(provider);
+        let label = match label.trim() {
+            "" => format!("Account {n}"),
+            text => text.to_owned(),
+        };
+        let account = ProviderAccount {
+            id,
+            provider_id: provider.to_owned(),
+            label,
+        };
+        let dir = self.provider_account_dir(&account)?;
+        tempa_acp::prepare_profile(provider, &dir, tempa_acp::AuthMode::OfficialCli)
+            .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
+        book.accounts.push(account.clone());
+        if book.active_id(provider).is_none() {
+            book.set_active(provider, Some(&account.id));
+        }
+        self.save_account_book(&book)?;
+        Ok(account)
+    }
+
+    /// Renames account `id` of `provider`.
+    pub fn rename_provider_account(&self, provider: &str, id: &str, label: &str) -> Result<()> {
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(Error::Invalid("an account needs a name".to_owned()));
+        }
+        let mut book = self.account_book()?;
+        let account = book
+            .accounts
+            .iter_mut()
+            .find(|a| a.provider_id == provider && a.id == id)
+            .ok_or_else(|| Error::not_found("account", id))?;
+        account.label = label.to_owned();
+        self.save_account_book(&book)
+    }
+
+    /// Makes account `id` the one new connections of `provider` run on.
+    pub fn set_active_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        let mut book = self.account_book()?;
+        if book.find(provider, id).is_none() {
+            return Err(Error::not_found("account", id));
+        }
+        book.set_active(provider, Some(id));
+        self.save_account_book(&book)
+    }
+
+    /// Forgets account `id` of `provider` and deletes its config home. Sign it
+    /// out through the CLI first: on macOS Claude Code keeps the credential in
+    /// the Keychain, outside the folder. Another account becomes active when
+    /// the removed one was.
+    pub fn remove_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        let mut book = self.account_book()?;
+        let account = book
+            .find(provider, id)
+            .cloned()
+            .ok_or_else(|| Error::not_found("account", id))?;
+        let dir = self.provider_account_dir(&account)?;
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io(format!("removing {}", dir.display()), e));
+            }
+            _ => {}
+        }
+        book.accounts
+            .retain(|a| !(a.provider_id == provider && a.id == id));
+        if book.active_id(provider).is_none() {
+            let next = book
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == provider)
+                .map(|a| a.id.clone());
+            book.set_active(provider, next.as_deref());
+        }
+        self.save_account_book(&book)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        (dir, engine)
+    }
+
+    #[test]
+    fn only_claude_code_and_antigravity_are_managed() {
+        assert!(is_managed_provider("claude-code"));
+        assert!(is_managed_provider("antigravity"));
+        assert!(!is_managed_provider("codex"));
+        let (_d, engine) = engine();
+        assert!(engine.add_provider_account("codex", "").is_err());
+    }
+
+    #[test]
+    fn first_account_is_active_and_gets_a_private_home() {
+        let (d, engine) = engine();
+        assert!(
+            engine
+                .active_provider_account("claude-code")
+                .unwrap()
+                .is_none()
+        );
+        let a = engine.add_provider_account("claude-code", "").unwrap();
+        assert_eq!(a.id, "account1");
+        assert_eq!(a.label, "Account 1");
+        let b = engine
+            .add_provider_account("claude-code", " Work ")
+            .unwrap();
+        assert_eq!(b.id, "account2");
+        assert_eq!(b.label, "Work");
+        assert_eq!(
+            engine.active_provider_account("claude-code").unwrap(),
+            Some(a.clone())
+        );
+        let dir = engine.provider_account_dir(&a).unwrap();
+        assert_eq!(dir, d.path().join("accounts/claude-code/account1"));
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // Providers keep separate lists.
+        assert!(engine.provider_accounts("antigravity").unwrap().is_empty());
+        assert_eq!(engine.provider_accounts("claude-code").unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn antigravity_account_gets_file_based_sign_in_settings() {
+        let (_d, engine) = engine();
+        let a = engine.add_provider_account("antigravity", "").unwrap();
+        let dir = engine.provider_account_dir(&a).unwrap();
+        assert!(dir.join("antigravity-acp/settings.json").is_file());
+    }
+
+    #[test]
+    fn switching_renaming_and_removing() {
+        let (_d, engine) = engine();
+        let a = engine.add_provider_account("antigravity", "").unwrap();
+        let b = engine.add_provider_account("antigravity", "").unwrap();
+        engine
+            .set_active_provider_account("antigravity", &b.id)
+            .unwrap();
+        assert_eq!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .unwrap()
+                .id,
+            b.id
+        );
+        assert!(
+            engine
+                .set_active_provider_account("antigravity", "nope")
+                .is_err()
+        );
+        engine
+            .rename_provider_account("antigravity", &a.id, "Personal")
+            .unwrap();
+        assert!(
+            engine
+                .rename_provider_account("antigravity", &a.id, " ")
+                .is_err()
+        );
+
+        let b_dir = engine.provider_account_dir(&b).unwrap();
+        engine
+            .remove_provider_account("antigravity", &b.id)
+            .unwrap();
+        assert!(!b_dir.exists());
+        let active = engine
+            .active_provider_account("antigravity")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (active.id.as_str(), active.label.as_str()),
+            ("account1", "Personal")
+        );
+
+        // A freed id is reused.
+        let c = engine.add_provider_account("antigravity", "").unwrap();
+        assert_eq!(c.id, "account2");
+
+        engine
+            .remove_provider_account("antigravity", &a.id)
+            .unwrap();
+        engine
+            .remove_provider_account("antigravity", &c.id)
+            .unwrap();
+        assert!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tampered_ids_never_become_paths() {
+        let (_d, engine) = engine();
+        let raw = r#"{"accounts":[{"id":"../../etc","provider_id":"claude-code","label":"x"},{"id":"ok","provider_id":"codex","label":"y"}],"active":[{"provider_id":"claude-code","account_id":"../../etc"}]}"#;
+        engine.inner.store.set_setting(ACCOUNTS_KEY, raw).unwrap();
+        assert!(engine.provider_accounts("claude-code").unwrap().is_empty());
+        assert!(engine.provider_accounts("codex").unwrap().is_empty());
+        assert!(
+            engine
+                .active_provider_account("claude-code")
+                .unwrap()
+                .is_none()
+        );
+        let bad = ProviderAccount {
+            id: "../x".into(),
+            provider_id: "claude-code".into(),
+            label: String::new(),
+        };
+        assert!(engine.provider_account_dir(&bad).is_err());
+    }
+
+    fn env_of<'a>(choice: &'a crate::AgentChoice, key: &str) -> Option<&'a str> {
+        choice
+            .launch
+            .env
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn agents_run_on_the_active_tempa_account() {
+        let (d, engine) = engine();
+        let choice = |id: &str| {
+            engine
+                .agents()
+                .into_iter()
+                .find(|c| c.id == id)
+                .expect("preset exists")
+        };
+        // No account yet: the terminal's login is never used as a fallback.
+        let claude = choice("claude-code");
+        assert!(claude.needs_account);
+        assert!(claude.account.is_none());
+        assert!(env_of(&claude, "CLAUDE_CONFIG_DIR").is_none());
+        let err = engine.connect(&claude, d.path()).unwrap_err();
+        assert!(err.to_string().contains("Tempa account"), "{err}");
+        // Other providers keep the default account.
+        let codex = choice("codex");
+        assert!(!codex.needs_account);
+        assert!(env_of(&codex, "CODEX_HOME").is_none());
+
+        let a = engine.add_provider_account("claude-code", "").unwrap();
+        let b = engine.add_provider_account("claude-code", "").unwrap();
+        let claude = choice("claude-code");
+        assert!(!claude.needs_account);
+        assert_eq!(claude.account.as_ref(), Some(&a));
+        let a_dir = engine.provider_account_dir(&a).unwrap();
+        assert_eq!(
+            env_of(&claude, "CLAUDE_CONFIG_DIR"),
+            Some(a_dir.to_string_lossy().as_ref())
+        );
+        assert!(env_of(&claude, "HOME").is_none());
+        assert!(
+            claude
+                .launch
+                .env_remove
+                .iter()
+                .any(|v| v == "ANTHROPIC_API_KEY")
+        );
+
+        engine
+            .set_active_provider_account("claude-code", &b.id)
+            .unwrap();
+        let b_dir = engine.provider_account_dir(&b).unwrap();
+        assert_eq!(
+            env_of(&choice("claude-code"), "CLAUDE_CONFIG_DIR"),
+            Some(b_dir.to_string_lossy().as_ref())
+        );
+
+        let agy_account = engine.add_provider_account("antigravity", "").unwrap();
+        let agy_dir = engine.provider_account_dir(&agy_account).unwrap();
+        let agy = choice("antigravity");
+        let dir_arg = agy_dir.to_string_lossy().into_owned();
+        assert_eq!(
+            agy.launch.args,
+            [
+                "acp",
+                "--gemini-dir",
+                dir_arg.as_str(),
+                "--app-data-dir",
+                "antigravity-acp"
+            ]
+        );
+    }
+
+    #[test]
+    fn corrupt_book_is_backed_up() {
+        let (_d, engine) = engine();
+        engine
+            .inner
+            .store
+            .set_setting(ACCOUNTS_KEY, "{oops")
+            .unwrap();
+        assert!(engine.provider_accounts("claude-code").is_err());
+        assert_eq!(
+            engine
+                .inner
+                .store
+                .get_setting(ACCOUNTS_BACKUP_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("{oops")
+        );
+    }
+}

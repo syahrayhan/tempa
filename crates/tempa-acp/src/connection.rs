@@ -4,7 +4,7 @@
 //! handle methods never block on a full pipe), a reader parsing stdout, and a
 //! stderr forwarder. All shared state lives in [`Core`] behind one mutex.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,6 +31,39 @@ const AUTH_REQUIRED_CODE: i64 = -32000;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+/// `session/update` kinds that carry conversation history. While a
+/// `session/load` is replaying, these are dropped: the client already has the
+/// history and must not record it twice.
+const HISTORY_UPDATES: [&str; 6] = [
+    "user_message_chunk",
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "plan",
+];
+
+/// How [`AgentConnection::restore_session`] brought a stored session back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRestore {
+    /// `session/resume`: the agent restored its context without replaying it.
+    Resumed,
+    /// `session/load`: the agent replayed its history, which this client
+    /// dropped because the caller already has it.
+    Loaded,
+}
+
+impl SessionRestore {
+    fn method(self) -> &'static str {
+        match self {
+            SessionRestore::Resumed => "session/resume",
+            SessionRestore::Loaded => "session/load",
+        }
+    }
+}
+
+/// Where the outcome of a restore request goes, for blocking callers.
+type RestoreDone = mpsc::Sender<std::result::Result<(), String>>;
 
 /// Options for the client side of the connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +96,11 @@ enum Pending {
     NewSession {
         cwd: PathBuf,
     },
-    LoadSession {
+    Restore {
+        how: SessionRestore,
         session_id: String,
         cwd: PathBuf,
+        done: Option<RestoreDone>,
     },
     Prompt {
         session_id: String,
@@ -91,7 +126,7 @@ impl Pending {
         match self {
             Pending::Initialize(_) => "initialize",
             Pending::NewSession { .. } => "session/new",
-            Pending::LoadSession { .. } => "session/load",
+            Pending::Restore { how, .. } => how.method(),
             Pending::Prompt { .. } => "session/prompt",
             Pending::SetModel { .. } => "session/set_model",
             Pending::SetMode { .. } => "session/set_mode",
@@ -114,6 +149,8 @@ struct State {
     session_roots: HashMap<String, PathBuf>,
     next_permission: u64,
     auth_methods: Vec<AuthMethod>,
+    /// Sessions whose `session/load` history replay is being dropped.
+    replaying: HashSet<String>,
 }
 
 struct Core {
@@ -126,6 +163,7 @@ struct Core {
     state: Mutex<State>,
     next_id: AtomicU64,
     can_load_session: AtomicBool,
+    can_resume_session: AtomicBool,
     supports_images: AtomicBool,
     closing: AtomicBool,
     exited: AtomicBool,
@@ -168,13 +206,80 @@ impl Core {
     }
 
     fn send_request(&self, method: &str, params: Value, pending: Pending) -> Result<()> {
+        self.send_request_id(method, params, pending).map(|_| ())
+    }
+
+    /// Like [`Core::send_request`], returning the request id.
+    fn send_request_id(&self, method: &str, params: Value, pending: Pending) -> Result<u64> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         // Register before sending so a fast response cannot be missed.
         lock(&self.state).pending.insert(id, pending);
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.send_json(&message).inspect_err(|_| {
-            lock(&self.state).pending.remove(&id);
-        })
+        self.send_json(&message)
+            .inspect_err(|_| {
+                lock(&self.state).pending.remove(&id);
+            })
+            .map(|()| id)
+    }
+
+    /// Sends `session/resume` or `session/load` for `session_id`. With `done`
+    /// the outcome goes there instead of becoming an [`AgentEvent::Error`].
+    fn send_restore(
+        &self,
+        how: SessionRestore,
+        session_id: &str,
+        cwd: PathBuf,
+        mcp_servers: &[McpServerSpec],
+        done: Option<RestoreDone>,
+    ) -> Result<u64> {
+        let params = json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": mcp_servers_json(mcp_servers),
+        });
+        if how == SessionRestore::Loaded {
+            lock(&self.state).replaying.insert(session_id.to_owned());
+        }
+        let pending = Pending::Restore {
+            how,
+            session_id: session_id.to_owned(),
+            cwd,
+            done,
+        };
+        self.send_request_id(how.method(), params, pending)
+    }
+
+    /// Restores `session_id` with `how` and waits up to `timeout` for the
+    /// agent's answer. On success the usual `SessionConfig`/`SessionStarted`
+    /// events are already queued on the event channel when this returns.
+    fn restore_blocking(
+        &self,
+        how: SessionRestore,
+        session_id: &str,
+        cwd: PathBuf,
+        mcp_servers: &[McpServerSpec],
+        timeout: Duration,
+    ) -> std::result::Result<(), String> {
+        let (done_tx, done_rx) = mpsc::channel();
+        let id = self
+            .send_restore(how, session_id, cwd, mcp_servers, Some(done_tx))
+            .map_err(|e| e.to_string())?;
+        match done_rx.recv_timeout(timeout) {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A late answer must not start the session behind the caller's
+                // back. A late `session/load` replay stays filtered.
+                lock(&self.state).pending.remove(&id);
+                Err(format!(
+                    "{} got no answer within {} seconds",
+                    how.method(),
+                    timeout.as_secs()
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the agent exited before it answered".to_owned())
+            }
+        }
     }
 
     fn send_notification(&self, method: &str, params: Value) -> Result<()> {
@@ -256,12 +361,32 @@ impl Core {
 
     fn handle_notification(&self, method: &str, params: Option<&Value>) {
         if method == "session/update" {
+            if self.is_replayed_history(params) {
+                return;
+            }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
                 self.emit(event);
             }
         } else {
             log::debug!("ignoring notification `{method}`");
         }
+    }
+
+    /// Whether `params` is a history update of a session whose `session/load`
+    /// replay is being dropped.
+    fn is_replayed_history(&self, params: Option<&Value>) -> bool {
+        let Some(params) = params else { return false };
+        let kind = params
+            .pointer("/update/sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !HISTORY_UPDATES.contains(&kind) {
+            return false;
+        }
+        params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| lock(&self.state).replaying.contains(id))
     }
 
     fn handle_request(&self, method: &str, id: Value, params: Option<&Value>) {
@@ -395,11 +520,22 @@ impl Core {
                     message: "session/new answered without a sessionId".to_owned(),
                 }),
             },
-            Pending::LoadSession { session_id, cwd } => {
-                lock(&self.state)
-                    .session_roots
-                    .insert(session_id.clone(), cwd);
+            Pending::Restore {
+                session_id,
+                cwd,
+                done,
+                ..
+            } => {
+                {
+                    let mut state = lock(&self.state);
+                    state.replaying.remove(&session_id);
+                    state.session_roots.insert(session_id.clone(), cwd);
+                }
+                // Events first, so a blocking caller finds them queued.
                 self.emit_session_started(session_id, &result);
+                if let Some(done) = done {
+                    let _ = done.send(Ok(()));
+                }
             }
             Pending::SetModel {
                 session_id,
@@ -471,6 +607,17 @@ impl Core {
                     stop_reason: "error".to_owned(),
                 });
             }
+            Pending::Restore {
+                session_id, done, ..
+            } => {
+                lock(&self.state).replaying.remove(&session_id);
+                match done {
+                    Some(done) => {
+                        let _ = done.send(Err(message));
+                    }
+                    None => self.emit(AgentEvent::Error { message }),
+                }
+            }
             _ => self.emit(AgentEvent::Error { message }),
         }
     }
@@ -486,6 +633,8 @@ impl Core {
         }
         self.can_load_session
             .store(init.can_load_session(), Ordering::SeqCst);
+        self.can_resume_session
+            .store(init.can_resume_session(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
         lock(&self.state).auth_methods = init.auth_methods();
@@ -495,6 +644,7 @@ impl Core {
             agent_version,
             protocol_version: init.protocol_version,
             can_load_session: init.can_load_session(),
+            can_resume_session: init.can_resume_session(),
         });
         Ok(())
     }
@@ -631,6 +781,7 @@ impl AgentConnection {
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             can_load_session: AtomicBool::new(false),
+            can_resume_session: AtomicBool::new(false),
             supports_images: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -724,23 +875,106 @@ impl AgentConnection {
             .send_request("session/new", params, Pending::NewSession { cwd })
     }
 
-    /// Resume the agent session `native_id` in `cwd`. Returns
+    /// Whether the agent advertised `loadSession`.
+    pub fn can_load_session(&self) -> bool {
+        self.core.can_load_session.load(Ordering::SeqCst)
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.resume`.
+    pub fn can_resume_session(&self) -> bool {
+        self.core.can_resume_session.load(Ordering::SeqCst)
+    }
+
+    /// Load the agent session `native_id` in `cwd` (`session/load`). Returns
     /// [`AcpError::LoadSessionUnsupported`] unless the agent advertised
-    /// `loadSession`. The agent replays history as message events, then
-    /// [`AgentEvent::SessionStarted`] arrives.
+    /// `loadSession`. The agent replays its history first; this client drops
+    /// the replayed messages, tool calls and plans (the caller already has
+    /// them) and passes on everything else. Then [`AgentEvent::SessionStarted`]
+    /// arrives, preceded by [`AgentEvent::SessionConfig`] when the agent
+    /// reports models, modes or config options.
     pub fn load_session(&self, native_id: &str, cwd: PathBuf) -> Result<()> {
-        if !self.core.can_load_session.load(Ordering::SeqCst) {
+        self.load_session_with_mcp(native_id, cwd, &[])
+    }
+
+    /// Like [`AgentConnection::load_session`], handing `mcp_servers` to the
+    /// agent in the `session/load` `mcpServers` array.
+    pub fn load_session_with_mcp(
+        &self,
+        native_id: &str,
+        cwd: PathBuf,
+        mcp_servers: &[McpServerSpec],
+    ) -> Result<()> {
+        if !self.can_load_session() {
             return Err(AcpError::LoadSessionUnsupported);
         }
-        let cwd = cwd
-            .canonicalize()
-            .map_err(|source| AcpError::InvalidCwd { path: cwd, source })?;
-        let params = json!({"sessionId": native_id, "cwd": cwd, "mcpServers": []});
-        let pending = Pending::LoadSession {
-            session_id: native_id.to_owned(),
-            cwd,
-        };
-        self.core.send_request("session/load", params, pending)
+        let cwd = canonical(cwd)?;
+        self.core
+            .send_restore(SessionRestore::Loaded, native_id, cwd, mcp_servers, None)
+            .map(|_| ())
+    }
+
+    /// Resume the agent session `native_id` in `cwd` (`session/resume`),
+    /// handing it `mcp_servers`. Returns
+    /// [`AcpError::ResumeSessionUnsupported`] unless the agent advertised
+    /// `sessionCapabilities.resume`. Nothing is replayed;
+    /// [`AgentEvent::SessionStarted`] arrives once the agent is ready,
+    /// preceded by [`AgentEvent::SessionConfig`] when it reports any.
+    pub fn resume_session(
+        &self,
+        native_id: &str,
+        cwd: PathBuf,
+        mcp_servers: &[McpServerSpec],
+    ) -> Result<()> {
+        if !self.can_resume_session() {
+            return Err(AcpError::ResumeSessionUnsupported);
+        }
+        let cwd = canonical(cwd)?;
+        self.core
+            .send_restore(SessionRestore::Resumed, native_id, cwd, mcp_servers, None)
+            .map(|_| ())
+    }
+
+    /// Bring the stored agent session `native_id` back in `cwd`, preferring
+    /// `session/resume` and falling back to `session/load`, whichever the
+    /// agent advertised. Each attempt waits at most `timeout`.
+    ///
+    /// This call **blocks**, so call it from a background thread. On success
+    /// the session's [`AgentEvent::SessionConfig`] (if any) and
+    /// [`AgentEvent::SessionStarted`] are already queued on the event
+    /// channel. On failure nothing is emitted and the connection stays
+    /// usable, so the caller can open a new session instead; the error says
+    /// why ([`AcpError::SessionRestore`]).
+    pub fn restore_session(
+        &self,
+        native_id: &str,
+        cwd: PathBuf,
+        mcp_servers: &[McpServerSpec],
+        timeout: Duration,
+    ) -> Result<SessionRestore> {
+        let cwd = canonical(cwd)?;
+        let mut ways = Vec::new();
+        if self.can_resume_session() {
+            ways.push(SessionRestore::Resumed);
+        }
+        if self.can_load_session() {
+            ways.push(SessionRestore::Loaded);
+        }
+        if ways.is_empty() {
+            return Err(AcpError::SessionRestore(
+                "the agent supports neither session/resume nor session/load".to_owned(),
+            ));
+        }
+        let mut failures = Vec::new();
+        for how in ways {
+            match self
+                .core
+                .restore_blocking(how, native_id, cwd.clone(), mcp_servers, timeout)
+            {
+                Ok(()) => return Ok(how),
+                Err(message) => failures.push(message),
+            }
+        }
+        Err(AcpError::SessionRestore(failures.join("; ")))
     }
 
     /// Send a text prompt. Progress arrives as events and the turn ends with
@@ -923,6 +1157,12 @@ fn start_threads(
             reader_core.finish(&stderr_done_rx);
         })?;
     Ok(())
+}
+
+/// `cwd` made absolute and canonical, as ACP requires.
+fn canonical(cwd: PathBuf) -> Result<PathBuf> {
+    cwd.canonicalize()
+        .map_err(|source| AcpError::InvalidCwd { path: cwd, source })
 }
 
 fn mcp_servers_json(servers: &[McpServerSpec]) -> Vec<Value> {

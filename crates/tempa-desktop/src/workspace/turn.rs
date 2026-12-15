@@ -115,6 +115,30 @@ impl Workspace {
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return false;
         };
+        let target = TurnTarget {
+            thread_id: open.thread.id.clone(),
+            workdir: open.workdir.clone(),
+            model: self.selected_model.clone(),
+            options: self
+                .selected_options
+                .iter()
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect(),
+        };
+        self.launch_turn(target, choice, text, images, window, cx)
+    }
+
+    /// Starts a turn of `choice` on `target`, which need not be on screen.
+    /// Returns `false`, with a notice, when the agent isn't installed.
+    pub(super) fn launch_turn(
+        &mut self,
+        target: TurnTarget,
+        choice: AgentChoice,
+        text: String,
+        images: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -126,28 +150,37 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if choice.needs_account {
+            self.notice = Some(
+                format!(
+                    "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
+                    choice.label
+                )
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
         self.notice = None;
 
         // Each (provider, model) pair is its own session; a model switch needs a
         // fresh native session, so the old one doesn't count as alive.
-        let model = self.selected_model.clone();
+        let TurnTarget {
+            thread_id,
+            workdir,
+            model,
+            options,
+        } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
-        let key = format!("{}:{}", open.thread.id, choice.id);
+        let key = live_key(&thread_id, &choice);
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
-        let options: Vec<(String, String)> = self
-            .selected_options
-            .iter()
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
-        let workdir = open.workdir.clone();
         self.preparing.insert(thread_id.clone());
         cx.notify();
 
@@ -157,13 +190,23 @@ impl Workspace {
             let draft = prompt;
             let outcome = cx
                 .background_spawn(async move {
-                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
-                    let blocks = encode_images(&images);
+                    // A (re)started agent first tries to bring the thread's
+                    // stored native session back, so the turn need not hand
+                    // the whole thread over again.
+                    let mut native_alive = native_alive;
                     let connection = if needs_connection {
-                        Some(engine.connect(&turn_choice, &agent_dir))
+                        let connection = engine.connect(&turn_choice, &agent_dir);
+                        if let Ok((agent, _)) = &connection {
+                            native_alive = engine
+                                .restore_native_session(&planned, &turn_choice, agent, &agent_dir)
+                                .is_some();
+                        }
+                        Some(connection)
                     } else {
                         None
                     };
+                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
+                    let blocks = encode_images(&images);
                     Ok::<_, tempa_engine::Error>((plan, connection, blocks))
                 })
                 .await;
@@ -238,10 +281,15 @@ impl Workspace {
             }
         }
 
+        // Events a restored session already queued (its config and start).
+        let mut queued = None;
         match connection {
             Some(Ok((connection, events))) => {
                 self.generation += 1;
                 let generation = self.generation;
+                if !plan.needs_new_native_session {
+                    queued = Some((generation, events.clone()));
+                }
                 self.live.insert(
                     key.clone(),
                     Live {
@@ -299,6 +347,23 @@ impl Workspace {
         live.answered.clear();
         live.model = model;
         live.options = options;
+        if let Some((generation, events)) = queued {
+            // Apply the restored session's mode, model and options now, before
+            // the prompt goes out, as for a new session.
+            while let Ok(event) = events.try_recv() {
+                self.on_agent_event(&key, generation, event, cx);
+            }
+        }
+        let Some(live) = self.live.get_mut(&key) else {
+            // The restarted agent exited while its session came back.
+            self.fail(
+                "Couldn't start the turn",
+                "the agent stopped. Send again to restart it.",
+            );
+            self.reload_open_thread();
+            self.reload_projects();
+            return;
+        };
         let sent = match (&live.native, plan.needs_new_native_session) {
             (Some(native), false) => {
                 send_prompt(&live.connection, native, &plan.prompt_text, &images)
@@ -454,10 +519,11 @@ impl Workspace {
                 }
             }
             AgentEvent::AuthRequired { .. } => {
-                // The key is `<thread id>:<agent id>`.
+                // The key is `<thread id>:<agent id>[@<account id>]`.
                 let label = key
                     .rsplit_once(':')
-                    .and_then(|(_, id)| self.agents.iter().find(|a| a.id == id))
+                    .map(|(_, rest)| rest.split_once('@').map_or(rest, |(id, _)| id))
+                    .and_then(|id| self.agents.iter().find(|a| a.id == id))
                     .map_or("the agent", |agent| agent.label.as_str());
                 notice = Some(format!(
                     "Sign-in required for {label}. Open Settings → Providers."
@@ -531,6 +597,7 @@ impl Workspace {
             if let Some((review, _)) = &self.review {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
+            self.refresh_compare_strip(cx);
             self.notify_thread(&thread_id, "finished", cx);
             let queued_here = self
                 .queued_prompt
@@ -624,7 +691,7 @@ impl Workspace {
     pub(super) fn active_live(&self) -> Option<&Live> {
         let open = self.open.as_ref()?;
         let choice = self.agents.get(self.agent_ix)?;
-        self.live.get(&format!("{}:{}", open.thread.id, choice.id))
+        self.live.get(&live_key(&open.thread.id, choice))
     }
 
     /// The model the next turn runs on.
@@ -846,6 +913,7 @@ impl Workspace {
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
             SlashCommand::Delegate => self.toggle_delegate_bar(window, cx),
+            SlashCommand::Compare => self.open_compare_bar(args, window, cx),
             SlashCommand::Clear => self.attached_files.clear(),
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {
@@ -1001,5 +1069,15 @@ impl Workspace {
             Err(error) => self.fail("Couldn't save the favorite", error),
         }
         cx.notify();
+    }
+}
+
+/// Key of a running agent in `Workspace::live`: `<thread id>:<agent id>`, plus
+/// `@<account id>` when the agent runs on a Tempa account, so switching the
+/// provider's account never reuses a connection signed in to the previous one.
+pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice) -> String {
+    match &choice.account {
+        Some(account) => format!("{thread_id}:{}@{}", choice.id, account.id),
+        None => format!("{thread_id}:{}", choice.id),
     }
 }
