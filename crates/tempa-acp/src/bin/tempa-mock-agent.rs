@@ -29,7 +29,11 @@
 //! sessions outlived the process (ids containing `noresume` refuse
 //! `session/resume` only). `session/load` replays a short history plus a
 //! `current_mode_update`. The first prompt of a restored session starts with
-//! `[restored via <method>, <n> MCP servers] `.
+//! `[restored via <method>, <n> MCP servers] `. It also advertises
+//! `sessionCapabilities.list`: `session/list` answers in two pages, the first
+//! with `mock-session-past-1` ("Fix the login bug") and the second with
+//! `mock-session-past-2` (no title) plus the sessions of this process. The two
+//! past sessions report the requested `cwd`; live ones are filtered by it.
 //!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
 //! `session/cancel` ends the running turn with stop reason `cancelled`.
@@ -230,9 +234,42 @@ impl Mock {
     fn capabilities(&self) -> Value {
         let mut caps = json!({"loadSession": self.can_load, "promptCapabilities": {"image": true}});
         if self.can_resume {
-            caps["sessionCapabilities"] = json!({"resume": {}});
+            caps["sessionCapabilities"] = json!({"resume": {}, "list": {}});
+        } else if self.can_load {
+            caps["sessionCapabilities"] = json!({"list": {}});
         }
         caps
+    }
+
+    /// `session/list` in two pages, see the module docs.
+    fn handle_list(&self, id: &Value, params: &Value) {
+        let cwd = params.get("cwd").and_then(Value::as_str);
+        let reported = cwd.unwrap_or("/");
+        if params.get("cursor").and_then(Value::as_str) != Some("page-2") {
+            respond(
+                id,
+                json!({
+                    "sessions": [{
+                        "sessionId": "mock-session-past-1",
+                        "cwd": reported,
+                        "title": "Fix the login bug",
+                        "updatedAt": "2026-12-01T10:00:00Z",
+                    }],
+                    "nextCursor": "page-2",
+                }),
+            );
+            return;
+        }
+        let mut sessions = vec![json!({"sessionId": "mock-session-past-2", "cwd": reported})];
+        let mut live: Vec<_> = self.sessions.iter().collect();
+        live.sort_by(|a, b| a.0.cmp(b.0));
+        for (session_id, session) in live {
+            if cwd.is_some_and(|cwd| std::path::Path::new(cwd) != session.cwd) {
+                continue;
+            }
+            sessions.push(json!({"sessionId": session_id, "cwd": session.cwd}));
+        }
+        respond(id, json!({"sessions": sessions}));
     }
 
     /// `session/resume` (or, with `load`, `session/load`) of any
@@ -346,6 +383,9 @@ impl Mock {
             }
             "session/resume" if self.can_resume => self.handle_restore(&id, &params, false),
             "session/load" if self.can_load => self.handle_restore(&id, &params, true),
+            "session/list" if self.can_resume || self.can_load => {
+                self.handle_list(&id, &params);
+            }
             "session/prompt" => self.handle_prompt(&id, &params),
             "session/set_model" => self.handle_set_model(&id, &params),
             "session/set_mode" => self.handle_set_mode(&id, &params),

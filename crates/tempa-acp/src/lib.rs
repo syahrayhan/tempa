@@ -42,12 +42,12 @@ pub use auth::{
     AuthMode, AuthStatus, CliCommand, Profile, isolate, login_command, logout, logout_command,
     prepare_profile, status,
 };
-pub use connection::{AgentConnection, ClientOptions, SessionRestore};
+pub use connection::{AgentConnection, ClientOptions, LIST_PAGES, SessionRestore};
 pub use error::{AcpError, Result};
 pub use event::{
-    AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption,
-    ModelOption, PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
-    PromptBlock, SessionConfig, ToolDiff, ToolKind, ToolStatus, UsageCost,
+    AgentEvent, AgentSessionInfo, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec,
+    ModeOption, ModelOption, PermissionDecision, PermissionKind, PermissionOption, PlanEntry,
+    PlanStatus, PromptBlock, SessionConfig, ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,

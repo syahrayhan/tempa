@@ -62,6 +62,44 @@ fn resume_session_is_rejected_when_the_agent_cannot() {
     assert!(matches!(err, AcpError::SessionRestore(_)), "{err:?}");
 }
 
+#[test]
+fn list_sessions_is_rejected_when_the_agent_cannot() {
+    let h = Harness::start();
+    assert!(!h.conn.can_list_sessions());
+    let err = h.conn.list_sessions(None, RESTORE_TIMEOUT).unwrap_err();
+    assert!(matches!(err, AcpError::ListSessionsUnsupported), "{err:?}");
+}
+
+#[test]
+fn list_sessions_follows_pages_and_filters_by_cwd() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_RESTORE", "load")], ClientOptions::default());
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    assert!(h.conn.can_list_sessions());
+    let live = h.new_session();
+
+    let all = h.conn.list_sessions(None, RESTORE_TIMEOUT).unwrap();
+    let ids: Vec<_> = all.iter().map(|s| s.session_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["mock-session-past-1", "mock-session-past-2", live.as_str()]
+    );
+    assert_eq!(all[0].title.as_deref(), Some("Fix the login bug"));
+    assert_eq!(all[0].updated_at.as_deref(), Some("2026-12-01T10:00:00Z"));
+    assert_eq!(all[1].title, None);
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let filtered = h
+        .conn
+        .list_sessions(Some(elsewhere.path().to_path_buf()), RESTORE_TIMEOUT)
+        .unwrap();
+    let ids: Vec<_> = filtered.iter().map(|s| s.session_id.as_str()).collect();
+    assert_eq!(ids, ["mock-session-past-1", "mock-session-past-2"]);
+    assert_eq!(
+        filtered[0].cwd.as_deref(),
+        Some(elsewhere.path().canonicalize().unwrap().as_path())
+    );
+}
+
 const RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn mcp_server() -> McpServerSpec {

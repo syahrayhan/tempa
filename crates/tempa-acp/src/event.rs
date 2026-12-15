@@ -198,6 +198,19 @@ pub struct ConfigOption {
     pub options: Vec<ConfigSelectOption>,
 }
 
+/// One of the agent's own sessions, as `session/list` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSessionInfo {
+    /// The agent's session id, for `session/load` or `session/resume`.
+    pub session_id: String,
+    /// The directory the session ran in, when the agent says.
+    pub cwd: Option<PathBuf>,
+    /// A human-readable title, when the agent has one.
+    pub title: Option<String>,
+    /// When the session last changed (ISO 8601), when the agent says.
+    pub updated_at: Option<String>,
+}
+
 /// Everything an agent reports about the models, modes and config options of
 /// a session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

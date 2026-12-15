@@ -31,6 +31,8 @@ const AUTH_REQUIRED_CODE: i64 = -32000;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Most `session/list` pages [`AgentConnection::list_sessions`] follows.
+pub const LIST_PAGES: usize = 10;
 /// `session/update` kinds that carry conversation history. While a
 /// `session/load` is replaying, these are dropped: the client already has the
 /// history and must not record it twice.
@@ -119,6 +121,7 @@ enum Pending {
     Authenticate {
         method_id: String,
     },
+    ListSessions(mpsc::Sender<std::result::Result<Value, String>>),
 }
 
 impl Pending {
@@ -132,6 +135,7 @@ impl Pending {
             Pending::SetMode { .. } => "session/set_mode",
             Pending::SetConfigOption { .. } => "session/set_config_option",
             Pending::Authenticate { .. } => "authenticate",
+            Pending::ListSessions(_) => "session/list",
         }
     }
 }
@@ -164,6 +168,7 @@ struct Core {
     next_id: AtomicU64,
     can_load_session: AtomicBool,
     can_resume_session: AtomicBool,
+    can_list_sessions: AtomicBool,
     supports_images: AtomicBool,
     closing: AtomicBool,
     exited: AtomicBool,
@@ -509,6 +514,9 @@ impl Core {
             Pending::Initialize(done) => {
                 let _ = done.send(self.finish_initialize(&result));
             }
+            Pending::ListSessions(done) => {
+                let _ = done.send(Ok(result));
+            }
             Pending::NewSession { cwd } => match result.get("sessionId").and_then(Value::as_str) {
                 Some(session_id) => {
                     lock(&self.state)
@@ -600,6 +608,9 @@ impl Core {
             Pending::Initialize(done) => {
                 let _ = done.send(Err(message));
             }
+            Pending::ListSessions(done) => {
+                let _ = done.send(Err(message));
+            }
             Pending::Prompt { session_id } => {
                 self.emit(AgentEvent::Error { message });
                 self.emit(AgentEvent::PromptFinished {
@@ -635,6 +646,8 @@ impl Core {
             .store(init.can_load_session(), Ordering::SeqCst);
         self.can_resume_session
             .store(init.can_resume_session(), Ordering::SeqCst);
+        self.can_list_sessions
+            .store(init.can_list_sessions(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
         lock(&self.state).auth_methods = init.auth_methods();
@@ -782,6 +795,7 @@ impl AgentConnection {
             next_id: AtomicU64::new(1),
             can_load_session: AtomicBool::new(false),
             can_resume_session: AtomicBool::new(false),
+            can_list_sessions: AtomicBool::new(false),
             supports_images: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -883,6 +897,78 @@ impl AgentConnection {
     /// Whether the agent advertised `sessionCapabilities.resume`.
     pub fn can_resume_session(&self) -> bool {
         self.core.can_resume_session.load(Ordering::SeqCst)
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.list`.
+    pub fn can_list_sessions(&self) -> bool {
+        self.core.can_list_sessions.load(Ordering::SeqCst)
+    }
+
+    /// The agent's own sessions (`session/list`), newest first as the agent
+    /// orders them, following `nextCursor` for at most [`LIST_PAGES`] pages.
+    /// With `cwd`, only sessions that ran in that directory. Returns
+    /// [`AcpError::ListSessionsUnsupported`] unless the agent advertised
+    /// `sessionCapabilities.list`.
+    ///
+    /// This call **blocks** (up to `timeout` per page), so call it from a
+    /// background thread.
+    pub fn list_sessions(
+        &self,
+        cwd: Option<PathBuf>,
+        timeout: Duration,
+    ) -> Result<Vec<crate::AgentSessionInfo>> {
+        if !self.can_list_sessions() {
+            return Err(AcpError::ListSessionsUnsupported);
+        }
+        let cwd = cwd.map(canonical).transpose()?;
+        let mut sessions = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..LIST_PAGES {
+            let mut params = serde_json::Map::new();
+            if let Some(cwd) = &cwd {
+                params.insert("cwd".into(), json!(cwd));
+            }
+            if let Some(cursor) = &cursor {
+                params.insert("cursor".into(), json!(cursor));
+            }
+            let (done_tx, done_rx) = mpsc::channel();
+            let id = self.core.send_request_id(
+                "session/list",
+                Value::Object(params),
+                Pending::ListSessions(done_tx),
+            )?;
+            let result = match done_rx.recv_timeout(timeout) {
+                Ok(Ok(result)) => result,
+                Ok(Err(message)) => return Err(AcpError::ListSessions(message)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    lock(&self.core.state).pending.remove(&id);
+                    return Err(AcpError::ListSessions(format!(
+                        "no answer within {} seconds",
+                        timeout.as_secs()
+                    )));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(AcpError::ListSessions(
+                        "the agent exited before it answered".to_owned(),
+                    ));
+                }
+            };
+            let page: wire::ListSessionsResult = serde_json::from_value(result)
+                .map_err(|e| AcpError::ListSessions(format!("invalid result: {e}")))?;
+            sessions.extend(page.sessions.into_iter().map(|s| crate::AgentSessionInfo {
+                session_id: s.session_id,
+                cwd: s.cwd,
+                title: s.title.filter(|t| !t.trim().is_empty()),
+                updated_at: s.updated_at,
+            }));
+            match page.next_cursor {
+                Some(next) if !next.is_empty() && cursor.as_deref() != Some(&next) => {
+                    cursor = Some(next);
+                }
+                _ => break,
+            }
+        }
+        Ok(sessions)
     }
 
     /// Load the agent session `native_id` in `cwd` (`session/load`). Returns

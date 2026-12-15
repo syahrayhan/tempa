@@ -921,6 +921,13 @@ impl Workspace {
             SlashCommand::Review => self.open_review(window, cx),
             SlashCommand::Goal => self.start_goal(args, window, cx),
             SlashCommand::CrossReview => self.cross_review(args, window, cx),
+            SlashCommand::Import => match self.open.as_ref().map(|o| o.thread.project_id.clone()) {
+                Some(project_id) => self.start_import(&project_id, args, window, cx),
+                None => {
+                    self.notice =
+                        Some("Open a chat in the project to import sessions into.".into());
+                }
+            },
             SlashCommand::Memory => {
                 if self.open.is_some() {
                     self.panel = Panel::Memory;

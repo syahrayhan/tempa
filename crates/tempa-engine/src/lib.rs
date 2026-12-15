@@ -36,6 +36,7 @@ mod demo;
 mod engine;
 mod error;
 mod fork;
+mod import;
 mod limits;
 mod memory;
 mod recorder;
@@ -56,6 +57,7 @@ pub use compare::{
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
+pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use limits::{LimitHit, limit_hit};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
