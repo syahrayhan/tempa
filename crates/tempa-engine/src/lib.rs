@@ -38,6 +38,7 @@ mod fork;
 mod memory;
 mod recorder;
 mod resume;
+mod schedule;
 mod settings;
 mod threads;
 mod turn;
@@ -54,6 +55,7 @@ pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use resume::RESTORE_TIMEOUT;
+pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
