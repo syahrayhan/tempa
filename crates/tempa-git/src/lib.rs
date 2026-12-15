@@ -15,9 +15,11 @@
 mod branch;
 mod changes;
 mod checkpoint;
+mod ci;
 mod commit;
 mod error;
 mod git;
+mod issues;
 mod patch;
 mod pr;
 mod repo;
@@ -31,11 +33,16 @@ pub use checkpoint::{
     Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
     restore_checkpoint,
 };
+pub use ci::{
+    CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
+    failed_check_logs, parse_github_pr_with_head, tail_log,
+};
 pub use commit::{
     commit_all, commit_staged, discard_file, fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use git::is_git_available;
+pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,

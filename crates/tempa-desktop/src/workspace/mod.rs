@@ -343,6 +343,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+mod ci;
 mod compare;
 mod git;
 mod markers;
@@ -606,6 +607,7 @@ impl Workspace {
         if !this.settings.onboarding_completed && this.projects.is_empty() {
             this.open_onboarding(window, cx);
         }
+        this.start_ci_watch(window, cx);
         this
     }
 
