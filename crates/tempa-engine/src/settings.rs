@@ -239,6 +239,83 @@ pub struct WorkflowConfig {
     pub project_id: Option<ProjectId>,
 }
 
+/// Where a workflow's prompt puts the words typed after its trigger. A prompt
+/// without it gets them appended on a new paragraph.
+pub const WORKFLOW_ARGS: &str = "$ARGUMENTS";
+
+/// `trigger` as the composer matches it: one word, lower case, starting with
+/// `/`. Blank stays blank.
+pub fn normalize_trigger(trigger: &str) -> String {
+    let word = trigger.split_whitespace().next().unwrap_or("");
+    let word = word.trim_start_matches('/').to_lowercase();
+    if word.is_empty() {
+        String::new()
+    } else {
+        format!("/{word}")
+    }
+}
+
+impl WorkflowConfig {
+    /// The slash command that runs this workflow from the composer, when it
+    /// is enabled and has one.
+    pub fn slash(&self) -> Option<String> {
+        let trigger = normalize_trigger(&self.trigger);
+        (self.enabled && !trigger.is_empty()).then_some(trigger)
+    }
+
+    /// The prompt with `args` filled in where [`WORKFLOW_ARGS`] stands, or
+    /// added after it.
+    pub fn expand(&self, args: &str) -> String {
+        let args = args.trim();
+        if self.prompt.contains(WORKFLOW_ARGS) {
+            return self.prompt.replace(WORKFLOW_ARGS, args).trim().to_string();
+        }
+        if args.is_empty() {
+            self.prompt.clone()
+        } else {
+            format!("{}\n\n{args}", self.prompt.trim_end())
+        }
+    }
+}
+
+/// The enabled workflow whose trigger `text` starts with, and the words after
+/// it. The trigger has to be a whole word.
+pub fn match_workflow<'a>(
+    workflows: &'a [WorkflowConfig],
+    text: &str,
+) -> Option<(&'a WorkflowConfig, String)> {
+    let text = text.trim();
+    let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let name = name.to_lowercase();
+    if !name.starts_with('/') {
+        return None;
+    }
+    workflows
+        .iter()
+        .find(|workflow| workflow.slash().as_deref() == Some(name.as_str()))
+        .map(|workflow| (workflow, args.trim().to_string()))
+}
+
+/// The enabled workflows whose trigger `text` could still become: one word
+/// starting with `/`.
+pub fn workflows_matching<'a>(
+    workflows: &'a [WorkflowConfig],
+    text: &str,
+) -> Vec<&'a WorkflowConfig> {
+    let typed = text.trim().to_lowercase();
+    if !typed.starts_with('/') || typed.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    workflows
+        .iter()
+        .filter(|workflow| {
+            workflow
+                .slash()
+                .is_some_and(|slash| slash.starts_with(&typed))
+        })
+        .collect()
+}
+
 /// Overrides the launch of a built-in provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderOverride {
@@ -578,6 +655,79 @@ fn toggle(list: &mut Vec<String>, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn workflow(trigger: &str, prompt: &str, enabled: bool) -> WorkflowConfig {
+        WorkflowConfig {
+            id: trigger.into(),
+            name: trigger.into(),
+            trigger: trigger.into(),
+            prompt: prompt.into(),
+            enabled,
+            schedule: None,
+            project_id: None,
+        }
+    }
+
+    #[test]
+    fn triggers_normalize() {
+        assert_eq!(normalize_trigger("/review"), "/review");
+        assert_eq!(normalize_trigger(" Review "), "/review");
+        assert_eq!(normalize_trigger("//Ship it"), "/ship");
+        assert_eq!(normalize_trigger("  "), "");
+        assert_eq!(normalize_trigger("/"), "");
+    }
+
+    #[test]
+    fn workflow_slash_needs_enabled_trigger() {
+        assert_eq!(
+            workflow("Review", "p", true).slash().as_deref(),
+            Some("/review")
+        );
+        assert_eq!(workflow("/review", "p", false).slash(), None);
+        assert_eq!(workflow("", "p", true).slash(), None);
+    }
+
+    #[test]
+    fn workflow_prompt_takes_args() {
+        let plain = workflow("/review", "Review the diff.\n", true);
+        assert_eq!(plain.expand(""), "Review the diff.\n");
+        assert_eq!(
+            plain.expand(" auth module "),
+            "Review the diff.\n\nauth module"
+        );
+        let placed = workflow("/fix", "Fix issue $ARGUMENTS and add a test.", true);
+        assert_eq!(placed.expand("#12"), "Fix issue #12 and add a test.");
+        assert_eq!(placed.expand(""), "Fix issue  and add a test.");
+    }
+
+    #[test]
+    fn workflows_match_from_the_composer() {
+        let workflows = vec![
+            workflow("/review", "r", true),
+            workflow("/release", "s", true),
+            workflow("/off", "o", false),
+        ];
+        let (found, args) = match_workflow(&workflows, " /Review  the auth module ").unwrap();
+        assert_eq!(found.prompt, "r");
+        assert_eq!(args, "the auth module");
+        assert_eq!(match_workflow(&workflows, "/release").unwrap().1, "");
+        assert!(match_workflow(&workflows, "/rev").is_none());
+        assert!(match_workflow(&workflows, "/off").is_none());
+        assert!(match_workflow(&workflows, "review").is_none());
+        assert!(match_workflow(&workflows, "please /review").is_none());
+
+        let names = |text| {
+            workflows_matching(&workflows, text)
+                .into_iter()
+                .map(|w| w.prompt.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("/re"), ["r", "s"]);
+        assert_eq!(names("/rev"), ["r"]);
+        assert!(names("/o").is_empty());
+        assert!(names("/review now").is_empty());
+        assert!(names("re").is_empty());
+    }
 
     #[test]
     fn runtime_mode_round_trip() {

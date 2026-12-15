@@ -2383,6 +2383,14 @@ impl Workspace {
                         .tooltip("Send this when the agent finishes")
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
+                .child(
+                    Button::new("steer")
+                        .outline()
+                        .small()
+                        .label("Steer")
+                        .tooltip("Stop the agent and send this now")
+                        .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
+                )
             })
             .child(if running {
                 Button::new("stop")
@@ -2485,8 +2493,22 @@ impl Workspace {
         let mut out: Vec<AnyElement> = Vec::new();
 
         if self.settings.show_slash_menu {
-            let commands = slash_matches(self.composer.read(cx).value().as_ref());
-            if !commands.is_empty() {
+            let typed = self.composer.read(cx).value().to_string();
+            let workflows: Vec<(String, String, String)> =
+                tempa_engine::workflows_matching(&self.settings.workflows, &typed)
+                    .into_iter()
+                    .filter_map(|w| Some((w.slash()?, w.name.clone(), w.expand(""))))
+                    .collect();
+            // A workflow with a built-in's name replaces it, as on Enter.
+            let commands: Vec<SlashCommand> = slash_matches(&typed)
+                .into_iter()
+                .filter(|command| {
+                    !workflows
+                        .iter()
+                        .any(|(slash, _, _)| slash == command.name())
+                })
+                .collect();
+            if !commands.is_empty() || !workflows.is_empty() {
                 out.push(
                     v_flex()
                         .p_1()
@@ -2522,50 +2544,40 @@ impl Workspace {
                                         ),
                                 )
                         }))
+                        .children(workflows.into_iter().map(|(slash, name, prompt)| {
+                            ListItem::new(SharedString::from(format!("workflow-{slash}")))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(cx.theme().radius)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_workflow_here(prompt.clone(), window, cx)
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(84.))
+                                                .flex_none()
+                                                .text_sm()
+                                                .font_family(mono.clone())
+                                                .child(slash),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("Workflow: {name}")),
+                                        ),
+                                )
+                        }))
                         .into_any_element(),
                 );
             }
         }
 
-        if let Some((queued_for, text)) = &self.queued_prompt
-            && *queued_for == open.thread.id
-        {
-            let preview = text
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("");
-            out.push(
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .rounded(cx.theme().radius)
-                    .bg(palette.inset)
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(div().flex_none().font_medium().child("Queued follow-up"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(preview.to_string()),
-                    )
-                    .child(
-                        Button::new("cancel-queued")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label("Cancel queued follow-up")
-                            .tooltip("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.queued_prompt = None;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if let Some(queue) = self.render_queue(open, cx) {
+            out.push(queue);
         }
 
         if let Some(comparison) = &self.open_comparison

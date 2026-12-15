@@ -357,7 +357,12 @@ impl SettingsView {
         let mcp_args = new_input(window, cx, "Args", "");
         let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
         let wf_name = new_input(window, cx, "Name", "");
-        let wf_trigger = new_input(window, cx, "Trigger (e.g. /review, optional)", "");
+        let wf_trigger = new_input(
+            window,
+            cx,
+            "Trigger (e.g. /review; words after it fill $ARGUMENTS)",
+            "",
+        );
         let wf_schedule = new_input(
             window,
             cx,

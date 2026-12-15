@@ -57,17 +57,28 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
-        let view = cx.new(|cx| PrView::new(workdir, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, _, cx| {
-            match event {
-                PrViewEvent::Close => this.panel = Panel::Chat,
-                PrViewEvent::CheckedOut(_) => {
-                    this.reload_open_thread();
-                    this.refresh_side_data(cx);
-                }
-            }
-            cx.notify();
+        let auto_fix = self.auto_fix_state();
+        let view = cx.new(|cx| {
+            let mut view = PrView::new(workdir, window, cx);
+            view.set_auto_fix(auto_fix, cx);
+            view
         });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
+                match event {
+                    PrViewEvent::Close => this.panel = Panel::Chat,
+                    PrViewEvent::CheckedOut(_) => {
+                        this.reload_open_thread();
+                        this.refresh_side_data(cx);
+                    }
+                    PrViewEvent::SetAutoFix(enabled) => this.set_auto_fix(*enabled, cx),
+                    PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
+                    PrViewEvent::StartFromIssue(issue) => {
+                        this.start_from_issue(issue.clone(), window, cx)
+                    }
+                }
+                cx.notify();
+            });
         self.pr_view = Some((view, subscription));
         self.panel = Panel::Prs;
         cx.notify();
@@ -339,7 +350,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         if !settings.queue_follow_ups {
-            self.queued_prompt = None;
+            self.queue.clear();
         }
         self.settings = settings;
     }
