@@ -860,17 +860,47 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The "Available Agents" card: every agent with its sign-in and, for
+    /// managed providers, its Tempa accounts.
+    pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
-        let mono = look.mono.clone();
-        let muted = look.muted;
-
         let agent_rows = self
             .agents
             .iter()
             .map(|agent| self.render_agent_row(agent, &look, cx))
             .collect();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .font_medium()
+                            .child("Available Agents (ACP)"),
+                    )
+                    .child(
+                        Button::new("providers-refresh")
+                            .outline()
+                            .small()
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_agents();
+                                this.probe_all_auth(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(card(&look, agent_rows))
+            .into_any_element()
+    }
 
+    /// Quick sign-in shortcuts and the terminal a sign-in or sign-out runs in.
+    pub(super) fn render_auth_terminal_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::new(cx);
+        let mono = look.mono.clone();
+        let muted = look.muted;
         let quick_auth = h_flex()
             .gap_2()
             .items_center()
@@ -921,6 +951,20 @@ impl SettingsView {
                 )
                 .child(div().h(px(220.)).w_full().child(terminal.clone()))
         });
+        section(
+            "Interactive Auth Terminal",
+            v_flex()
+                .gap_2()
+                .child(quick_auth)
+                .children(auth_panel)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::new(cx);
+        let mono = look.mono.clone();
+        let muted = look.muted;
 
         // Built-in providers are the non-offline agents that are not custom.
         let builtin: Vec<&AgentChoice> = self
@@ -1037,40 +1081,8 @@ impl SettingsView {
 
         v_flex()
             .gap_4()
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child("Available Agents (ACP)"),
-                            )
-                            .child(
-                                Button::new("providers-refresh")
-                                    .outline()
-                                    .small()
-                                    .label("Refresh")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_agents();
-                                        this.probe_all_auth(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(card(&look, agent_rows)),
-            )
-            .child(section(
-                "Interactive Auth Terminal",
-                v_flex()
-                    .gap_2()
-                    .child(quick_auth)
-                    .children(auth_panel)
-                    .into_any_element(),
-            ))
+            .child(self.render_agents_section(cx))
+            .child(self.render_auth_terminal_section(cx))
             .child(section(
                 "Binary Path Override",
                 override_form.into_any_element(),
