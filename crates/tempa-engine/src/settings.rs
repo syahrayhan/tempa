@@ -398,6 +398,9 @@ pub struct AppSettings {
     pub queue_follow_ups: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
     pub check_after_turn: bool,
+    /// Send "continue" by itself once a usage or rate limit that stopped a
+    /// turn has reset (while Tempa is open).
+    pub resume_after_limit: bool,
     // Models
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
@@ -448,6 +451,7 @@ impl Default for AppSettings {
             show_slash_menu: true,
             queue_follow_ups: true,
             check_after_turn: true,
+            resume_after_limit: true,
             default_provider_id: None,
             default_model_id: None,
             favorite_models: Vec::new(),

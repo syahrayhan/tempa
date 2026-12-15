@@ -625,7 +625,8 @@ impl Workspace {
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
-            if !self.queue.is_paused(&thread_id) {
+            let limited = self.handle_usage_limit(&thread_id, cx);
+            if !limited && !self.queue.is_paused(&thread_id) {
                 self.after_turn(&thread_id, cx);
             }
         } else if approval_changed

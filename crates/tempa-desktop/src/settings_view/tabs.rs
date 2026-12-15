@@ -566,6 +566,12 @@ impl SettingsView {
             |s, v| s.check_after_turn = v,
             cx,
         );
+        let resume = self.toggle(
+            "resume-after-limit",
+            s.resume_after_limit,
+            |s, v| s.resume_after_limit = v,
+            cx,
+        );
         let quit = self.segmented(
             "quit",
             &[
@@ -609,6 +615,15 @@ impl SettingsView {
                             .into(),
                     ),
                     check,
+                ),
+                setting_row(
+                    &look,
+                    "Continue after a usage limit",
+                    Some(
+                        "When an agent stops on a usage or rate limit, carry on once it resets"
+                            .into(),
+                    ),
+                    resume,
                 ),
                 setting_row(&look, "Quit shortcut", None, quit),
             ],
