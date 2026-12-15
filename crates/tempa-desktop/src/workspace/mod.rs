@@ -47,6 +47,7 @@ use tempa_engine::{
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
+use crate::browser_view::BrowserView;
 use crate::command_palette::{CommandPaletteView, PaletteEvent};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
@@ -68,6 +69,7 @@ gpui_kit::actions!(
         OpenCommandPalette,
         OpenSettings,
         ToggleSidebar,
+        ToggleBrowser,
         QuitApp
     ]
 );
@@ -81,6 +83,8 @@ const MIN_CHAT_WIDTH: u16 = 520;
 const PINNED_SECTION: &str = "pinned";
 const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
 const EXPLORER_WIDTH: f32 = 340.;
+/// Default width of the browser pane.
+const BROWSER_WIDTH: f32 = 560.;
 /// Default width of the resizable sidebar.
 const SIDEBAR_WIDTH: f32 = 256.;
 /// Label of the "show in file manager" project menu entry.
@@ -108,6 +112,7 @@ pub fn init(cx: &mut App) {
         "cmd-,",
         "cmd-\\",
         "cmd-q",
+        "cmd-shift-b",
     ];
     #[cfg(not(target_os = "macos"))]
     let keys = [
@@ -119,6 +124,7 @@ pub fn init(cx: &mut App) {
         "ctrl-,",
         "ctrl-\\",
         "ctrl-q",
+        "ctrl-shift-b",
     ];
     cx.bind_keys([
         KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
@@ -129,6 +135,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(keys[5], OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -278,6 +285,17 @@ pub struct Workspace {
     pr_view: Option<(Entity<PrView>, Subscription)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
+    /// The browser pane beside the chat, created when first opened.
+    browser: Option<(Entity<BrowserView>, Subscription)>,
+    browser_open: bool,
+    /// Pages the user chose in the browser pane, per working directory; a
+    /// directory without one shows its own app.
+    browser_urls: HashMap<PathBuf, String>,
+    /// Dev server addresses the Run tab printed, per working directory.
+    browser_run_urls: HashMap<PathBuf, String>,
+    /// Directories whose Run was just started: the pane opens once the
+    /// script prints an address.
+    browser_open_on_url: HashSet<PathBuf>,
     /// Unsent composer text per thread, restored when the thread is reopened.
     drafts: HashMap<ThreadId, String>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
@@ -347,6 +365,8 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+mod browser;
+mod ci;
 mod compare;
 mod git;
 mod markers;
@@ -562,6 +582,11 @@ impl Workspace {
             pr_view: None,
             device_view: None,
             preview_view: None,
+            browser: None,
+            browser_open: false,
+            browser_urls: HashMap::new(),
+            browser_run_urls: HashMap::new(),
+            browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
             file_explorer: None,
             explorer_open: false,
@@ -614,7 +639,9 @@ impl Workspace {
         if !this.settings.onboarding_completed && this.projects.is_empty() {
             this.open_onboarding(window, cx);
         }
+        this.start_ci_watch(window, cx);
         this.start_workflow_schedule(window, cx);
+        this.start_browser_watch(window, cx);
         this
     }
 
@@ -733,6 +760,7 @@ impl Workspace {
         } else if self.explorer_open {
             self.ensure_explorer(window, cx);
         }
+        self.sync_browser(cx);
         self.composer.update(cx, |state, cx| {
             state.set_value(draft, window, cx);
             state.focus(window, cx);
