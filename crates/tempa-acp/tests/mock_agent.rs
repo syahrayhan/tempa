@@ -5,7 +5,7 @@ mod common;
 use common::{Harness, message_text, stop_reason};
 use tempa_acp::{
     AcpError, AgentConnection, AgentEvent, ClientOptions, McpServerSpec, PermissionDecision,
-    PermissionKind, PromptBlock, ToolKind, ToolStatus, mock_launch,
+    PermissionKind, PromptBlock, SessionRestore, ToolKind, ToolStatus, mock_launch,
 };
 
 fn is_permission_request(e: &AgentEvent) -> bool {
@@ -28,11 +28,13 @@ fn initialize_handshake_is_the_first_event() {
             agent_version,
             protocol_version,
             can_load_session,
+            can_resume_session,
         } => {
             assert_eq!(agent_name, "tempa-mock-agent");
             assert_eq!(agent_version, env!("CARGO_PKG_VERSION"));
             assert_eq!(protocol_version, 1);
             assert!(!can_load_session);
+            assert!(!can_resume_session);
         }
         other => panic!("expected Initialized, got {other:?}"),
     }
@@ -43,6 +45,138 @@ fn load_session_is_rejected_when_the_agent_cannot() {
     let h = Harness::start();
     let err = h.conn.load_session("abc", h.cwd.clone()).unwrap_err();
     assert!(matches!(err, AcpError::LoadSessionUnsupported), "{err:?}");
+}
+
+#[test]
+fn resume_session_is_rejected_when_the_agent_cannot() {
+    let h = Harness::start();
+    let err = h
+        .conn
+        .resume_session("abc", h.cwd.clone(), &[])
+        .unwrap_err();
+    assert!(matches!(err, AcpError::ResumeSessionUnsupported), "{err:?}");
+    let err = h
+        .conn
+        .restore_session("abc", h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .unwrap_err();
+    assert!(matches!(err, AcpError::SessionRestore(_)), "{err:?}");
+}
+
+const RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn mcp_server() -> McpServerSpec {
+    McpServerSpec {
+        name: "docs".to_owned(),
+        command: "/usr/bin/true".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    }
+}
+
+/// Events queued after a successful blocking restore, up to `SessionStarted`.
+fn restored_events(h: &mut Harness) -> Vec<AgentEvent> {
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    h.collect_until(|e| matches!(e, AgentEvent::SessionStarted { .. }))
+}
+
+#[test]
+fn restore_prefers_resume_and_hands_over_mcp_servers() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_RESTORE", "both")], ClientOptions::default());
+    assert!(h.conn.can_resume_session() && h.conn.can_load_session());
+    let how = h
+        .conn
+        .restore_session(
+            "mock-session-7",
+            h.cwd.clone(),
+            &[mcp_server()],
+            RESTORE_TIMEOUT,
+        )
+        .expect("restore");
+    assert_eq!(how, SessionRestore::Resumed);
+    let events = restored_events(&mut h);
+    assert!(
+        matches!(&events[0], AgentEvent::SessionConfig { session_id, .. } if session_id == "mock-session-7"),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(AgentEvent::SessionStarted { session_id }) if session_id == "mock-session-7")
+    );
+    let turn = h.run_prompt("mock-session-7", "hello again");
+    assert!(
+        message_text(&turn).starts_with("[restored via session/resume, 1 MCP servers] "),
+        "{}",
+        message_text(&turn)
+    );
+}
+
+#[test]
+fn load_drops_the_replayed_history_but_keeps_other_updates() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_RESTORE", "load")], ClientOptions::default());
+    let how = h
+        .conn
+        .restore_session(
+            "mock-session-3",
+            h.cwd.clone(),
+            &[mcp_server()],
+            RESTORE_TIMEOUT,
+        )
+        .expect("restore");
+    assert_eq!(how, SessionRestore::Loaded);
+    let events = restored_events(&mut h);
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AgentEvent::MessageChunk { .. } | AgentEvent::ThoughtChunk { .. }
+        )),
+        "replayed history leaked: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ModeUpdated { .. })),
+        "the mode update should pass: {events:?}"
+    );
+    // The session is live again, and new turns stream as usual.
+    let turn = h.run_prompt("mock-session-3", "and now?");
+    assert!(
+        message_text(&turn).starts_with("[restored via session/load, 1 MCP servers] "),
+        "{}",
+        message_text(&turn)
+    );
+}
+
+#[test]
+fn restore_falls_back_to_load_when_resume_is_refused() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_RESTORE", "both")], ClientOptions::default());
+    let how = h
+        .conn
+        .restore_session("mock-session-noresume", h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .expect("restore");
+    assert_eq!(how, SessionRestore::Loaded);
+    let events = restored_events(&mut h);
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+        "a refused resume is not an error event: {events:?}"
+    );
+}
+
+#[test]
+fn failed_restore_leaves_the_connection_usable() {
+    let mut h = Harness::start_with(&[("TEMPA_MOCK_RESTORE", "both")], ClientOptions::default());
+    let err = h
+        .conn
+        .restore_session("gone", h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .unwrap_err();
+    match err {
+        AcpError::SessionRestore(message) => {
+            assert!(message.contains("session/resume failed"), "{message}");
+            assert!(message.contains("session/load failed"), "{message}");
+        }
+        other => panic!("expected SessionRestore, got {other:?}"),
+    }
+    let session = h.new_session_after_init();
+    let turn = h.run_prompt(&session, "fresh start");
+    assert_eq!(stop_reason(&turn), "end_turn");
 }
 
 #[test]
