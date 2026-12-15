@@ -42,8 +42,9 @@ use tempa_core::{
 };
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
-    ProjectOrder, QuitShortcut, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, TurnPlan,
-    TurnRecorder, WorkflowScheduler,
+    ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut,
+    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
+    parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -164,6 +165,10 @@ struct Live {
     answered: HashSet<String>,
     /// Tool call kinds seen this turn, keyed by `tool_call_id`.
     tool_kinds: HashMap<String, ToolKind>,
+    /// What each tool call this turn is about, for permission rules.
+    tool_subjects: HashMap<String, tempa_engine::RequestSubject>,
+    /// The directory the agent works in.
+    workdir: PathBuf,
     /// Models, modes and options the agent reported for its latest session.
     session_config: Option<SessionConfig>,
     /// Model the latest session was requested with (`None`: the agent's own).

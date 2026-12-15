@@ -648,7 +648,8 @@ impl Engine {
         Ok(tempa_git::fetch_origin(&self.workdir_of(thread_id)?)?)
     }
 
-    fn workdir_of(&self, thread_id: &tempa_core::ThreadId) -> Result<PathBuf> {
+    /// The directory the thread's agent works in.
+    pub fn workdir_of(&self, thread_id: &tempa_core::ThreadId) -> Result<PathBuf> {
         let thread = self.thread_of(thread_id)?;
         self.workdir(&thread)
     }

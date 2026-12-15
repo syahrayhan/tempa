@@ -422,6 +422,9 @@ pub struct AppSettings {
     /// Archive a worktree chat, and remove its clean worktree, once its pull
     /// request has merged.
     pub archive_merged_chats: bool,
+    /// Allow and deny rules for agent permission requests, one per line; see
+    /// [`crate::parse_permission_rules`].
+    pub permission_rules: String,
     // Notifications & power
     pub desktop_notifications: bool,
     pub notification_sound: bool,
@@ -473,6 +476,7 @@ impl Default for AppSettings {
             auto_fetch_secs: 0,
             open_pr_in_browser: true,
             archive_merged_chats: false,
+            permission_rules: String::new(),
             desktop_notifications: true,
             notification_sound: true,
             power_profile: PowerProfile::default(),

@@ -5,7 +5,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, ThemeMode,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea},
     switch::Switch,
     v_flex,
 };
@@ -16,8 +16,8 @@ use gpui_kit::{
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    QuitShortcut, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
-    WorkflowSchedule,
+    QuitShortcut, RuleAction, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode,
+    WorkflowConfig, WorkflowSchedule, parse_permission_rules,
 };
 
 use super::{
@@ -751,6 +751,55 @@ impl SettingsView {
                     )
                     .into_any_element(),
             ))
+            .child(section(
+                "Permission Rules",
+                self.render_permission_rules(&look, cx),
+            ))
+            .into_any_element()
+    }
+
+    fn render_permission_rules(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let saved = &self.settings.permission_rules;
+        let (rules, errors) = parse_permission_rules(saved);
+        let summary = if saved.trim().is_empty() {
+            "No rules yet. Each line is allow or deny, a tool kind (execute, edit, delete, any) and a pattern where * matches anything.".to_owned()
+        } else {
+            let allow = rules
+                .iter()
+                .filter(|r| r.action == RuleAction::Allow)
+                .count();
+            let deny = rules.len() - allow;
+            format!(
+                "{allow} allow and {deny} deny rule(s). Deny wins, and a command joined with ; && | or > is never allowed by a rule."
+            )
+        };
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(look.radius)
+            .border_1()
+            .border_color(look.border)
+            .bg(look.surface)
+            .child(div().text_xs().text_color(look.muted).child(summary))
+            .child(Textarea::new(&self.permission_rules))
+            .children(errors.iter().map(|error| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(format!("Line {}: {}.", error.line, error.message))
+            }))
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("save-permission-rules")
+                        .primary()
+                        .small()
+                        .label("Save rules")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let text = this.permission_rules.read(cx).value().to_string();
+                            this.set(cx, |s| s.permission_rules = text);
+                        })),
+                ),
+            )
             .into_any_element()
     }
 

@@ -67,6 +67,25 @@ pub(super) fn auto_permission(
         .map(|option| option.id.clone())
 }
 
+/// The answer a permission rule gives: its `AllowOnce` or `RejectOnce` option,
+/// so a rule never grants or refuses for good inside the agent. A deny rule
+/// with no reject option cancels the request instead; an allow rule with no
+/// allow-once option leaves the request to the user.
+pub(super) fn rule_decision(
+    action: RuleAction,
+    options: &[PermissionOption],
+) -> Option<PermissionDecision> {
+    let wanted = match action {
+        RuleAction::Allow => PermissionKind::AllowOnce,
+        RuleAction::Deny => PermissionKind::RejectOnce,
+    };
+    match options.iter().find(|option| option.kind == wanted) {
+        Some(option) => Some(PermissionDecision::Selected(option.id.clone())),
+        None if action == RuleAction::Deny => Some(PermissionDecision::Cancelled),
+        None => None,
+    }
+}
+
 /// The agent's session mode that best matches the two selectors, if it has one.
 /// shortcut: matches mode ids and names by keyword, since ACP defines no standard ids.
 pub(super) fn acp_mode_for(
@@ -1200,6 +1219,29 @@ mod tests {
             option("no", PermissionKind::RejectOnce),
             option("yes", PermissionKind::AllowOnce),
         ]
+    }
+
+    #[test]
+    fn rules_pick_one_time_options_only() {
+        let options = permission_options();
+        assert_eq!(
+            rule_decision(RuleAction::Allow, &options),
+            Some(PermissionDecision::Selected("yes".into()))
+        );
+        assert_eq!(
+            rule_decision(RuleAction::Deny, &options),
+            Some(PermissionDecision::Selected("no".into()))
+        );
+        let always = vec![PermissionOption {
+            id: "always".into(),
+            label: "Always".into(),
+            kind: PermissionKind::AllowAlways,
+        }];
+        assert_eq!(rule_decision(RuleAction::Allow, &always), None);
+        assert_eq!(
+            rule_decision(RuleAction::Deny, &always),
+            Some(PermissionDecision::Cancelled)
+        );
     }
 
     #[test]

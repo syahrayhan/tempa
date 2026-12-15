@@ -41,6 +41,7 @@ mod limits;
 mod mcp_server;
 mod memory;
 mod merged;
+mod permission_rules;
 mod recorder;
 mod resume;
 mod rewind;
@@ -64,6 +65,10 @@ pub use limits::{LimitHit, limit_hit};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;
+pub use permission_rules::{
+    PermissionRule, RequestSubject, RuleAction, RuleError, RuleMatch, decide_permission,
+    glob_matches, is_compound_command, parse_permission_rules,
+};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use resume::RESTORE_TIMEOUT;
 pub use rewind::Rewind;

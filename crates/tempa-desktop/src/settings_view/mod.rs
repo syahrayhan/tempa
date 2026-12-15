@@ -20,7 +20,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::InputState,
+    input::{InputState, TextareaState},
     switch::Switch,
     v_flex,
 };
@@ -288,6 +288,7 @@ pub struct SettingsView {
     color_text: Entity<InputState>,
     // Threads
     title_instructions: Entity<InputState>,
+    permission_rules: Entity<TextareaState>,
     // Integrations
     mcp_name: Entity<InputState>,
     mcp_command: Entity<InputState>,
@@ -346,6 +347,16 @@ impl SettingsView {
             "e.g. Keep titles under 6 words",
             &settings.custom_title_instructions,
         );
+        let permission_rules = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 12)
+                .placeholder("allow execute cargo test*\ndeny execute rm -rf*\ndeny edit *.env")
+        });
+        if !settings.permission_rules.is_empty() {
+            permission_rules.update(cx, |state, cx| {
+                state.set_value(settings.permission_rules.clone(), window, cx)
+            });
+        }
         let colors = settings.custom_theme_colors.clone();
         let color_background = new_input(window, cx, "#121418", &colors.background);
         let color_sidebar = new_input(window, cx, "#0D0F12", &colors.sidebar);
@@ -410,6 +421,7 @@ impl SettingsView {
             color_accent,
             color_text,
             title_instructions,
+            permission_rules,
             mcp_name,
             mcp_command,
             mcp_args,
