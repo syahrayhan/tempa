@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Chat layout: the user's messages sit on the right as bubbles (at most 85% wide) while agent replies keep the full column; the composer's controls fit one row (attach, agent, model and effort on the left; a Plan toggle, the permission picker and Send on the right), with the branch and context use moved to a small status line under the box; the permission card and start screen use the same shield icon and left-aligned layout.
 - Split `workspace` and `settings_view` into focused submodules for maintainability.
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
