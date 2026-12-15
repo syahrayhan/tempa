@@ -378,6 +378,10 @@ impl Workspace {
                         this.panel = Panel::Chat;
                         this.onboarding = None;
                     }
+                    OnboardingEvent::ProvidersChanged => {
+                        this.reload_agents();
+                        cx.notify();
+                    }
                 }
                 cx.notify();
             },

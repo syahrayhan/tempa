@@ -309,6 +309,9 @@ pub struct SettingsView {
     notice: Option<SharedString>,
     /// Neutral confirmation text.
     status: Option<SharedString>,
+    /// Shows only the provider sign-in (agents, accounts and the auth
+    /// terminal), for the onboarding's sign-in step.
+    sign_in_only: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -400,10 +403,20 @@ impl SettingsView {
             signout_tasks: HashMap::new(),
             notice: None,
             status: None,
+            sign_in_only: false,
         };
         view.refresh_agents();
         view.probe_all_auth(cx);
         view
+    }
+
+    /// The provider sign-in alone: the same agents, Tempa accounts and
+    /// sign-in terminal as Settings → Providers, without the rest of Settings.
+    pub fn sign_in_panel(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            sign_in_only: true,
+            ..Self::new(engine, window, cx)
+        }
     }
 
     fn refresh_agents(&mut self) {
@@ -521,6 +534,21 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
+        if self.sign_in_only {
+            let muted = cx.theme().muted_foreground;
+            return v_flex()
+                .w_full()
+                .gap_3()
+                .when_some(self.notice.clone(), |this, notice| {
+                    this.child(div().text_xs().text_color(palette.removed).child(notice))
+                })
+                .when_some(self.status.clone(), |this, status| {
+                    this.child(div().text_xs().text_color(muted).child(status))
+                })
+                .child(self.render_agents_section(cx))
+                .child(self.render_auth_terminal_section(cx))
+                .into_any_element();
+        }
         let body = match self.tab {
             SettingsTab::Providers => self.render_providers_tab(cx),
             SettingsTab::Appearance => self.render_appearance_tab(cx),
@@ -567,31 +595,38 @@ impl Render for SettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             }));
 
-        h_flex().size_full().min_h_0().child(rail).child(
-            div()
-                .id("settings-scroll")
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_y_scroll()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(760.))
-                        .mx_auto()
-                        .px_5()
-                        .py_4()
-                        .gap_3()
-                        .child(div().text_lg().font_semibold().child(self.tab.label()))
-                        .when_some(self.notice.clone(), |this, notice| {
-                            this.child(div().text_xs().text_color(palette.removed).child(notice))
-                        })
-                        .when_some(self.status.clone(), |this, status| {
-                            this.child(div().text_xs().text_color(muted).child(status))
-                        })
-                        .child(body),
-                ),
-        )
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .child(rail)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(760.))
+                            .mx_auto()
+                            .px_5()
+                            .py_4()
+                            .gap_3()
+                            .child(div().text_lg().font_semibold().child(self.tab.label()))
+                            .when_some(self.notice.clone(), |this, notice| {
+                                this.child(
+                                    div().text_xs().text_color(palette.removed).child(notice),
+                                )
+                            })
+                            .when_some(self.status.clone(), |this, status| {
+                                this.child(div().text_xs().text_color(muted).child(status))
+                            })
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

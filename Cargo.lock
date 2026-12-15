@@ -7252,6 +7252,7 @@ dependencies = [
  "tempa-git",
  "tempa-handoff",
  "tempa-terminal",
+ "tempfile",
 ]
 
 [[package]]
