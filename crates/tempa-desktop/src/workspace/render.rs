@@ -160,6 +160,25 @@ impl Workspace {
                                 this.toggle_file_explorer(window, cx)
                             })),
                     )
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("toggle-side-chat")
+                                .ghost()
+                                .small()
+                                .icon(IconName::MessageSquareText)
+                                .toggled(self.side_chat_open)
+                                .selected(self.side_chat_open)
+                                .accessibility_label("Side chat")
+                                .tooltip_with_action(
+                                    "Side chat (/btw)",
+                                    &ToggleSideChat,
+                                    Some(KEY_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_side_chat(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("toggle-browser")
                             .ghost()
@@ -3561,6 +3580,7 @@ impl Render for Workspace {
             (Some(open), Panel::Chat) => self.render_chat(open, cx),
         };
         let terminal = self.render_terminal(cx);
+        let side_chat = self.render_side_chat(cx);
         let explorer = self
             .explorer_open
             .then_some(self.file_explorer.as_ref())
@@ -3600,6 +3620,11 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                    this.toggle_side_chat(window, cx)
+                }),
+            )
             .child(self.render_title_bar(cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(self.render_notice(notice, cx))
@@ -3664,6 +3689,13 @@ impl Render for Workspace {
                                             .border_color(cx.theme().border)
                                             .children(explorer),
                                     ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(side_chat.is_some())
+                                    .size(px(SIDE_CHAT_WIDTH))
+                                    .size_range(px(280.)..px(560.))
+                                    .children(side_chat),
                             ),
                     )
                     .children(self.render_palette_overlay(cx)),

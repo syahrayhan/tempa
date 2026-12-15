@@ -388,10 +388,11 @@ pub(super) enum SlashCommand {
     Export,
     Model,
     Agent,
+    Btw,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 18] = [
+    pub(super) const ALL: [SlashCommand; 19] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -410,6 +411,7 @@ impl SlashCommand {
         SlashCommand::Export,
         SlashCommand::Model,
         SlashCommand::Agent,
+        SlashCommand::Btw,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -432,6 +434,7 @@ impl SlashCommand {
             SlashCommand::Export => "/export",
             SlashCommand::Model => "/model",
             SlashCommand::Agent => "/agent",
+            SlashCommand::Btw => "/btw",
         }
     }
 
@@ -455,6 +458,7 @@ impl SlashCommand {
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
             SlashCommand::Model => "List models, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
+            SlashCommand::Btw => "Ask a side question without interrupting the agent",
         }
     }
 
@@ -466,6 +470,7 @@ impl SlashCommand {
                 | SlashCommand::Agent
                 | SlashCommand::Remember
                 | SlashCommand::Compare
+                | SlashCommand::Btw
         )
     }
 }
@@ -1437,6 +1442,17 @@ mod tests {
         assert_eq!(
             slash_parse("/remember"),
             Some((SlashCommand::Remember, String::new()))
+        );
+        assert_eq!(
+            slash_parse("/btw  what is it changing right now? "),
+            Some((
+                SlashCommand::Btw,
+                "what is it changing right now?".to_string()
+            ))
+        );
+        assert_eq!(
+            slash_parse("/btw"),
+            Some((SlashCommand::Btw, String::new()))
         );
         assert_eq!(slash_parse("/nope"), None);
         assert_eq!(slash_parse("hello /model"), None);

@@ -44,6 +44,7 @@ mod resume;
 mod rewind;
 mod schedule;
 mod settings;
+mod side_chat;
 mod threads;
 mod turn;
 mod worktree_setup;
@@ -71,6 +72,7 @@ pub use settings::{
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     normalize_trigger, workflows_matching,
 };
+pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;
