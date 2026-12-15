@@ -2249,6 +2249,9 @@ impl Workspace {
                         .on_click(move |_, _, cx| cx.open_url(&pr.url)),
                 )
             })
+            .when_some(merged::merged_archive_button(open, cx), |this, button| {
+                this.child(button)
+            })
             .into_any_element()
     }
 

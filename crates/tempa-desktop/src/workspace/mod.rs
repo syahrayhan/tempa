@@ -219,6 +219,8 @@ struct OpenThread {
     current_pr: Option<PullRequestInfo>,
     /// CI checks of `current_pr`.
     pr_checks: Vec<tempa_git::PrCheck>,
+    /// Whether the chat can be archived now that `current_pr` merged.
+    merged: Option<tempa_engine::MergedCleanup>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
     /// Folded trace runs the reader opened, keyed by the run's first item.
@@ -307,6 +309,8 @@ pub struct Workspace {
     generation: u64,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Chats being archived because their pull request merged.
+    archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
     creating: bool,
     notice: Option<SharedString>,
@@ -371,6 +375,7 @@ mod git;
 mod import;
 mod markers;
 mod mentions;
+mod merged;
 mod needs_you;
 mod panels;
 mod plan;
@@ -614,6 +619,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             preparing: HashSet::new(),
+            archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
             revision: 0,
@@ -740,6 +746,7 @@ impl Workspace {
             branches: Vec::new(),
             current_pr: None,
             pr_checks: Vec::new(),
+            merged: None,
             expanded: HashSet::new(),
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
@@ -834,7 +841,7 @@ impl Workspace {
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
         cx.spawn(async move |this, cx| {
-            let (branches, pr, checks) = cx
+            let (branches, pr, checks, merged) = cx
                 .background_spawn(async move {
                     let pr = engine.current_pr(&thread_id).unwrap_or_default();
                     let checks = if pr.is_some() {
@@ -842,17 +849,32 @@ impl Workspace {
                     } else {
                         Vec::new()
                     };
-                    (engine.branches(&thread_id).unwrap_or_default(), pr, checks)
+                    let merged = pr
+                        .as_ref()
+                        .and_then(|pr| engine.merged_cleanup(&thread_id, pr).ok());
+                    let branches = engine.branches(&thread_id).unwrap_or_default();
+                    (branches, pr, checks, merged)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision != revision {
                     return;
                 }
+                let mut archive = None;
                 if let Some(open) = &mut this.open {
                     open.branches = branches;
                     open.current_pr = pr;
                     open.pr_checks = checks;
+                    open.merged = merged;
+                    if this.settings.archive_merged_chats
+                        && open.merged.as_ref().is_some_and(|m| m.is_ready())
+                        && let Some(pr) = open.current_pr.clone()
+                    {
+                        archive = Some((open.thread.id.clone(), pr));
+                    }
+                }
+                if let Some((thread_id, pr)) = archive {
+                    this.archive_merged(thread_id, pr, cx);
                 }
                 cx.notify();
             });
