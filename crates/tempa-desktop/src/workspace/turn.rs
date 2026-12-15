@@ -13,6 +13,11 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter while an `@` word is being typed picks the top file.
+        if let Some(matches) = self.mention_matches(cx) {
+            self.accept_mention(&matches[0], window, cx);
+            return;
+        }
         let text = self.composer.read(cx).value().trim().to_string();
         if self.settings.show_slash_menu {
             // A workflow the user named wins over a built-in of the same name.

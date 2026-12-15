@@ -2497,7 +2497,30 @@ impl Workspace {
                     }),
                 ))
             })
-            .child(Textarea::new(&self.composer).appearance(false))
+            .child(Textarea::new(&self.composer).appearance(false).on_paste({
+                let workspace = cx.entity().downgrade();
+                move |item, _, cx| {
+                    let mut images = Vec::new();
+                    let mut paths = Vec::new();
+                    for entry in item.entries() {
+                        match entry {
+                            gpui_kit::ClipboardEntry::Image(image) => {
+                                images.push((image.format.extension(), image.bytes.clone()))
+                            }
+                            gpui_kit::ClipboardEntry::ExternalPaths(external) => {
+                                paths.extend(external.paths().iter().cloned())
+                            }
+                            _ => {}
+                        }
+                    }
+                    if images.is_empty() && paths.is_empty() {
+                        return false;
+                    }
+                    workspace
+                        .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
+                        .unwrap_or(false)
+                }
+            }))
             .child(h_flex().items_end().gap_2().child(pickers).child(actions));
 
         // Where the turn runs and how full the context is: quiet facts, so they
@@ -2653,6 +2676,64 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
+        }
+
+        if let Some(matches) = self.mention_matches(cx) {
+            out.push(
+                v_flex()
+                    .p_1()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
+                    .shadow_md()
+                    .children(matches.into_iter().enumerate().map(|(ix, path)| {
+                        let (dir, name) = match path.rsplit_once('/') {
+                            Some((dir, name)) => (dir.to_string(), name.to_string()),
+                            None => (String::new(), path.clone()),
+                        };
+                        let pick = path.clone();
+                        ListItem::new(SharedString::from(format!("mention-{ix}")))
+                            .h(px(28.))
+                            .px_2()
+                            .rounded(cx.theme().radius)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.accept_mention(&pick, window, cx)
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(Icon::new(IconName::File).xsmall())
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_sm()
+                                            .font_family(mono.clone())
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(dir),
+                                    )
+                                    .when(ix == 0, |this| {
+                                        this.child(
+                                            div()
+                                                .ml_auto()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Enter"),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element(),
+            );
         }
 
         if let Some(queue) = self.render_queue(open, cx) {
