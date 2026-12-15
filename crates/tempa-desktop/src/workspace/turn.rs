@@ -913,6 +913,7 @@ impl Workspace {
             SlashCommand::Default => self.set_interaction_mode(InteractionMode::Default, cx),
             SlashCommand::Review => self.open_review(window, cx),
             SlashCommand::Goal => self.start_goal(args, window, cx),
+            SlashCommand::CrossReview => self.cross_review(args, window, cx),
             SlashCommand::Memory => {
                 if self.open.is_some() {
                     self.panel = Panel::Memory;

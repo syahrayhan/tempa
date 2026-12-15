@@ -356,6 +356,7 @@ pub struct Workspace {
 
 mod checks;
 mod compare;
+mod cross_review;
 mod git;
 mod markers;
 mod panels;
