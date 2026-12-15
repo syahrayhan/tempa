@@ -157,13 +157,23 @@ impl Workspace {
             let draft = prompt;
             let outcome = cx
                 .background_spawn(async move {
-                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
-                    let blocks = encode_images(&images);
+                    // A (re)started agent first tries to bring the thread's
+                    // stored native session back, so the turn need not hand
+                    // the whole thread over again.
+                    let mut native_alive = native_alive;
                     let connection = if needs_connection {
-                        Some(engine.connect(&turn_choice, &agent_dir))
+                        let connection = engine.connect(&turn_choice, &agent_dir);
+                        if let Ok((agent, _)) = &connection {
+                            native_alive = engine
+                                .restore_native_session(&planned, &turn_choice, agent, &agent_dir)
+                                .is_some();
+                        }
+                        Some(connection)
                     } else {
                         None
                     };
+                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
+                    let blocks = encode_images(&images);
                     Ok::<_, tempa_engine::Error>((plan, connection, blocks))
                 })
                 .await;
@@ -238,10 +248,15 @@ impl Workspace {
             }
         }
 
+        // Events a restored session already queued (its config and start).
+        let mut queued = None;
         match connection {
             Some(Ok((connection, events))) => {
                 self.generation += 1;
                 let generation = self.generation;
+                if !plan.needs_new_native_session {
+                    queued = Some((generation, events.clone()));
+                }
                 self.live.insert(
                     key.clone(),
                     Live {
@@ -299,6 +314,23 @@ impl Workspace {
         live.answered.clear();
         live.model = model;
         live.options = options;
+        if let Some((generation, events)) = queued {
+            // Apply the restored session's mode, model and options now, before
+            // the prompt goes out, as for a new session.
+            while let Ok(event) = events.try_recv() {
+                self.on_agent_event(&key, generation, event, cx);
+            }
+        }
+        let Some(live) = self.live.get_mut(&key) else {
+            // The restarted agent exited while its session came back.
+            self.fail(
+                "Couldn't start the turn",
+                "the agent stopped. Send again to restart it.",
+            );
+            self.reload_open_thread();
+            self.reload_projects();
+            return;
+        };
         let sent = match (&live.native, plan.needs_new_native_session) {
             (Some(native), false) => {
                 send_prompt(&live.connection, native, &plan.prompt_text, &images)

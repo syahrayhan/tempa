@@ -17,7 +17,10 @@
 //! 1. [`Engine::begin_turn`] creates the run, inserts the user message,
 //!    checkpoints the work tree and builds the prompt text (memory preamble
 //!    and handoff included). It returns a [`TurnPlan`].
-//! 2. The caller connects ([`Engine::connect`]), opens a native session when
+//!    When the agent process had to be (re)started, the caller first connects
+//!    ([`Engine::connect`]) and tries [`Engine::restore_native_session`]; the
+//!    native session counts as alive for `begin_turn` when it came back.
+//! 2. The caller opens a native session when
 //!    [`TurnPlan::needs_new_native_session`] is set, and sends
 //!    [`TurnPlan::prompt_text`].
 //! 3. Every [`tempa_acp::AgentEvent`] goes through
@@ -31,6 +34,7 @@ mod error;
 mod fork;
 mod memory;
 mod recorder;
+mod resume;
 mod settings;
 mod threads;
 mod turn;
@@ -40,6 +44,7 @@ pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use resume::RESTORE_TIMEOUT;
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
