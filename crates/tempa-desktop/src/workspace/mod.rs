@@ -230,6 +230,9 @@ struct OpenThread {
     permission: Option<Permission>,
     /// Key into [`Workspace::live`] while a turn is running.
     running: Option<String>,
+    /// Setup and run scripts from `tempa.json` with their environment;
+    /// `None` until loaded.
+    scripts: Option<tempa_engine::WorktreeScripts>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -345,6 +348,7 @@ mod git;
 mod markers;
 mod panels;
 mod render;
+mod scripts;
 mod threads;
 mod turn;
 mod util;
@@ -694,6 +698,7 @@ impl Workspace {
             changes_expanded: false,
             permission,
             running,
+            scripts: None,
         });
         self.panel = Panel::Chat;
         self.review = None;
@@ -739,6 +744,7 @@ impl Workspace {
 
     /// Reloads the working-tree changes and the project's memories off the UI thread.
     fn refresh_side_data(&mut self, cx: &mut Context<Self>) {
+        self.load_scripts(cx);
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();

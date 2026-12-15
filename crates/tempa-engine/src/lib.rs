@@ -41,6 +41,7 @@ mod resume;
 mod settings;
 mod threads;
 mod turn;
+mod worktree_setup;
 
 pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
 pub use compare::{
@@ -61,3 +62,7 @@ pub use settings::{
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;
+pub use worktree_setup::{
+    PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
+    copy_into_worktree,
+};
