@@ -238,7 +238,6 @@ enum Panel {
     Review,
     Memory,
     Settings,
-    CommandPalette,
     Onboarding,
     Prs,
     Devices,
@@ -269,6 +268,9 @@ pub struct Workspace {
     review: Option<(Entity<ReviewView>, Subscription)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(Entity<CommandPaletteView>, Subscription)>,
+    /// Focus target of the workspace root, so its key bindings keep working
+    /// when the focused element (such as the palette's input) goes away.
+    focus_handle: gpui_kit::FocusHandle,
     onboarding: Option<(Entity<OnboardingView>, Subscription)>,
     pr_view: Option<(Entity<PrView>, Subscription)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
@@ -524,6 +526,7 @@ impl Workspace {
             settings_view: None,
             palette: None,
             onboarding: None,
+            focus_handle: cx.focus_handle(),
             pr_view: None,
             device_view: None,
             preview_view: None,

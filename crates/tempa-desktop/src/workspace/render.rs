@@ -173,8 +173,8 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(IconName::Search)
-                            .toggled(self.panel == Panel::CommandPalette)
-                            .selected(self.panel == Panel::CommandPalette)
+                            .toggled(self.palette.is_some())
+                            .selected(self.palette.is_some())
                             .accessibility_label("Command palette")
                             .tooltip_with_action(
                                 "Command palette",
@@ -1582,6 +1582,52 @@ impl Workspace {
                 }
             }))
             .into_any_element()
+    }
+
+    /// The command palette floating over the work area, with a dimmed backdrop
+    /// that closes it on click.
+    fn render_palette_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (view, _) = self.palette.as_ref()?;
+        Some(
+            div()
+                .id("palette-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(72.))
+                .px_6()
+                // A lighter scrim on light themes, where 45% black reads as grey mud.
+                .bg(gpui_kit::hsla(
+                    0.,
+                    0.,
+                    0.,
+                    if cx.theme().is_dark() { 0.45 } else { 0.2 },
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(640.))
+                        .h(px(440.))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(view.clone()),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_handoff(
@@ -3150,10 +3196,6 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::CommandPalette) => match &self.palette {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
             (_, Panel::Prs) => match &self.pr_view {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
@@ -3183,6 +3225,7 @@ impl Render for Workspace {
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -3211,49 +3254,54 @@ impl Render for Workspace {
                 this.child(self.render_notice(notice, cx))
             })
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("tempa-layout")
-                        .child(
-                            resizable_panel()
-                                .visible(self.sidebar_open)
-                                .size(px(SIDEBAR_WIDTH))
-                                .size_range(px(190.)..px(380.))
-                                .child(self.render_sidebar(cx)),
-                        )
-                        .child(
-                            resizable_panel().size_range(px(360.)..px(8000.)).child(
-                                div().size_full().min_w_0().min_h_0().child(
-                                    v_resizable("tempa-terminal-split")
-                                        .child(
-                                            resizable_panel()
-                                                .size_range(px(160.)..px(8000.))
-                                                .child(div().size_full().min_h_0().child(main)),
-                                        )
-                                        .child(
-                                            resizable_panel()
-                                                .visible(terminal.is_some())
-                                                .size(px(240.))
-                                                .size_range(px(140.)..px(560.))
-                                                .children(terminal),
-                                        ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        h_resizable("tempa-layout")
+                            .child(
+                                resizable_panel()
+                                    .visible(self.sidebar_open)
+                                    .size(px(SIDEBAR_WIDTH))
+                                    .size_range(px(190.)..px(380.))
+                                    .child(self.render_sidebar(cx)),
+                            )
+                            .child(
+                                resizable_panel().size_range(px(360.)..px(8000.)).child(
+                                    div().size_full().min_w_0().min_h_0().child(
+                                        v_resizable("tempa-terminal-split")
+                                            .child(
+                                                resizable_panel()
+                                                    .size_range(px(160.)..px(8000.))
+                                                    .child(div().size_full().min_h_0().child(main)),
+                                            )
+                                            .child(
+                                                resizable_panel()
+                                                    .visible(terminal.is_some())
+                                                    .size(px(240.))
+                                                    .size_range(px(140.)..px(560.))
+                                                    .children(terminal),
+                                            ),
+                                    ),
                                 ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(explorer.is_some())
+                                    .size(px(EXPLORER_WIDTH))
+                                    .size_range(px(240.)..px(480.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .border_l_1()
+                                            .border_color(cx.theme().border)
+                                            .children(explorer),
+                                    ),
                             ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .visible(explorer.is_some())
-                                .size(px(EXPLORER_WIDTH))
-                                .size_range(px(240.)..px(480.))
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .min_h_0()
-                                        .border_l_1()
-                                        .border_color(cx.theme().border)
-                                        .children(explorer),
-                                ),
-                        ),
-                ),
+                    )
+                    .children(self.render_palette_overlay(cx)),
             )
     }
 }
