@@ -431,3 +431,34 @@ fn commit_all_creates_the_first_commit() {
         Err(Error::NothingToCommit)
     ));
 }
+
+#[test]
+fn branch_diff_covers_commits_and_uncommitted_work_since_the_base() {
+    let t = repo!(committed);
+    // On the default branch there is nothing to measure against.
+    assert_eq!(tempa_git::branch_base(&t.root).unwrap(), None);
+
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    assert_eq!(
+        tempa_git::branch_base(&t.root).unwrap().as_deref(),
+        Some("main")
+    );
+    t.write("committed.txt", "on the branch\n");
+    t.commit_all("branch work");
+
+    // The default branch moving on doesn't show up in the branch's diff.
+    t.git(&["checkout", "-q", "main"]);
+    t.write("upstream.txt", "only on main\n");
+    t.commit_all("main work");
+    t.git(&["checkout", "-q", "feature"]);
+    t.write("loose.txt", "not committed\n");
+
+    let patch = tempa_git::diff_since_branch_base(&t.root, "main").unwrap();
+    assert!(patch.contains("+++ b/committed.txt"), "{patch}");
+    assert!(patch.contains("+++ b/loose.txt"), "{patch}");
+    assert!(!patch.contains("upstream.txt"), "{patch}");
+
+    assert!(tempa_git::diff_since_branch_base(&t.root, "-x").is_err());
+    t.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(tempa_git::branch_base(&t.root).unwrap(), None);
+}
