@@ -25,6 +25,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.create_chat_inner(context, prepare, isolation, false, window, cx);
+    }
+
+    /// Creates the chat; with `carry` it gets a worktree that brings the
+    /// project checkout's uncommitted changes along.
+    fn create_chat_inner(
+        &mut self,
+        context: &'static str,
+        prepare: impl FnOnce(&Engine) -> tempa_engine::Result<ProjectId> + Send + 'static,
+        isolation: Option<Isolation>,
+        carry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.creating {
             return;
         }
@@ -47,21 +61,33 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move {
                     let project_id = prepare(&engine)?;
-                    let thread = engine.create_thread(&project_id, UNTITLED, isolation)?;
+                    let (thread, carried) = if carry {
+                        let (thread, carried) =
+                            engine.create_thread_with_changes(&project_id, UNTITLED)?;
+                        (thread, Some(carried))
+                    } else {
+                        (
+                            engine.create_thread(&project_id, UNTITLED, isolation)?,
+                            None,
+                        )
+                    };
                     // A new worktree runs the project's setup script.
                     let scripts = match thread.worktree_path {
                         Some(_) => engine.worktree_scripts(&thread).ok(),
                         None => None,
                     };
-                    Ok::<_, tempa_engine::Error>((thread, scripts))
+                    Ok::<_, tempa_engine::Error>((thread, scripts, carried))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok((thread, scripts)) => {
+                    Ok((thread, scripts, carried)) => {
                         this.open_thread(&thread.id, window, cx);
+                        if let Some(carried) = carried {
+                            this.notice = Some(carried_notice(carried, &thread).into());
+                        }
                         if let Some(scripts) = &scripts {
                             this.start_setup(scripts, window, cx);
                         }
@@ -375,6 +401,25 @@ impl Workspace {
         );
     }
 
+    /// A new worktree chat that brings the project checkout's uncommitted
+    /// changes along; the checkout keeps them too.
+    pub(super) fn new_chat_with_changes(
+        &mut self,
+        project_id: &ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_id = project_id.clone();
+        self.create_chat_inner(
+            "Couldn't bring your changes into a new worktree",
+            move |_| Ok(project_id),
+            Some(Isolation::Worktree),
+            true,
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn restore_thread(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         match self.engine.unarchive_thread(thread_id) {
             Ok(()) => self.reload_projects(),
@@ -538,5 +583,48 @@ impl Workspace {
             .find(|agent| agent.provider == provider && agent.model == model)
             .map(|agent| agent.label.clone().into())
             .unwrap_or_else(|| format!("{provider} {model}").into())
+    }
+}
+
+/// What a new worktree chat brought along from the project checkout.
+fn carried_notice(carried: usize, thread: &Thread) -> String {
+    match (carried, thread.worktree_path.is_some()) {
+        (_, false) => {
+            "This project can't have a worktree, so the chat works in the project folder.".into()
+        }
+        (0, true) => "No uncommitted changes to bring, so the worktree starts clean.".into(),
+        (1, true) => {
+            "Brought 1 changed file into the new worktree. Your checkout still has it.".into()
+        }
+        (n, true) => format!(
+            "Brought {n} changed files into the new worktree. Your checkout still has them."
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carried_notice_counts_files() {
+        let mut thread = Thread {
+            id: ThreadId::generate(),
+            project_id: ProjectId::generate(),
+            title: "t".into(),
+            worktree_path: Some("/wt".into()),
+            branch: Some("tempa/t".into()),
+            parent_thread_id: None,
+            forked_from_item_id: None,
+            active_session_id: None,
+            status: ThreadStatus::Idle,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(carried_notice(0, &thread).contains("starts clean"));
+        assert!(carried_notice(1, &thread).contains("1 changed file "));
+        assert!(carried_notice(3, &thread).contains("3 changed files"));
+        thread.worktree_path = None;
+        assert!(carried_notice(3, &thread).contains("project folder"));
     }
 }

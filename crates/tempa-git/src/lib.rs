@@ -13,6 +13,7 @@
 //! Free functions such as [`status`] take any directory inside the work tree they operate on.
 
 mod branch;
+mod carry;
 mod changes;
 mod checkpoint;
 mod commit;
@@ -26,6 +27,7 @@ pub use branch::{
     BranchInfo, checkout_branch, create_branch, is_protected_branch, list_branches,
     sanitize_branch_name,
 };
+pub use carry::{CarriedChanges, carry_changes};
 pub use changes::{
     ChangeKind, FileChange, branch_base, diff_all, diff_between, diff_file, diff_since_branch_base,
     status,

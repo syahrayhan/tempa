@@ -699,6 +699,7 @@ impl Workspace {
         project: &Project,
     ) -> PopupMenu {
         let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
+        let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
         let (root_owner, root_id) = (owner.clone(), project.id.clone());
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
@@ -708,6 +709,15 @@ impl Workspace {
                     this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
                 });
             }),
+        )
+        .item(
+            PopupMenuItem::new("New chat (Worktree, with my changes)").on_click(
+                move |_, window, cx| {
+                    let _ = carry_owner.update(cx, |this, cx| {
+                        this.new_chat_with_changes(&carry_id, window, cx)
+                    });
+                },
+            ),
         )
         .item(
             PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
