@@ -770,6 +770,28 @@ fn authenticate_with_an_unknown_method_reports_an_error() {
     }
 }
 
+#[test]
+fn terminal_sign_in_methods_are_offered_because_tempa_can_run_them() {
+    let mut h = Harness::start_with(
+        &[
+            ("TEMPA_MOCK_REQUIRE_AUTH", "1"),
+            ("TEMPA_MOCK_TERMINAL_AUTH", "1"),
+        ],
+        ClientOptions::default(),
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let methods = h.conn.auth_methods();
+    assert_eq!(methods.len(), 2);
+    assert_eq!(methods[0].terminal, None);
+    let terminal = methods[1].terminal.as_ref().expect("terminal method");
+    assert_eq!(methods[1].id, "mock-terminal");
+    assert_eq!(terminal.args, ["--login"]);
+    assert_eq!(
+        terminal.env,
+        [("TEMPA_MOCK_LOGIN".to_owned(), "1".to_owned())]
+    );
+}
+
 /// What the mock agent reports for its environment variables on one turn.
 fn reported_env(launch: tempa_acp::AgentLaunch) -> String {
     let mut h = Harness::start_launch(launch, ClientOptions::default());

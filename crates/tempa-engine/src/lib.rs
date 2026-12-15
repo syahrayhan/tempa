@@ -37,8 +37,10 @@ mod error;
 mod fork;
 mod memory;
 mod recorder;
+mod registry;
 mod resume;
 mod settings;
+mod sha256;
 mod threads;
 mod turn;
 mod worktree_setup;
@@ -53,6 +55,12 @@ pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use registry::{
+    ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
+    InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,
+    RegistryInstall, RegistryListing, built_in_preset, current_target, parse_registry,
+    registry_provider_id, safe_auth_env,
+};
 pub use resume::RESTORE_TIMEOUT;
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,

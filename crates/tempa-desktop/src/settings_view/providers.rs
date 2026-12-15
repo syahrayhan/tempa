@@ -146,6 +146,7 @@ impl SettingsView {
             env: Vec::new(),
             default_model,
             enabled: true,
+            registry: None,
         };
         match self.engine.upsert_custom_provider(provider) {
             Ok(()) => {
@@ -236,7 +237,7 @@ impl SettingsView {
         cx.emit(SettingsEvent::ProvidersChanged);
     }
 
-    fn terminal_cwd(&self) -> PathBuf {
+    pub(super) fn terminal_cwd(&self) -> PathBuf {
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| self.engine.data_dir().to_path_buf())
@@ -998,9 +999,11 @@ impl SettingsView {
                     ),
             );
 
+        // Registry agents are managed in the ACP Registry section.
         let custom_rows: Vec<AnyElement> = self
             .custom_providers
             .iter()
+            .filter(|provider| provider.registry.is_none())
             .map(|provider| {
                 let id = provider.id.clone();
                 let cmd = format!("{} {}", provider.program, provider.args.join(" "));
@@ -1063,6 +1066,7 @@ impl SettingsView {
                     )
                     .child(card(&look, agent_rows)),
             )
+            .child(self.render_registry_section(&look, cx))
             .child(section(
                 "Interactive Auth Terminal",
                 v_flex()

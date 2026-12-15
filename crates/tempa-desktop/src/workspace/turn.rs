@@ -522,14 +522,20 @@ impl Workspace {
             }
             AgentEvent::AuthRequired { .. } => {
                 // The key is `<thread id>:<agent id>[@<account id>]`.
-                let label = key
+                let agent = key
                     .rsplit_once(':')
                     .map(|(_, rest)| rest.split_once('@').map_or(rest, |(id, _)| id))
-                    .and_then(|id| self.agents.iter().find(|a| a.id == id))
-                    .map_or("the agent", |agent| agent.label.as_str());
-                notice = Some(format!(
-                    "Sign-in required for {label}. Open Settings → Providers."
-                ));
+                    .and_then(|id| self.agents.iter().find(|a| a.id == id));
+                let label = agent.map_or("the agent", |agent| agent.label.as_str());
+                let from_registry =
+                    agent.is_some_and(|a| a.id.starts_with(tempa_engine::REGISTRY_PROVIDER_PREFIX));
+                notice = Some(if from_registry {
+                    format!(
+                        "Sign-in required for {label}. Open Settings → Providers → ACP Registry and press Sign in."
+                    )
+                } else {
+                    format!("Sign-in required for {label}. Open Settings → Providers.")
+                });
             }
             AgentEvent::Exited { .. } => {
                 if let Some(recorder) = live.recorder.as_mut() {
