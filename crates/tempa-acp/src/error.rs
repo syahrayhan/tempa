@@ -26,6 +26,14 @@ pub enum AcpError {
     /// `load_session` was called but the agent did not advertise `loadSession`.
     #[error("the agent does not support loading sessions")]
     LoadSessionUnsupported,
+    /// `resume_session` was called but the agent did not advertise
+    /// `sessionCapabilities.resume`.
+    #[error("the agent does not support resuming sessions")]
+    ResumeSessionUnsupported,
+    /// [`crate::AgentConnection::restore_session`] could not bring the
+    /// session back: the agent refused, timed out or supports neither method.
+    #[error("could not restore the agent session: {0}")]
+    SessionRestore(String),
     /// The permission request id is unknown or was already answered.
     #[error("unknown or already answered permission request `{0}`")]
     UnknownPermissionRequest(String),

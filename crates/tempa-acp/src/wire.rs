@@ -434,6 +434,8 @@ struct AgentCapabilities {
     load_session: bool,
     #[serde(default)]
     prompt_capabilities: PromptCapabilities,
+    #[serde(default)]
+    session_capabilities: SessionCapabilities,
     /// Auth capabilities such as `{"logout": {}}`; kept raw, not used yet.
     #[allow(dead_code)]
     #[serde(default)]
@@ -447,6 +449,14 @@ struct AuthMethodWire {
     name: String,
     #[serde(default)]
     description: Option<String>,
+}
+
+/// `agentCapabilities.sessionCapabilities`: each present (non-null) key
+/// enables the matching `session/*` method.
+#[derive(Deserialize, Default)]
+struct SessionCapabilities {
+    #[serde(default)]
+    resume: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -467,6 +477,14 @@ struct AgentInfo {
 impl InitializeResult {
     pub(crate) fn can_load_session(&self) -> bool {
         self.agent_capabilities.load_session
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.resume`.
+    pub(crate) fn can_resume_session(&self) -> bool {
+        self.agent_capabilities
+            .session_capabilities
+            .resume
+            .is_some()
     }
 
     pub(crate) fn supports_images(&self) -> bool {
