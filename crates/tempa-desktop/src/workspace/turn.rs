@@ -14,13 +14,38 @@ impl Workspace {
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if self.settings.show_slash_menu
-            && let Some((command, args)) = slash_parse(&text)
-        {
-            self.run_slash(command, &args, window, cx);
-            return;
+        if self.settings.show_slash_menu {
+            // A workflow the user named wins over a built-in of the same name.
+            if let Some((workflow, args)) =
+                tempa_engine::match_workflow(&self.settings.workflows, &text)
+            {
+                let prompt = workflow.expand(&args);
+                self.run_workflow_here(prompt, window, cx);
+                return;
+            }
+            if let Some((command, args)) = slash_parse(&text) {
+                self.run_slash(command, &args, window, cx);
+                return;
+            }
         }
         self.send(window, cx);
+    }
+
+    /// Sends a workflow's prompt in the open thread, as if typed: it queues
+    /// behind a running turn and keeps any attached files.
+    pub(super) fn run_workflow_here(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if prompt.trim().is_empty() {
+            return;
+        }
+        self.composer
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        self.send(window, cx);
+        cx.notify();
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
