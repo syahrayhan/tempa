@@ -41,6 +41,7 @@ mod memory;
 mod preview;
 mod recorder;
 mod resume;
+mod rewind;
 mod schedule;
 mod settings;
 mod threads;
@@ -62,6 +63,7 @@ pub use preview::{
 };
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use resume::RESTORE_TIMEOUT;
+pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,

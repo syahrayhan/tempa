@@ -136,7 +136,7 @@ fn full_turn_records_user_assistant_command_and_plan_items() {
     // A checkpoint was taken before the turn and nothing has changed since.
     let checkpoints = fx.engine.checkpoints(&thread.id).unwrap();
     assert_eq!(checkpoints.len(), 1);
-    assert_eq!(checkpoints[0].label, "run-1");
+    assert_eq!(checkpoints[0].label, format!("run-1 {}", thread.id));
     assert!(fx.engine.changes(&thread.id).unwrap().is_empty());
 }
 
@@ -165,7 +165,13 @@ fn a_second_turn_on_the_same_live_session_needs_no_handoff() {
         .into_iter()
         .map(|c| c.label)
         .collect();
-    assert_eq!(labels, ["run-1", "run-2"]);
+    assert_eq!(
+        labels,
+        [
+            format!("run-1 {}", thread.id),
+            format!("run-2 {}", thread.id)
+        ]
+    );
 }
 
 #[test]
