@@ -43,7 +43,7 @@ use tempa_core::{
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
     ProjectOrder, QuitShortcut, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, TurnPlan,
-    TurnRecorder,
+    TurnRecorder, WorkflowScheduler,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -314,6 +314,10 @@ pub struct Workspace {
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
     settings: AppSettings,
+    /// Next run of each scheduled workflow; only ticks while the app is open.
+    scheduler: WorkflowScheduler,
+    /// Scheduled workflows that came due while another panel was on screen.
+    pending_workflows: Vec<String>,
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
@@ -598,6 +602,8 @@ impl Workspace {
             open_comparison: None,
             last_quit_press: None,
             settings,
+            scheduler: WorkflowScheduler::new(),
+            pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
         };
         this.reload_projects();
@@ -608,6 +614,7 @@ impl Workspace {
             this.open_onboarding(window, cx);
         }
         this.start_ci_watch(window, cx);
+        this.start_workflow_schedule(window, cx);
         this
     }
 

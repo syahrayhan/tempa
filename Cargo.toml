@@ -28,6 +28,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 async-channel = "2"
 log = "0.4"
+jiff = "1"
 tempfile = "3"
 
 # Debug builds of the UI are unusably slow without optimizing the renderer.
