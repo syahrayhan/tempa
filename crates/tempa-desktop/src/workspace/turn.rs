@@ -126,13 +126,24 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if choice.needs_account {
+            self.notice = Some(
+                format!(
+                    "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
+                    choice.label
+                )
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
         self.notice = None;
 
         // Each (provider, model) pair is its own session; a model switch needs a
         // fresh native session, so the old one doesn't count as alive.
         let model = self.selected_model.clone();
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
-        let key = format!("{}:{}", open.thread.id, choice.id);
+        let key = live_key(&open.thread.id, &choice);
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
@@ -486,10 +497,11 @@ impl Workspace {
                 }
             }
             AgentEvent::AuthRequired { .. } => {
-                // The key is `<thread id>:<agent id>`.
+                // The key is `<thread id>:<agent id>[@<account id>]`.
                 let label = key
                     .rsplit_once(':')
-                    .and_then(|(_, id)| self.agents.iter().find(|a| a.id == id))
+                    .map(|(_, rest)| rest.split_once('@').map_or(rest, |(id, _)| id))
+                    .and_then(|id| self.agents.iter().find(|a| a.id == id))
                     .map_or("the agent", |agent| agent.label.as_str());
                 notice = Some(format!(
                     "Sign-in required for {label}. Open Settings → Providers."
@@ -656,7 +668,7 @@ impl Workspace {
     pub(super) fn active_live(&self) -> Option<&Live> {
         let open = self.open.as_ref()?;
         let choice = self.agents.get(self.agent_ix)?;
-        self.live.get(&format!("{}:{}", open.thread.id, choice.id))
+        self.live.get(&live_key(&open.thread.id, choice))
     }
 
     /// The model the next turn runs on.
@@ -1033,5 +1045,15 @@ impl Workspace {
             Err(error) => self.fail("Couldn't save the favorite", error),
         }
         cx.notify();
+    }
+}
+
+/// Key of a running agent in `Workspace::live`: `<thread id>:<agent id>`, plus
+/// `@<account id>` when the agent runs on a Tempa account, so switching the
+/// provider's account never reuses a connection signed in to the previous one.
+pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice) -> String {
+    match &choice.account {
+        Some(account) => format!("{thread_id}:{}@{}", choice.id, account.id),
+        None => format!("{thread_id}:{}", choice.id),
     }
 }

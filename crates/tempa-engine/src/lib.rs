@@ -28,6 +28,7 @@
 //!    changes for the UI. Permission requests surface through
 //!    [`TurnRecorder::pending_permission`].
 
+mod accounts;
 mod demo;
 mod engine;
 mod error;
@@ -39,6 +40,7 @@ mod settings;
 mod threads;
 mod turn;
 
+pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
