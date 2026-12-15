@@ -206,6 +206,28 @@ fn build_row(row: &alacritty_terminal::grid::Row<Cell>, cols: usize) -> Row {
     }
 }
 
+/// The last `max` lines of history and screen as plain text, oldest first,
+/// without trailing spaces or trailing empty lines.
+pub(crate) fn recent_lines<T: EventListener>(term: &Term<T>, max: usize) -> Vec<String> {
+    let grid = term.grid();
+    let rows = term.screen_lines() as i32;
+    let cols = term.columns();
+    let history = term.history_size() as i32;
+    let mut lines: Vec<String> = (-history..rows)
+        .map(|r| {
+            build_row(&grid[Line(r)], cols)
+                .text()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let start = lines.len().saturating_sub(max);
+    lines.split_off(start)
+}
+
 /// Copies the visible part of the grid, scrolled `scroll_offset` lines into
 /// history (clamped to the available history).
 pub(crate) fn build_screen<T: EventListener>(

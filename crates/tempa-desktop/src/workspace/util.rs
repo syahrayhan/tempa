@@ -704,6 +704,17 @@ pub(super) fn format_cost(micros: i64, currency: &str) -> String {
     }
 }
 
+/// Lines of terminal output "Send to chat" takes.
+pub(super) const TERMINAL_EXCERPT_LINES: usize = 200;
+
+/// Terminal output as a block for the composer, fenced with more backticks
+/// than any run inside it so the output can't close the fence early.
+pub(super) fn terminal_excerpt(output: &str, label: &str) -> String {
+    let longest_run = output.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest_run.max(2) + 1);
+    format!("Output from the terminal ({label}):\n\n{fence}\n{output}\n{fence}\n")
+}
+
 /// The handoff token cap in effect, for the "used / cap" readout.
 pub(super) fn tempa_engine_token_cap() -> u64 {
     tempa_handoff::token_cap_from_env() as u64
@@ -1421,6 +1432,17 @@ mod tests {
         assert_eq!(format_cost(3_000, "USD"), "<$0.01");
         assert_eq!(format_cost(0, "USD"), "$0.00");
         assert_eq!(format_cost(1_200_000, "JPY"), "1.20 JPY");
+    }
+
+    #[test]
+    fn terminal_excerpts_fence_safely() {
+        assert_eq!(
+            terminal_excerpt("$ cargo test\nok", "Shell 1"),
+            "Output from the terminal (Shell 1):\n\n```\n$ cargo test\nok\n```\n"
+        );
+        let tricky = terminal_excerpt("before\n````\nafter", "dev");
+        assert!(tricky.contains("\n`````\nbefore"));
+        assert!(tricky.ends_with("after\n`````\n"));
     }
 
     #[test]

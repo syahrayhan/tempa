@@ -332,3 +332,17 @@ fn ansi_palette_spot_checks() {
     assert_eq!(ansi_palette(232), (8, 8, 8));
     assert_eq!(ansi_palette(255), (238, 238, 238));
 }
+
+#[test]
+fn recent_text_reaches_into_scrollback() {
+    let (term, rx) = spawn_script("i=1; while [ $i -le 60 ]; do echo line$i; i=$((i+1)); done");
+    wait_for_exit(&rx);
+    wait_for_text(&term, "line60");
+    let recent = term.recent_text(40);
+    let lines: Vec<&str> = recent.lines().collect();
+    assert_eq!(lines.len(), 40, "got {recent:?}");
+    assert_eq!(lines.first(), Some(&"line21"));
+    assert_eq!(lines.last(), Some(&"line60"));
+    // More than there is gives everything from the first line.
+    assert!(term.recent_text(10_000).starts_with("line1\n"));
+}
