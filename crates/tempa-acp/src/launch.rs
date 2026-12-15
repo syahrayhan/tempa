@@ -120,7 +120,7 @@ pub fn presets() -> Vec<AgentPreset> {
             "Antigravity",
             "agy",
             &["acp"],
-            "Runs `agy acp`. Requires the Antigravity CLI to be installed and signed in.",
+            "Runs `agy acp` on its own Tempa account: sign in under Settings → Providers. Your terminal sign-in is not used or changed.",
             &[
                 ("gemini-4-neon", "Gemini 4 Neon"),
                 ("gemini-4-carbon", "Gemini 4 Carbon"),

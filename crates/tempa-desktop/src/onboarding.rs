@@ -588,6 +588,8 @@ impl OnboardingView {
                 let selected = selected_id == Some(agent.id.as_str());
                 let (text, color, bg) = if agent.offline {
                     ("Offline demo", look.muted, look.inset)
+                } else if agent.available && agent.needs_account {
+                    ("Sign in under Settings", look.muted, look.inset)
                 } else if agent.available {
                     ("Installed", look.added, look.added_surface)
                 } else {
