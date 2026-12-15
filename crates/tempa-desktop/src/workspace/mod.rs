@@ -330,11 +330,20 @@ pub struct Workspace {
     /// The delegate-subagent bar above the composer is open.
     delegate_bar_open: bool,
     delegate_input: Entity<InputState>,
+    /// The compare-agents bar above the composer is open.
+    compare_bar_open: bool,
+    /// The task the compare bar sends to every picked agent.
+    compare_input: Entity<InputState>,
+    /// Ids of the agents the compare bar will run, in the order they were picked.
+    compare_picks: Vec<String>,
+    /// The best-of-N comparison the open thread is a candidate of.
+    open_comparison: Option<tempa_engine::Comparison>,
     /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
     last_quit_press: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
+mod compare;
 mod git;
 mod markers;
 mod panels;
@@ -396,6 +405,10 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("Task for the subagent (runs in a child thread)")
         });
+        let compare_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Task for every picked agent (each gets its own worktree)")
+        });
         let (settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -451,6 +464,15 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.delegate_from_input(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &compare_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.run_comparison_from_input(window, cx);
                     }
                 },
             ),
@@ -569,6 +591,10 @@ impl Workspace {
             branch_input,
             delegate_bar_open: false,
             delegate_input,
+            compare_bar_open: false,
+            compare_input,
+            compare_picks: Vec::new(),
+            open_comparison: None,
             last_quit_press: None,
             settings,
             _subscriptions: subscriptions,
@@ -685,6 +711,8 @@ impl Workspace {
         self.marker_wheel = markers::MarkerWheel::default();
         self.branch_bar_open = false;
         self.delegate_bar_open = false;
+        self.compare_bar_open = false;
+        self.load_open_comparison();
         if self.terminal_open {
             self.ensure_terminal(window, cx);
         }

@@ -153,6 +153,7 @@ impl Fixture {
         Driver {
             engine: self.engine.clone(),
             conns: HashMap::new(),
+            last_restore: None,
         }
     }
 }
@@ -177,6 +178,8 @@ pub enum Answer {
 pub struct Driver {
     pub engine: Engine,
     conns: HashMap<String, (AgentConnection, Receiver<AgentEvent>)>,
+    /// How the last (re)connection brought the native session back, if it did.
+    pub last_restore: Option<tempa_acp::SessionRestore>,
 }
 
 impl Driver {
@@ -190,6 +193,22 @@ impl Driver {
         if let Some((conn, _)) = self.conns.remove(&choice.provider) {
             conn.shutdown();
         }
+    }
+
+    /// Starts the provider's agent when it isn't running and tries to bring
+    /// the thread's stored native session back, as the desktop app does.
+    /// Returns whether the native session is alive for `begin_turn`.
+    fn ensure_connected(&mut self, thread: &Thread, choice: &AgentChoice, workdir: &Path) -> bool {
+        if self.alive(choice) {
+            return true;
+        }
+        let pair = self.engine.connect(choice, workdir).expect("connect");
+        let restored = self
+            .engine
+            .restore_native_session(&thread.id, choice, &pair.0, workdir);
+        self.last_restore = restored;
+        self.conns.insert(choice.provider.clone(), pair);
+        restored.is_some()
     }
 
     pub fn connection(&self, choice: &AgentChoice) -> &AgentConnection {
@@ -208,16 +227,12 @@ impl Driver {
         text: &str,
         answer: Answer,
     ) -> TurnResult {
-        let alive = self.alive(choice);
+        let workdir = self.engine.workdir(thread).expect("workdir");
+        let alive = self.ensure_connected(thread, choice, &workdir);
         let plan = self
             .engine
             .begin_turn(&thread.id, choice, text, alive)
             .expect("begin_turn");
-        let workdir = self.engine.workdir(thread).expect("workdir");
-        if !alive {
-            let pair = self.engine.connect(choice, &workdir).expect("connect");
-            self.conns.insert(choice.provider.clone(), pair);
-        }
         let (conn, rx) = &self.conns[&choice.provider];
         let mut recorder = self.engine.recorder(&plan);
         if plan.needs_new_native_session {
@@ -286,16 +301,12 @@ impl Driver {
         choice: &AgentChoice,
         text: &str,
     ) -> TurnResult {
-        let alive = self.alive(choice);
+        let workdir = self.engine.workdir(thread).unwrap();
+        let alive = self.ensure_connected(thread, choice, &workdir);
         let plan = self
             .engine
             .begin_turn(&thread.id, choice, text, alive)
             .expect("begin_turn");
-        let workdir = self.engine.workdir(thread).unwrap();
-        if !alive {
-            let pair = self.engine.connect(choice, &workdir).unwrap();
-            self.conns.insert(choice.provider.clone(), pair);
-        }
         let (conn, rx) = &self.conns[&choice.provider];
         let mut recorder = self.engine.recorder(&plan);
         conn.new_session(workdir).unwrap();
