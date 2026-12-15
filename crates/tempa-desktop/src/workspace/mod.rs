@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode, TitleBar,
-    WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    ThemeMode, TitleBar, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     diff::DiffMode,
     h_flex,
@@ -221,6 +221,8 @@ struct OpenThread {
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
+    /// Folded trace runs the reader opened, keyed by the run's first item.
+    expanded_runs: HashSet<ItemId>,
     /// Prompts the reader bookmarked from the marker rail.
     bookmarks: HashSet<ItemId>,
     /// Whether the changed-files summary card in the chat is expanded.
@@ -658,6 +660,7 @@ impl Workspace {
             current_pr: None,
             pr_checks: Vec::new(),
             expanded: HashSet::new(),
+            expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
             permission,

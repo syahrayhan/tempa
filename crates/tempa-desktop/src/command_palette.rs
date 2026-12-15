@@ -14,8 +14,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use tempa_core::{Memory, ProjectId, ThreadId};
 use tempa_engine::{Engine, SearchHit};
@@ -276,12 +277,6 @@ impl CommandPaletteView {
                 event: PaletteEvent::OpenOnboarding,
             },
             PaletteEntry::Command {
-                label: "Close Palette",
-                shortcut: "⌘K",
-                icon: IconName::Search,
-                event: PaletteEvent::Close,
-            },
-            PaletteEntry::Command {
                 label: "Toggle Light / Dark Mode",
                 shortcut: "⌘⇧L",
                 icon: IconName::Sun,
@@ -371,6 +366,13 @@ impl Render for CommandPaletteView {
         v_flex()
             .size_full()
             .min_h_0()
+            // Capture phase: the focused query input would otherwise swallow Escape.
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(PaletteEvent::Close);
+                }
+            }))
             .child(
                 h_flex()
                     .h(px(40.))
@@ -469,7 +471,7 @@ impl Render for CommandPaletteView {
                                                             .w_full()
                                                             .gap_2()
                                                             .child(
-                                                                Icon::new(IconName::Bot)
+                                                                Icon::new(IconName::MessageSquare)
                                                                     .small()
                                                                     .text_color(
                                                                         cx.theme().muted_foreground,
@@ -539,7 +541,9 @@ impl Render for CommandPaletteView {
                                                     h_flex()
                                                         .w_full()
                                                         .gap_2()
-                                                        .child(Icon::new(IconName::Folder).small())
+                                                        .child(
+                                                            Icon::new(IconName::PanelLeft).small(),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .flex_1()

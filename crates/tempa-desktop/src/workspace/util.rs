@@ -157,6 +157,73 @@ pub(super) fn trace_row(
         })
 }
 
+/// Consecutive trace steps this long fold into one summary row.
+pub(super) const TRACE_RUN_MIN: usize = 3;
+
+fn is_trace(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::Reasoning | ItemKind::CommandExecution | ItemKind::ToolCall
+    )
+}
+
+/// Index ranges of runs of at least `min` consecutive trace items.
+pub(super) fn trace_runs(items: &[Item], min: usize) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for ix in 0..=items.len() {
+        match (items.get(ix).is_some_and(|item| is_trace(item.kind)), start) {
+            (true, None) => start = Some(ix),
+            (false, Some(from)) => {
+                if ix - from >= min {
+                    runs.push(from..ix);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+/// "Ran 26 commands, used 3 tools, thought twice" for a folded run.
+pub(super) fn trace_summary(items: &[Item]) -> String {
+    let count = |kind| items.iter().filter(|item| item.kind == kind).count();
+    let counted = |verb: &str, n: usize, noun: &str| match n {
+        0 => None,
+        1 => Some(format!("{verb} 1 {noun}")),
+        n => Some(format!("{verb} {n} {noun}s")),
+    };
+    let thought = match count(ItemKind::Reasoning) {
+        0 => None,
+        1 => Some("thought once".to_string()),
+        2 => Some("thought twice".to_string()),
+        n => Some(format!("thought {n} times")),
+    };
+    let text = [
+        counted("ran", count(ItemKind::CommandExecution), "command"),
+        counted("used", count(ItemKind::ToolCall), "tool"),
+        thought,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// Number of failed steps in a run.
+pub(super) fn trace_failures(items: &[Item]) -> usize {
+    items
+        .iter()
+        .filter(|item| item.status == ItemStatus::Failed)
+        .count()
+}
+
 /// Replaces the entry with the same id, or inserts `item` where its creation
 /// time puts it: an item first seen late (a tool call that was already running
 /// when the thread was reopened) still lands in reading order.
@@ -877,6 +944,39 @@ mod tests {
             run_status: None,
             created_at,
         }
+    }
+
+    #[test]
+    fn trace_runs_fold_long_stretches_only() {
+        let of = |kind| Item { kind, ..item(0) };
+        use ItemKind::*;
+        let items: Vec<Item> = [
+            UserMessage,
+            CommandExecution,
+            CommandExecution,
+            AssistantMessage,
+            Reasoning,
+            CommandExecution,
+            ToolCall,
+            CommandExecution,
+            FileChange,
+            CommandExecution,
+            CommandExecution,
+            CommandExecution,
+        ]
+        .into_iter()
+        .map(of)
+        .collect();
+        assert_eq!(trace_runs(&items, 3), vec![4..8, 9..12]);
+        assert_eq!(
+            trace_summary(&items[4..8]),
+            "Ran 2 commands, used 1 tool, thought once"
+        );
+        assert_eq!(trace_summary(&items[9..12]), "Ran 3 commands");
+        assert!(trace_runs(&[], 3).is_empty());
+        let mut failed = items[9..12].to_vec();
+        failed[1].status = ItemStatus::Failed;
+        assert_eq!(trace_failures(&failed), 1);
     }
 
     #[test]
