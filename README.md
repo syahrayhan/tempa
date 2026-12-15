@@ -47,6 +47,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 
 ### Workspace Ergonomics
 - **Fluid Project & Thread Sidebar**: Resizable & collapsible (`Cmd+\`), group threads by **Projects** (collapsible accordions), **Recent** (local time buckets), or **Status** (*Needs Attention*, *Working*, *Idle*), with **Pinned** threads, inline rename, right-click context menu, hover quick-delete, and **Archived** thread drawer.
+- **Side Chat (`/btw`)**: Ask a quick question about a thread while its agent keeps working (`/btw <question>` or `Cmd+;`). A separate, read-only agent answers from the thread so far, the running turn included, in a panel beside the chat; nothing it says is added to the thread.
 - **Composer**: `/` slash command menu, file attachments (`@"path"`), model favorites (`★`), per-thread draft persistence, follow-up message queue while a turn runs, and smart empty-chat reuse.
 - **File Explorer & Rich Preview**: Async directory tree (`Cmd+B`) with git status badges, inline file creation, `@file` mention, and a dedicated **Rich Preview** panel for Images (with zoom/Fit/100%), Markdown (Rendered/Source), HTML, Mermaid diagrams, and Documents.
 - **Multi-Tab Terminal Drawer**: Native PTY + VT100 terminal (`Cmd+J`), vertically resizable with multiple tabs per working directory.
@@ -85,6 +86,7 @@ tempa
 | `Cmd+\` | `Ctrl+\` | Toggle Sidebar |
 | `Cmd+B` | `Ctrl+B` | Toggle File Explorer |
 | `Cmd+J` | `Ctrl+J` | Toggle Multi-Tab Terminal |
+| `Cmd+;` | `Ctrl+;` | Show / hide the side chat (`/btw`) |
 | `Cmd+,` | `Ctrl+,` | Open Settings |
 | `Cmd+Shift+L` | `Ctrl+Shift+L` | Toggle Light / Dark Mode |
 | `Cmd+Q` | `Ctrl+Q` | Quit (supports Double-Press guard) |

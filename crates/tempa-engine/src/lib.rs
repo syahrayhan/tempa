@@ -39,6 +39,7 @@ mod memory;
 mod recorder;
 mod resume;
 mod settings;
+mod side_chat;
 mod threads;
 mod turn;
 mod worktree_setup;
@@ -59,6 +60,7 @@ pub use settings::{
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
     SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
 };
+pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;
