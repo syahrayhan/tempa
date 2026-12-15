@@ -445,15 +445,25 @@ impl Workspace {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { engine.start_workflow_thread(&workflow_id, &project_id) },
-                )
+                .background_spawn(async move {
+                    let (thread, prompt) =
+                        engine.start_workflow_thread(&workflow_id, &project_id)?;
+                    // A new worktree runs the project's setup script.
+                    let scripts = match thread.worktree_path {
+                        Some(_) => engine.worktree_scripts(&thread).ok(),
+                        None => None,
+                    };
+                    Ok::<_, tempa_engine::Error>((thread, prompt, scripts))
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reload_projects();
                 match result {
-                    Ok((thread, prompt)) => {
+                    Ok((thread, prompt, scripts)) => {
                         this.open_thread(&thread.id, window, cx);
+                        if let Some(scripts) = &scripts {
+                            this.start_setup(scripts, window, cx);
+                        }
                         if this.start_turn(prompt.clone(), Vec::new(), window, cx) {
                             if scheduled {
                                 this.notify_thread(&thread.id, "started on its schedule", cx);

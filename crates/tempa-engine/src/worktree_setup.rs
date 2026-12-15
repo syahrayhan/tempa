@@ -24,10 +24,12 @@ use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+use async_channel::Receiver;
 use serde::{Deserialize, Serialize};
-use tempa_core::Thread;
+use tempa_acp::{AgentConnection, AgentEvent};
+use tempa_core::{Thread, ThreadId};
 
-use crate::engine::Engine;
+use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 
 /// Name of the per-project configuration file at the project root.
@@ -162,6 +164,29 @@ impl Engine {
         Ok(env)
     }
 
+    /// Starts `choice` in `workdir` for `thread_id`, like [`Engine::connect`],
+    /// with the thread's [`Engine::worktree_env`] added to the agent's
+    /// environment so commands it runs see `TEMPA_PORT` and the rest. The
+    /// provider's own variables win over these. When the variables cannot
+    /// be worked out the agent starts without them.
+    pub fn connect_thread(
+        &self,
+        thread_id: &ThreadId,
+        choice: &AgentChoice,
+        workdir: &Path,
+    ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        let env = self
+            .thread_of(thread_id)
+            .and_then(|thread| self.worktree_env(&thread));
+        match env {
+            Ok(env) => self.connect(&with_env(choice, env), workdir),
+            Err(error) => {
+                log::warn!("starting the agent without TEMPA_* variables: {error}");
+                self.connect(choice, workdir)
+            }
+        }
+    }
+
     /// Prepares a worktree just created for `project_root`: copies the
     /// configured git-ignored files and reserves its ports. Problems are
     /// logged; a worktree is still usable without them.
@@ -207,6 +232,20 @@ impl Engine {
         store.set_setting(PORTS_KEY, &json)?;
         Ok(port)
     }
+}
+
+/// `choice` with `env` placed before the launch's own variables, so a
+/// provider setting of the same name still wins.
+fn with_env(choice: &AgentChoice, env: Vec<(String, String)>) -> AgentChoice {
+    let mut choice = choice.clone();
+    let own = std::mem::take(&mut choice.launch.env);
+    let mut merged: Vec<(String, String)> = env
+        .into_iter()
+        .filter(|(key, _)| !own.iter().any(|(k, _)| k == key))
+        .collect();
+    merged.extend(own);
+    choice.launch.env = merged;
+    choice
 }
 
 /// The lowest block start that is not in `taken` and whose first port can
@@ -493,6 +532,32 @@ mod tests {
         let other = tmp.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
         assert_eq!(engine.workdir_port(&other).unwrap(), first);
+    }
+
+    #[test]
+    fn agent_env_adds_worktree_variables_without_overriding_the_provider() {
+        let (_tmp, engine, project) = demo();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        let mut choice = engine.agents().into_iter().next().expect("an agent");
+        choice
+            .launch
+            .env
+            .push(("TEMPA_BRANCH".to_owned(), "provider-wins".to_owned()));
+        let env = engine.worktree_env(&thread).unwrap();
+        let merged = with_env(&choice, env.clone()).launch.env;
+        let get = |key: &str| {
+            merged
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        let port = env.iter().find(|(k, _)| k == "TEMPA_PORT").unwrap();
+        assert_eq!(get("TEMPA_PORT"), vec![port.1.as_str()]);
+        assert_eq!(get("TEMPA_BRANCH"), vec!["provider-wins"]);
+        assert_eq!(get("TEMPA_WORKSPACE_PATH").len(), 1);
     }
 
     #[test]
