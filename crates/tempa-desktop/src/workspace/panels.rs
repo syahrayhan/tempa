@@ -558,6 +558,7 @@ impl Workspace {
                     PaletteEvent::OpenFolder => this.open_folder(window, cx),
                     PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
+                    PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_devices(window, cx),
