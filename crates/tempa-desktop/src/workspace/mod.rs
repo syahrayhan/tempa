@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode, TitleBar,
-    WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    ThemeMode, TitleBar, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     diff::DiffMode,
     h_flex,
@@ -221,6 +221,8 @@ struct OpenThread {
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
+    /// Folded trace runs the reader opened, keyed by the run's first item.
+    expanded_runs: HashSet<ItemId>,
     /// Prompts the reader bookmarked from the marker rail.
     bookmarks: HashSet<ItemId>,
     /// Whether the changed-files summary card in the chat is expanded.
@@ -236,7 +238,6 @@ enum Panel {
     Review,
     Memory,
     Settings,
-    CommandPalette,
     Onboarding,
     Prs,
     Devices,
@@ -267,6 +268,9 @@ pub struct Workspace {
     review: Option<(Entity<ReviewView>, Subscription)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(Entity<CommandPaletteView>, Subscription)>,
+    /// Focus target of the workspace root, so its key bindings keep working
+    /// when the focused element (such as the palette's input) goes away.
+    focus_handle: gpui_kit::FocusHandle,
     onboarding: Option<(Entity<OnboardingView>, Subscription)>,
     pr_view: Option<(Entity<PrView>, Subscription)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
@@ -522,6 +526,7 @@ impl Workspace {
             settings_view: None,
             palette: None,
             onboarding: None,
+            focus_handle: cx.focus_handle(),
             pr_view: None,
             device_view: None,
             preview_view: None,
@@ -658,6 +663,7 @@ impl Workspace {
             current_pr: None,
             pr_checks: Vec::new(),
             expanded: HashSet::new(),
+            expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
             permission,

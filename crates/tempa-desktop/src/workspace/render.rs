@@ -80,12 +80,29 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, window, cx| this.fork(window, cx))),
                         )
                     })
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("toggle-delegate")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Bot)
+                                .toggled(self.delegate_bar_open)
+                                .selected(self.delegate_bar_open)
+                                .accessibility_label("Delegate subagent")
+                                .tooltip("Delegate a task to a subagent thread")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_delegate_bar(window, cx)
+                                })),
+                        )
+                    })
+                    .when(self.open.is_some(), |this| this.child(title_divider(cx)))
                     .child(
                         Button::new("toggle-explorer")
                             .ghost()
                             .small()
                             .icon(IconName::Folder)
                             .toggled(self.explorer_open)
+                            .selected(self.explorer_open)
                             .accessibility_label("File explorer")
                             .tooltip_with_action(
                                 "File explorer",
@@ -97,11 +114,67 @@ impl Workspace {
                             })),
                     )
                     .child(
+                        Button::new("toggle-terminal")
+                            .ghost()
+                            .small()
+                            .icon(IconName::SquareTerminal)
+                            .toggled(self.terminal_open)
+                            .selected(self.terminal_open)
+                            .accessibility_label("Terminal")
+                            .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                            ),
+                    )
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("open-preview")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Eye)
+                                .toggled(self.panel == Panel::Preview)
+                                .selected(self.panel == Panel::Preview)
+                                .accessibility_label("Rich file preview")
+                                .tooltip("Rich file preview")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_preview(None, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("open-prs")
+                                .ghost()
+                                .small()
+                                .icon(IconName::GitPullRequest)
+                                .toggled(self.panel == Panel::Prs)
+                                .selected(self.panel == Panel::Prs)
+                                .accessibility_label("Pull requests")
+                                .tooltip("Pull requests")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_prs(window, cx)),
+                                ),
+                        )
+                    })
+                    .child(
+                        Button::new("open-devices")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Monitor)
+                            .toggled(self.panel == Panel::Devices)
+                            .selected(self.panel == Panel::Devices)
+                            .accessibility_label("Devices")
+                            .tooltip("iOS / Android devices")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_devices(window, cx)),
+                            ),
+                    )
+                    .child(title_divider(cx))
+                    .child(
                         Button::new("open-palette")
                             .ghost()
                             .small()
                             .icon(IconName::Search)
-                            .toggled(self.panel == Panel::CommandPalette)
+                            .toggled(self.palette.is_some())
+                            .selected(self.palette.is_some())
                             .accessibility_label("Command palette")
                             .tooltip_with_action(
                                 "Command palette",
@@ -118,72 +191,11 @@ impl Workspace {
                             .small()
                             .icon(IconName::Settings)
                             .toggled(self.panel == Panel::Settings)
+                            .selected(self.panel == Panel::Settings)
                             .accessibility_label("Settings")
                             .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
-                    )
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            Button::new("open-prs")
-                                .ghost()
-                                .small()
-                                .icon(IconName::GitPullRequest)
-                                .toggled(self.panel == Panel::Prs)
-                                .accessibility_label("Pull requests")
-                                .tooltip("Pull requests")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_prs(window, cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("open-preview")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Eye)
-                                .toggled(self.panel == Panel::Preview)
-                                .accessibility_label("Rich file preview")
-                                .tooltip("Rich file preview")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_preview(None, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("toggle-delegate")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Bot)
-                                .toggled(self.delegate_bar_open)
-                                .accessibility_label("Delegate subagent")
-                                .tooltip("Delegate a task to a subagent thread")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_delegate_bar(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("open-devices")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Monitor)
-                            .toggled(self.panel == Panel::Devices)
-                            .accessibility_label("Devices")
-                            .tooltip("iOS / Android devices")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_devices(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("toggle-terminal")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SquareTerminal)
-                            .toggled(self.terminal_open)
-                            .accessibility_label("Terminal")
-                            .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
                             ),
                     )
                     .child(
@@ -382,11 +394,13 @@ impl Workspace {
         }
 
         let group_pill = |id: &'static str, label: &'static str, value: SidebarGroupBy| {
+            let active = self.group_by == value;
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .label(label)
-                .toggled(self.group_by == value)
+                .toggled(active)
+                .selected(active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.group_by = value;
                     cx.notify();
@@ -1525,6 +1539,97 @@ impl Workspace {
         }
     }
 
+    /// The summary row of a folded run of trace steps; a click opens or folds it.
+    fn render_trace_header(
+        &self,
+        steps: &[Item],
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let first = steps[0].id.clone();
+        let failures = trace_failures(steps);
+        h_flex()
+            .id(SharedString::from(format!("trace-run-{first}")))
+            .gap_1p5()
+            .items_center()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(palette.text_secondary)
+            .hover(|style| style.text_color(cx.theme().foreground))
+            .child(
+                Icon::new(if folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .xsmall(),
+            )
+            .child(trace_summary(steps))
+            .when(failures > 0, |this| {
+                this.child(
+                    div()
+                        .text_color(palette.removed)
+                        .child(format!("· {failures} failed")),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(open) = &mut this.open {
+                    if !open.expanded_runs.remove(&first) {
+                        open.expanded_runs.insert(first.clone());
+                    }
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The command palette floating over the work area, with a dimmed backdrop
+    /// that closes it on click.
+    fn render_palette_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (view, _) = self.palette.as_ref()?;
+        Some(
+            div()
+                .id("palette-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(72.))
+                .px_6()
+                // A lighter scrim on light themes, where 45% black reads as grey mud.
+                .bg(gpui_kit::hsla(
+                    0.,
+                    0.,
+                    0.,
+                    if cx.theme().is_dark() { 0.45 } else { 0.2 },
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(640.))
+                        .h(px(440.))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(cx.theme().radius_lg)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(view.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_handoff(
         &self,
         item: &Item,
@@ -2583,11 +2688,59 @@ impl Workspace {
         // One direct child of `#transcript` per item, so the scroll handle's item
         // index is the index into `open.items` (the marker rail relies on it).
         let row = |el: AnyElement| div().flex_none().w_full().child(column().px_5().child(el));
-        let mut rows: Vec<AnyElement> = open
-            .items
-            .iter()
-            .map(|item| row(self.render_item(open, item, cx)).into_any_element())
-            .collect();
+        let runs = trace_runs(&open.items, TRACE_RUN_MIN);
+        // Steps of an opened run sit under the summary text, past its chevron.
+        let run_step = |el: AnyElement, live: bool| -> AnyElement {
+            if live {
+                el
+            } else {
+                div().pl(px(18.)).child(el).into_any_element()
+            }
+        };
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(open.items.len() + 3);
+        for (ix, item) in open.items.iter().enumerate() {
+            let Some(run) = runs.iter().find(|run| run.contains(&ix)) else {
+                rows.push(row(self.render_item(open, item, cx)).into_any_element());
+                continue;
+            };
+            let steps = &open.items[run.clone()];
+            let first = &steps[0].id;
+            // A run still in progress stays open so the live step is visible; the
+            // tail run of a running turn counts too, or it would flicker between steps.
+            let live = steps
+                .iter()
+                .any(|step| step.status == ItemStatus::InProgress)
+                || (open.running.is_some() && run.end == open.items.len());
+            let folded = !live && !open.expanded_runs.contains(first);
+            if ix != run.start {
+                // Kept as a zero-height in-flow child, not dropped or `hidden()`: one child
+                // per item keeps the marker rail's indexes, and in-flow bounds stay sorted
+                // for `ScrollHandle::top_item`'s binary search. The negative margin cancels
+                // the transcript's `gap_3`.
+                rows.push(if folded {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h_0()
+                        .mt(gpui_kit::rems(-0.75))
+                        .into_any_element()
+                } else {
+                    row(run_step(self.render_item(open, item, cx), live)).into_any_element()
+                });
+                continue;
+            }
+            let header = (!live).then(|| self.render_trace_header(steps, folded, cx));
+            rows.push(
+                row(v_flex()
+                    .gap_3()
+                    .children(header)
+                    .when(!folded, |this| {
+                        this.child(run_step(self.render_item(open, item, cx), live))
+                    })
+                    .into_any_element())
+                .into_any_element(),
+            );
+        }
         if open.running.is_some() && open.permission.is_none() {
             rows.push(
                 row(h_flex()
@@ -2936,6 +3089,7 @@ impl Workspace {
                                         .xsmall()
                                         .label(format!("Shell {}", ix + 1))
                                         .toggled(ix == active)
+                                        .selected(ix == active)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.select_terminal_tab(ix, window, cx)
                                         })),
@@ -3042,10 +3196,6 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::CommandPalette) => match &self.palette {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
             (_, Panel::Prs) => match &self.pr_view {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
@@ -3075,6 +3225,7 @@ impl Render for Workspace {
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -3103,49 +3254,64 @@ impl Render for Workspace {
                 this.child(self.render_notice(notice, cx))
             })
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("tempa-layout")
-                        .child(
-                            resizable_panel()
-                                .visible(self.sidebar_open)
-                                .size(px(SIDEBAR_WIDTH))
-                                .size_range(px(190.)..px(380.))
-                                .child(self.render_sidebar(cx)),
-                        )
-                        .child(
-                            resizable_panel().size_range(px(360.)..px(8000.)).child(
-                                div().size_full().min_w_0().min_h_0().child(
-                                    v_resizable("tempa-terminal-split")
-                                        .child(
-                                            resizable_panel()
-                                                .size_range(px(160.)..px(8000.))
-                                                .child(div().size_full().min_h_0().child(main)),
-                                        )
-                                        .child(
-                                            resizable_panel()
-                                                .visible(terminal.is_some())
-                                                .size(px(240.))
-                                                .size_range(px(140.)..px(560.))
-                                                .children(terminal),
-                                        ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        h_resizable("tempa-layout")
+                            .child(
+                                resizable_panel()
+                                    .visible(self.sidebar_open)
+                                    .size(px(SIDEBAR_WIDTH))
+                                    .size_range(px(190.)..px(380.))
+                                    .child(self.render_sidebar(cx)),
+                            )
+                            .child(
+                                resizable_panel().size_range(px(360.)..px(8000.)).child(
+                                    div().size_full().min_w_0().min_h_0().child(
+                                        v_resizable("tempa-terminal-split")
+                                            .child(
+                                                resizable_panel()
+                                                    .size_range(px(160.)..px(8000.))
+                                                    .child(div().size_full().min_h_0().child(main)),
+                                            )
+                                            .child(
+                                                resizable_panel()
+                                                    .visible(terminal.is_some())
+                                                    .size(px(240.))
+                                                    .size_range(px(140.)..px(560.))
+                                                    .children(terminal),
+                                            ),
+                                    ),
                                 ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(explorer.is_some())
+                                    .size(px(EXPLORER_WIDTH))
+                                    .size_range(px(240.)..px(480.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .border_l_1()
+                                            .border_color(cx.theme().border)
+                                            .children(explorer),
+                                    ),
                             ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .visible(explorer.is_some())
-                                .size(px(EXPLORER_WIDTH))
-                                .size_range(px(240.)..px(480.))
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .min_h_0()
-                                        .border_l_1()
-                                        .border_color(cx.theme().border)
-                                        .children(explorer),
-                                ),
-                        ),
-                ),
+                    )
+                    .children(self.render_palette_overlay(cx)),
             )
     }
+}
+
+/// A thin rule between groups of title bar buttons.
+fn title_divider(cx: &App) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .w_px()
+        .h(px(16.))
+        .mx_1()
+        .bg(cx.theme().border)
 }

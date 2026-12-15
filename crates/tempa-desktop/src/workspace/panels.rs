@@ -431,9 +431,8 @@ impl Workspace {
     }
 
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel == Panel::CommandPalette {
-            self.panel = Panel::Chat;
-            cx.notify();
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
             return;
         }
         let project_id = self.open.as_ref().map(|open| open.project.id.clone());
@@ -443,7 +442,13 @@ impl Workspace {
             &view,
             window,
             |this, _, event: &PaletteEvent, window, cx| {
-                this.panel = Panel::Chat;
+                // The palette floats over the current page; only a command that
+                // navigates leaves that page.
+                if !matches!(event, PaletteEvent::Close | PaletteEvent::ToggleAppearance) {
+                    this.panel = Panel::Chat;
+                }
+                // Hand focus back first; a command that opens a view may take it.
+                this.close_palette(window, cx);
                 match event {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
@@ -469,7 +474,19 @@ impl Workspace {
             },
         );
         self.palette = Some((view, subscription));
-        self.panel = Panel::CommandPalette;
+        cx.notify();
+    }
+
+    /// Drops the palette and moves focus to the composer when the chat shows,
+    /// else to the workspace root, so shortcuts such as ⌘K keep working.
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        if self.open.is_some() && self.panel == Panel::Chat {
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
         cx.notify();
     }
 
