@@ -320,3 +320,59 @@ fn carry_changes_with_a_clean_checkout_brings_nothing() {
     assert_eq!(carried.files(), 0);
     assert!(tempa_git::carry_changes(&t.root, &t.root).is_err());
 }
+
+#[test]
+fn spotlight_shows_a_worktree_in_the_checkout_and_takes_it_back_out() {
+    let t = repo!(committed);
+    t.write("src/lib.rs", "fn a() {}\n");
+    t.commit_all("more");
+    let before_status = t.git(&["status", "--porcelain"]);
+    let readme = t.read("README.md");
+
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let wt = repo
+        .create_worktree(&parent.path().join("wt"), "spot", None)
+        .unwrap();
+    // A commit on the worktree branch, an uncommitted edit and a new file.
+    std::fs::write(wt.path.join("src/lib.rs"), "fn a() { b() }\n").unwrap();
+    run_git(&wt.path, &["commit", "-am", "call b"]);
+    std::fs::write(wt.path.join("README.md"), "spotlit\n").unwrap();
+    std::fs::create_dir_all(wt.path.join("new/deep")).unwrap();
+    std::fs::write(wt.path.join("new/deep/file.txt"), "fresh\n").unwrap();
+
+    let record = tempa_git::spotlight_on(&wt.path, &t.root).unwrap();
+    assert_eq!(record.patched, 2);
+    assert_eq!(record.copied, vec!["new/deep/file.txt".to_owned()]);
+    assert_eq!(record.files(), 3);
+    assert_eq!(t.read("src/lib.rs"), "fn a() { b() }\n");
+    assert_eq!(t.read("README.md"), "spotlit\n");
+    assert_eq!(t.read("new/deep/file.txt"), "fresh\n");
+
+    tempa_git::spotlight_off(&t.root, &record).unwrap();
+    assert_eq!(t.read("src/lib.rs"), "fn a() {}\n");
+    assert_eq!(t.read("README.md"), readme);
+    assert!(!t.exists("new"));
+    assert_eq!(t.git(&["status", "--porcelain"]), before_status);
+    // The worktree keeps its work.
+    assert_eq!(
+        std::fs::read_to_string(wt.path.join("README.md")).unwrap(),
+        "spotlit\n"
+    );
+}
+
+#[test]
+fn spotlight_needs_a_clean_checkout() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let wt = repo
+        .create_worktree(&parent.path().join("wt"), "spot", None)
+        .unwrap();
+    std::fs::write(wt.path.join("README.md"), "spotlit\n").unwrap();
+    t.write("mine.txt", "user work\n");
+    let error = tempa_git::spotlight_on(&wt.path, &t.root).unwrap_err();
+    assert!(error.to_string().contains("uncommitted"), "{error}");
+    assert!(t.read("README.md") != "spotlit\n");
+    assert!(tempa_git::spotlight_on(&t.root, &t.root).is_err());
+}

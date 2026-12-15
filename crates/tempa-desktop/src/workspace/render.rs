@@ -2252,6 +2252,9 @@ impl Workspace {
             .when_some(merged::merged_archive_button(open, cx), |this, button| {
                 this.child(button)
             })
+            .when_some(spotlight::spotlight_buttons(open, cx), |this, buttons| {
+                this.child(buttons)
+            })
             .into_any_element()
     }
 

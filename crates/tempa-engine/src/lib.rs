@@ -47,6 +47,7 @@ mod resume;
 mod rewind;
 mod schedule;
 mod settings;
+mod spotlight;
 mod threads;
 mod turn;
 mod worktree_setup;
@@ -79,6 +80,7 @@ pub use settings::{
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     normalize_trigger, workflows_matching,
 };
+pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;

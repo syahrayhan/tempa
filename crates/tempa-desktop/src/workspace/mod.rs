@@ -226,6 +226,8 @@ struct OpenThread {
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Whether the chat can be archived now that `current_pr` merged.
     merged: Option<tempa_engine::MergedCleanup>,
+    /// The chat spotlit in this chat's project, if any.
+    spotlight: Option<tempa_engine::Spotlight>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
     /// Folded trace runs the reader opened, keyed by the run's first item.
@@ -389,6 +391,7 @@ mod render;
 mod resume;
 mod rewind;
 mod scripts;
+mod spotlight;
 mod threads;
 mod turn;
 mod util;
@@ -752,6 +755,7 @@ impl Workspace {
             current_pr: None,
             pr_checks: Vec::new(),
             merged: None,
+            spotlight: None,
             expanded: HashSet::new(),
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
@@ -844,9 +848,10 @@ impl Workspace {
         // them off the path of the changes so a slow `gh` never delays those.
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
+        let project_id = open.project.id.clone();
         let workdir = open.workdir.clone();
         cx.spawn(async move |this, cx| {
-            let (branches, pr, checks, merged) = cx
+            let (branches, pr, checks, merged, spotlight) = cx
                 .background_spawn(async move {
                     let pr = engine.current_pr(&thread_id).unwrap_or_default();
                     let checks = if pr.is_some() {
@@ -858,7 +863,8 @@ impl Workspace {
                         .as_ref()
                         .and_then(|pr| engine.merged_cleanup(&thread_id, pr).ok());
                     let branches = engine.branches(&thread_id).unwrap_or_default();
-                    (branches, pr, checks, merged)
+                    let spotlight = engine.spotlight(&project_id).unwrap_or_default();
+                    (branches, pr, checks, merged, spotlight)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -871,6 +877,7 @@ impl Workspace {
                     open.current_pr = pr;
                     open.pr_checks = checks;
                     open.merged = merged;
+                    open.spotlight = spotlight;
                     if this.settings.archive_merged_chats
                         && open.merged.as_ref().is_some_and(|m| m.is_ready())
                         && let Some(pr) = open.current_pr.clone()
