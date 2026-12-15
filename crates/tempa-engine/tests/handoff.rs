@@ -270,6 +270,9 @@ fn items_that_do_not_fit_the_budget_are_omitted_and_listed() {
         context_window: Some(5_000),
         used_tokens: None,
         created_at: tempa_core::now_ms(),
+        cost_micros: None,
+        native_cost_micros: None,
+        cost_currency: None,
     };
     fx.engine.store().upsert_session(&session_b).unwrap();
 

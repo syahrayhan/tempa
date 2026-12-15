@@ -2511,11 +2511,45 @@ impl Workspace {
             .child(self.render_branch(open, cx))
             .when_some(usage, |this, (used, window_size)| {
                 let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
+                let tight = percent >= 80.;
                 this.child(
                     div()
+                        .id("context-meter")
                         .flex_none()
                         .font_family(mono.clone())
+                        .when(tight, |this| this.text_color(theme::palette(cx).warning))
+                        .tooltip({
+                            let text = format!(
+                                "{} of {} tokens in this agent's context{}",
+                                compact(used as u64),
+                                compact(window_size as u64),
+                                if tight {
+                                    ". It will start forgetting soon; a fork or a new thread starts fresh."
+                                } else {
+                                    ""
+                                }
+                            );
+                            move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                    .build(window, cx)
+                            }
+                        })
                         .child(format!("{percent:.0}% context")),
+                )
+            })
+            .when_some(thread_cost(&open.sessions), |this, (micros, currency)| {
+                this.child(
+                    div()
+                        .id("cost-meter")
+                        .flex_none()
+                        .font_family(mono.clone())
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "What this thread's agents have reported spending so far",
+                            )
+                            .build(window, cx)
+                        })
+                        .child(format_cost(micros, &currency)),
                 )
             });
 

@@ -238,6 +238,16 @@ pub struct AuthMethod {
 
 /// Everything the connection reports to the GUI.
 ///
+/// Money a session has spent so far, as the agent reports it in a usage
+/// update. The amount is cumulative for the agent's own session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageCost {
+    /// Amount in `currency`, for example `0.42`.
+    pub amount: f64,
+    /// ISO 4217 code, for example `USD`.
+    pub currency: String,
+}
+
 /// Events arrive in the order the agent produced them. The last event is
 /// always [`AgentEvent::Exited`]; the channel closes right after it.
 #[derive(Debug, Clone, PartialEq)]
@@ -346,6 +356,8 @@ pub enum AgentEvent {
         used_tokens: u64,
         /// Total context window size in tokens.
         context_window: u64,
+        /// What the session has cost so far, when the agent reports it.
+        cost: Option<UsageCost>,
     },
     /// The agent asks for permission. Answer with
     /// [`crate::AgentConnection::respond_permission`].

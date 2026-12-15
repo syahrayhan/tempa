@@ -594,7 +594,12 @@ impl Mock {
         self.used_tokens += 1234;
         self.update(
             s,
-            json!({"sessionUpdate": "usage_update", "used": self.used_tokens, "size": 200_000}),
+            json!({
+                "sessionUpdate": "usage_update",
+                "used": self.used_tokens,
+                "size": 200_000,
+                "cost": {"amount": self.used_tokens as f64 / 100_000.0, "currency": "USD"}
+            }),
         );
         Ok(())
     }

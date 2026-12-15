@@ -94,8 +94,7 @@ impl Engine {
             }
         }
         for mut session in store.list_sessions(&thread.id)? {
-            session.native_session_id = None;
-            session.used_tokens = None;
+            session.drop_native();
             session.last_completed_run_ordinal = session
                 .last_completed_run_ordinal
                 .min(ordinal.saturating_sub(1));

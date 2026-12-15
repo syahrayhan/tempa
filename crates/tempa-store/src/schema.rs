@@ -4,7 +4,7 @@
 
 /// Migration `n` (1-based) moves the database from `user_version = n - 1` to
 /// `n`.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -159,4 +159,11 @@ CREATE TABLE item_bookmarks (
     item_id    TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL
 );
+"#;
+
+/// What each provider session has cost, when the agent reports it.
+const MIGRATION_3: &str = r#"
+ALTER TABLE provider_sessions ADD COLUMN cost_micros INTEGER;
+ALTER TABLE provider_sessions ADD COLUMN native_cost_micros INTEGER;
+ALTER TABLE provider_sessions ADD COLUMN cost_currency TEXT;
 "#;

@@ -29,7 +29,8 @@ fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
 }
 
 const SESSION_COLS: &str = "id, thread_id, provider, model, native_session_id, \
-     last_completed_run_ordinal, context_window, used_tokens, created_at";
+     last_completed_run_ordinal, context_window, used_tokens, created_at, cost_micros, \
+     native_cost_micros, cost_currency";
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderSession> {
     Ok(ProviderSession {
@@ -42,6 +43,9 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderSession> {
         context_window: row.get(6)?,
         used_tokens: row.get(7)?,
         created_at: row.get(8)?,
+        cost_micros: row.get(9)?,
+        native_cost_micros: row.get(10)?,
+        cost_currency: row.get(11)?,
     })
 }
 
@@ -162,20 +166,23 @@ impl Store {
 
     /// Inserts a provider session, or updates the mutable fields (provider,
     /// model, native session id, last completed run ordinal, context window,
-    /// used tokens) of the one with the same id.
+    /// used tokens, cost) of the one with the same id.
     pub fn upsert_session(&self, session: &ProviderSession) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
                 &format!(
                     "INSERT INTO provider_sessions ({SESSION_COLS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(id) DO UPDATE SET
                          provider = excluded.provider,
                          model = excluded.model,
                          native_session_id = excluded.native_session_id,
                          last_completed_run_ordinal = excluded.last_completed_run_ordinal,
                          context_window = excluded.context_window,
-                         used_tokens = excluded.used_tokens"
+                         used_tokens = excluded.used_tokens,
+                         cost_micros = excluded.cost_micros,
+                         native_cost_micros = excluded.native_cost_micros,
+                         cost_currency = excluded.cost_currency"
                 ),
                 params![
                     session.id.as_str(),
@@ -187,6 +194,9 @@ impl Store {
                     session.context_window,
                     session.used_tokens,
                     session.created_at,
+                    session.cost_micros,
+                    session.native_cost_micros,
+                    session.cost_currency,
                 ],
             )?;
             Ok(())

@@ -297,6 +297,10 @@ fn usage_updates_the_session() {
         session_id: "s".into(),
         used_tokens: 4200,
         context_window: 100_000,
+        cost: Some(tempa_acp::UsageCost {
+            amount: 0.5,
+            currency: "usd".into(),
+        }),
     });
     let session =
         s.fx.engine
@@ -306,6 +310,8 @@ fn usage_updates_the_session() {
             .unwrap();
     assert_eq!(session.used_tokens, Some(4200));
     assert_eq!(session.context_window, Some(100_000));
+    assert_eq!(session.cost_micros, Some(500_000));
+    assert_eq!(session.cost_currency.as_deref(), Some("USD"));
 }
 
 #[test]

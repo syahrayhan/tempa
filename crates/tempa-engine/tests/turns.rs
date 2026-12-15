@@ -129,6 +129,7 @@ fn full_turn_records_user_assistant_command_and_plan_items() {
     assert_eq!(session.native_session_id.as_deref(), Some("mock-session-1"));
     assert_eq!(session.last_completed_run_ordinal, 1);
     assert_eq!(session.used_tokens, Some(1234));
+    assert_eq!(session.cost_micros, Some(12_340));
     assert_eq!(session.context_window, Some(200_000));
     assert_eq!(view.active_session.as_ref(), Some(session));
     assert_eq!(view.thread.status, ThreadStatus::Idle);

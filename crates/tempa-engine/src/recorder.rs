@@ -200,6 +200,7 @@ impl TurnRecorder {
             AgentEvent::Usage {
                 used_tokens,
                 context_window,
+                cost,
                 ..
             } => {
                 let used = u32::try_from(*used_tokens).unwrap_or(u32::MAX);
@@ -208,6 +209,9 @@ impl TurnRecorder {
                     s.used_tokens = Some(used);
                     if window > 0 {
                         s.context_window = Some(window);
+                    }
+                    if let Some(cost) = cost {
+                        s.record_cost(cost.amount, &cost.currency);
                     }
                 });
             }
@@ -619,10 +623,7 @@ impl TurnRecorder {
         changes.push(self.change(idx, true));
         self.settle_items(RunStatus::Failed, changes);
         // The provider remembers nothing once its process is gone.
-        self.update_session(|s| {
-            s.native_session_id = None;
-            s.used_tokens = None;
-        });
+        self.update_session(|s| s.drop_native());
         self.end_run(RunStatus::Failed);
         self.set_thread_status(ThreadStatus::Failed);
     }
