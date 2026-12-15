@@ -31,6 +31,7 @@ pub enum PaletteEvent {
     OpenFolder,
     ToggleTerminal,
     ToggleFileExplorer,
+    ToggleBrowser,
     OpenReview,
     OpenPrs,
     OpenDevices,
@@ -225,6 +226,12 @@ impl CommandPaletteView {
                 shortcut: "⌘J",
                 icon: IconName::SquareTerminal,
                 event: PaletteEvent::ToggleTerminal,
+            },
+            PaletteEntry::Command {
+                label: "Toggle Browser",
+                shortcut: "⌘⇧B",
+                icon: IconName::Globe,
+                event: PaletteEvent::ToggleBrowser,
             },
             PaletteEntry::Command {
                 label: "Open Diff Review",

@@ -32,5 +32,12 @@ serde_json.workspace = true
 anyhow.workspace = true
 log.workspace = true
 
+# The browser pane embeds the system web view (WKWebView) through Wry. Elsewhere
+# the pane opens pages in the default browser, so other platforms build without
+# WebKitGTK or WebView2.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5" }
+wry = "0.57.3"
+
 [dev-dependencies]
 tempfile.workspace = true
