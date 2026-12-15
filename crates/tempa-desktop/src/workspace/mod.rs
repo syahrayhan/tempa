@@ -318,7 +318,7 @@ pub struct Workspace {
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
-    queued_prompt: Option<(ThreadId, String)>,
+    queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
@@ -347,6 +347,7 @@ mod compare;
 mod git;
 mod markers;
 mod panels;
+mod queue;
 mod render;
 mod scripts;
 mod threads;
@@ -583,7 +584,7 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
-            queued_prompt: None,
+            queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             hovered_row: None,
             rename_input,
@@ -732,11 +733,11 @@ impl Workspace {
         self.start_auto_fetch(cx);
         self.transcript_scroll.scroll_to_bottom();
         // A follow-up queued for this thread waits for it to be on screen.
-        if self.queued_prompt.as_ref().is_some_and(|(queued_for, _)| {
-            self.open
-                .as_ref()
-                .is_some_and(|open| open.thread.id == *queued_for && open.running.is_none())
-        }) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.running.is_none() && self.queue.has(&open.thread.id))
+        {
             self.dispatch_queued(window, cx);
         }
         cx.notify();
