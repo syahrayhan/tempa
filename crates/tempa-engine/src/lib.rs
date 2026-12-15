@@ -50,6 +50,7 @@ mod settings;
 mod spec;
 mod spotlight;
 mod threads;
+mod tour;
 mod turn;
 mod worktree_setup;
 
@@ -88,6 +89,7 @@ pub use spec::{
 pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
+pub use tour::tour_prompt;
 pub use turn::TurnPlan;
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
