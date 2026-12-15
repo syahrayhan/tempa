@@ -202,6 +202,17 @@ impl Workspace {
                         )
                     })
                     .child(
+                        Button::new("open-board")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ListTodo)
+                            .toggled(self.panel == Panel::Board)
+                            .selected(self.panel == Panel::Board)
+                            .accessibility_label("Board")
+                            .tooltip("Board of every chat")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_board(cx))),
+                    )
+                    .child(
                         Button::new("open-devices")
                             .ghost()
                             .small()
@@ -3722,6 +3733,7 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
+            (_, Panel::Board) => self.render_board(cx),
             (None, _) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
             (Some(open), Panel::Review) => match &self.review {
