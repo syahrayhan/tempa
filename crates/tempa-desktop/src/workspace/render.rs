@@ -1,6 +1,10 @@
 //! Rendering of the workspace and its parts.
 
 use super::*;
+use gpui_kit::relative;
+
+/// The widest a user's message bubble grows, as a share of the chat column.
+const USER_BUBBLE_MAX_WIDTH: f32 = 0.85;
 
 impl Workspace {
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1181,6 +1185,7 @@ impl Workspace {
             .size_full()
             .items_center()
             .justify_center()
+            .text_center()
             .gap_2()
             .child(
                 img(theme::logo_image())
@@ -1252,7 +1257,11 @@ impl Workspace {
 
         match item.kind {
             ItemKind::UserMessage => {
+                // The user's turns sit on the right as a bubble; the agent's replies
+                // keep the full column on the left, so the two read apart at a glance.
                 let bubble = div()
+                    .max_w(relative(USER_BUBBLE_MAX_WIDTH))
+                    .min_w_0()
                     .px_3()
                     .py_2()
                     .rounded(cx.theme().radius_lg)
@@ -1264,7 +1273,11 @@ impl Workspace {
                     .child(item.text.clone());
                 let used = memories_used(item);
                 if used.is_empty() {
-                    return bubble.into_any_element();
+                    return h_flex()
+                        .w_full()
+                        .justify_end()
+                        .child(bubble)
+                        .into_any_element();
                 }
                 // One element per item keeps the transcript 1:1 with `open.items`.
                 let muted = cx.theme().muted_foreground;
@@ -1338,6 +1351,7 @@ impl Workspace {
                             })
                     });
                     v_flex()
+                        .w(relative(USER_BUBBLE_MAX_WIDTH))
                         .px_3()
                         .py_2()
                         .gap_2()
@@ -1347,7 +1361,11 @@ impl Workspace {
                         .border_color(cx.theme().border)
                         .children(rows)
                 });
+                // The memory label and its card belong to the user's turn, so they
+                // follow the bubble to the right edge.
                 v_flex()
+                    .w_full()
+                    .items_end()
                     .gap_1()
                     .child(bubble)
                     .child(h_flex().px_1().child(pill))
@@ -1867,52 +1885,69 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = theme::palette(cx);
-        v_flex()
+        // Icon in a gutter on the left; the question and its answers share one
+        // left edge to its right, so the card reads top to bottom.
+        h_flex()
+            .items_start()
             .p_3()
-            .gap_2()
+            .gap_2p5()
             .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(palette.warning.opacity(0.35))
             .bg(palette.warning_surface)
             .child(
-                div()
-                    .text_sm()
-                    .child(format!("The agent wants to: {}", permission.title)),
+                Icon::new(IconName::ShieldAlert)
+                    .small()
+                    .mt_0p5()
+                    .text_color(palette.warning),
             )
             .child(
-                h_flex()
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_2()
-                    .children(
-                        permission
-                            .options
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, (id, label))| {
-                                let id = id.clone();
-                                let button =
-                                    Button::new(SharedString::from(format!("permission-{id}")))
-                                        .small()
-                                        .label(label.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.answer_permission(Some(id.clone()), cx)
-                                        }));
-                                if ix == 0 {
-                                    button.primary()
-                                } else {
-                                    button.outline()
-                                }
-                            }),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(palette.text_secondary)
+                            .child("The agent asks for permission"),
                     )
-                    // An agent that offers no choices can still be turned down.
-                    .when(permission.options.is_empty(), |this| {
-                        this.child(
-                            Button::new("permission-cancel")
-                                .outline()
-                                .small()
-                                .label("Don't allow")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.answer_permission(None, cx)),
-                                ),
-                        )
-                    }),
+                    .child(div().text_sm().child(permission.title.clone()))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(permission.options.iter().enumerate().map(
+                                |(ix, (id, label))| {
+                                    let id = id.clone();
+                                    let button =
+                                        Button::new(SharedString::from(format!("permission-{id}")))
+                                            .small()
+                                            .label(label.clone())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.answer_permission(Some(id.clone()), cx)
+                                            }));
+                                    if ix == 0 {
+                                        button.primary()
+                                    } else {
+                                        button.outline()
+                                    }
+                                },
+                            ))
+                            // An agent that offers no choices can still be turned down.
+                            .when(permission.options.is_empty(), |this| {
+                                this.child(
+                                    Button::new("permission-cancel")
+                                        .outline()
+                                        .small()
+                                        .label("Don't allow")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.answer_permission(None, cx)
+                                        })),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -1920,8 +1955,7 @@ impl Workspace {
     /// A ghost dropdown button that picks one of `choices` and calls `on_select`.
     pub(super) fn selector(
         id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        tooltip: &'static str,
+        face: PickerFace,
         choices: Vec<MenuChoice>,
         disabled: bool,
         cx: &mut Context<Self>,
@@ -1929,13 +1963,17 @@ impl Workspace {
     ) -> AnyElement {
         let owner = cx.entity().downgrade();
         let on_select = Rc::new(on_select);
-        Button::new(id.into())
+        let mut button = Button::new(id.into())
             .ghost()
             .small()
-            .label(label)
+            .label(face.label)
             .dropdown_caret(true)
             .disabled(disabled)
-            .tooltip(tooltip)
+            .tooltip(face.tooltip);
+        if let Some(icon) = face.icon {
+            button = button.icon(icon);
+        }
+        button
             .dropdown_menu(move |mut menu, _, _| {
                 for choice in &choices {
                     let owner = owner.clone();
@@ -2133,29 +2171,38 @@ impl Workspace {
             .iter()
             .map(|mode| MenuChoice {
                 value: mode.id().to_string(),
-                label: format!("{} \u{2014} {}", mode.label(), mode.description()).into(),
+                label: format!("{}: {}", mode.label(), mode.description()).into(),
                 checked: *mode == self.runtime_mode,
                 disabled: false,
             })
             .collect();
-        let interaction_choices: Vec<MenuChoice> = InteractionMode::ALL
-            .iter()
-            .map(|mode| MenuChoice {
-                value: mode.id().to_string(),
-                label: mode.label().into(),
-                checked: *mode == self.interaction_mode,
-                disabled: false,
-            })
-            .collect();
 
-        let mut selectors = h_flex().gap_0p5().flex_wrap();
-        selectors = selectors
+        // The left group says who answers and how: agent, model and its tuning.
+        // It may wrap on a narrow window; the right group never does, so Send
+        // keeps its place at the far right.
+        let mut pickers = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_0p5()
+            .child(
+                Button::new("attach")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Paperclip)
+                    .accessibility_label("Attach files")
+                    .tooltip("Attach files")
+                    .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
+            )
             .child(Self::selector(
                 "agent-picker",
-                choice
-                    .map(|choice| choice.label.clone())
-                    .unwrap_or_else(|| "No agent".into()),
-                "Switching agents hands the thread's history over",
+                PickerFace::new(
+                    choice
+                        .map(|choice| choice.label.clone())
+                        .unwrap_or_else(|| "No agent".into()),
+                    "Agent. Switching agents hands the thread's history over",
+                ),
                 agent_choices,
                 running,
                 cx,
@@ -2167,8 +2214,7 @@ impl Workspace {
             ))
             .child(Self::selector(
                 "model-picker",
-                model_label,
-                "Model",
+                PickerFace::new(model_label, "Model"),
                 model_choices,
                 running,
                 cx,
@@ -2198,37 +2244,91 @@ impl Workspace {
                 .find(|(value, _)| *value == spec.current)
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| spec.current.clone());
-            selectors = selectors.child(Self::selector(
+            // The value alone keeps the row short; a gauge marks it as tuning and the
+            // option's own name is the tooltip.
+            pickers = pickers.child(Self::selector(
                 format!("option-{}", spec.id),
-                format!("{}: {current}", spec.label),
-                "Effort and thinking",
+                PickerFace::new(current, spec.label.clone()).icon(IconName::Gauge),
                 choices,
                 running,
                 cx,
                 move |this, value, cx| this.select_option(id.clone(), value, cx),
             ));
         }
-        selectors = selectors
+
+        let planning = self.interaction_mode == InteractionMode::Plan;
+        let actions = h_flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("plan-toggle")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ListTodo)
+                    .label("Plan")
+                    .selected(planning)
+                    .toggled(planning)
+                    // An outline on top of the selected fill, so "on" reads at a glance.
+                    .when(planning, |this| this.outline())
+                    .tooltip(if planning {
+                        "Plan mode is on: the agent plans before it edits"
+                    } else {
+                        "Ask the agent for a plan before it edits"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_interaction_mode(
+                            if planning {
+                                InteractionMode::Default
+                            } else {
+                                InteractionMode::Plan
+                            },
+                            cx,
+                        )
+                    })),
+            )
             .child(Self::selector(
                 "runtime-mode",
-                self.runtime_mode.label(),
-                "How permission requests are handled",
+                PickerFace::new(
+                    self.runtime_mode.label(),
+                    "How permission requests are handled",
+                )
+                .icon(permission_icon(self.runtime_mode)),
                 runtime_choices,
                 false,
                 cx,
                 |this, value, cx| this.set_runtime_mode(RuntimeMode::from_id(&value), cx),
             ))
-            .child(Self::selector(
-                "interaction-mode",
-                self.interaction_mode.label(),
-                "Plan mode asks the agent for a plan before it edits",
-                interaction_choices,
-                false,
-                cx,
-                |this, value, cx| this.set_interaction_mode(InteractionMode::from_id(&value), cx),
-            ));
+            .when(running && self.settings.queue_follow_ups, |this| {
+                this.child(
+                    Button::new("queue")
+                        .outline()
+                        .small()
+                        .label("Queue")
+                        .tooltip("Send this when the agent finishes")
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                )
+            })
+            .child(if running {
+                Button::new("stop")
+                    .outline()
+                    .small()
+                    .icon(IconName::Square)
+                    .accessibility_label("Stop")
+                    .tooltip("Stop the agent")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+            } else {
+                Button::new("send")
+                    .primary()
+                    .small()
+                    .icon(IconName::ArrowUp)
+                    .loading(self.preparing_open())
+                    .accessibility_label("Send")
+                    .tooltip("Send")
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+            });
 
-        v_flex()
+        let input = v_flex()
             .px_3()
             .pt_2()
             .pb_1p5()
@@ -2270,62 +2370,31 @@ impl Workspace {
                 ))
             })
             .child(Textarea::new(&self.composer).appearance(false))
-            .child(selectors)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("attach")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Paperclip)
-                            .accessibility_label("Attach files")
-                            .tooltip("Attach files")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.attach_files(window, cx)),
-                            ),
-                    )
-                    .child(self.render_branch(open, cx))
-                    .when_some(usage, |this, (used, window_size)| {
-                        let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
-                        this.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("{percent:.0}% context")),
-                        )
-                    })
-                    .when(running && self.settings.queue_follow_ups, |this| {
-                        this.child(
-                            Button::new("queue")
-                                .outline()
-                                .small()
-                                .label("Queue")
-                                .tooltip("Send this when the agent finishes")
-                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                        )
-                    })
-                    .child(if running {
-                        Button::new("stop")
-                            .outline()
-                            .small()
-                            .icon(IconName::Square)
-                            .accessibility_label("Stop")
-                            .tooltip("Stop the agent")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    } else {
-                        Button::new("send")
-                            .primary()
-                            .small()
-                            .icon(IconName::ArrowUp)
-                            .loading(self.preparing_open())
-                            .accessibility_label("Send")
-                            .tooltip("Send")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                    }),
-            )
+            .child(h_flex().items_end().gap_2().child(pickers).child(actions));
+
+        // Where the turn runs and how full the context is: quiet facts, so they
+        // sit in a small grey line under the box rather than among the controls.
+        let status = h_flex()
+            .px_1()
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(self.render_branch(open, cx))
+            .when_some(usage, |this, (used, window_size)| {
+                let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
+                this.child(
+                    div()
+                        .flex_none()
+                        .font_family(mono.clone())
+                        .child(format!("{percent:.0}% context")),
+                )
+            });
+
+        v_flex()
+            .gap_1()
+            .child(input)
+            .child(status)
             .into_any_element()
     }
 
@@ -2523,6 +2592,12 @@ impl Workspace {
             .map(|branch| branch.name.clone())
             .or_else(|| open.thread.branch.clone())
             .unwrap_or_else(|| "project folder".to_string());
+        // The same icon and words as the permission picker in the composer, so
+        // the guardrail reads as one setting; Plan shows only while it is on.
+        let mut guardrail = self.runtime_mode.label().to_string();
+        if self.interaction_mode == InteractionMode::Plan {
+            guardrail.push_str(" \u{b7} Plan");
+        }
         let pill = h_flex()
             .gap_1p5()
             .items_center()
@@ -2530,19 +2605,12 @@ impl Workspace {
             .py_1()
             .rounded(px(999.))
             .border_1()
-            .border_color(palette.accent)
-            .bg(palette.accent_surface)
+            .border_color(cx.theme().border)
+            .bg(palette.surface)
             .text_xs()
-            .child(
-                Icon::new(IconName::Settings)
-                    .xsmall()
-                    .text_color(palette.accent),
-            )
-            .child(format!(
-                "{} \u{b7} {}",
-                self.runtime_mode.label(),
-                self.interaction_mode.label()
-            ));
+            .text_color(palette.text_secondary)
+            .child(Icon::new(permission_icon(self.runtime_mode)).xsmall())
+            .child(guardrail);
         let cards = STARTER_PROMPTS
             .iter()
             .enumerate()
@@ -3314,4 +3382,36 @@ fn title_divider(cx: &App) -> gpui_kit::Div {
         .h(px(16.))
         .mx_1()
         .bg(cx.theme().border)
+}
+
+/// What a composer picker shows: its label, an optional leading icon and its tooltip.
+pub(super) struct PickerFace {
+    label: SharedString,
+    icon: Option<IconName>,
+    tooltip: SharedString,
+}
+
+impl PickerFace {
+    fn new(label: impl Into<SharedString>, tooltip: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            tooltip: tooltip.into(),
+        }
+    }
+
+    fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+}
+
+/// The icon beside the permission picker: the looser the mode, the more open the shield.
+fn permission_icon(mode: RuntimeMode) -> IconName {
+    match mode {
+        RuntimeMode::ApprovalRequired => IconName::ShieldCheck,
+        RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,
+        RuntimeMode::Auto => IconName::Shield,
+        RuntimeMode::FullAccess => IconName::ShieldOff,
+    }
 }
