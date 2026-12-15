@@ -55,35 +55,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match self.queued_prompt.take() {
-            Some((queued_for, earlier)) if queued_for == thread_id => {
-                format!("{earlier}\n\n{text}")
-            }
-            _ => text,
-        };
-        self.queued_prompt = Some((thread_id, text));
+        self.queue.push(thread_id, text);
         self.attached_files.clear();
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
     }
 
-    /// Sends the queued follow-up if its thread is on screen and idle.
+    /// Sends the next queued follow-up if its thread is on screen and idle.
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((thread_id, text)) = self.queued_prompt.take() else {
-            return;
-        };
-        let ready = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == thread_id && open.running.is_none());
-        if !ready || self.preparing.contains(&thread_id) {
-            self.queued_prompt = Some((thread_id, text));
+        let Some(open) = &self.open else { return };
+        let thread_id = open.thread.id.clone();
+        if open.running.is_some() || self.preparing.contains(&thread_id) {
             return;
         }
-        if !self.start_turn(text.clone(), Vec::new(), window, cx) {
+        let Some(item) = self.queue.pop_next(&thread_id) else {
+            return;
+        };
+        if !self.start_turn(item.text.clone(), Vec::new(), window, cx) {
             // Keep the words: the agent can't take them right now.
-            self.queued_prompt = Some((thread_id, text));
+            self.queue.put_back(item);
         }
         cx.notify();
     }
@@ -601,11 +592,7 @@ impl Workspace {
             }
             self.refresh_compare_strip(cx);
             self.notify_thread(&thread_id, "finished", cx);
-            let queued_here = self
-                .queued_prompt
-                .as_ref()
-                .is_some_and(|(queued_for, _)| *queued_for == thread_id);
-            if queued_here {
+            if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
         } else if approval_changed
@@ -649,7 +636,19 @@ impl Workspace {
         }
     }
 
+    /// The Stop button: ends the turn and holds this thread's queued
+    /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open
+            && open.running.is_some()
+        {
+            self.queue.pause(open.thread.id.clone());
+        }
+        self.stop_turn(cx);
+    }
+
+    /// Cancels the open thread's running turn.
+    pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let Some(key) = &open.running else { return };
         if let Some(live) = self.live.get(key) {

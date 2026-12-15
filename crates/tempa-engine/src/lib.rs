@@ -38,6 +38,7 @@ mod engine;
 mod error;
 mod fork;
 mod memory;
+mod preview;
 mod recorder;
 mod resume;
 mod schedule;
@@ -56,6 +57,9 @@ pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
+pub use preview::{
+    default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
+};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use resume::RESTORE_TIMEOUT;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};

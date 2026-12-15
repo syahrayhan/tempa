@@ -161,6 +161,19 @@ impl Workspace {
                             })),
                     )
                     .child(
+                        Button::new("toggle-browser")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Globe)
+                            .toggled(self.browser_open)
+                            .selected(self.browser_open)
+                            .accessibility_label("Browser")
+                            .tooltip_with_action("Browser", &ToggleBrowser, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_browser(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("toggle-terminal")
                             .ghost()
                             .small()
@@ -2351,6 +2364,14 @@ impl Workspace {
                         .tooltip("Send this when the agent finishes")
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
+                .child(
+                    Button::new("steer")
+                        .outline()
+                        .small()
+                        .label("Steer")
+                        .tooltip("Stop the agent and send this now")
+                        .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
+                )
             })
             .child(if running {
                 Button::new("stop")
@@ -2495,45 +2516,8 @@ impl Workspace {
             }
         }
 
-        if let Some((queued_for, text)) = &self.queued_prompt
-            && *queued_for == open.thread.id
-        {
-            let preview = text
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("");
-            out.push(
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .rounded(cx.theme().radius)
-                    .bg(palette.inset)
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(div().flex_none().font_medium().child("Queued follow-up"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(preview.to_string()),
-                    )
-                    .child(
-                        Button::new("cancel-queued")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label("Cancel queued follow-up")
-                            .tooltip("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.queued_prompt = None;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if let Some(queue) = self.render_queue(open, cx) {
+            out.push(queue);
         }
 
         if let Some(comparison) = &self.open_comparison
@@ -3428,6 +3412,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_browser_visibility(cx);
         let main = match (&self.open, self.panel) {
             (_, Panel::Settings) => match &self.settings_view {
                 Some((view, _)) => view.clone().into_any_element(),
@@ -3463,6 +3448,10 @@ impl Render for Workspace {
             .then_some(self.file_explorer.as_ref())
             .flatten()
             .map(|(explorer, _)| explorer.clone());
+        let browser = (self.browser_open && self.panel != Panel::Onboarding)
+            .then_some(self.browser.as_ref())
+            .flatten()
+            .map(|(browser, _)| browser.clone());
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
@@ -3483,6 +3472,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
                 this.toggle_file_explorer(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
             }))
@@ -3526,6 +3518,20 @@ impl Render for Workspace {
                                             ),
                                     ),
                                 ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(browser.is_some())
+                                    .size(px(BROWSER_WIDTH))
+                                    .size_range(px(320.)..px(1600.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .border_l_1()
+                                            .border_color(cx.theme().border)
+                                            .children(browser),
+                                    ),
                             )
                             .child(
                                 resizable_panel()

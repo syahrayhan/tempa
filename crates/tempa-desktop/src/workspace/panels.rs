@@ -350,7 +350,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         if !settings.queue_follow_ups {
-            self.queued_prompt = None;
+            self.queue.clear();
         }
         self.settings = settings;
     }
@@ -569,6 +569,7 @@ impl Workspace {
                     PaletteEvent::OpenFolder => this.open_folder(window, cx),
                     PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
+                    PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_devices(window, cx),
