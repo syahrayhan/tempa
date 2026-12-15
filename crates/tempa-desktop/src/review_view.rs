@@ -30,6 +30,7 @@ use gpui_kit::{
     UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     uniform_list,
 };
+use tempa_core::{ThreadId, ThreadStatus};
 use tempa_git::{ChangeKind, DiffLineKind, FileChange};
 
 use crate::theme::{self, Palette};
@@ -44,6 +45,35 @@ pub enum ReviewEvent {
     /// The user asked to send the collected review comments to the agent. Carries the
     /// comments formatted as Markdown.
     SendReviewComments(String),
+    /// The user asked to review another candidate of the comparison.
+    ShowCandidate(ThreadId),
+    /// The user picked a candidate's result as the comparison's winner.
+    PickCandidate {
+        comparison_id: String,
+        thread_id: ThreadId,
+    },
+}
+
+/// One candidate of a best-of-N comparison, as the review's compare strip shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompareEntry {
+    pub thread_id: ThreadId,
+    /// The agent's name.
+    pub label: SharedString,
+    pub status: ThreadStatus,
+    pub files_changed: usize,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+/// The candidates of the comparison the reviewed thread belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompareStrip {
+    pub comparison_id: String,
+    /// The candidate whose worktree the review shows.
+    pub current: ThreadId,
+    pub winner: Option<ThreadId>,
+    pub entries: Vec<CompareEntry>,
 }
 
 /// A note the user left on a changed file during review.
@@ -144,6 +174,8 @@ pub struct ReviewView {
     /// Hide test and spec files from the changed-files list.
     hide_tests: bool,
     action_error: Option<SharedString>,
+    /// The comparison the reviewed thread belongs to, if any.
+    compare: Option<CompareStrip>,
     /// Checkpoints of the worktree, newest first; reloaded with the change list.
     checkpoints: Vec<tempa_git::Checkpoint>,
     scope: DiffScope,
@@ -222,6 +254,7 @@ impl ReviewView {
             filter_query: String::new(),
             hide_tests: false,
             action_error: None,
+            compare: None,
             checkpoints: Vec::new(),
             scope: DiffScope::WorkingTree,
             scope_patches: Arc::default(),
@@ -303,6 +336,14 @@ impl ReviewView {
         self.action_error = None;
         self.load_diff(path.to_string(), cx);
         cx.notify();
+    }
+
+    /// Shows (or hides, with `None`) the strip comparing the candidates of a best-of-N run.
+    pub fn set_comparison(&mut self, strip: Option<CompareStrip>, cx: &mut Context<Self>) {
+        if self.compare != strip {
+            self.compare = strip;
+            cx.notify();
+        }
     }
 
     /// The number of changed files currently listed.
@@ -1066,6 +1107,155 @@ impl ReviewView {
             .into_any_element()
     }
 
+    /// One card per candidate of the comparison: its agent, where it stands, the size of its
+    /// changes, and buttons to review it or keep its result.
+    fn render_compare_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let strip = self.compare.as_ref()?;
+        let palette = theme::palette(cx);
+        let any_busy = strip.entries.iter().any(|e| candidate_busy(e.status));
+        let decided = strip.winner.is_some();
+        let summary = match &strip.winner {
+            Some(winner) => {
+                let name = strip
+                    .entries
+                    .iter()
+                    .find(|e| &e.thread_id == winner)
+                    .map_or_else(|| SharedString::from("one agent"), |e| e.label.clone());
+                format!("Kept {name}'s result. The other attempts are archived.")
+            }
+            None if any_busy => format!("Comparing {} agents\u{2026}", strip.entries.len()),
+            None => format!(
+                "{} agents finished. Review each one, then keep the best.",
+                strip.entries.len()
+            ),
+        };
+        let mut cards = Vec::with_capacity(strip.entries.len());
+        for (ix, entry) in strip.entries.iter().enumerate() {
+            let current = entry.thread_id == strip.current;
+            let winner = strip.winner.as_ref() == Some(&entry.thread_id);
+            let busy = candidate_busy(entry.status);
+            let show_id = entry.thread_id.clone();
+            let pick_id = entry.thread_id.clone();
+            let comparison_id = strip.comparison_id.clone();
+            let header = h_flex()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .child(entry.label.clone()),
+                )
+                .when(busy, |this| this.child(Spinner::new().xsmall()))
+                .when(winner, |this| {
+                    this.child(div().text_xs().text_color(palette.added).child("Kept"))
+                });
+            let stats = h_flex()
+                .gap_1p5()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(candidate_state(entry.status))
+                .child("\u{b7}")
+                .child(format!(
+                    "{} {}",
+                    entry.files_changed,
+                    if entry.files_changed == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    }
+                ))
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(palette.added)
+                        .child(format!("+{}", entry.additions)),
+                )
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(palette.removed)
+                        .child(format!("\u{2212}{}", entry.deletions)),
+                );
+            let actions = h_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    Button::new(("compare-show", ix))
+                        .ghost()
+                        .xsmall()
+                        .label(if current { "Reviewing" } else { "Review" })
+                        .disabled(current)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ReviewEvent::ShowCandidate(show_id.clone()))
+                        })),
+                )
+                .when(!decided, |this| {
+                    this.child(
+                        Button::new(("compare-pick", ix))
+                            .primary()
+                            .xsmall()
+                            .label("Use this result")
+                            .disabled(any_busy)
+                            .tooltip(if any_busy {
+                                "Wait for every agent to finish"
+                            } else {
+                                "Keep this result and archive the other attempts"
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ReviewEvent::PickCandidate {
+                                    comparison_id: comparison_id.clone(),
+                                    thread_id: pick_id.clone(),
+                                })
+                            })),
+                    )
+                });
+            cards.push(
+                v_flex()
+                    .id(("compare-card", ix))
+                    .flex_1()
+                    .min_w(px(160.))
+                    .max_w(px(320.))
+                    .p_2()
+                    .gap_1()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if current {
+                        palette.accent
+                    } else {
+                        cx.theme().border
+                    })
+                    .bg(if current {
+                        palette.accent_surface
+                    } else {
+                        palette.surface
+                    })
+                    .child(header)
+                    .child(stats)
+                    .child(actions),
+            );
+        }
+        Some(
+            v_flex()
+                .flex_none()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(summary),
+                )
+                .child(h_flex().gap_2().flex_wrap().children(cards))
+                .into_any_element(),
+        )
+    }
+
     fn render_centered(&self, cx: &mut Context<Self>, content: impl IntoElement) -> AnyElement {
         v_flex()
             .size_full()
@@ -1520,6 +1710,9 @@ impl Render for ReviewView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_header(cx))
+            .when_some(self.render_compare_strip(cx), |this, strip| {
+                this.child(strip)
+            })
             .child(div().flex_1().min_h_0().child(body))
             .when(
                 matches!(self.phase, Phase::Ready) && !self.changes.is_empty(),
@@ -1647,6 +1840,22 @@ fn file_row(
 }
 
 /// The first seven characters of a commit id.
+/// Whether a candidate is still at work.
+fn candidate_busy(status: ThreadStatus) -> bool {
+    matches!(status, ThreadStatus::Running | ThreadStatus::NeedsApproval)
+}
+
+/// A few words on where a candidate stands.
+fn candidate_state(status: ThreadStatus) -> &'static str {
+    match status {
+        ThreadStatus::Running => "Working",
+        ThreadStatus::NeedsApproval => "Needs approval",
+        ThreadStatus::Failed => "Failed",
+        ThreadStatus::Archived => "Archived",
+        ThreadStatus::Idle => "Finished",
+    }
+}
+
 fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
