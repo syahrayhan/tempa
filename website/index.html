@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tempa · Forge software with every AI coding agent</title>
+<meta name="claude:search" content="An animated landing page for Tempa, a native desktop workspace for AI coding agents. Visitors watch a mock app thread, switch agents, click through feature demos, try a command palette and recolor the page with theme presets. Dark forge look with a copper accent, like a developer tool product site.">
+<meta name="color-scheme" content="dark">
 <meta name="description" content="Tempa is a native Rust desktop workspace that runs Claude Code, Codex, Gemini CLI, Antigravity and more over the Agent Client Protocol, with isolated worktrees, diff review and code-anchored memory.">
 <meta name="theme-color" content="#0b0d10">
 <meta property="og:title" content="Tempa · Forge software with every AI coding agent">
@@ -73,7 +75,7 @@
         <i class="spark" style="--sx:-38px;--sd:0s"></i><i class="spark" style="--sx:22px;--sd:.5s"></i><i class="spark" style="--sx:-12px;--sd:1s"></i><i class="spark" style="--sx:40px;--sd:1.5s"></i><i class="spark" style="--sx:-28px;--sd:1.9s"></i>
       </div>
       <span class="pill"><b>tempa</b> Indonesian for “to forge”</span>
-      <h1>Forge software with <span class="swap" id="swap" aria-live="polite"><span>Claude Code</span></span><br>in one native workspace.</h1>
+      <h1>Forge software with <span class="swap" id="swap"><span>Claude Code</span></span>in one native workspace.</h1>
       <p class="lead">Tempa runs your AI coding agents side by side over the open Agent Client Protocol. Hand a thread from one agent to another mid-conversation, give every thread its own Git worktree, and review every change before it lands. Written in Rust, rendered on the GPU, local-first.</p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/syahrayhan/tempa" target="_blank" rel="noopener">Get Tempa on GitHub<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
@@ -151,11 +153,11 @@
 
     <div class="tabs-wrap">
       <div class="tablist" role="tablist" aria-label="Tempa features" id="tablist">
-        <button class="tab" role="tab" id="tab-0" aria-controls="panel-0" aria-selected="true"><span class="t"><svg aria-hidden="true"><use href="#i-swap"/></svg>Cross-agent handoff</span><p>Switch providers or models mid-thread. Tempa carries the history over within a budget, with no summarization drift.</p><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-1" aria-controls="panel-1" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-branch"/></svg>Worktree per thread</span><p>Each thread can run in its own Git worktree, with shadow checkpoints you can restore in one click.</p><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-2" aria-controls="panel-2" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-diff"/></svg>Review that talks back</span><p>Unified or split diffs, hunk-level revert, and inline comments sent straight back to the agent.</p><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-3" aria-controls="panel-3" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-pin"/></svg>Code-anchored memory</span><p>Project notes pinned to tree-sitter symbols. Change the code and Tempa flags the note as stale.</p><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-4" aria-controls="panel-4" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-split"/></svg>Fork and /delegate</span><p>Fork any thread or hand parallel subtasks to subagent threads, and track them from the parent.</p><i class="bar"></i></button>
+        <button class="tab" role="tab" id="tab-0" aria-controls="panel-0" aria-selected="true"><span class="t"><svg aria-hidden="true"><use href="#i-swap"/></svg>Cross-agent handoff</span><span class="d">Switch providers or models mid-thread. Tempa carries the history over within a budget, with no summarization drift.</span><i class="bar"></i></button>
+        <button class="tab" role="tab" id="tab-1" aria-controls="panel-1" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-branch"/></svg>Worktree per thread</span><span class="d">Each thread can run in its own Git worktree, with shadow checkpoints you can restore in one click.</span><i class="bar"></i></button>
+        <button class="tab" role="tab" id="tab-2" aria-controls="panel-2" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-diff"/></svg>Review that talks back</span><span class="d">Unified or split diffs, hunk-level revert, and inline comments sent straight back to the agent.</span><i class="bar"></i></button>
+        <button class="tab" role="tab" id="tab-3" aria-controls="panel-3" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-pin"/></svg>Code-anchored memory</span><span class="d">Project notes pinned to tree-sitter symbols. Change the code and Tempa flags the note as stale.</span><i class="bar"></i></button>
+        <button class="tab" role="tab" id="tab-4" aria-controls="panel-4" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-split"/></svg>Fork and /delegate</span><span class="d">Fork any thread or hand parallel subtasks to subagent threads, and track them from the parent.</span><i class="bar"></i></button>
       </div>
 
       <div class="stage rv" style="--d:.1s">
@@ -181,16 +183,16 @@
           <div class="wt">
             <svg class="tree" viewBox="0 0 560 260" role="img" aria-label="Three threads branching off main into their own worktrees">
               <path class="path" d="M20 130 H540" stroke="#4a5160"/>
-              <path class="path" style="--dl:.3s" d="M90 130 C140 130 140 50 200 50 H520" stroke="var(--ac)"/>
+              <path class="path" style="--dl:.3s;stroke:var(--ac)" d="M90 130 C140 130 140 50 200 50 H520"/>
               <path class="path" style="--dl:.6s" d="M170 130 C220 130 220 210 280 210 H520" stroke="#7cc4e8"/>
               <path class="path" style="--dl:.9s" d="M300 130 C340 130 340 90 380 90 H520" stroke="#22c55e"/>
               <circle class="node" style="--dl:.2s" cx="90" cy="130" r="6" fill="#f3f5f8"/>
               <circle class="node" style="--dl:.5s" cx="170" cy="130" r="6" fill="#f3f5f8"/>
               <circle class="node" style="--dl:.8s" cx="300" cy="130" r="6" fill="#f3f5f8"/>
-              <circle class="node" style="--dl:1.2s" cx="300" cy="50" r="7" fill="var(--bg2)" stroke="var(--ac)" stroke-width="2.5"/>
-              <circle class="node" style="--dl:1.4s" cx="420" cy="50" r="7" fill="var(--bg2)" stroke="var(--ac)" stroke-width="2.5"/>
-              <circle class="node" style="--dl:1.5s" cx="400" cy="210" r="7" fill="var(--bg2)" stroke="#7cc4e8" stroke-width="2.5"/>
-              <circle class="node" style="--dl:1.7s" cx="460" cy="90" r="7" fill="var(--bg2)" stroke="#22c55e" stroke-width="2.5"/>
+              <circle class="node" style="--dl:1.2s;fill:var(--bg2);stroke:var(--ac);stroke-width:2.5" cx="300" cy="50" r="7"/>
+              <circle class="node" style="--dl:1.4s;fill:var(--bg2);stroke:var(--ac);stroke-width:2.5" cx="420" cy="50" r="7"/>
+              <circle class="node" style="--dl:1.5s;fill:var(--bg2);stroke:#7cc4e8;stroke-width:2.5" cx="400" cy="210" r="7"/>
+              <circle class="node" style="--dl:1.7s;fill:var(--bg2);stroke:#22c55e;stroke-width:2.5" cx="460" cy="90" r="7"/>
               <text x="20" y="160">main</text>
               <text x="210" y="36">tempa/rate-limit-uploads</text>
               <text x="290" y="238">tempa/fix-e2e-login</text>
