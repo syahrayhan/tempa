@@ -852,6 +852,12 @@ pub(super) struct TurnTarget {
     pub(super) options: Vec<(String, String)>,
 }
 
+/// Whether `agent` can take part in a comparison right now: installed, and
+/// signed in when its provider needs a Tempa account.
+pub(super) fn can_compare(agent: &AgentChoice) -> bool {
+    agent.available && !agent.needs_account
+}
+
 /// The agents a new comparison starts with: the current one first, then
 /// other installed agents of different providers, up to `limit`.
 pub(super) fn default_compare_picks(
@@ -871,7 +877,7 @@ pub(super) fn default_compare_picks(
         if picks.len() >= limit {
             break;
         }
-        if agent.available && !picks.iter().any(|p| p.provider == agent.provider) {
+        if can_compare(agent) && !picks.iter().any(|p| p.provider == agent.provider) {
             picks.push(agent);
         }
     }
@@ -893,6 +899,8 @@ mod tests {
             offline: false,
             models: Vec::new(),
             options: Vec::new(),
+            account: None,
+            needs_account: false,
         }
     }
 

@@ -26,6 +26,7 @@
 //!    changes for the UI. Permission requests surface through
 //!    [`TurnRecorder::pending_permission`].
 
+mod accounts;
 mod compare;
 mod demo;
 mod engine;
@@ -37,6 +38,7 @@ mod settings;
 mod threads;
 mod turn;
 
+pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,

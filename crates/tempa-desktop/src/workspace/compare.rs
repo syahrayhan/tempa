@@ -26,7 +26,7 @@ impl Workspace {
         let installed: Vec<&str> = self
             .agents
             .iter()
-            .filter(|a| a.available)
+            .filter(|a| can_compare(a))
             .map(|a| a.id.as_str())
             .collect();
         self.compare_picks
@@ -41,7 +41,7 @@ impl Workspace {
         });
         if self.compare_picks.len() < MIN_COMPARE_AGENTS {
             self.notice = Some(
-                "Comparing needs at least two installed agents. Add one in Settings → Providers."
+                "Comparing needs at least two agents that are installed and signed in. Set one up in Settings → Providers."
                     .into(),
             );
         }
@@ -74,13 +74,13 @@ impl Workspace {
         let picks: Vec<AgentChoice> = self
             .compare_picks
             .iter()
-            .filter_map(|id| self.agents.iter().find(|a| &a.id == id && a.available))
+            .filter_map(|id| self.agents.iter().find(|a| &a.id == id && can_compare(a)))
             .cloned()
             .collect();
         if picks.len() < MIN_COMPARE_AGENTS {
             self.notice = Some(
                 format!(
-                    "Pick {MIN_COMPARE_AGENTS} to {MAX_COMPARE_AGENTS} installed agents to compare."
+                    "Pick {MIN_COMPARE_AGENTS} to {MAX_COMPARE_AGENTS} agents that are installed and signed in to compare."
                 )
                 .into(),
             );

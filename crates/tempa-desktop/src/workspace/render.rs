@@ -2559,7 +2559,7 @@ impl Workspace {
                 .agents
                 .iter()
                 .enumerate()
-                .filter(|(_, agent)| agent.available)
+                .filter(|(_, agent)| can_compare(agent))
                 .map(|(ix, agent)| {
                     let picked = picks.contains(&agent.id);
                     let id = agent.id.clone();
