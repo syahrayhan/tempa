@@ -622,6 +622,7 @@ impl Workspace {
             }
             self.refresh_compare_strip(cx);
             self.notify_thread(&thread_id, "finished", cx);
+            self.mark_unseen(&thread_id);
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }

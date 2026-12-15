@@ -327,6 +327,8 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
+    /// Threads whose latest turn finished while another was on screen.
+    unseen: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -366,6 +368,7 @@ mod cross_review;
 mod git;
 mod markers;
 mod mentions;
+mod needs_you;
 mod panels;
 mod plan;
 mod queue;
@@ -616,6 +619,7 @@ impl Workspace {
             mention_files: None,
             mention_loading: None,
             resumes: HashMap::new(),
+            unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             hovered_row: None,
@@ -686,6 +690,7 @@ impl Workspace {
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.unseen.remove(thread_id);
         let view = match self.engine.thread_view(thread_id) {
             Ok(view) => view,
             Err(error) => {
