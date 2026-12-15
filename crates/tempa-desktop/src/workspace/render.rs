@@ -2364,6 +2364,14 @@ impl Workspace {
                         .tooltip("Send this when the agent finishes")
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
+                .child(
+                    Button::new("steer")
+                        .outline()
+                        .small()
+                        .label("Steer")
+                        .tooltip("Stop the agent and send this now")
+                        .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
+                )
             })
             .child(if running {
                 Button::new("stop")
@@ -2508,45 +2516,8 @@ impl Workspace {
             }
         }
 
-        if let Some((queued_for, text)) = &self.queued_prompt
-            && *queued_for == open.thread.id
-        {
-            let preview = text
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("");
-            out.push(
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .rounded(cx.theme().radius)
-                    .bg(palette.inset)
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(div().flex_none().font_medium().child("Queued follow-up"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(preview.to_string()),
-                    )
-                    .child(
-                        Button::new("cancel-queued")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label("Cancel queued follow-up")
-                            .tooltip("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.queued_prompt = None;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if let Some(queue) = self.render_queue(open, cx) {
+            out.push(queue);
         }
 
         if let Some(comparison) = &self.open_comparison

@@ -339,7 +339,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         if !settings.queue_follow_ups {
-            self.queued_prompt = None;
+            self.queue.clear();
         }
         self.settings = settings;
     }
