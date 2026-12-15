@@ -5,6 +5,7 @@
 //! portable context handoff when the user switches provider or model in the
 //! middle of a thread ([`tempa_handoff`]), records what the agent does into
 //! the thread history ([`TurnRecorder`]), forks threads and merges them back,
+//! runs best-of-N comparisons of several agents on one task,
 //! keeps code-anchored memory ([`tempa_memory`]) and exposes change review
 //! (changes, diffs, checkpoints).
 //!
@@ -29,6 +30,7 @@
 //!    [`TurnRecorder::pending_permission`].
 
 mod accounts;
+mod compare;
 mod demo;
 mod engine;
 mod error;
@@ -41,6 +43,10 @@ mod threads;
 mod turn;
 
 pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
+pub use compare::{
+    CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
+    MIN_COMPARE_AGENTS,
+};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;

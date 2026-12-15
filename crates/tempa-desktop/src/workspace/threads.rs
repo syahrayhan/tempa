@@ -243,6 +243,7 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.delegate_bar_open = !self.delegate_bar_open;
         if self.delegate_bar_open {
+            self.compare_bar_open = false;
             self.delegate_input
                 .update(cx, |state, cx| state.set_value("", window, cx));
             self.delegate_input

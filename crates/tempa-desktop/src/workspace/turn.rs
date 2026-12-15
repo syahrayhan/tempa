@@ -115,6 +115,30 @@ impl Workspace {
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return false;
         };
+        let target = TurnTarget {
+            thread_id: open.thread.id.clone(),
+            workdir: open.workdir.clone(),
+            model: self.selected_model.clone(),
+            options: self
+                .selected_options
+                .iter()
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect(),
+        };
+        self.launch_turn(target, choice, text, images, window, cx)
+    }
+
+    /// Starts a turn of `choice` on `target`, which need not be on screen.
+    /// Returns `false`, with a notice, when the agent isn't installed.
+    pub(super) fn launch_turn(
+        &mut self,
+        target: TurnTarget,
+        choice: AgentChoice,
+        text: String,
+        images: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -141,24 +165,22 @@ impl Workspace {
 
         // Each (provider, model) pair is its own session; a model switch needs a
         // fresh native session, so the old one doesn't count as alive.
-        let model = self.selected_model.clone();
+        let TurnTarget {
+            thread_id,
+            workdir,
+            model,
+            options,
+        } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
-        let key = live_key(&open.thread.id, &choice);
+        let key = live_key(&thread_id, &choice);
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
-        let options: Vec<(String, String)> = self
-            .selected_options
-            .iter()
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
-        let workdir = open.workdir.clone();
         self.preparing.insert(thread_id.clone());
         cx.notify();
 
@@ -575,6 +597,7 @@ impl Workspace {
             if let Some((review, _)) = &self.review {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
+            self.refresh_compare_strip(cx);
             self.notify_thread(&thread_id, "finished", cx);
             let queued_here = self
                 .queued_prompt
@@ -890,6 +913,7 @@ impl Workspace {
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
             SlashCommand::Delegate => self.toggle_delegate_bar(window, cx),
+            SlashCommand::Compare => self.open_compare_bar(args, window, cx),
             SlashCommand::Clear => self.attached_files.clear(),
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {

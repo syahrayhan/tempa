@@ -382,6 +382,7 @@ pub(super) enum SlashCommand {
     Push,
     New,
     Delegate,
+    Compare,
     Clear,
     Rename,
     Export,
@@ -390,7 +391,7 @@ pub(super) enum SlashCommand {
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 17] = [
+    pub(super) const ALL: [SlashCommand; 18] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -403,6 +404,7 @@ impl SlashCommand {
         SlashCommand::Push,
         SlashCommand::New,
         SlashCommand::Delegate,
+        SlashCommand::Compare,
         SlashCommand::Clear,
         SlashCommand::Rename,
         SlashCommand::Export,
@@ -424,6 +426,7 @@ impl SlashCommand {
             SlashCommand::Push => "/push",
             SlashCommand::New => "/new",
             SlashCommand::Delegate => "/delegate",
+            SlashCommand::Compare => "/compare",
             SlashCommand::Clear => "/clear",
             SlashCommand::Rename => "/rename",
             SlashCommand::Export => "/export",
@@ -446,6 +449,7 @@ impl SlashCommand {
             SlashCommand::Push => "Push the current branch",
             SlashCommand::New => "Start a new chat",
             SlashCommand::Delegate => "Delegate a task to a subagent thread",
+            SlashCommand::Compare => "Send one task to several agents and compare the results",
             SlashCommand::Clear => "Clear the composer and attachments",
             SlashCommand::Rename => "Rename the open thread",
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
@@ -458,7 +462,10 @@ impl SlashCommand {
     pub(super) fn takes_args(self) -> bool {
         matches!(
             self,
-            SlashCommand::Model | SlashCommand::Agent | SlashCommand::Remember
+            SlashCommand::Model
+                | SlashCommand::Agent
+                | SlashCommand::Remember
+                | SlashCommand::Compare
         )
     }
 }
@@ -829,9 +836,95 @@ pub(super) fn export_slug(title: &str) -> String {
     if slug.is_empty() { "chat".into() } else { slug }
 }
 
+/// "agent" or "agents" for `n`.
+pub(super) fn agents_word(n: usize) -> &'static str {
+    if n == 1 { "agent" } else { "agents" }
+}
+
+/// Where a turn runs and how its agent is set up, see `Workspace::launch_turn`.
+pub(super) struct TurnTarget {
+    pub(super) thread_id: ThreadId,
+    /// The checkout the agent works in.
+    pub(super) workdir: PathBuf,
+    /// Model to ask for; `None` keeps the agent's own.
+    pub(super) model: Option<String>,
+    /// Session option values to apply once the session starts.
+    pub(super) options: Vec<(String, String)>,
+}
+
+/// Whether `agent` can take part in a comparison right now: installed, and
+/// signed in when its provider needs a Tempa account.
+pub(super) fn can_compare(agent: &AgentChoice) -> bool {
+    agent.available && !agent.needs_account
+}
+
+/// The agents a new comparison starts with: the current one first, then
+/// other installed agents of different providers, up to `limit`.
+pub(super) fn default_compare_picks(
+    agents: &[AgentChoice],
+    current: usize,
+    limit: usize,
+) -> Vec<String> {
+    let mut picks: Vec<&AgentChoice> = Vec::new();
+    let ordered = agents.get(current).into_iter().chain(
+        agents
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| *ix != current)
+            .map(|(_, a)| a),
+    );
+    for agent in ordered {
+        if picks.len() >= limit {
+            break;
+        }
+        if can_compare(agent) && !picks.iter().any(|p| p.provider == agent.provider) {
+            picks.push(agent);
+        }
+    }
+    picks.into_iter().map(|agent| agent.id.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn agent(id: &str, provider: &str, available: bool) -> AgentChoice {
+        AgentChoice {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            provider: provider.to_owned(),
+            model: "default".to_owned(),
+            launch: tempa_acp::AgentLaunch::default(),
+            available,
+            offline: false,
+            models: Vec::new(),
+            options: Vec::new(),
+            account: None,
+            needs_account: false,
+        }
+    }
+
+    #[test]
+    fn compare_picks_start_with_the_current_agent_and_skip_repeats() {
+        let agents = vec![
+            agent("claude", "claude", true),
+            agent("codex", "codex", true),
+            agent("claude-opus", "claude", true),
+            agent("gemini", "gemini", false),
+            agent("antigravity", "antigravity", true),
+        ];
+        assert_eq!(
+            default_compare_picks(&agents, 1, 3),
+            vec!["codex", "claude", "antigravity"]
+        );
+        assert_eq!(
+            default_compare_picks(&agents, 0, 2),
+            vec!["claude", "codex"]
+        );
+        // Only installed agents count; one is not enough to compare.
+        let lonely = vec![agent("claude", "claude", true), agent("x", "x", false)];
+        assert_eq!(default_compare_picks(&lonely, 0, 3), vec!["claude"]);
+    }
 
     #[test]
     fn pr_badge_counts_passing_checks() {

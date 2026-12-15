@@ -15,6 +15,16 @@ impl Workspace {
                 match event {
                     ReviewEvent::Closed => this.panel = Panel::Chat,
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
+                    ReviewEvent::ShowCandidate(thread_id) => {
+                        this.show_candidate(&thread_id.clone(), window, cx);
+                    }
+                    ReviewEvent::PickCandidate {
+                        comparison_id,
+                        thread_id,
+                    } => {
+                        let (comparison_id, thread_id) = (comparison_id.clone(), thread_id.clone());
+                        this.pick_candidate(&comparison_id, &thread_id, window, cx);
+                    }
                     ReviewEvent::SendReviewComments(formatted) => {
                         this.panel = Panel::Chat;
                         let current = this.composer.read(cx).value().to_string();
@@ -34,6 +44,7 @@ impl Workspace {
         );
         self.review = Some((review, subscription));
         self.panel = Panel::Review;
+        self.refresh_compare_strip(cx);
         cx.notify();
     }
 
