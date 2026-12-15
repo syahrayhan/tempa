@@ -161,6 +161,19 @@ impl Workspace {
                             })),
                     )
                     .child(
+                        Button::new("toggle-browser")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Globe)
+                            .toggled(self.browser_open)
+                            .selected(self.browser_open)
+                            .accessibility_label("Browser")
+                            .tooltip_with_action("Browser", &ToggleBrowser, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_browser(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("toggle-terminal")
                             .ghost()
                             .small()
@@ -3428,6 +3441,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_browser_visibility(cx);
         let main = match (&self.open, self.panel) {
             (_, Panel::Settings) => match &self.settings_view {
                 Some((view, _)) => view.clone().into_any_element(),
@@ -3463,6 +3477,10 @@ impl Render for Workspace {
             .then_some(self.file_explorer.as_ref())
             .flatten()
             .map(|(explorer, _)| explorer.clone());
+        let browser = (self.browser_open && self.panel != Panel::Onboarding)
+            .then_some(self.browser.as_ref())
+            .flatten()
+            .map(|(browser, _)| browser.clone());
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
@@ -3483,6 +3501,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
                 this.toggle_file_explorer(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
             }))
@@ -3526,6 +3547,20 @@ impl Render for Workspace {
                                             ),
                                     ),
                                 ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(browser.is_some())
+                                    .size(px(BROWSER_WIDTH))
+                                    .size_range(px(320.)..px(1600.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .border_l_1()
+                                            .border_color(cx.theme().border)
+                                            .children(browser),
+                                    ),
                             )
                             .child(
                                 resizable_panel()
