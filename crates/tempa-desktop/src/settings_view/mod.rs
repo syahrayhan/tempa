@@ -31,6 +31,7 @@ use gpui_kit::{
 };
 use tempa_acp::AgentLaunch;
 use tempa_acp::AuthStatus;
+use tempa_core::{Project, ProjectId};
 use tempa_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
@@ -294,7 +295,13 @@ pub struct SettingsView {
     new_mcp_env: Entity<InputState>,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
+    wf_schedule: Entity<InputState>,
     wf_prompt: Entity<InputState>,
+    /// Project open when settings were opened; a new scheduled workflow
+    /// starts its threads there.
+    current_project: Option<ProjectId>,
+    /// Known projects, to name the project of each scheduled workflow.
+    projects: Vec<Project>,
     linear: Entity<InputState>,
     jira: Entity<InputState>,
     // Storage
@@ -317,8 +324,14 @@ pub struct SettingsView {
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Engine,
+        current_project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = engine.settings().unwrap_or_default();
+        let projects = engine.projects().unwrap_or_default();
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
@@ -344,7 +357,13 @@ impl SettingsView {
         let mcp_args = new_input(window, cx, "Args", "");
         let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
         let wf_name = new_input(window, cx, "Name", "");
-        let wf_trigger = new_input(window, cx, "Trigger (e.g. /review)", "");
+        let wf_trigger = new_input(window, cx, "Trigger (e.g. /review, optional)", "");
+        let wf_schedule = new_input(
+            window,
+            cx,
+            "Schedule (optional: every 30m, daily 09:00, weekdays 09:00)",
+            "",
+        );
         let wf_prompt = new_input(window, cx, "Prompt", "");
         let linear = new_input(
             window,
@@ -392,7 +411,10 @@ impl SettingsView {
             new_mcp_env,
             wf_name,
             wf_trigger,
+            wf_schedule,
             wf_prompt,
+            current_project,
+            projects,
             linear,
             jira,
             stats: None,
