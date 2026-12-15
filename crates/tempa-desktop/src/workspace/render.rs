@@ -2461,8 +2461,22 @@ impl Workspace {
         let mut out: Vec<AnyElement> = Vec::new();
 
         if self.settings.show_slash_menu {
-            let commands = slash_matches(self.composer.read(cx).value().as_ref());
-            if !commands.is_empty() {
+            let typed = self.composer.read(cx).value().to_string();
+            let workflows: Vec<(String, String, String)> =
+                tempa_engine::workflows_matching(&self.settings.workflows, &typed)
+                    .into_iter()
+                    .filter_map(|w| Some((w.slash()?, w.name.clone(), w.expand(""))))
+                    .collect();
+            // A workflow with a built-in's name replaces it, as on Enter.
+            let commands: Vec<SlashCommand> = slash_matches(&typed)
+                .into_iter()
+                .filter(|command| {
+                    !workflows
+                        .iter()
+                        .any(|(slash, _, _)| slash == command.name())
+                })
+                .collect();
+            if !commands.is_empty() || !workflows.is_empty() {
                 out.push(
                     v_flex()
                         .p_1()
@@ -2495,6 +2509,33 @@ impl Workspace {
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(command.description()),
+                                        ),
+                                )
+                        }))
+                        .children(workflows.into_iter().map(|(slash, name, prompt)| {
+                            ListItem::new(SharedString::from(format!("workflow-{slash}")))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(cx.theme().radius)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_workflow_here(prompt.clone(), window, cx)
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(84.))
+                                                .flex_none()
+                                                .text_sm()
+                                                .font_family(mono.clone())
+                                                .child(slash),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("Workflow: {name}")),
                                         ),
                                 )
                         }))

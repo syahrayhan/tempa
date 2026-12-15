@@ -59,7 +59,8 @@ pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
-    SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
+    SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
+    normalize_trigger, workflows_matching,
 };
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
