@@ -437,7 +437,8 @@ impl SettingsView {
     pub fn sign_in_panel(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             sign_in_only: true,
-            ..Self::new(engine, window, cx)
+            // The sign-in panel shows no workflows, so it needs no project.
+            ..Self::new(engine, None, window, cx)
         }
     }
 
