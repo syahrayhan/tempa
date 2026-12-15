@@ -143,11 +143,11 @@ Put a `tempa.json` in the project root (it can be committed and shared with your
 }
 ```
 
-- `scripts.setup` runs once in each new worktree, on a **Setup** terminal tab.
+- `scripts.setup` runs once in each new worktree, on a **Setup** terminal tab (also for threads started by a workflow).
 - `scripts.run` is started and stopped with the **Run** button; it runs on a **Run** tab.
 - `copyFiles` lists paths relative to the project root (files or folders, `*` allowed in the last part) that are copied into each new worktree. Existing files are never overwritten.
 
-Scripts run through your login shell (`$SHELL -l -c`) in the thread's working directory. Scripts and new terminal tabs get:
+Scripts run through your login shell (`$SHELL -l -c`) in the thread's working directory. Scripts, new terminal tabs and the agent itself get (a variable of the same name in the provider's own settings wins):
 
 | Variable | Value |
 |---|---|

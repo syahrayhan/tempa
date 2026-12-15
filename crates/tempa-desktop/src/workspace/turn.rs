@@ -195,7 +195,9 @@ impl Workspace {
                     // the whole thread over again.
                     let mut native_alive = native_alive;
                     let connection = if needs_connection {
-                        let connection = engine.connect(&turn_choice, &agent_dir);
+                        // The agent sees the thread's TEMPA_PORT and friends, so
+                        // the servers it starts use the worktree's own ports.
+                        let connection = engine.connect_thread(&planned, &turn_choice, &agent_dir);
                         if let Ok((agent, _)) = &connection {
                             native_alive = engine
                                 .restore_native_session(&planned, &turn_choice, agent, &agent_dir)
