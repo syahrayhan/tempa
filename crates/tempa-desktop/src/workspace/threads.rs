@@ -47,15 +47,24 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move {
                     let project_id = prepare(&engine)?;
-                    engine.create_thread(&project_id, UNTITLED, isolation)
+                    let thread = engine.create_thread(&project_id, UNTITLED, isolation)?;
+                    // A new worktree runs the project's setup script.
+                    let scripts = match thread.worktree_path {
+                        Some(_) => engine.worktree_scripts(&thread).ok(),
+                        None => None,
+                    };
+                    Ok::<_, tempa_engine::Error>((thread, scripts))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok(thread) => {
+                    Ok((thread, scripts)) => {
                         this.open_thread(&thread.id, window, cx);
+                        if let Some(scripts) = &scripts {
+                            this.start_setup(scripts, window, cx);
+                        }
                         this.composer
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
@@ -243,6 +252,7 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.delegate_bar_open = !self.delegate_bar_open;
         if self.delegate_bar_open {
+            self.compare_bar_open = false;
             self.delegate_input
                 .update(cx, |state, cx| state.set_value("", window, cx));
             self.delegate_input

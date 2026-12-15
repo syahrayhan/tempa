@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::time::Duration;
 use tempa_core::ItemStatus;
 
 fn thread() -> ThreadId {
@@ -836,13 +837,28 @@ fn selecting_two_thousand_items_is_fast() {
             }
         })
         .collect();
-    let started = Instant::now();
-    let selection = pick(&items, byte_cap(DEFAULT_TOKEN_CAP));
-    let elapsed = started.elapsed();
-    assert!(!selection.item_ids.is_empty());
-    assert_eq!(
-        selection.item_ids.len() + selection.omitted_item_ids.len(),
-        2_000
+    // Wall-clock time on a shared CI runner is noisy, so judge the fastest of
+    // a few runs. The budget is for an optimized build; `cargo test` runs an
+    // unoptimized one, which took about 50 ms on the macOS runner and failed a
+    // 50 ms budget at random. A quadratic selection is still far over either.
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_millis(150)
+    } else {
+        Duration::from_millis(50)
+    };
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        let selection = pick(&items, byte_cap(DEFAULT_TOKEN_CAP));
+        fastest = fastest.min(started.elapsed());
+        assert!(!selection.item_ids.is_empty());
+        assert_eq!(
+            selection.item_ids.len() + selection.omitted_item_ids.len(),
+            2_000
+        );
+    }
+    assert!(
+        fastest < budget,
+        "fastest run took {fastest:?}, budget {budget:?}"
     );
-    assert!(elapsed.as_millis() < 50, "took {elapsed:?}");
 }

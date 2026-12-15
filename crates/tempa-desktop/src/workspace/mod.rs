@@ -230,6 +230,9 @@ struct OpenThread {
     permission: Option<Permission>,
     /// Key into [`Workspace::live`] while a turn is running.
     running: Option<String>,
+    /// Setup and run scripts from `tempa.json` with their environment;
+    /// `None` until loaded.
+    scripts: Option<tempa_engine::WorktreeScripts>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,15 +330,25 @@ pub struct Workspace {
     /// The delegate-subagent bar above the composer is open.
     delegate_bar_open: bool,
     delegate_input: Entity<InputState>,
+    /// The compare-agents bar above the composer is open.
+    compare_bar_open: bool,
+    /// The task the compare bar sends to every picked agent.
+    compare_input: Entity<InputState>,
+    /// Ids of the agents the compare bar will run, in the order they were picked.
+    compare_picks: Vec<String>,
+    /// The best-of-N comparison the open thread is a candidate of.
+    open_comparison: Option<tempa_engine::Comparison>,
     /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
     last_quit_press: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
+mod compare;
 mod git;
 mod markers;
 mod panels;
 mod render;
+mod scripts;
 mod threads;
 mod turn;
 mod util;
@@ -392,6 +405,10 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("Task for the subagent (runs in a child thread)")
         });
+        let compare_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Task for every picked agent (each gets its own worktree)")
+        });
         let (settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -447,6 +464,15 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.delegate_from_input(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &compare_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.run_comparison_from_input(window, cx);
                     }
                 },
             ),
@@ -565,6 +591,10 @@ impl Workspace {
             branch_input,
             delegate_bar_open: false,
             delegate_input,
+            compare_bar_open: false,
+            compare_input,
+            compare_picks: Vec::new(),
+            open_comparison: None,
             last_quit_press: None,
             settings,
             _subscriptions: subscriptions,
@@ -668,6 +698,7 @@ impl Workspace {
             changes_expanded: false,
             permission,
             running,
+            scripts: None,
         });
         self.panel = Panel::Chat;
         self.review = None;
@@ -680,6 +711,8 @@ impl Workspace {
         self.marker_wheel = markers::MarkerWheel::default();
         self.branch_bar_open = false;
         self.delegate_bar_open = false;
+        self.compare_bar_open = false;
+        self.load_open_comparison();
         if self.terminal_open {
             self.ensure_terminal(window, cx);
         }
@@ -711,6 +744,7 @@ impl Workspace {
 
     /// Reloads the working-tree changes and the project's memories off the UI thread.
     fn refresh_side_data(&mut self, cx: &mut Context<Self>) {
+        self.load_scripts(cx);
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();

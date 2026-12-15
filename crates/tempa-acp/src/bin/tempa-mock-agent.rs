@@ -24,6 +24,13 @@
 //! `TEMPA_MOCK_ECHO_ENV=A,B` makes every turn start with a message chunk
 //! `[env A=<value>;B=<unset>] ` reporting those environment variables.
 //!
+//! `TEMPA_MOCK_RESTORE=resume|load|both` advertises `sessionCapabilities.resume`,
+//! `loadSession` or both. Any `mock-session-*` id can then be restored, as if
+//! sessions outlived the process (ids containing `noresume` refuse
+//! `session/resume` only). `session/load` replays a short history plus a
+//! `current_mode_update`. The first prompt of a restored session starts with
+//! `[restored via <method>, <n> MCP servers] `.
+//!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
 //! `session/cancel` ends the running turn with stop reason `cancelled`.
 
@@ -60,6 +67,8 @@ const THOUGHT_LEVELS: [&str; 3] = ["low", "medium", "high"];
 
 struct Session {
     cwd: PathBuf,
+    /// `[restored via ...] ` note for the first prompt of a restored session.
+    restored: Option<String>,
     model: String,
     mode: String,
     thought_level: String,
@@ -69,6 +78,7 @@ impl Session {
     fn new(cwd: PathBuf) -> Self {
         Self {
             cwd,
+            restored: None,
             model: MODELS[0].0.to_owned(),
             mode: MODES[0].0.to_owned(),
             thought_level: "medium".to_owned(),
@@ -125,6 +135,8 @@ struct Mock {
     used_tokens: u64,
     require_auth: bool,
     authenticated: bool,
+    can_resume: bool,
+    can_load: bool,
 }
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -215,6 +227,59 @@ impl Mock {
         }
     }
 
+    fn capabilities(&self) -> Value {
+        let mut caps = json!({"loadSession": self.can_load, "promptCapabilities": {"image": true}});
+        if self.can_resume {
+            caps["sessionCapabilities"] = json!({"resume": {}});
+        }
+        caps
+    }
+
+    /// `session/resume` (or, with `load`, `session/load`) of any
+    /// `mock-session-*` id.
+    fn handle_restore(&mut self, id: &Value, params: &Value, load: bool) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let Some(cwd) = params.get("cwd").and_then(Value::as_str).map(PathBuf::from) else {
+            respond_error(id, -32602, "a cwd is required");
+            return;
+        };
+        let refused =
+            !session_id.starts_with("mock-session-") || (!load && session_id.contains("noresume"));
+        if refused {
+            respond_error(id, -32602, &format!("unknown session: {session_id}"));
+            return;
+        }
+        let method = if load {
+            "session/load"
+        } else {
+            "session/resume"
+        };
+        let servers = params
+            .get("mcpServers")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let mut session = Session::new(cwd);
+        session.restored = Some(format!("[restored via {method}, {servers} MCP servers] "));
+        if load {
+            self.chunk(&session_id, "user_message_chunk", "an earlier question");
+            self.chunk(&session_id, "agent_message_chunk", "an earlier answer");
+            self.update(
+                &session_id,
+                json!({"sessionUpdate": "current_mode_update", "currentModeId": session.mode}),
+            );
+        }
+        let mut result = session.new_result(&session_id);
+        if let Some(map) = result.as_object_mut() {
+            map.remove("sessionId");
+        }
+        respond(id, result);
+        self.sessions.insert(session_id, session);
+    }
+
     fn auth_methods(&self) -> Value {
         if self.require_auth {
             json!([{"id": AUTH_METHOD, "name": "Mock login"}])
@@ -243,7 +308,7 @@ impl Mock {
                     &id,
                     json!({
                         "protocolVersion": 1,
-                        "agentCapabilities": {"loadSession": false, "promptCapabilities": {"image": true}},
+                        "agentCapabilities": self.capabilities(),
                         "agentInfo": {
                             "name": "tempa-mock-agent",
                             "title": "Tempa Mock Agent",
@@ -279,6 +344,8 @@ impl Mock {
                     None => respond_error(&id, -32602, "session/new requires a cwd"),
                 }
             }
+            "session/resume" if self.can_resume => self.handle_restore(&id, &params, false),
+            "session/load" if self.can_load => self.handle_restore(&id, &params, true),
             "session/prompt" => self.handle_prompt(&id, &params),
             "session/set_model" => self.handle_set_model(&id, &params),
             "session/set_mode" => self.handle_set_mode(&id, &params),
@@ -393,6 +460,13 @@ impl Mock {
             .filter_map(|b| b.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join("\n");
+        let restored = self
+            .sessions
+            .get_mut(&session_id)
+            .and_then(|s| s.restored.take());
+        if let Some(note) = restored {
+            self.chunk(&session_id, "agent_message_chunk", &note);
+        }
         if blocks
             .iter()
             .any(|b| b.get("type").and_then(Value::as_str) == Some("image"))
@@ -679,6 +753,7 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(60);
+    let restore = std::env::var("TEMPA_MOCK_RESTORE").unwrap_or_default();
     let mut mock = Mock {
         rx,
         backlog: VecDeque::new(),
@@ -690,6 +765,8 @@ fn main() {
         used_tokens: 0,
         require_auth: std::env::var("TEMPA_MOCK_REQUIRE_AUTH").is_ok_and(|v| v == "1"),
         authenticated: false,
+        can_resume: matches!(restore.as_str(), "resume" | "both"),
+        can_load: matches!(restore.as_str(), "load" | "both"),
     };
     eprintln!("tempa-mock-agent: ready");
     while let Some(message) = mock.next_message() {

@@ -252,8 +252,10 @@ pub enum AgentEvent {
         protocol_version: u32,
         /// Whether `load_session` may be called.
         can_load_session: bool,
+        /// Whether `resume_session` may be called.
+        can_resume_session: bool,
     },
-    /// A session was created or loaded.
+    /// A session was created, loaded or resumed.
     SessionStarted {
         /// ACP session id; pass it to `prompt` and `cancel`.
         session_id: String,

@@ -5,6 +5,7 @@
 //! portable context handoff when the user switches provider or model in the
 //! middle of a thread ([`tempa_handoff`]), records what the agent does into
 //! the thread history ([`TurnRecorder`]), forks threads and merges them back,
+//! runs best-of-N comparisons of several agents on one task,
 //! keeps code-anchored memory ([`tempa_memory`]) and exposes change review
 //! (changes, diffs, checkpoints).
 //!
@@ -17,7 +18,10 @@
 //! 1. [`Engine::begin_turn`] creates the run, inserts the user message,
 //!    checkpoints the work tree and builds the prompt text (memory preamble
 //!    and handoff included). It returns a [`TurnPlan`].
-//! 2. The caller connects ([`Engine::connect`]), opens a native session when
+//!    When the agent process had to be (re)started, the caller first connects
+//!    ([`Engine::connect`]) and tries [`Engine::restore_native_session`]; the
+//!    native session counts as alive for `begin_turn` when it came back.
+//! 2. The caller opens a native session when
 //!    [`TurnPlan::needs_new_native_session`] is set, and sends
 //!    [`TurnPlan::prompt_text`].
 //! 3. Every [`tempa_acp::AgentEvent`] goes through
@@ -26,22 +30,30 @@
 //!    [`TurnRecorder::pending_permission`].
 
 mod accounts;
+mod compare;
 mod demo;
 mod engine;
 mod error;
 mod fork;
 mod memory;
 mod recorder;
+mod resume;
 mod settings;
 mod threads;
 mod turn;
+mod worktree_setup;
 
 pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
+pub use compare::{
+    CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
+    MIN_COMPARE_AGENTS,
+};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use memory::{ContextPreamble, UsedMemory};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use resume::RESTORE_TIMEOUT;
 pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
@@ -50,3 +62,7 @@ pub use settings::{
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;
+pub use worktree_setup::{
+    PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
+    copy_into_worktree,
+};
