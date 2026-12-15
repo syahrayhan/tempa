@@ -42,6 +42,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 - **Isolated Git Worktrees** (`tempa-git`): Spin up per-thread worktrees (or work directly in project root) with optional start-from-remote and background auto-fetch.
 - **Unified & Split Diff Review**: Inspect every changed file, filter paths, hide test files, revert individual hunks or entire files, add inline **Review Comments** and send them straight back to the agent, commit (with protected-branch guard), and push safely.
 - **Shadow Checkpoints**: Automatic worktree snapshots with one-click restore from the Review panel.
+- **Ready-to-Run Worktrees** (`tempa.json`): A per-project setup script runs on a **Setup** terminal tab when a new worktree is created, a **Run** button in the title bar starts (and stops) the run script on a **Run** tab, configured git-ignored files such as `.env` are copied from the main checkout, and every working directory gets its own block of 10 ports (`TEMPA_PORT`) so several dev servers can run side by side. See [Project scripts](#project-scripts-tempajson).
 - **Pull Request / Merge Request Panel**: List open PRs/MRs, inspect CI check status, checkout PR branches, open in browser, and create new PRs/MRs via `gh` / `glab`.
 
 ### Workspace Ergonomics
@@ -127,6 +128,34 @@ cargo fmt --all --check
 |---|---|
 | `TEMPA_DATA_DIR` | Override SQLite database & worktrees directory (default: `~/Library/Application Support/Tempa` on macOS, `~/.local/share/tempa` on Linux) |
 | `TEMPA_THEME` | Force `dark` or `light` color mode on startup |
+
+### Project scripts (`tempa.json`)
+
+Put a `tempa.json` in the project root (it can be committed and shared with your team):
+
+```json
+{
+  "scripts": {
+    "setup": "npm install",
+    "run": "PORT=$TEMPA_PORT npm run dev"
+  },
+  "copyFiles": [".env*", "apps/web/.env.local"]
+}
+```
+
+- `scripts.setup` runs once in each new worktree, on a **Setup** terminal tab.
+- `scripts.run` is started and stopped with the **Run** button; it runs on a **Run** tab.
+- `copyFiles` lists paths relative to the project root (files or folders, `*` allowed in the last part) that are copied into each new worktree. Existing files are never overwritten.
+
+Scripts run through your login shell (`$SHELL -l -c`) in the thread's working directory. Scripts and new terminal tabs get:
+
+| Variable | Value |
+|---|---|
+| `TEMPA_PORT` | First of 10 ports reserved for this working directory (from 50000 up), stable across restarts |
+| `TEMPA_ROOT_PATH` | The project's main checkout |
+| `TEMPA_WORKSPACE_PATH` | The thread's working directory (its worktree) |
+| `TEMPA_WORKSPACE_NAME` | That directory's name |
+| `TEMPA_BRANCH` | The thread's branch, when it has one |
 
 ---
 

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Ready-to-run worktrees from a per-project `tempa.json`: a setup script runs on a "Setup" terminal tab when a worktree is created, a title-bar Run/Stop button drives the run script on a "Run" tab, configured git-ignored files (such as `.env*`) are copied into new worktrees, and each working directory gets a stable block of 10 ports exposed as `TEMPA_PORT` together with `TEMPA_ROOT_PATH`, `TEMPA_WORKSPACE_PATH`, `TEMPA_WORKSPACE_NAME` and `TEMPA_BRANCH`.
 - Reliability and safety: subprocess timeouts with process-group cleanup in `tempa-git`, backend protected-branch commit guards, interrupted `InProgress` item recovery, automatic checkpoint pruning, corrupt settings JSON backup, and ACP `PromptBlock::Image` with capability negotiation plus MCP `env` forwarding.
 - Native macOS menu bar, global root-level notice toast, ACP error surfacing, file drag-and-drop into composer, and new slash commands (`/model`, `/agent`, `/rename`, `/clear`, `/export`).
 - ReviewView per-file staging/unstaging, staged commits, and checkpoint diff scope; File Explorer New Folder, Rename, and Delete; PR panel inline comments and squash-merge; Device panel Android AVD detection/boot and screenshot cleanup; Terminal Clear/Restart; Memory search filter; async Command Palette search over messages and memories; notification sounds, power profiles, and thread snoozing.

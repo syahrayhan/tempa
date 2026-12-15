@@ -23,6 +23,8 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
         let dark = cx.theme().is_dark();
+        let has_run = self.has_run_script();
+        let run_running = has_run && self.run_script_running(cx);
         TitleBar::new()
             .child(
                 h_flex()
@@ -96,6 +98,27 @@ impl Workspace {
                                 .tooltip("Delegate a task to a subagent thread")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_delegate_bar(window, cx)
+                                })),
+                        )
+                    })
+                    .when(has_run, |this| {
+                        this.child(
+                            Button::new("run-script")
+                                .ghost()
+                                .small()
+                                .icon(if run_running {
+                                    IconName::CircleStop
+                                } else {
+                                    IconName::Play
+                                })
+                                .label(if run_running { "Stop" } else { "Run" })
+                                .tooltip(if run_running {
+                                    "Stop the run script"
+                                } else {
+                                    "Start the project's run script (tempa.json)"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_run_script(window, cx)
                                 })),
                         )
                     })
@@ -3135,6 +3158,17 @@ impl Workspace {
             .unwrap_or(0)
             .min(tabs - 1);
         let palette = theme::palette(cx);
+        let labels: Vec<SharedString> = self
+            .terminals
+            .get(cwd)?
+            .iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                view.read(cx)
+                    .label()
+                    .unwrap_or_else(|| format!("Shell {}", ix + 1).into())
+            })
+            .collect();
         Some(
             v_flex()
                 .size_full()
@@ -3148,14 +3182,14 @@ impl Workspace {
                         .pl_2()
                         .pr_1()
                         .gap_1()
-                        .children((0..tabs).map(|ix| {
+                        .children(labels.into_iter().enumerate().map(|(ix, label)| {
                             h_flex()
                                 .gap_0p5()
                                 .child(
                                     Button::new(SharedString::from(format!("terminal-tab-{ix}")))
                                         .ghost()
                                         .xsmall()
-                                        .label(format!("Shell {}", ix + 1))
+                                        .label(label)
                                         .toggled(ix == active)
                                         .selected(ix == active)
                                         .on_click(cx.listener(move |this, _, window, cx| {

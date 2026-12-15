@@ -125,6 +125,7 @@ impl Engine {
         }
         let base = self.remote_base(&repo, root);
         let worktree = repo.create_worktree(&dir, &branch, base.as_deref())?;
+        self.prepare_new_worktree(root, &worktree.path);
         Ok((Some(worktree.path), Some(branch)))
     }
 

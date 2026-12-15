@@ -34,6 +34,7 @@ mod recorder;
 mod settings;
 mod threads;
 mod turn;
+mod worktree_setup;
 
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
@@ -48,3 +49,7 @@ pub use settings::{
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use turn::TurnPlan;
+pub use worktree_setup::{
+    PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
+    copy_into_worktree,
+};

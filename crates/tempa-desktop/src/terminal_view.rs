@@ -91,6 +91,11 @@ pub struct TerminalView {
     cwd: PathBuf,
     /// `None` runs the user's login shell; otherwise the program and arguments.
     command: Option<(String, Vec<String>)>,
+    /// Arguments after the login shell's `-l` when `command` is `None`, such
+    /// as `-c <script>`.
+    shell_args: Vec<String>,
+    /// Name shown on the tab instead of a numbered "Shell", such as "Run".
+    label: Option<SharedString>,
     /// Extra environment for the child.
     env: Vec<(String, String)>,
     /// Inherited variables removed from the child's environment.
@@ -120,6 +125,33 @@ impl TerminalView {
     /// Starts a login shell in `cwd`.
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::build(cwd, None, Vec::new(), Vec::new(), window, cx)
+    }
+
+    /// Starts a login shell in `cwd` with `env` added to its environment.
+    pub fn with_env(
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(cwd, None, env, Vec::new(), window, cx)
+    }
+
+    /// Runs `script` through the user's login shell (`$SHELL -l -c script`)
+    /// in `cwd`, on a tab named `label`. Restarting runs the script again.
+    pub fn script(
+        cwd: PathBuf,
+        label: impl Into<SharedString>,
+        script: &str,
+        env: Vec<(String, String)>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::unstarted(cwd, None, env, Vec::new(), cx);
+        view.shell_args = vec!["-c".to_owned(), script.to_owned()];
+        view.label = Some(label.into());
+        view.start(cx);
+        view
     }
 
     /// Starts `program args` instead of a shell (used by the example and tests).
@@ -163,10 +195,25 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut view = Self::unstarted(cwd, command, env, env_remove, cx);
+        view.start(cx);
+        view
+    }
+
+    /// The view with no session yet; [`Self::start`] spawns it.
+    fn unstarted(
+        cwd: PathBuf,
+        command: Option<(String, Vec<String>)>,
+        env: Vec<(String, String)>,
+        env_remove: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         install_bindings(cx);
-        let mut view = Self {
+        Self {
             cwd,
             command,
+            shell_args: Vec::new(),
+            label: None,
             env,
             env_remove,
             terminal: None,
@@ -179,9 +226,18 @@ impl TerminalView {
             measured_grid: Rc::default(),
             focus_handle: cx.focus_handle(),
             _events: Task::ready(()),
-        };
-        view.start(cx);
-        view
+        }
+    }
+
+    /// The tab name given at creation, if any.
+    pub fn label(&self) -> Option<SharedString> {
+        self.label.clone()
+    }
+
+    /// Sends Ctrl-C to the foreground program, which stops a dev server and
+    /// its children the way pressing it in a terminal does.
+    pub fn interrupt(&self) {
+        self.send_text("\x03");
     }
 
     /// The handle that receives keyboard input.
@@ -252,6 +308,8 @@ impl TerminalView {
         if let Some((program, args)) = &self.command {
             config.program = Some(program.clone());
             config.args = args.clone();
+        } else {
+            config.args = self.shell_args.clone();
         }
         if let Some((rows, cols)) = self.grid {
             config.rows = rows;
