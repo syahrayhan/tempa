@@ -560,6 +560,12 @@ impl SettingsView {
             |s, v| s.queue_follow_ups = v,
             cx,
         );
+        let check = self.toggle(
+            "check-after-turn",
+            s.check_after_turn,
+            |s, v| s.check_after_turn = v,
+            cx,
+        );
         let quit = self.segmented(
             "quit",
             &[
@@ -594,6 +600,15 @@ impl SettingsView {
                     "Queue follow-ups",
                     Some("Hold messages sent while the agent is busy".into()),
                     queue,
+                ),
+                setting_row(
+                    &look,
+                    "Check after each turn",
+                    Some(
+                        "Run the \"check\" script from tempa.json after a turn that changed files"
+                            .into(),
+                    ),
+                    check,
                 ),
                 setting_row(&look, "Quit shortcut", None, quit),
             ],

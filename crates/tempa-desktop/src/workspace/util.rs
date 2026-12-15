@@ -388,10 +388,11 @@ pub(super) enum SlashCommand {
     Export,
     Model,
     Agent,
+    Goal,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 18] = [
+    pub(super) const ALL: [SlashCommand; 19] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -410,6 +411,7 @@ impl SlashCommand {
         SlashCommand::Export,
         SlashCommand::Model,
         SlashCommand::Agent,
+        SlashCommand::Goal,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -432,6 +434,7 @@ impl SlashCommand {
             SlashCommand::Export => "/export",
             SlashCommand::Model => "/model",
             SlashCommand::Agent => "/agent",
+            SlashCommand::Goal => "/goal",
         }
     }
 
@@ -455,6 +458,9 @@ impl SlashCommand {
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
             SlashCommand::Model => "List models, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
+            SlashCommand::Goal => {
+                "Work until the project check passes: /goal <task>, or /goal to stop"
+            }
         }
     }
 
@@ -466,6 +472,7 @@ impl SlashCommand {
                 | SlashCommand::Agent
                 | SlashCommand::Remember
                 | SlashCommand::Compare
+                | SlashCommand::Goal
         )
     }
 }

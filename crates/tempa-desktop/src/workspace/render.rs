@@ -2629,6 +2629,10 @@ impl Workspace {
             out.push(plan);
         }
 
+        if let Some(check) = self.render_check(open, cx) {
+            out.push(check);
+        }
+
         if let Some(comparison) = &self.open_comparison
             && let Some(open) = &self.open
         {

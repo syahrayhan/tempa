@@ -330,6 +330,10 @@ pub struct Workspace {
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
+    /// The latest check of each thread that ran one.
+    checks: HashMap<ThreadId, checks::CheckView>,
+    /// Threads in goal mode.
+    goals: HashMap<ThreadId, checks::Goal>,
     rename_input: Entity<InputState>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
@@ -350,6 +354,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+mod checks;
 mod compare;
 mod git;
 mod markers;
@@ -597,6 +602,8 @@ impl Workspace {
             renaming_thread: None,
             hovered_row: None,
             plans_dismissed: HashSet::new(),
+            checks: HashMap::new(),
+            goals: HashMap::new(),
             rename_input,
             branch_bar_open: false,
             branch_input,
