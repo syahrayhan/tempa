@@ -366,6 +366,7 @@ pub struct Workspace {
 }
 
 mod browser;
+mod ci;
 mod compare;
 mod git;
 mod markers;
@@ -637,6 +638,7 @@ impl Workspace {
         if !this.settings.onboarding_completed && this.projects.is_empty() {
             this.open_onboarding(window, cx);
         }
+        this.start_ci_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this
