@@ -160,6 +160,38 @@ impl Workspace {
                                 this.toggle_file_explorer(window, cx)
                             })),
                     )
+                    .when(self.open.is_some(), |this| {
+                        this.child(
+                            Button::new("toggle-side-chat")
+                                .ghost()
+                                .small()
+                                .icon(IconName::MessageSquareText)
+                                .toggled(self.side_chat_open)
+                                .selected(self.side_chat_open)
+                                .accessibility_label("Side chat")
+                                .tooltip_with_action(
+                                    "Side chat (/btw)",
+                                    &ToggleSideChat,
+                                    Some(KEY_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_side_chat(window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("toggle-browser")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Globe)
+                            .toggled(self.browser_open)
+                            .selected(self.browser_open)
+                            .accessibility_label("Browser")
+                            .tooltip_with_action("Browser", &ToggleBrowser, Some(KEY_CONTEXT))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_browser(window, cx)),
+                            ),
+                    )
                     .child(
                         Button::new("toggle-terminal")
                             .ghost()
@@ -1314,12 +1346,87 @@ impl Workspace {
                     .shadow_xs()
                     .text_sm()
                     .child(item.text.clone());
+                // Rewind and edit sit under the bubble while it is hovered.
+                let hover_key = SharedString::from(format!("user-{}", item.id));
+                let on_hover = cx.listener({
+                    let key = hover_key.clone();
+                    move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_row = Some(key.clone());
+                        } else if this.hovered_row.as_ref() == Some(&key) {
+                            this.hovered_row = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }
+                });
+                let rewindable = item.run_id.is_some()
+                    && open.running.is_none()
+                    && !self.preparing.contains(&open.thread.id);
+                let actions =
+                    (rewindable && self.hovered_row.as_ref() == Some(&hover_key)).then(|| {
+                        let owner = cx.entity().downgrade();
+                        let drops_later = Self::rewind_drops_later_turns(open, &item.id);
+                        let edit_id = item.id.clone();
+                        let edit_owner = owner.clone();
+                        let files_id = item.id.clone();
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(element_id("edit-from-here"))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Pencil)
+                                    .accessibility_label("Edit from here")
+                                    .tooltip(
+                                        "Take this message and everything after it out of the \
+                                         thread and edit it. Files stay as they are.",
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        Self::ask_rewind(
+                                            &edit_owner,
+                                            edit_id.clone(),
+                                            false,
+                                            drops_later,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new(element_id("rewind-files"))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Undo2)
+                                    .accessibility_label("Rewind chat and files")
+                                    .tooltip(
+                                        "Rewind the thread and put the files back to before \
+                                         this message",
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        Self::ask_rewind(
+                                            &owner,
+                                            files_id.clone(),
+                                            true,
+                                            drops_later,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    });
                 let used = memories_used(item);
                 if used.is_empty() {
-                    return h_flex()
+                    return v_flex()
+                        .id(element_id("user-turn"))
                         .w_full()
-                        .justify_end()
+                        .items_end()
+                        .gap_1()
+                        .on_hover(on_hover)
                         .child(bubble)
+                        .children(actions)
                         .into_any_element();
                 }
                 // One element per item keeps the transcript 1:1 with `open.items`.
@@ -1407,11 +1514,13 @@ impl Workspace {
                 // The memory label and its card belong to the user's turn, so they
                 // follow the bubble to the right edge.
                 v_flex()
+                    .id(element_id("user-turn"))
                     .w_full()
                     .items_end()
                     .gap_1()
+                    .on_hover(on_hover)
                     .child(bubble)
-                    .child(h_flex().px_1().child(pill))
+                    .child(h_flex().px_1().gap_2().child(pill).children(actions))
                     .children(card)
                     .into_any_element()
             }
@@ -2351,6 +2460,14 @@ impl Workspace {
                         .tooltip("Send this when the agent finishes")
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
+                .child(
+                    Button::new("steer")
+                        .outline()
+                        .small()
+                        .label("Steer")
+                        .tooltip("Stop the agent and send this now")
+                        .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
+                )
             })
             .child(if running {
                 Button::new("stop")
@@ -2453,8 +2570,22 @@ impl Workspace {
         let mut out: Vec<AnyElement> = Vec::new();
 
         if self.settings.show_slash_menu {
-            let commands = slash_matches(self.composer.read(cx).value().as_ref());
-            if !commands.is_empty() {
+            let typed = self.composer.read(cx).value().to_string();
+            let workflows: Vec<(String, String, String)> =
+                tempa_engine::workflows_matching(&self.settings.workflows, &typed)
+                    .into_iter()
+                    .filter_map(|w| Some((w.slash()?, w.name.clone(), w.expand(""))))
+                    .collect();
+            // A workflow with a built-in's name replaces it, as on Enter.
+            let commands: Vec<SlashCommand> = slash_matches(&typed)
+                .into_iter()
+                .filter(|command| {
+                    !workflows
+                        .iter()
+                        .any(|(slash, _, _)| slash == command.name())
+                })
+                .collect();
+            if !commands.is_empty() || !workflows.is_empty() {
                 out.push(
                     v_flex()
                         .p_1()
@@ -2490,50 +2621,40 @@ impl Workspace {
                                         ),
                                 )
                         }))
+                        .children(workflows.into_iter().map(|(slash, name, prompt)| {
+                            ListItem::new(SharedString::from(format!("workflow-{slash}")))
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(cx.theme().radius)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.run_workflow_here(prompt.clone(), window, cx)
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(84.))
+                                                .flex_none()
+                                                .text_sm()
+                                                .font_family(mono.clone())
+                                                .child(slash),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("Workflow: {name}")),
+                                        ),
+                                )
+                        }))
                         .into_any_element(),
                 );
             }
         }
 
-        if let Some((queued_for, text)) = &self.queued_prompt
-            && *queued_for == open.thread.id
-        {
-            let preview = text
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("");
-            out.push(
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .rounded(cx.theme().radius)
-                    .bg(palette.inset)
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(div().flex_none().font_medium().child("Queued follow-up"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(preview.to_string()),
-                    )
-                    .child(
-                        Button::new("cancel-queued")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label("Cancel queued follow-up")
-                            .tooltip("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.queued_prompt = None;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
+        if let Some(queue) = self.render_queue(open, cx) {
+            out.push(queue);
         }
 
         if let Some(comparison) = &self.open_comparison
@@ -3428,6 +3549,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_browser_visibility(cx);
         let main = match (&self.open, self.panel) {
             (_, Panel::Settings) => match &self.settings_view {
                 Some((view, _)) => view.clone().into_any_element(),
@@ -3458,11 +3580,16 @@ impl Render for Workspace {
             (Some(open), Panel::Chat) => self.render_chat(open, cx),
         };
         let terminal = self.render_terminal(cx);
+        let side_chat = self.render_side_chat(cx);
         let explorer = self
             .explorer_open
             .then_some(self.file_explorer.as_ref())
             .flatten()
             .map(|(explorer, _)| explorer.clone());
+        let browser = (self.browser_open && self.panel != Panel::Onboarding)
+            .then_some(self.browser.as_ref())
+            .flatten()
+            .map(|(browser, _)| browser.clone());
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
@@ -3483,6 +3610,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
                 this.toggle_file_explorer(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
             }))
@@ -3490,6 +3620,11 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                    this.toggle_side_chat(window, cx)
+                }),
+            )
             .child(self.render_title_bar(cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(self.render_notice(notice, cx))
@@ -3529,6 +3664,20 @@ impl Render for Workspace {
                             )
                             .child(
                                 resizable_panel()
+                                    .visible(browser.is_some())
+                                    .size(px(BROWSER_WIDTH))
+                                    .size_range(px(320.)..px(1600.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .border_l_1()
+                                            .border_color(cx.theme().border)
+                                            .children(browser),
+                                    ),
+                            )
+                            .child(
+                                resizable_panel()
                                     .visible(explorer.is_some())
                                     .size(px(EXPLORER_WIDTH))
                                     .size_range(px(240.)..px(480.))
@@ -3540,6 +3689,13 @@ impl Render for Workspace {
                                             .border_color(cx.theme().border)
                                             .children(explorer),
                                     ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(side_chat.is_some())
+                                    .size(px(SIDE_CHAT_WIDTH))
+                                    .size_range(px(280.)..px(560.))
+                                    .children(side_chat),
                             ),
                     )
                     .children(self.render_palette_overlay(cx)),

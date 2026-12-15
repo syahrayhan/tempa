@@ -153,7 +153,7 @@ impl Engine {
         new_items.push(user_item.clone());
 
         if self.is_repo(&thread) {
-            let label = format!("run-{ordinal}");
+            let label = crate::rewind::run_checkpoint_label(thread_id, ordinal);
             match tempa_git::create_checkpoint(&workdir, &label) {
                 Ok(_) => {
                     let _ = tempa_git::prune_old_checkpoints(&workdir, 50);

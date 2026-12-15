@@ -12,7 +12,8 @@
 //!     "setup": "npm install",
 //!     "run": "PORT=$TEMPA_PORT npm run dev"
 //!   },
-//!   "copyFiles": [".env*", "apps/web/.env.local"]
+//!   "copyFiles": [".env*", "apps/web/.env.local"],
+//!   "previewUrl": "http://localhost:$TEMPA_PORT"
 //! }
 //! ```
 //!
@@ -62,6 +63,11 @@ pub struct ProjectConfig {
     /// (files or directories). The last path component may contain `*`
     /// wildcards, for example `.env*`. Existing files are never overwritten.
     pub copy_files: Vec<String>,
+    /// The page the browser pane opens for a worktree, such as
+    /// `http://localhost:$TEMPA_PORT/app`. `$NAME` and `${NAME}` take the
+    /// worktree's variables. Without it the pane follows the address the
+    /// run script prints, then `http://localhost:$TEMPA_PORT`.
+    pub preview_url: Option<String>,
 }
 
 /// Shell commands of a project.
@@ -83,6 +89,8 @@ pub struct WorktreeScripts {
     pub run: Option<String>,
     /// Variables to add to the environment of scripts and shells.
     pub env: Vec<(String, String)>,
+    /// `previewUrl` from `tempa.json` with the variables filled in.
+    pub preview_url: Option<String>,
     /// Problem reading `tempa.json`, shown to the user instead of failing.
     pub config_error: Option<String>,
 }
@@ -121,6 +129,8 @@ impl Engine {
             Ok(config) => WorktreeScripts {
                 setup: non_blank(&config.scripts.setup),
                 run: non_blank(&config.scripts.run),
+                preview_url: non_blank(&config.preview_url)
+                    .map(|url| crate::preview::expand_vars(&url, &env)),
                 env,
                 config_error: None,
             },
@@ -236,7 +246,7 @@ impl Engine {
 
 /// `choice` with `env` placed before the launch's own variables, so a
 /// provider setting of the same name still wins.
-fn with_env(choice: &AgentChoice, env: Vec<(String, String)>) -> AgentChoice {
+pub(crate) fn with_env(choice: &AgentChoice, env: Vec<(String, String)>) -> AgentChoice {
     let mut choice = choice.clone();
     let own = std::mem::take(&mut choice.launch.env);
     let mut merged: Vec<(String, String)> = env

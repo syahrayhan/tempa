@@ -14,13 +14,38 @@ impl Workspace {
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if self.settings.show_slash_menu
-            && let Some((command, args)) = slash_parse(&text)
-        {
-            self.run_slash(command, &args, window, cx);
-            return;
+        if self.settings.show_slash_menu {
+            // A workflow the user named wins over a built-in of the same name.
+            if let Some((workflow, args)) =
+                tempa_engine::match_workflow(&self.settings.workflows, &text)
+            {
+                let prompt = workflow.expand(&args);
+                self.run_workflow_here(prompt, window, cx);
+                return;
+            }
+            if let Some((command, args)) = slash_parse(&text) {
+                self.run_slash(command, &args, window, cx);
+                return;
+            }
         }
         self.send(window, cx);
+    }
+
+    /// Sends a workflow's prompt in the open thread, as if typed: it queues
+    /// behind a running turn and keeps any attached files.
+    pub(super) fn run_workflow_here(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if prompt.trim().is_empty() {
+            return;
+        }
+        self.composer
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+        self.send(window, cx);
+        cx.notify();
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,35 +80,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match self.queued_prompt.take() {
-            Some((queued_for, earlier)) if queued_for == thread_id => {
-                format!("{earlier}\n\n{text}")
-            }
-            _ => text,
-        };
-        self.queued_prompt = Some((thread_id, text));
+        self.queue.push(thread_id, text);
         self.attached_files.clear();
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
     }
 
-    /// Sends the queued follow-up if its thread is on screen and idle.
+    /// Sends the next queued follow-up if its thread is on screen and idle.
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((thread_id, text)) = self.queued_prompt.take() else {
-            return;
-        };
-        let ready = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == thread_id && open.running.is_none());
-        if !ready || self.preparing.contains(&thread_id) {
-            self.queued_prompt = Some((thread_id, text));
+        let Some(open) = &self.open else { return };
+        let thread_id = open.thread.id.clone();
+        if open.running.is_some() || self.preparing.contains(&thread_id) {
             return;
         }
-        if !self.start_turn(text.clone(), Vec::new(), window, cx) {
+        let Some(item) = self.queue.pop_next(&thread_id) else {
+            return;
+        };
+        if !self.start_turn(item.text.clone(), Vec::new(), window, cx) {
             // Keep the words: the agent can't take them right now.
-            self.queued_prompt = Some((thread_id, text));
+            self.queue.put_back(item);
         }
         cx.notify();
     }
@@ -607,11 +623,7 @@ impl Workspace {
             }
             self.refresh_compare_strip(cx);
             self.notify_thread(&thread_id, "finished", cx);
-            let queued_here = self
-                .queued_prompt
-                .as_ref()
-                .is_some_and(|(queued_for, _)| *queued_for == thread_id);
-            if queued_here {
+            if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
         } else if approval_changed
@@ -655,7 +667,19 @@ impl Workspace {
         }
     }
 
+    /// The Stop button: ends the turn and holds this thread's queued
+    /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open
+            && open.running.is_some()
+        {
+            self.queue.pause(open.thread.id.clone());
+        }
+        self.stop_turn(cx);
+    }
+
+    /// Cancels the open thread's running turn.
+    pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let Some(key) = &open.running else { return };
         if let Some(live) = self.live.get(key) {
@@ -933,6 +957,7 @@ impl Workspace {
             SlashCommand::Export => self.export_thread(cx),
             SlashCommand::Model => self.slash_model(args, cx),
             SlashCommand::Agent => self.slash_agent(args, cx),
+            SlashCommand::Btw => self.slash_btw(args, window, cx),
         }
         cx.notify();
     }

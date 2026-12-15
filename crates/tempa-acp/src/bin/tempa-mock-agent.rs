@@ -540,7 +540,11 @@ impl Mock {
             .map(str::trim)
             .find(|part| !part.is_empty())
             .unwrap_or_default();
-        let said = said.strip_prefix("User message:").unwrap_or(said).trim();
+        let said = ["User message:", "Side question:"]
+            .iter()
+            .find_map(|heading| said.strip_prefix(heading))
+            .unwrap_or(said)
+            .trim();
         let echo: String = said.chars().take(80).collect();
         self.chunk(
             s,

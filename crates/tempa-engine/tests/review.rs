@@ -72,7 +72,7 @@ fn an_approved_edit_becomes_a_file_change_that_review_and_restore_can_see() {
     // Restoring the checkpoint taken before the turn removes the file again.
     let checkpoints = fx.engine.checkpoints(&thread.id).unwrap();
     assert_eq!(checkpoints.len(), 1);
-    assert_eq!(checkpoints[0].label, "run-1");
+    assert_eq!(checkpoints[0].label, format!("run-1 {}", thread.id));
     fx.engine
         .restore_checkpoint(&thread.id, &checkpoints[0].id)
         .unwrap();

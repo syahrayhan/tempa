@@ -142,7 +142,7 @@ impl SettingsView {
 
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = read_text(&self.wf_name, cx);
-        let trigger = read_text(&self.wf_trigger, cx);
+        let trigger = tempa_engine::normalize_trigger(&read_text(&self.wf_trigger, cx));
         let schedule_text = read_text(&self.wf_schedule, cx);
         let prompt = read_text(&self.wf_prompt, cx);
         if name.is_empty() || prompt.is_empty() || (trigger.is_empty() && schedule_text.is_empty())
