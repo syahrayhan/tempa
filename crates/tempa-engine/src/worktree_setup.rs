@@ -1,0 +1,514 @@
+//! Making a fresh worktree usable: per-project setup and run scripts, copying
+//! git-ignored files (such as `.env`) from the main checkout, and a block of
+//! ports reserved for each working directory so several worktrees can run
+//! their dev servers at the same time.
+//!
+//! The configuration lives in `tempa.json` at the project root, so it can be
+//! committed and shared:
+//!
+//! ```json
+//! {
+//!   "scripts": {
+//!     "setup": "npm install",
+//!     "run": "PORT=$TEMPA_PORT npm run dev"
+//!   },
+//!   "copyFiles": [".env*", "apps/web/.env.local"]
+//! }
+//! ```
+//!
+//! Scripts run through the user's login shell in the thread's working
+//! directory with the variables of [`Engine::worktree_env`].
+
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tempa_core::Thread;
+
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+
+/// Name of the per-project configuration file at the project root.
+pub const PROJECT_CONFIG_FILE: &str = "tempa.json";
+
+/// First port handed out to a working directory.
+const PORT_BASE: u16 = 50_000;
+/// Ports reserved per working directory: `TEMPA_PORT` up to
+/// `TEMPA_PORT + PORT_BLOCK - 1`.
+pub const PORT_BLOCK: u16 = 10;
+/// Number of blocks available, which bounds the range to `50000..60000`.
+const PORT_BLOCKS: u16 = 1_000;
+
+/// `kv` key of the working directory → first port map.
+const PORTS_KEY: &str = "worktree_ports";
+
+/// Directory levels walked when a copy entry names a directory.
+const MAX_COPY_DEPTH: usize = 16;
+
+/// Serializes port allocation so two threads created at once never get the
+/// same block.
+static PORT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Contents of `tempa.json`. Unknown keys are ignored so the file can grow.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectConfig {
+    pub scripts: ProjectScripts,
+    /// Paths relative to the project root to copy into every new worktree
+    /// (files or directories). The last path component may contain `*`
+    /// wildcards, for example `.env*`. Existing files are never overwritten.
+    pub copy_files: Vec<String>,
+}
+
+/// Shell commands of a project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectScripts {
+    /// Runs once in a new worktree, for example to install dependencies.
+    pub setup: Option<String>,
+    /// Starts the project, for example a dev server, from the Run button.
+    pub run: Option<String>,
+}
+
+/// Everything the UI needs to run a thread's scripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeScripts {
+    /// The setup script, when configured and not blank.
+    pub setup: Option<String>,
+    /// The run script, when configured and not blank.
+    pub run: Option<String>,
+    /// Variables to add to the environment of scripts and shells.
+    pub env: Vec<(String, String)>,
+    /// Problem reading `tempa.json`, shown to the user instead of failing.
+    pub config_error: Option<String>,
+}
+
+impl ProjectConfig {
+    /// Reads `tempa.json` from `root`. A missing file is an empty config.
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = root.join(PROJECT_CONFIG_FILE);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(Error::io(format!("reading {}", path.display()), e)),
+        };
+        serde_json::from_str(&raw)
+            .map_err(|e| Error::Invalid(format!("{PROJECT_CONFIG_FILE} is not valid: {e}")))
+    }
+}
+
+/// `Some(trimmed)` for a non-blank script.
+fn non_blank(script: &Option<String>) -> Option<String> {
+    script
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+impl Engine {
+    /// The setup and run scripts of `thread`'s project and the environment
+    /// to run them with. An unreadable `tempa.json` yields no scripts and a
+    /// [`WorktreeScripts::config_error`].
+    pub fn worktree_scripts(&self, thread: &Thread) -> Result<WorktreeScripts> {
+        let project = self.project_of(&thread.project_id)?;
+        let env = self.worktree_env(thread)?;
+        Ok(match ProjectConfig::load(Path::new(&project.root_path)) {
+            Ok(config) => WorktreeScripts {
+                setup: non_blank(&config.scripts.setup),
+                run: non_blank(&config.scripts.run),
+                env,
+                config_error: None,
+            },
+            Err(error) => WorktreeScripts {
+                env,
+                config_error: Some(error.to_string()),
+                ..WorktreeScripts::default()
+            },
+        })
+    }
+
+    /// Variables describing `thread`'s working directory, for its scripts
+    /// and terminals:
+    ///
+    /// - `TEMPA_PORT`: first of [`PORT_BLOCK`] ports reserved for the
+    ///   working directory, stable across restarts.
+    /// - `TEMPA_ROOT_PATH`: the project's main checkout.
+    /// - `TEMPA_WORKSPACE_PATH`: the thread's working directory.
+    /// - `TEMPA_WORKSPACE_NAME`: that directory's name.
+    /// - `TEMPA_BRANCH`: the thread's branch, when it has one.
+    pub fn worktree_env(&self, thread: &Thread) -> Result<Vec<(String, String)>> {
+        let project = self.project_of(&thread.project_id)?;
+        let workdir = self.workdir(thread)?;
+        let port = self.workdir_port(&workdir)?;
+        let name = workdir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut env = vec![
+            ("TEMPA_PORT".to_owned(), port.to_string()),
+            ("TEMPA_ROOT_PATH".to_owned(), project.root_path.clone()),
+            (
+                "TEMPA_WORKSPACE_PATH".to_owned(),
+                workdir.to_string_lossy().into_owned(),
+            ),
+            ("TEMPA_WORKSPACE_NAME".to_owned(), name),
+        ];
+        if let Some(branch) = &thread.branch {
+            env.push(("TEMPA_BRANCH".to_owned(), branch.clone()));
+        }
+        Ok(env)
+    }
+
+    /// Prepares a worktree just created for `project_root`: copies the
+    /// configured git-ignored files and reserves its ports. Problems are
+    /// logged; a worktree is still usable without them.
+    pub(crate) fn prepare_new_worktree(&self, project_root: &Path, worktree: &Path) {
+        match ProjectConfig::load(project_root) {
+            Ok(config) if !config.copy_files.is_empty() => {
+                let copied = copy_into_worktree(project_root, worktree, &config.copy_files);
+                if !copied.is_empty() {
+                    log::info!(
+                        "copied {} file(s) into {}",
+                        copied.len(),
+                        worktree.display()
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("{error}"),
+        }
+        if let Err(error) = self.workdir_port(worktree) {
+            log::warn!("reserving ports for {}: {error}", worktree.display());
+        }
+    }
+
+    /// The first port reserved for `workdir`, reserving a free block when
+    /// it has none. Blocks of directories that no longer exist are released.
+    pub fn workdir_port(&self, workdir: &Path) -> Result<u16> {
+        let _guard = PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let key = workdir.to_string_lossy().into_owned();
+        let store = &self.inner.store;
+        let mut ports: BTreeMap<String, u16> = store
+            .get_setting(PORTS_KEY)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if let Some(port) = ports.get(&key) {
+            return Ok(*port);
+        }
+        ports.retain(|path, _| Path::new(path).exists());
+        let port = free_port_block(&ports.values().copied().collect::<Vec<_>>())
+            .ok_or_else(|| Error::Invalid("no free port block left for the worktree".into()))?;
+        ports.insert(key, port);
+        let json = serde_json::to_string(&ports)
+            .map_err(|e| Error::Invalid(format!("serializing worktree ports: {e}")))?;
+        store.set_setting(PORTS_KEY, &json)?;
+        Ok(port)
+    }
+}
+
+/// The lowest block start that is not in `taken` and whose first port can
+/// be bound right now.
+fn free_port_block(taken: &[u16]) -> Option<u16> {
+    (0..PORT_BLOCKS)
+        .map(|i| PORT_BASE + i * PORT_BLOCK)
+        .find(|port| !taken.contains(port) && TcpListener::bind(("127.0.0.1", *port)).is_ok())
+}
+
+/// Copies every entry of `patterns` from `root` into `worktree`, keeping
+/// relative paths. Returns the destination paths written. Entries that are
+/// absolute or leave the root are ignored, existing destination files are
+/// kept, and `.git` is never touched.
+pub fn copy_into_worktree(root: &Path, worktree: &Path, patterns: &[String]) -> Vec<PathBuf> {
+    let mut copied = Vec::new();
+    for pattern in patterns {
+        let Some(relative) = safe_relative(pattern) else {
+            log::warn!("ignoring copy entry {pattern:?}: must be a path inside the project");
+            continue;
+        };
+        for source_rel in expand(root, &relative) {
+            let source = root.join(&source_rel);
+            let target = worktree.join(&source_rel);
+            if let Err(error) = copy_entry(&source, &target, 0, &mut copied) {
+                log::warn!("copying {}: {error}", source.display());
+            }
+        }
+    }
+    copied
+}
+
+/// `pattern` as a relative path with only normal components, or `None`.
+fn safe_relative(pattern: &str) -> Option<PathBuf> {
+    let path = Path::new(pattern.trim());
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) if part != ".git" => out.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// The relative paths under `root` that `relative` names. Only the last
+/// component may hold `*` wildcards.
+fn expand(root: &Path, relative: &Path) -> Vec<PathBuf> {
+    let Some(name) = relative.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    if !name.contains('*') {
+        return if root.join(relative).exists() {
+            vec![relative.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    let parent = relative.parent().unwrap_or(Path::new(""));
+    let Ok(entries) = std::fs::read_dir(root.join(parent)) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|candidate| candidate != ".git" && wildcard_match(name, candidate))
+        .map(|candidate| parent.join(candidate))
+        .collect();
+    matches.sort();
+    matches
+}
+
+/// Whether `text` matches `pattern`, where `*` stands for any run of
+/// characters (including none).
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let tail: Vec<&str> = parts.collect();
+    let Some((last, middle)) = tail.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// Copies a file, or a directory recursively, without overwriting.
+fn copy_entry(
+    source: &Path,
+    target: &Path,
+    depth: usize,
+    copied: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    let meta = std::fs::metadata(source)?;
+    if meta.is_dir() {
+        if depth >= MAX_COPY_DEPTH {
+            return Ok(());
+        }
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            copy_entry(
+                &entry.path(),
+                &target.join(entry.file_name()),
+                depth + 1,
+                copied,
+            )?;
+        }
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(source, target)?;
+    copied.push(target.to_path_buf());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Isolation;
+
+    #[test]
+    fn wildcards_match_like_a_shell() {
+        assert!(wildcard_match(".env*", ".env"));
+        assert!(wildcard_match(".env*", ".env.local"));
+        assert!(!wildcard_match(".env*", "env"));
+        assert!(wildcard_match("*.local.json", "app.local.json"));
+        assert!(!wildcard_match("*.local.json", "app.json"));
+        assert!(wildcard_match("a*b*c", "aXbYc"));
+        assert!(!wildcard_match("a*b*c", "aXcYb"));
+        assert!(wildcard_match("*", "anything"));
+        assert!(wildcard_match("ab*ab", "abab"));
+        assert!(!wildcard_match("ab*ab", "aba"));
+    }
+
+    #[test]
+    fn unsafe_copy_entries_are_rejected() {
+        assert_eq!(safe_relative(".env"), Some(PathBuf::from(".env")));
+        assert_eq!(safe_relative("./a/b"), Some(PathBuf::from("a/b")));
+        assert_eq!(safe_relative("../secret"), None);
+        assert_eq!(safe_relative("a/../../b"), None);
+        assert_eq!(safe_relative("/etc/passwd"), None);
+        assert_eq!(safe_relative(".git/config"), None);
+        assert_eq!(safe_relative("  "), None);
+    }
+
+    #[test]
+    fn copies_files_and_directories_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(root.join("apps/web")).unwrap();
+        std::fs::create_dir_all(root.join("certs/dev")).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(root.join(".env"), "A=1").unwrap();
+        std::fs::write(root.join(".env.local"), "B=2").unwrap();
+        std::fs::write(root.join("apps/web/.env.local"), "C=3").unwrap();
+        std::fs::write(root.join("certs/dev/key.pem"), "key").unwrap();
+        std::fs::write(wt.join(".env.local"), "kept").unwrap();
+
+        let patterns =
+            [".env*", "apps/web/.env.local", "certs", "missing", "../x"].map(str::to_owned);
+        let copied = copy_into_worktree(&root, &wt, &patterns);
+
+        assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "A=1");
+        assert_eq!(
+            std::fs::read_to_string(wt.join(".env.local")).unwrap(),
+            "kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("apps/web/.env.local")).unwrap(),
+            "C=3"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("certs/dev/key.pem")).unwrap(),
+            "key"
+        );
+        assert_eq!(copied.len(), 3);
+    }
+
+    #[test]
+    fn config_reads_scripts_and_tolerates_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ProjectConfig::load(tmp.path()).unwrap(),
+            ProjectConfig::default()
+        );
+        std::fs::write(
+            tmp.path().join(PROJECT_CONFIG_FILE),
+            r#"{"scripts":{"setup":"npm ci","run":"npm run dev"},"copyFiles":[".env"],"later":1}"#,
+        )
+        .unwrap();
+        let config = ProjectConfig::load(tmp.path()).unwrap();
+        assert_eq!(config.scripts.setup.as_deref(), Some("npm ci"));
+        assert_eq!(config.scripts.run.as_deref(), Some("npm run dev"));
+        assert_eq!(config.copy_files, vec![".env".to_owned()]);
+
+        std::fs::write(tmp.path().join(PROJECT_CONFIG_FILE), "{ nope").unwrap();
+        assert!(ProjectConfig::load(tmp.path()).is_err());
+    }
+
+    fn demo() -> (tempfile::TempDir, Engine, tempa_core::Project) {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        (tmp, engine, project)
+    }
+
+    #[test]
+    fn new_worktree_gets_copied_files_scripts_and_its_own_port() {
+        let (_tmp, engine, project) = demo();
+        let root = Path::new(&project.root_path);
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(
+            root.join(PROJECT_CONFIG_FILE),
+            r#"{"scripts":{"setup":" make deps ","run":""},"copyFiles":[".env"]}"#,
+        )
+        .unwrap();
+
+        let a = engine
+            .create_thread(&project.id, "a", Isolation::Worktree)
+            .unwrap();
+        let b = engine
+            .create_thread(&project.id, "b", Isolation::Worktree)
+            .unwrap();
+        let a_dir = PathBuf::from(a.worktree_path.clone().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(a_dir.join(".env")).unwrap(),
+            "SECRET=1"
+        );
+
+        let scripts = engine.worktree_scripts(&a).unwrap();
+        assert_eq!(scripts.setup.as_deref(), Some("make deps"));
+        assert_eq!(scripts.run, None);
+        assert_eq!(scripts.config_error, None);
+        let var = |env: &[(String, String)], key: &str| {
+            env.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            var(&scripts.env, "TEMPA_WORKSPACE_PATH"),
+            a_dir.to_string_lossy()
+        );
+        assert_eq!(var(&scripts.env, "TEMPA_ROOT_PATH"), project.root_path);
+        assert_eq!(var(&scripts.env, "TEMPA_BRANCH"), a.branch.clone().unwrap());
+
+        let port_a: u16 = var(&scripts.env, "TEMPA_PORT").parse().unwrap();
+        let port_b: u16 = var(&engine.worktree_env(&b).unwrap(), "TEMPA_PORT")
+            .parse()
+            .unwrap();
+        assert_ne!(port_a, port_b);
+        assert!(port_a.abs_diff(port_b) >= PORT_BLOCK);
+        // Stable across calls.
+        assert_eq!(engine.workdir_port(&a_dir).unwrap(), port_a);
+    }
+
+    #[test]
+    fn released_port_blocks_are_reused() {
+        let (tmp, engine, _project) = demo();
+        let gone = tmp.path().join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let first = engine.workdir_port(&gone).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(engine.workdir_port(&other).unwrap(), first);
+    }
+
+    #[test]
+    fn broken_config_is_reported_not_fatal() {
+        let (_tmp, engine, project) = demo();
+        std::fs::write(
+            Path::new(&project.root_path).join(PROJECT_CONFIG_FILE),
+            "not json",
+        )
+        .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        let scripts = engine.worktree_scripts(&thread).unwrap();
+        assert!(scripts.config_error.is_some());
+        assert_eq!(scripts.setup, None);
+        assert!(scripts.env.iter().any(|(k, _)| k == "TEMPA_PORT"));
+    }
+}

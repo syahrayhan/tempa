@@ -183,7 +183,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| TerminalView::new(cwd.clone(), window, cx));
+        let env = self.shell_env_for(&cwd);
+        let view = cx.new(|cx| TerminalView::with_env(cwd.clone(), env, window, cx));
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);
