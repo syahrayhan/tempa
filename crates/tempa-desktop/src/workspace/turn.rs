@@ -948,6 +948,7 @@ impl Workspace {
             SlashCommand::Default => self.set_interaction_mode(InteractionMode::Default, cx),
             SlashCommand::Review => self.open_review(window, cx),
             SlashCommand::Goal => self.start_goal(args, window, cx),
+            SlashCommand::Spec => self.run_spec(args, window, cx),
             SlashCommand::CrossReview => self.cross_review(args, window, cx),
             SlashCommand::Import => match self.open.as_ref().map(|o| o.thread.project_id.clone()) {
                 Some(project_id) => self.start_import(&project_id, args, window, cx),

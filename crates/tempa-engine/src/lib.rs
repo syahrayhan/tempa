@@ -47,6 +47,7 @@ mod resume;
 mod rewind;
 mod schedule;
 mod settings;
+mod spec;
 mod spotlight;
 mod threads;
 mod turn;
@@ -79,6 +80,10 @@ pub use settings::{
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     normalize_trigger, workflows_matching,
+};
+pub use spec::{
+    SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,
+    spec_task_prompt,
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;

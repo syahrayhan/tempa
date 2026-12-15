@@ -391,6 +391,7 @@ mod render;
 mod resume;
 mod rewind;
 mod scripts;
+mod spec;
 mod spotlight;
 mod threads;
 mod turn;
