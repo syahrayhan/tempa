@@ -85,25 +85,25 @@ pub fn detect_pr_host(dir: &Path) -> PrHost {
         .map_or(PrHost::Other, |o| pr_host_from_url(&o.text()))
 }
 
-fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
     v.get(key)
         .ok_or_else(|| Error::Parse(format!("missing field `{key}` in PR json")))
 }
 
-fn str_field(v: &Value, key: &str) -> Result<String> {
+pub(crate) fn str_field(v: &Value, key: &str) -> Result<String> {
     field(v, key)?
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| Error::Parse(format!("field `{key}` is not a string")))
 }
 
-fn num_field(v: &Value, key: &str) -> Result<u64> {
+pub(crate) fn num_field(v: &Value, key: &str) -> Result<u64> {
     field(v, key)?
         .as_u64()
         .ok_or_else(|| Error::Parse(format!("field `{key}` is not a number")))
 }
 
-fn parse_json(json: &str) -> Result<Value> {
+pub(crate) fn parse_json(json: &str) -> Result<Value> {
     serde_json::from_str(json).map_err(|e| Error::Parse(format!("invalid PR json: {e}")))
 }
 
@@ -112,7 +112,7 @@ pub fn parse_github_pr(json: &str) -> Result<PullRequestInfo> {
     github_pr_from_value(&parse_json(json)?)
 }
 
-fn github_pr_from_value(v: &Value) -> Result<PullRequestInfo> {
+pub(crate) fn github_pr_from_value(v: &Value) -> Result<PullRequestInfo> {
     Ok(PullRequestInfo {
         host: PrHost::GitHub,
         number: num_field(v, "number")?,
@@ -153,7 +153,7 @@ fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
     })
 }
 
-fn json_array(json: &str) -> Result<Vec<Value>> {
+pub(crate) fn json_array(json: &str) -> Result<Vec<Value>> {
     match parse_json(json)? {
         Value::Array(items) => Ok(items),
         _ => Err(Error::Parse("expected a json array".to_string())),
@@ -201,14 +201,14 @@ pub fn parse_github_pr_checks(json: &str) -> Result<Vec<PrCheck>> {
 /// Time limit for one `gh` / `glab` call.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 
-struct CliOutput {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct CliOutput {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Runs a host CLI in `dir` with `timeout`. `Ok(None)` means the program is not installed.
-fn run_cli_with_timeout(
+pub(crate) fn run_cli_with_timeout(
     dir: &Path,
     program: &str,
     args: &[String],
@@ -238,11 +238,11 @@ fn run_cli_with_timeout(
 }
 
 /// Runs a host CLI in `dir`. `Ok(None)` means the program is not installed.
-fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+pub(crate) fn run_cli(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
     run_cli_with_timeout(dir, program, args, CLI_TIMEOUT)
 }
 
-fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
+pub(crate) fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
     let code = out
         .code
         .map_or_else(|| "signal".to_string(), |c| c.to_string());
