@@ -387,6 +387,7 @@ mod browser;
 mod checks;
 mod ci;
 mod compare;
+mod cross_review;
 mod git;
 mod markers;
 mod panels;
