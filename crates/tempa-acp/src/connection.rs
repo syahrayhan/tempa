@@ -816,10 +816,21 @@ impl AgentConnection {
                     "writeTextFile": options.allow_fs_write,
                 },
                 "terminal": false,
+                // Terminal sign-in methods: Tempa runs the agent's own
+                // program with the method's arguments in its auth terminal.
+                "auth": {"terminal": true},
             },
             "clientInfo": {"name": options.client_name, "version": options.client_version},
         });
-        core.send_request("initialize", params, Pending::Initialize(done_tx))?;
+        // A program that exits at once can close its stdin before the
+        // request goes out; that is the same failure as no answer.
+        core.send_request("initialize", params, Pending::Initialize(done_tx))
+            .map_err(|error| match error {
+                AcpError::Closed => {
+                    AcpError::Initialize("the agent exited before initialize".to_owned())
+                }
+                other => other,
+            })?;
 
         match done_rx.recv_timeout(INITIALIZE_TIMEOUT) {
             Ok(Ok(())) => {}

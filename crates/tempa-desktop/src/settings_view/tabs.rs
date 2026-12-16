@@ -635,7 +635,7 @@ impl SettingsView {
                     &look,
                     "Let agents search your chats",
                     Some(
-                        "Give every agent Tempa's MCP server, so it can find and read earlier chats with any agent"
+                        "Give every agent Tempa's MCP server, so it can find and read earlier chats in any project"
                             .into(),
                     ),
                     share_chats,
