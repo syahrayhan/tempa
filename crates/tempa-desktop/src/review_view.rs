@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffMode, DiffState},
     h_flex,
@@ -176,6 +176,8 @@ pub struct ReviewView {
     filter_query: String,
     /// Hide test and spec files from the changed-files list.
     hide_tests: bool,
+    /// Files marked viewed, with how they looked then.
+    viewed: HashMap<String, ViewedMark>,
     action_error: Option<SharedString>,
     /// The comparison the reviewed thread belongs to, if any.
     compare: Option<CompareStrip>,
@@ -239,6 +241,11 @@ impl ReviewView {
             cx.on_blur(&files_focus, window, |_, _, cx| cx.notify()),
             cx.observe(&diff, |_, _, cx| cx.notify()),
         ];
+        let viewed = VIEWED
+            .lock()
+            .ok()
+            .and_then(|marks| marks.as_ref()?.get(&worktree).cloned())
+            .unwrap_or_default();
         let mut this = Self {
             worktree,
             phase: Phase::Loading,
@@ -259,6 +266,7 @@ impl ReviewView {
             filter_input,
             filter_query: String::new(),
             hide_tests: false,
+            viewed,
             action_error: None,
             compare: None,
             checkpoints: Vec::new(),
@@ -554,6 +562,46 @@ impl ReviewView {
     }
 
     /// Indices into `changes` of the files that pass the path filter and the test toggle.
+    /// Marks the file at `path` viewed, or clears its mark. Marking it
+    /// moves on to the next file not yet viewed.
+    fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(change) = self.changes.iter().find(|change| change.path == path) else {
+            return;
+        };
+        let marking = !is_viewed(&self.viewed, change);
+        if marking {
+            self.viewed.insert(path.to_string(), ViewedMark::of(change));
+        } else {
+            self.viewed.remove(path);
+        }
+        if let Ok(mut all) = VIEWED.lock() {
+            all.get_or_insert_with(HashMap::new)
+                .insert(self.worktree.clone(), self.viewed.clone());
+        }
+        if marking && self.selected.as_deref() == Some(path) {
+            let next = self
+                .visible_indices()
+                .into_iter()
+                .map(|ix| &self.changes[ix])
+                .find(|change| !is_viewed(&self.viewed, change))
+                .map(|change| change.path.clone());
+            if let Some(next) = next {
+                self.select_path(&next, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Files viewed and files in the list, for the "3/7 viewed" count.
+    fn viewed_progress(&self) -> (usize, usize) {
+        let viewed = self
+            .changes
+            .iter()
+            .filter(|change| is_viewed(&self.viewed, change))
+            .count();
+        (viewed, self.changes.len())
+    }
+
     fn visible_indices(&self) -> Vec<usize> {
         self.changes
             .iter()
@@ -1397,6 +1445,18 @@ impl ReviewView {
                     .min_w_0()
                     .child(Input::new(&self.filter_input)),
             )
+            .when_some(
+                Some(self.viewed_progress()).filter(|(_, total)| *total > 0),
+                |this, (viewed, total)| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{viewed}/{total} viewed")),
+                    )
+                },
+            )
             .child(
                 Button::new("review-hide-tests")
                     .outline()
@@ -1421,6 +1481,7 @@ impl ReviewView {
         let focused = self.files_focus.is_focused(window) && window.last_input_was_keyboard();
         let muted = cx.theme().muted_foreground;
         let rows = visible.len();
+        let viewed = Arc::new(self.viewed.clone());
         let list = div()
             .id("review-files")
             .relative()
@@ -1441,6 +1502,11 @@ impl ReviewView {
                 match event.keystroke.key.as_str() {
                     "down" => this.move_selection(1, cx),
                     "up" => this.move_selection(-1, cx),
+                    "v" => {
+                        if let Some(path) = this.selected.clone() {
+                            this.toggle_viewed(&path, cx);
+                        }
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -1468,6 +1534,7 @@ impl ReviewView {
                                 let is_selected = selected.as_deref() == Some(change.path.as_str());
                                 file_row(
                                     change,
+                                    is_viewed(&viewed, change),
                                     is_selected,
                                     focused && is_selected,
                                     &owner,
@@ -1775,6 +1842,7 @@ impl Render for ReviewView {
 /// One row of the changed-files list.
 fn file_row(
     change: &FileChange,
+    viewed: bool,
     selected: bool,
     focused: bool,
     owner: &WeakEntity<ReviewView>,
@@ -1790,6 +1858,8 @@ fn file_row(
         ChangeKind::Renamed => ("R", palette.text_secondary),
         ChangeKind::Untracked => ("U", palette.added),
     };
+    let view_owner = owner.clone();
+    let view_path = path.clone();
     let owner = owner.clone();
     let click_path = path.clone();
     let mono = cx.theme().mono_font_family.clone();
@@ -1813,11 +1883,32 @@ fn file_row(
                 .w_full()
                 .min_w_0()
                 .gap_2()
+                .when(viewed, |this| this.opacity(0.55))
                 .child(
-                    Icon::new(IconName::FileText)
-                        .small()
+                    Button::new(SharedString::from(format!("review-viewed:{path}")))
+                        .ghost()
+                        .xsmall()
                         .flex_none()
-                        .text_color(palette.file),
+                        .icon(if viewed {
+                            IconName::CircleCheck
+                        } else {
+                            IconName::FileText
+                        })
+                        .accessibility_label(if viewed {
+                            "Mark as not viewed"
+                        } else {
+                            "Mark as viewed"
+                        })
+                        .tooltip(if viewed {
+                            "Viewed. Click to mark as not viewed"
+                        } else {
+                            "Mark as viewed (V)"
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = view_owner
+                                .update(cx, |this, cx| this.toggle_viewed(&view_path, cx));
+                        }),
                 )
                 .child(
                     v_flex()
@@ -1888,6 +1979,35 @@ fn file_row(
             });
         })
         .into_any_element()
+}
+
+/// What a file's change looked like when it was marked viewed; a mark
+/// whose file has changed since no longer counts, as on GitHub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewedMark {
+    kind: ChangeKind,
+    additions: u32,
+    deletions: u32,
+}
+
+impl ViewedMark {
+    fn of(change: &FileChange) -> Self {
+        Self {
+            kind: change.kind,
+            additions: change.additions,
+            deletions: change.deletions,
+        }
+    }
+}
+
+/// Viewed marks of every worktree reviewed in this run of Tempa, so closing
+/// and reopening the review keeps them.
+static VIEWED: std::sync::Mutex<Option<HashMap<PathBuf, HashMap<String, ViewedMark>>>> =
+    std::sync::Mutex::new(None);
+
+/// Whether `change` is marked viewed and unchanged since.
+fn is_viewed(marks: &HashMap<String, ViewedMark>, change: &FileChange) -> bool {
+    marks.get(&change.path) == Some(&ViewedMark::of(change))
 }
 
 /// The first seven characters of a commit id.
@@ -2151,6 +2271,23 @@ fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewed_mark_lapses_when_the_file_changes() {
+        let change = |additions| FileChange {
+            path: "src/a.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            additions,
+            deletions: 1,
+            binary: false,
+        };
+        let mut marks = HashMap::new();
+        assert!(!is_viewed(&marks, &change(3)));
+        marks.insert("src/a.rs".to_string(), ViewedMark::of(&change(3)));
+        assert!(is_viewed(&marks, &change(3)));
+        assert!(!is_viewed(&marks, &change(4)));
+    }
 
     #[test]
     fn detects_test_paths() {
