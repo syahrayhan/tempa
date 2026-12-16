@@ -388,11 +388,12 @@ pub(super) enum SlashCommand {
     Export,
     Model,
     Agent,
+    Goal,
     Btw,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 19] = [
+    pub(super) const ALL: [SlashCommand; 20] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -411,6 +412,7 @@ impl SlashCommand {
         SlashCommand::Export,
         SlashCommand::Model,
         SlashCommand::Agent,
+        SlashCommand::Goal,
         SlashCommand::Btw,
     ];
 
@@ -434,6 +436,7 @@ impl SlashCommand {
             SlashCommand::Export => "/export",
             SlashCommand::Model => "/model",
             SlashCommand::Agent => "/agent",
+            SlashCommand::Goal => "/goal",
             SlashCommand::Btw => "/btw",
         }
     }
@@ -458,6 +461,9 @@ impl SlashCommand {
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
             SlashCommand::Model => "List models, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
+            SlashCommand::Goal => {
+                "Work until the project check passes: /goal <task>, or /goal to stop"
+            }
             SlashCommand::Btw => "Ask a side question without interrupting the agent",
         }
     }
@@ -470,6 +476,7 @@ impl SlashCommand {
                 | SlashCommand::Agent
                 | SlashCommand::Remember
                 | SlashCommand::Compare
+                | SlashCommand::Goal
                 | SlashCommand::Btw
         )
     }

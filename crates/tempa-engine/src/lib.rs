@@ -31,6 +31,7 @@
 //!    [`TurnRecorder::pending_permission`].
 
 mod accounts;
+mod check;
 mod ci_fix;
 mod compare;
 mod demo;
@@ -50,6 +51,7 @@ mod turn;
 mod worktree_setup;
 
 pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
+pub use check::{CHECK_TIMEOUT, CheckOutcome, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,

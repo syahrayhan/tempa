@@ -10,7 +10,8 @@
 //! {
 //!   "scripts": {
 //!     "setup": "npm install",
-//!     "run": "PORT=$TEMPA_PORT npm run dev"
+//!     "run": "PORT=$TEMPA_PORT npm run dev",
+//!     "check": "npm test"
 //!   },
 //!   "copyFiles": [".env*", "apps/web/.env.local"],
 //!   "previewUrl": "http://localhost:$TEMPA_PORT"
@@ -78,6 +79,9 @@ pub struct ProjectScripts {
     pub setup: Option<String>,
     /// Starts the project, for example a dev server, from the Run button.
     pub run: Option<String>,
+    /// Checks the work, for example the tests, after a turn that changed
+    /// files and in goal mode.
+    pub check: Option<String>,
 }
 
 /// Everything the UI needs to run a thread's scripts.
@@ -87,6 +91,8 @@ pub struct WorktreeScripts {
     pub setup: Option<String>,
     /// The run script, when configured and not blank.
     pub run: Option<String>,
+    /// The check script, when configured and not blank.
+    pub check: Option<String>,
     /// Variables to add to the environment of scripts and shells.
     pub env: Vec<(String, String)>,
     /// `previewUrl` from `tempa.json` with the variables filled in.
@@ -129,6 +135,7 @@ impl Engine {
             Ok(config) => WorktreeScripts {
                 setup: non_blank(&config.scripts.setup),
                 run: non_blank(&config.scripts.run),
+                check: non_blank(&config.scripts.check),
                 preview_url: non_blank(&config.preview_url)
                     .map(|url| crate::preview::expand_vars(&url, &env)),
                 env,

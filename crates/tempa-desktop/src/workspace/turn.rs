@@ -620,6 +620,9 @@ impl Workspace {
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
+            if !self.queue.is_paused(&thread_id) {
+                self.after_turn(&thread_id, cx);
+            }
         } else if approval_changed
             && matches!(
                 event,
@@ -668,6 +671,8 @@ impl Workspace {
             && open.running.is_some()
         {
             self.queue.pause(open.thread.id.clone());
+            // Stopping the agent also ends its goal.
+            self.goals.remove(&open.thread.id.clone());
         }
         self.stop_turn(cx);
     }
@@ -907,6 +912,7 @@ impl Workspace {
             SlashCommand::Plan => self.set_interaction_mode(InteractionMode::Plan, cx),
             SlashCommand::Default => self.set_interaction_mode(InteractionMode::Default, cx),
             SlashCommand::Review => self.open_review(window, cx),
+            SlashCommand::Goal => self.start_goal(args, window, cx),
             SlashCommand::Memory => {
                 if self.open.is_some() {
                     self.panel = Panel::Memory;
