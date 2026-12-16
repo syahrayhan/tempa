@@ -345,6 +345,10 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
+    /// The checkout's files for `@` suggestions, and the checkout they list.
+    mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
+    /// The checkout whose files are being listed.
+    mention_loading: Option<PathBuf>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -390,6 +394,7 @@ mod compare;
 mod cross_review;
 mod git;
 mod markers;
+mod mentions;
 mod panels;
 mod plan;
 mod queue;
@@ -485,8 +490,14 @@ impl Workspace {
                             this.submit(window, cx);
                         }
                     }
-                    // The slash menu follows the text.
-                    InputEvent::Change => cx.notify(),
+                    // The slash and `@` menus follow the text.
+                    InputEvent::Change => {
+                        let typed = this.composer.read(cx).value().to_string();
+                        if mentions::mention_query(&typed).is_some() {
+                            this.load_mention_files(cx);
+                        }
+                        cx.notify()
+                    }
                     _ => {}
                 },
             ),
@@ -647,6 +658,8 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
+            mention_files: None,
+            mention_loading: None,
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             hovered_row: None,
