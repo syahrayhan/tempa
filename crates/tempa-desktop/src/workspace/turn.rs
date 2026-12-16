@@ -955,6 +955,16 @@ impl Workspace {
             SlashCommand::Review => self.open_review(window, cx),
             SlashCommand::Goal => self.start_goal(args, window, cx),
             SlashCommand::Spec => self.run_spec(args, window, cx),
+            SlashCommand::Tour => {
+                if self.open.is_some() {
+                    let prompt = tempa_engine::tour_prompt(args);
+                    self.composer
+                        .update(cx, |state, cx| state.set_value(prompt, window, cx));
+                    self.send(window, cx);
+                } else {
+                    self.notice = Some("Open a chat to tour its changes.".into());
+                }
+            }
             SlashCommand::CrossReview => self.cross_review(args, window, cx),
             SlashCommand::Import => match self.open.as_ref().map(|o| o.thread.project_id.clone()) {
                 Some(project_id) => self.start_import(&project_id, args, window, cx),
