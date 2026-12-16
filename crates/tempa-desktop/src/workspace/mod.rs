@@ -267,6 +267,7 @@ enum Panel {
     Prs,
     Devices,
     Preview,
+    Board,
 }
 
 /// The root view of a Tempa window.
@@ -404,6 +405,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+mod board;
 mod browser;
 mod checks;
 mod ci;
