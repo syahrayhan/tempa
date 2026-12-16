@@ -1,0 +1,302 @@
+//! PR watch: sends failing CI logs to the thread that owns the branch
+//! (opt-in auto-fix, or "Fix with agent" by hand), and starts threads from
+//! issues picked in the pull request panel.
+
+use tempa_engine::{CiFix, CiWatch, PowerProfile};
+use tempa_git::IssueInfo;
+
+use super::*;
+
+/// How often the watch looks at the CI of auto-fix threads.
+const CI_WATCH_SECS: u64 = 120;
+
+/// The provider and model of a thread's active session.
+type SessionHint = Option<(String, String)>;
+
+impl Workspace {
+    /// Starts the background loop that watches the CI of every thread with
+    /// auto-fix on. It runs while the window lives; a round is skipped on
+    /// the battery saver profile.
+    pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(CI_WATCH_SECS))
+                    .await;
+                let Ok(candidates) = this.update(cx, |this, _| this.ci_watch_candidates()) else {
+                    break;
+                };
+                if candidates.is_empty() {
+                    continue;
+                }
+                let engine = engine.clone();
+                let found = cx
+                    .background_spawn(async move {
+                        let mut found: Vec<(ThreadId, CiFix, SessionHint)> = Vec::new();
+                        for thread_id in candidates {
+                            match engine.watch_ci(&thread_id) {
+                                Ok(CiWatch::Fix(fix)) => {
+                                    let hint = session_hint(&engine, &thread_id);
+                                    found.push((thread_id, fix, hint));
+                                }
+                                Ok(_) => {}
+                                // Offline, `gh` signed out: try again next round.
+                                Err(error) => log::debug!("CI watch of {thread_id}: {error}"),
+                            }
+                        }
+                        found
+                    })
+                    .await;
+                let delivered = this.update_in(cx, |this, window, cx| {
+                    for (thread_id, fix, hint) in found {
+                        this.deliver_ci_fix(&thread_id, fix, hint, window, cx);
+                    }
+                    cx.notify();
+                });
+                if delivered.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Idle threads with a worktree of their own; the engine skips those
+    /// with auto-fix off.
+    fn ci_watch_candidates(&self) -> Vec<ThreadId> {
+        if self.settings.power_profile == PowerProfile::BatterySaver {
+            return Vec::new();
+        }
+        self.projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .filter(|thread| thread.worktree_path.is_some())
+            .filter(|thread| !self.thread_busy(&thread.id))
+            .map(|thread| thread.id.clone())
+            .collect()
+    }
+
+    /// Whether a turn is running or being planned on `thread_id`.
+    fn thread_busy(&self, thread_id: &ThreadId) -> bool {
+        self.preparing.contains(thread_id)
+            || self
+                .live
+                .values()
+                .any(|live| live.thread_id == *thread_id && live.recorder.is_some())
+    }
+
+    /// Starts a turn with `fix` on `thread_id` with the agent it last used,
+    /// unless a turn started there in the meantime (the next round retries).
+    fn deliver_ci_fix(
+        &mut self,
+        thread_id: &ThreadId,
+        fix: CiFix,
+        hint: SessionHint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.thread_busy(thread_id) {
+            return;
+        }
+        let Some(thread) = self
+            .projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .find(|thread| thread.id == *thread_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(workdir) = self.engine.workdir(&thread) else {
+            return;
+        };
+        let Some((choice, model)) = self.agent_for(hint) else {
+            return;
+        };
+        let target = TurnTarget {
+            thread_id: thread_id.clone(),
+            workdir,
+            model,
+            options: Vec::new(),
+        };
+        if !self.launch_turn(target, choice, fix.prompt.clone(), Vec::new(), window, cx) {
+            return;
+        }
+        if let Err(error) = self.engine.record_ci_fix_sent(thread_id, &fix.signature) {
+            log::warn!("couldn't record the CI fix for {thread_id}: {error}");
+        }
+        self.notify_thread(
+            thread_id,
+            "had failing CI; Tempa sent the log to the agent",
+            cx,
+        );
+        self.notice = Some(
+            format!(
+                "CI failed on PR #{} ({}). Sent the failing log to \u{201c}{}\u{201d}.",
+                fix.pr_number,
+                fix.failed.join(", "),
+                thread.title
+            )
+            .into(),
+        );
+    }
+
+    /// The agent a session of `hint` ran on, with its model; otherwise the
+    /// agent picked in the composer.
+    fn agent_for(&self, hint: SessionHint) -> Option<(AgentChoice, Option<String>)> {
+        let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
+        if let Some((provider, model)) = hint
+            && let Some(agent) = self
+                .agents
+                .iter()
+                .filter(usable)
+                .find(|agent| agent.provider == provider)
+        {
+            let model = (!model.is_empty()).then_some(model);
+            return Some((agent.clone(), model));
+        }
+        self.agents
+            .get(self.agent_ix)
+            .filter(usable)
+            .map(|agent| (agent.clone(), None))
+    }
+
+    /// The auto-fix switch of the PR panel: `None` hides it, for a thread
+    /// that shares the project checkout.
+    pub(super) fn auto_fix_state(&self) -> Option<bool> {
+        let open = self.open.as_ref()?;
+        open.thread.worktree_path.as_ref()?;
+        Some(
+            self.engine
+                .ci_autofix_enabled(&open.thread.id)
+                .unwrap_or(false),
+        )
+    }
+
+    /// Turns auto-fix on or off for the open thread.
+    pub(super) fn set_auto_fix(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let result = self.engine.set_ci_autofix(&open.thread.id, enabled);
+        let shown = self.auto_fix_state();
+        if let Some((view, _)) = &self.pr_view {
+            view.update(cx, |view, cx| {
+                view.set_auto_fix(shown, cx);
+                match &result {
+                    Ok(()) if enabled => view.set_status(
+                        false,
+                        "Auto-fix is on. Tempa checks this PR every 2 minutes while the app is open.",
+                        cx,
+                    ),
+                    Ok(()) => view.set_status(false, "Auto-fix is off.", cx),
+                    Err(error) => {
+                        view.set_status(true, format!("Couldn't change auto-fix: {error}"), cx)
+                    }
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// "Fix with agent": sends the failing checks of the open thread's PR to
+    /// its agent now, or queues them behind the running turn.
+    pub(super) fn fix_checks_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let thread_id = open.thread.id.clone();
+        let engine = self.engine.clone();
+        if let Some((view, _)) = &self.pr_view {
+            view.update(cx, |view, cx| {
+                view.set_status(false, "Reading the failing logs\u{2026}", cx)
+            });
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let id = thread_id.clone();
+            let result = cx
+                .background_spawn(async move { engine.ci_fix_now(&id) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let still_open = this
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.thread.id == thread_id);
+                let message = match result {
+                    Ok(Some(fix)) if still_open => {
+                        let running = this.open.as_ref().is_some_and(|o| o.running.is_some());
+                        let sent = if running || this.preparing.contains(&thread_id) {
+                            this.queue_follow_up(thread_id.clone(), fix.prompt.clone(), window, cx);
+                            true
+                        } else {
+                            this.start_turn(fix.prompt.clone(), Vec::new(), window, cx)
+                        };
+                        if sent {
+                            let _ = this.engine.record_ci_fix_sent(&thread_id, &fix.signature);
+                            this.panel = Panel::Chat;
+                            None
+                        } else {
+                            Some((
+                                true,
+                                "No agent could take the fix. Pick one in the composer."
+                                    .to_string(),
+                            ))
+                        }
+                    }
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some((
+                        false,
+                        "No failed checks to fix right now (they may still be running)."
+                            .to_string(),
+                    )),
+                    Err(error) => Some((true, format!("Couldn't read the checks: {error}"))),
+                };
+                if let (Some((is_error, text)), Some((view, _))) = (message, &this.pr_view) {
+                    view.update(cx, |view, cx| view.set_status(is_error, text, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts a thread for `issue` in the open project and sends it the
+    /// issue as its first message.
+    pub(super) fn start_from_issue(
+        &mut self,
+        issue: IssueInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_id) = self.open.as_ref().map(|open| open.project.id.clone()) else {
+            return;
+        };
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.start_issue_thread(&project_id, &issue) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reload_projects();
+                match result {
+                    Ok((thread, prompt)) => {
+                        this.open_thread(&thread.id, window, cx);
+                        this.composer
+                            .update(cx, |state, cx| state.set_value(prompt, window, cx));
+                        this.send(window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't start a thread from the issue", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// Provider and model of the thread's active session, if it has one.
+fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint {
+    let thread = engine.store().get_thread(thread_id).ok()??;
+    let session = engine
+        .store()
+        .get_session(thread.active_session_id.as_ref()?)
+        .ok()??;
+    Some((session.provider, session.model))
+}

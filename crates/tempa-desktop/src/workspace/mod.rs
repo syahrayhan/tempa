@@ -47,6 +47,7 @@ use tempa_engine::{
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
+use crate::browser_view::BrowserView;
 use crate::command_palette::{CommandPaletteView, PaletteEvent};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
@@ -68,7 +69,9 @@ gpui_kit::actions!(
         OpenCommandPalette,
         OpenSettings,
         ToggleSidebar,
-        QuitApp
+        ToggleBrowser,
+        QuitApp,
+        ToggleSideChat
     ]
 );
 
@@ -81,6 +84,10 @@ const MIN_CHAT_WIDTH: u16 = 520;
 const PINNED_SECTION: &str = "pinned";
 const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
 const EXPLORER_WIDTH: f32 = 340.;
+/// Default width of the side chat panel.
+const SIDE_CHAT_WIDTH: f32 = 360.;
+/// Default width of the browser pane.
+const BROWSER_WIDTH: f32 = 560.;
 /// Default width of the resizable sidebar.
 const SIDEBAR_WIDTH: f32 = 256.;
 /// Label of the "show in file manager" project menu entry.
@@ -108,6 +115,8 @@ pub fn init(cx: &mut App) {
         "cmd-,",
         "cmd-\\",
         "cmd-q",
+        "cmd-shift-b",
+        "cmd-;",
     ];
     #[cfg(not(target_os = "macos"))]
     let keys = [
@@ -119,6 +128,8 @@ pub fn init(cx: &mut App) {
         "ctrl-,",
         "ctrl-\\",
         "ctrl-q",
+        "ctrl-shift-b",
+        "ctrl-;",
     ];
     cx.bind_keys([
         KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
@@ -129,6 +140,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(keys[5], OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[9], ToggleSideChat, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -278,6 +291,17 @@ pub struct Workspace {
     pr_view: Option<(Entity<PrView>, Subscription)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
+    /// The browser pane beside the chat, created when first opened.
+    browser: Option<(Entity<BrowserView>, Subscription)>,
+    browser_open: bool,
+    /// Pages the user chose in the browser pane, per working directory; a
+    /// directory without one shows its own app.
+    browser_urls: HashMap<PathBuf, String>,
+    /// Dev server addresses the Run tab printed, per working directory.
+    browser_run_urls: HashMap<PathBuf, String>,
+    /// Directories whose Run was just started: the pane opens once the
+    /// script prints an address.
+    browser_open_on_url: HashSet<PathBuf>,
     /// Unsent composer text per thread, restored when the thread is reopened.
     drafts: HashMap<ThreadId, String>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
@@ -355,10 +379,17 @@ pub struct Workspace {
     open_comparison: Option<tempa_engine::Comparison>,
     /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
     last_quit_press: Option<std::time::Instant>,
+    /// Side chats (`/btw`) per thread; each has its own read-only agent.
+    side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// The side chat panel is shown beside the open thread.
+    side_chat_open: bool,
+    side_chat_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
+mod browser;
 mod checks;
+mod ci;
 mod compare;
 mod cross_review;
 mod git;
@@ -370,6 +401,7 @@ mod queue;
 mod render;
 mod rewind;
 mod scripts;
+mod side_chat;
 mod threads;
 mod turn;
 mod util;
@@ -430,6 +462,8 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("Task for every picked agent (each gets its own worktree)")
         });
+        let side_chat_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
         let (settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -500,6 +534,15 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.run_comparison_from_input(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &side_chat_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.ask_from_side_input(window, cx);
                     }
                 },
             ),
@@ -583,6 +626,11 @@ impl Workspace {
             pr_view: None,
             device_view: None,
             preview_view: None,
+            browser: None,
+            browser_open: false,
+            browser_urls: HashMap::new(),
+            browser_run_urls: HashMap::new(),
+            browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
             file_explorer: None,
             explorer_open: false,
@@ -628,6 +676,9 @@ impl Workspace {
             compare_picks: Vec::new(),
             open_comparison: None,
             last_quit_press: None,
+            side_chats: HashMap::new(),
+            side_chat_open: false,
+            side_chat_input,
             settings,
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
@@ -640,7 +691,9 @@ impl Workspace {
         if !this.settings.onboarding_completed && this.projects.is_empty() {
             this.open_onboarding(window, cx);
         }
+        this.start_ci_watch(window, cx);
         this.start_workflow_schedule(window, cx);
+        this.start_browser_watch(window, cx);
         this
     }
 
@@ -759,6 +812,7 @@ impl Workspace {
         } else if self.explorer_open {
             self.ensure_explorer(window, cx);
         }
+        self.sync_browser(cx);
         self.composer.update(cx, |state, cx| {
             state.set_value(draft, window, cx);
             state.focus(window, cx);
