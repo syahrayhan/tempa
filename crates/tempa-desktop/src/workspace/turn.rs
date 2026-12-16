@@ -313,6 +313,7 @@ impl Workspace {
                 if !plan.needs_new_native_session {
                     queued = Some((generation, events.clone()));
                 }
+                let workdir = self.engine.workdir_of(&plan.thread_id).unwrap_or_default();
                 self.live.insert(
                     key.clone(),
                     Live {
@@ -325,6 +326,8 @@ impl Workspace {
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
                         tool_kinds: HashMap::new(),
+                        tool_subjects: HashMap::new(),
+                        workdir: workdir.clone(),
                         session_config: None,
                         model: None,
                         options: Vec::new(),
@@ -521,9 +524,17 @@ impl Workspace {
                 }
             }
             AgentEvent::ToolCall {
-                tool_call_id, kind, ..
+                tool_call_id,
+                kind,
+                raw_input,
+                locations,
+                ..
             } => {
                 live.tool_kinds.insert(tool_call_id.clone(), *kind);
+                live.tool_subjects.insert(
+                    tool_call_id.clone(),
+                    RequestSubject::new(Some(*kind), raw_input, locations, &live.workdir),
+                );
             }
             AgentEvent::PermissionRequest {
                 request_id,
@@ -532,13 +543,29 @@ impl Workspace {
                 ..
             } => {
                 let kind = live.tool_kinds.get(tool_call_id).copied();
-                if let Some(option_id) = auto_permission(self.runtime_mode, kind, options)
+                let (rules, _) = parse_permission_rules(&self.settings.permission_rules);
+                let ruled = live
+                    .tool_subjects
+                    .get(tool_call_id)
+                    .and_then(|subject| decide_permission(&rules, subject));
+                let decision = match &ruled {
+                    Some(hit) => rule_decision(hit.action, options),
+                    None => auto_permission(self.runtime_mode, kind, options)
+                        .map(PermissionDecision::Selected),
+                };
+                if let Some(decision) = decision
                     && live
                         .connection
-                        .respond_permission(request_id, PermissionDecision::Selected(option_id))
+                        .respond_permission(request_id, decision)
                         .is_ok()
                 {
                     live.answered.insert(request_id.clone());
+                    if let Some(hit) = ruled.filter(|hit| hit.action == RuleAction::Deny) {
+                        notice = Some(format!(
+                            "Refused \"{}\" because of your rule \"{}\".",
+                            hit.subject, hit.rule
+                        ));
+                    }
                 }
             }
             AgentEvent::AuthRequired { .. } => {
@@ -569,6 +596,7 @@ impl Workspace {
         if finished {
             live.recorder = None;
             live.tool_kinds.clear();
+            live.tool_subjects.clear();
         }
         let permission = live.permission();
         let needs_approval =
