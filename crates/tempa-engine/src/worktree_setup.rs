@@ -544,11 +544,18 @@ mod tests {
         let (tmp, engine, _project) = demo();
         let gone = tmp.path().join("gone");
         std::fs::create_dir_all(&gone).unwrap();
-        let first = engine.workdir_port(&gone).unwrap();
+        engine.workdir_port(&gone).unwrap();
         std::fs::remove_dir_all(&gone).unwrap();
         let other = tmp.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
-        assert_eq!(engine.workdir_port(&other).unwrap(), first);
+        engine.workdir_port(&other).unwrap();
+        // The gone directory's block is no longer held. Which block `other`
+        // gets depends on what else on the machine is listening, so the
+        // test checks the bookkeeping, not the port number.
+        let raw = engine.store().get_setting(PORTS_KEY).unwrap().unwrap();
+        let ports: BTreeMap<String, u16> = serde_json::from_str(&raw).unwrap();
+        assert!(!ports.contains_key(gone.to_string_lossy().as_ref()));
+        assert_eq!(ports.len(), 1);
     }
 
     #[test]
