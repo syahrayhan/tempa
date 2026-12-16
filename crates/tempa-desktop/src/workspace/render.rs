@@ -2768,6 +2768,10 @@ impl Workspace {
             );
         }
 
+        if let Some(resume) = self.render_resume(open, cx) {
+            out.push(resume);
+        }
+
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }

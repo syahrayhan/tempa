@@ -349,6 +349,8 @@ pub struct Workspace {
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
+    /// Threads waiting to continue after a usage limit.
+    resumes: HashMap<ThreadId, resume::PendingResume>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -399,6 +401,7 @@ mod panels;
 mod plan;
 mod queue;
 mod render;
+mod resume;
 mod rewind;
 mod scripts;
 mod side_chat;
@@ -660,6 +663,7 @@ impl Workspace {
             attached_files: Vec::new(),
             mention_files: None,
             mention_loading: None,
+            resumes: HashMap::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             hovered_row: None,
