@@ -423,6 +423,7 @@ mod resume;
 mod rewind;
 mod scripts;
 mod side_chat;
+mod spec;
 mod spotlight;
 mod threads;
 mod turn;

@@ -53,6 +53,7 @@ mod schedule;
 mod settings;
 mod sha256;
 mod side_chat;
+mod spec;
 mod spotlight;
 mod threads;
 mod turn;
@@ -97,6 +98,10 @@ pub use settings::{
     normalize_trigger, workflows_matching,
 };
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
+pub use spec::{
+    SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,
+    spec_task_prompt,
+};
 pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
