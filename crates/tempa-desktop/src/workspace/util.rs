@@ -411,10 +411,11 @@ pub(super) enum SlashCommand {
     CrossReview,
     Import,
     Spec,
+    Btw,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 22] = [
+    pub(super) const ALL: [SlashCommand; 23] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -437,6 +438,7 @@ impl SlashCommand {
         SlashCommand::CrossReview,
         SlashCommand::Import,
         SlashCommand::Spec,
+        SlashCommand::Btw,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -463,6 +465,7 @@ impl SlashCommand {
             SlashCommand::CrossReview => "/crossreview",
             SlashCommand::Import => "/import",
             SlashCommand::Spec => "/spec",
+            SlashCommand::Btw => "/btw",
         }
     }
 
@@ -498,6 +501,7 @@ impl SlashCommand {
             SlashCommand::Spec => {
                 "Spec first: /spec <feature>, then /spec for each next task, /spec status"
             }
+            SlashCommand::Btw => "Ask a side question without interrupting the agent",
         }
     }
 
@@ -513,6 +517,7 @@ impl SlashCommand {
                 | SlashCommand::CrossReview
                 | SlashCommand::Import
                 | SlashCommand::Spec
+                | SlashCommand::Btw
         )
     }
 }
@@ -1598,6 +1603,17 @@ mod tests {
         assert_eq!(
             slash_parse("/remember"),
             Some((SlashCommand::Remember, String::new()))
+        );
+        assert_eq!(
+            slash_parse("/btw  what is it changing right now? "),
+            Some((
+                SlashCommand::Btw,
+                "what is it changing right now?".to_string()
+            ))
+        );
+        assert_eq!(
+            slash_parse("/btw"),
+            Some((SlashCommand::Btw, String::new()))
         );
         assert_eq!(slash_parse("/nope"), None);
         assert_eq!(slash_parse("hello /model"), None);

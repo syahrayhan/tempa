@@ -5,8 +5,8 @@ use gpui_kit::{
     AppContext as _, Menu, MenuItem, TaskExt as _, WindowBounds, WindowOptions, px, size,
 };
 use tempa_desktop::workspace::{
-    self, NewChat, OpenCommandPalette, OpenSettings, QuitApp, ToggleAppearance, ToggleFileExplorer,
-    ToggleSidebar, ToggleTerminal, Workspace,
+    self, NewChat, OpenCommandPalette, OpenSettings, QuitApp, ToggleAppearance, ToggleBrowser,
+    ToggleFileExplorer, ToggleSidebar, ToggleTerminal, Workspace,
 };
 use tempa_engine::Engine;
 
@@ -134,6 +134,7 @@ fn main() {
                     MenuItem::action("Toggle Sidebar", ToggleSidebar),
                     MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
                     MenuItem::action("Toggle Terminal", ToggleTerminal),
+                    MenuItem::action("Toggle Browser", ToggleBrowser),
                     MenuItem::action("Command Palette", OpenCommandPalette),
                     MenuItem::action("Toggle Appearance", ToggleAppearance),
                 ]),

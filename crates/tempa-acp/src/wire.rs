@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::event::{
     AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption, ModelOption,
-    PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig, ToolDiff, ToolKind,
-    ToolStatus, UsageCost,
+    PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig, TerminalAuth, ToolDiff,
+    ToolKind, ToolStatus, UsageCost,
 };
 
 /// Protocol version this client speaks.
@@ -463,6 +463,13 @@ struct AuthMethodWire {
     name: String,
     #[serde(default)]
     description: Option<String>,
+    /// `agent` (the default), `terminal`, or a kind this client doesn't know.
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: std::collections::BTreeMap<String, String>,
 }
 
 /// `agentCapabilities.sessionCapabilities`: each present (non-null) key
@@ -512,10 +519,13 @@ impl InitializeResult {
         self.agent_capabilities.prompt_capabilities.image
     }
 
-    /// The sign-in methods the agent advertised; the name falls back to the id.
+    /// The sign-in methods the agent advertised; the name falls back to the
+    /// id. Methods of a kind this client can't run (such as `env_var`) are
+    /// left out.
     pub(crate) fn auth_methods(&self) -> Vec<AuthMethod> {
         self.auth_methods
             .iter()
+            .filter(|m| matches!(m.kind.as_deref(), None | Some("agent" | "terminal")))
             .map(|m| AuthMethod {
                 id: m.id.clone(),
                 name: if m.name.is_empty() {
@@ -524,6 +534,10 @@ impl InitializeResult {
                     m.name.clone()
                 },
                 description: m.description.clone(),
+                terminal: (m.kind.as_deref() == Some("terminal")).then(|| TerminalAuth {
+                    args: m.args.clone(),
+                    env: m.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                }),
             })
             .collect()
     }
@@ -756,12 +770,14 @@ mod tests {
                 AuthMethod {
                     id: "oauth-personal".into(),
                     name: "Google OAuth".into(),
-                    description: Some("Sign in".into())
+                    description: Some("Sign in".into()),
+                    terminal: None,
                 },
                 AuthMethod {
                     id: "gemini-api-key".into(),
                     name: "gemini-api-key".into(),
-                    description: None
+                    description: None,
+                    terminal: None,
                 },
             ]
         );
@@ -769,6 +785,30 @@ mod tests {
         let bare: InitializeResult =
             serde_json::from_value(json!({"protocolVersion": 1})).expect("parses");
         assert!(bare.auth_methods().is_empty());
+    }
+
+    #[test]
+    fn terminal_auth_methods_keep_their_args_and_env_and_unknown_kinds_are_dropped() {
+        let init: InitializeResult = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "authMethods": [
+                {"id": "agent-login", "name": "Agent login", "type": "agent"},
+                {"id": "term", "name": "Log in from the terminal", "type": "terminal",
+                 "args": ["--login"], "env": {"ACP_INTERACTIVE_LOGIN": "1"}},
+                {"id": "key", "name": "API key", "type": "env_var", "vars": [{"name": "K"}]}
+            ]
+        }))
+        .expect("parses");
+        let methods = init.auth_methods();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].terminal, None);
+        assert_eq!(
+            methods[1].terminal,
+            Some(TerminalAuth {
+                args: vec!["--login".into()],
+                env: vec![("ACP_INTERACTIVE_LOGIN".into(), "1".into())],
+            })
+        );
     }
 
     #[test]
