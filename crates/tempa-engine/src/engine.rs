@@ -448,6 +448,16 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        self.connect_with(choice, workdir, ClientOptions::default())
+    }
+
+    /// [`Engine::connect`] with the given client capabilities.
+    pub(crate) fn connect_with(
+        &self,
+        choice: &AgentChoice,
+        workdir: &Path,
+        options: ClientOptions,
+    ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         if choice.needs_account {
             return Err(Error::Invalid(format!(
                 "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
@@ -457,7 +467,7 @@ impl Engine {
         Ok(AgentConnection::spawn(
             choice.launch.clone(),
             workdir.to_path_buf(),
-            ClientOptions::default(),
+            options,
         )?)
     }
 

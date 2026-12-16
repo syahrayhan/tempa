@@ -247,6 +247,20 @@ pub struct AuthMethod {
     pub name: String,
     /// What the method does, when the agent says.
     pub description: Option<String>,
+    /// Set for a `"type": "terminal"` method: the user signs in by running
+    /// the agent's own program with these extra arguments in a terminal.
+    /// Never pass such a method to `authenticate`.
+    pub terminal: Option<TerminalAuth>,
+}
+
+/// How to run a terminal sign-in method: the agent's launch command with
+/// `args` appended and `env` applied on top of the launch environment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TerminalAuth {
+    /// Arguments appended to the agent's own launch arguments.
+    pub args: Vec<String>,
+    /// Environment variables set for the sign-in run.
+    pub env: Vec<(String, String)>,
 }
 
 /// Everything the connection reports to the GUI.
