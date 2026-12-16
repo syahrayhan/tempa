@@ -351,6 +351,9 @@ pub struct Workspace {
     renaming_thread: Option<ThreadId>,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
     hovered_row: Option<SharedString>,
+    /// Plans (by the user message that asked for them) whose approval card
+    /// was put away with Keep planning.
+    plans_dismissed: HashSet<ItemId>,
     rename_input: Entity<InputState>,
     /// The new-branch bar above the composer is open.
     branch_bar_open: bool,
@@ -382,6 +385,7 @@ mod compare;
 mod git;
 mod markers;
 mod panels;
+mod plan;
 mod queue;
 mod render;
 mod rewind;
@@ -640,6 +644,7 @@ impl Workspace {
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             hovered_row: None,
+            plans_dismissed: HashSet::new(),
             rename_input,
             branch_bar_open: false,
             branch_input,

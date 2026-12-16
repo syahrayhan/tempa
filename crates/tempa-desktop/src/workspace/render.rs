@@ -2657,6 +2657,10 @@ impl Workspace {
             out.push(queue);
         }
 
+        if let Some(plan) = self.render_plan_approval(open, cx) {
+            out.push(plan);
+        }
+
         if let Some(comparison) = &self.open_comparison
             && let Some(open) = &self.open
         {
