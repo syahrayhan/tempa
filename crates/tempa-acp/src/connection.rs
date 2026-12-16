@@ -802,6 +802,9 @@ impl AgentConnection {
                     "writeTextFile": options.allow_fs_write,
                 },
                 "terminal": false,
+                // Terminal sign-in methods: Tempa runs the agent's own
+                // program with the method's arguments in its auth terminal.
+                "auth": {"terminal": true},
             },
             "clientInfo": {"name": options.client_name, "version": options.client_version},
         });
