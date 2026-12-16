@@ -1,5 +1,6 @@
 //! Tempa desktop: the GPUI front end.
 
+pub mod browser_view;
 pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
