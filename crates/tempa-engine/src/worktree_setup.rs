@@ -246,7 +246,7 @@ impl Engine {
 
 /// `choice` with `env` placed before the launch's own variables, so a
 /// provider setting of the same name still wins.
-fn with_env(choice: &AgentChoice, env: Vec<(String, String)>) -> AgentChoice {
+pub(crate) fn with_env(choice: &AgentChoice, env: Vec<(String, String)>) -> AgentChoice {
     let mut choice = choice.clone();
     let own = std::mem::take(&mut choice.launch.env);
     let mut merged: Vec<(String, String)> = env

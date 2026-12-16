@@ -1,0 +1,110 @@
+//! Rewinding a thread to before one of the user's messages.
+
+use tempa_core::{ItemId, ItemKind, RunStatus, ThreadId, ThreadStatus, now_ms};
+
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+
+/// The result of [`Engine::rewind_thread`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewind {
+    /// The text of the message rewound to, as it was sent, ready to edit.
+    pub text: String,
+    /// Runs taken out of the thread, the message's own run included.
+    pub runs_removed: usize,
+    /// Whether the work tree went back to how it was before the message.
+    pub files_restored: bool,
+}
+
+/// The label of the checkpoint taken before run `ordinal` of `thread_id`.
+pub(crate) fn run_checkpoint_label(thread_id: &ThreadId, ordinal: u32) -> String {
+    format!("run-{ordinal} {thread_id}")
+}
+
+impl Engine {
+    /// Takes the thread back to just before the user's message `item_id`:
+    /// that message's run and every later run are marked rolled back, so they
+    /// leave the transcript and no agent is told about them again. Every
+    /// provider session of the thread forgets its native session, so the next
+    /// turn starts a fresh one and hands over what is left.
+    ///
+    /// With `restore_files` the work tree also goes back to the checkpoint
+    /// taken before that message. When there is no such checkpoint (not a
+    /// repository, or an older or pruned one) the chat is rewound anyway and
+    /// [`Rewind::files_restored`] says so.
+    ///
+    /// Fails when the thread is busy or the item is not one of its user
+    /// messages.
+    pub fn rewind_thread(
+        &self,
+        thread_id: &ThreadId,
+        item_id: &ItemId,
+        restore_files: bool,
+    ) -> Result<Rewind> {
+        let store = &self.inner.store;
+        let thread = self.thread_of(thread_id)?;
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        ) {
+            return Err(Error::Invalid(format!(
+                "thread {} is busy; stop the agent before rewinding",
+                thread.id
+            )));
+        }
+        let item = store
+            .get_item(item_id)?
+            .filter(|item| item.thread_id == thread.id && item.kind == ItemKind::UserMessage)
+            .ok_or_else(|| Error::not_found("message", item_id))?;
+        if item.run_id.is_none() || item.run_status == Some(RunStatus::RolledBack) {
+            return Err(Error::Invalid(
+                "only a message sent in this thread can be rewound to".to_owned(),
+            ));
+        }
+        let ordinal = item.run_ordinal;
+
+        // Files first: when the restore fails, nothing else has changed.
+        let mut files_restored = false;
+        if restore_files && self.is_repo(&thread) {
+            let workdir = self.workdir(&thread)?;
+            let label = run_checkpoint_label(&thread.id, ordinal);
+            let checkpoint = tempa_git::list_checkpoints(&workdir)
+                .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
+                .into_iter()
+                .filter(|checkpoint| checkpoint.label == label)
+                .max_by_key(|checkpoint| checkpoint.created_at_ms);
+            if let Some(checkpoint) = checkpoint {
+                tempa_git::restore_checkpoint(&workdir, &checkpoint.id).map_err(|error| {
+                    Error::Invalid(format!("could not restore the files: {error}"))
+                })?;
+                files_restored = true;
+            }
+        }
+
+        let now = now_ms();
+        let mut runs_removed = 0;
+        for run in store.list_runs(&thread.id)? {
+            if run.ordinal >= ordinal && run.status != RunStatus::RolledBack {
+                store.finish_run(
+                    &run.id,
+                    RunStatus::RolledBack,
+                    run.finished_at.unwrap_or(now),
+                )?;
+                runs_removed += 1;
+            }
+        }
+        for mut session in store.list_sessions(&thread.id)? {
+            session.native_session_id = None;
+            session.used_tokens = None;
+            session.last_completed_run_ordinal = session
+                .last_completed_run_ordinal
+                .min(ordinal.saturating_sub(1));
+            store.upsert_session(&session)?;
+        }
+        Ok(Rewind {
+            text: item.text,
+            runs_removed,
+            files_restored,
+        })
+    }
+}

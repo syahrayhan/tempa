@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use tempa_core::{
-    HandoffRecord, Item, ItemId, Project, ProjectId, ProviderSession, Thread, ThreadId,
+    HandoffRecord, Item, ItemId, Project, ProjectId, ProviderSession, RunStatus, Thread, ThreadId,
     ThreadStatus, now_ms,
 };
 
@@ -29,7 +29,8 @@ pub struct ThreadView {
     pub thread: Thread,
     /// The project it belongs to.
     pub project: Project,
-    /// All items in chronological order, handoff markers included.
+    /// All items in chronological order, handoff markers included and the
+    /// items of rewound (rolled-back) runs left out.
     pub items: Vec<Item>,
     /// Every provider session of the thread, oldest first.
     pub sessions: Vec<ProviderSession>,
@@ -271,7 +272,12 @@ impl Engine {
             .and_then(|id| sessions.iter().find(|s| &s.id == id))
             .cloned();
         Ok(ThreadView {
-            items: store.list_items(thread_id)?,
+            // Rewound turns are gone from the thread as far as anyone can see.
+            items: store
+                .list_items(thread_id)?
+                .into_iter()
+                .filter(|item| item.run_status != Some(RunStatus::RolledBack))
+                .collect(),
             handoffs: store.list_handoffs(thread_id)?,
             bookmarked_items: store.list_bookmarked_items_for_thread(thread_id)?,
             thread,

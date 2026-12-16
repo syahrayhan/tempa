@@ -70,7 +70,8 @@ gpui_kit::actions!(
         OpenSettings,
         ToggleSidebar,
         ToggleBrowser,
-        QuitApp
+        QuitApp,
+        ToggleSideChat
     ]
 );
 
@@ -83,6 +84,8 @@ const MIN_CHAT_WIDTH: u16 = 520;
 const PINNED_SECTION: &str = "pinned";
 const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
 const EXPLORER_WIDTH: f32 = 340.;
+/// Default width of the side chat panel.
+const SIDE_CHAT_WIDTH: f32 = 360.;
 /// Default width of the browser pane.
 const BROWSER_WIDTH: f32 = 560.;
 /// Default width of the resizable sidebar.
@@ -113,6 +116,7 @@ pub fn init(cx: &mut App) {
         "cmd-\\",
         "cmd-q",
         "cmd-shift-b",
+        "cmd-;",
     ];
     #[cfg(not(target_os = "macos"))]
     let keys = [
@@ -125,6 +129,7 @@ pub fn init(cx: &mut App) {
         "ctrl-\\",
         "ctrl-q",
         "ctrl-shift-b",
+        "ctrl-;",
     ];
     cx.bind_keys([
         KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
@@ -136,6 +141,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[9], ToggleSideChat, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -362,6 +368,11 @@ pub struct Workspace {
     open_comparison: Option<tempa_engine::Comparison>,
     /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
     last_quit_press: Option<std::time::Instant>,
+    /// Side chats (`/btw`) per thread; each has its own read-only agent.
+    side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// The side chat panel is shown beside the open thread.
+    side_chat_open: bool,
+    side_chat_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -373,7 +384,9 @@ mod markers;
 mod panels;
 mod queue;
 mod render;
+mod rewind;
 mod scripts;
+mod side_chat;
 mod threads;
 mod turn;
 mod util;
@@ -434,6 +447,8 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder("Task for every picked agent (each gets its own worktree)")
         });
+        let side_chat_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
         let (settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -498,6 +513,15 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.run_comparison_from_input(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &side_chat_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.ask_from_side_input(window, cx);
                     }
                 },
             ),
@@ -626,6 +650,9 @@ impl Workspace {
             compare_picks: Vec::new(),
             open_comparison: None,
             last_quit_press: None,
+            side_chats: HashMap::new(),
+            side_chat_open: false,
+            side_chat_input,
             settings,
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
