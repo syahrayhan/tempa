@@ -280,6 +280,54 @@ fn parse_numstat(raw: &[u8]) -> Result<HashMap<String, (u32, u32, bool)>> {
     Ok(map)
 }
 
+/// The branch a work tree's work is measured against: `origin/<default>` when that remote
+/// branch is known, else the local default branch (see [`crate::Repo::default_branch`]).
+/// `None` when `HEAD` is on the default branch itself, is detached, or no default is known.
+pub fn branch_base(worktree: &Path) -> Result<Option<String>> {
+    let dir = absolute(worktree)?;
+    let repo = Repo::discover(&dir)?;
+    let Some(current) = repo.current_branch()? else {
+        return Ok(None);
+    };
+    let Ok(default) = repo.default_branch() else {
+        return Ok(None);
+    };
+    if current == default {
+        return Ok(None);
+    }
+    for (reference, name) in [
+        (
+            format!("refs/remotes/origin/{default}"),
+            format!("origin/{default}"),
+        ),
+        (format!("refs/heads/{default}"), default.clone()),
+    ] {
+        let found = Git::new(&dir, ["rev-parse", "--verify", "--quiet", &reference])
+            .allow_exit(1)
+            .run()?;
+        if found.code == 0 {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// Unified patch of everything the current branch changed since it left `base`: the commits
+/// since their merge base plus uncommitted and untracked work, with rename detection.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when `base` is empty or starts with `-`; a git error when the two
+/// have no common history.
+pub fn diff_since_branch_base(worktree: &Path, base: &str) -> Result<String> {
+    if base.is_empty() || base.starts_with('-') {
+        return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));
+    }
+    let dir = absolute(worktree)?;
+    let merge_base = Git::new(&dir, ["merge-base", "HEAD", base]).run()?.text();
+    let tree = snapshot_tree(&dir)?;
+    patch_between(&dir, &merge_base, &tree, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

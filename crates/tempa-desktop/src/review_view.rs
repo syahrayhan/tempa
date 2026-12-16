@@ -92,6 +92,9 @@ enum DiffScope {
     WorkingTree,
     /// Everything changed since the checkpoint with this full id. Read-only.
     Checkpoint(String),
+    /// Everything the branch changed since it left this base (commits and
+    /// uncommitted work). Read-only.
+    Branch(String),
 }
 
 /// The git action behind the commit bar.
@@ -178,8 +181,11 @@ pub struct ReviewView {
     compare: Option<CompareStrip>,
     /// Checkpoints of the worktree, newest first; reloaded with the change list.
     checkpoints: Vec<tempa_git::Checkpoint>,
+    /// What the worktree's branch is measured against, when it is not the
+    /// default branch itself; reloaded with the change list.
+    branch_base: Option<String>,
     scope: DiffScope,
-    /// The patch of each file for [`DiffScope::Checkpoint`]; empty for the working tree.
+    /// The patch of each file for a checkpoint or branch scope; empty for the working tree.
     scope_patches: Arc<HashMap<String, String>>,
     /// Bumped by every change-list request; older answers are dropped.
     revision: u64,
@@ -256,6 +262,7 @@ impl ReviewView {
             action_error: None,
             compare: None,
             checkpoints: Vec::new(),
+            branch_base: None,
             scope: DiffScope::WorkingTree,
             scope_patches: Arc::default(),
             revision: 0,
@@ -279,6 +286,7 @@ impl ReviewView {
         self.phase = Phase::Loading;
         self.changes = Arc::default();
         self.checkpoints.clear();
+        self.branch_base = None;
         self.scope = DiffScope::WorkingTree;
         self.scope_patches = Arc::default();
         self.selected = None;
@@ -371,6 +379,11 @@ impl ReviewView {
                                 .map(|patch| changes_from_patch(&patch))
                                 .map_err(|error| error.to_string())
                         }
+                        DiffScope::Branch(base) => {
+                            tempa_git::diff_since_branch_base(&worktree, &base)
+                                .map(|patch| changes_from_patch(&patch))
+                                .map_err(|error| error.to_string())
+                        }
                     }
                 })
                 .await;
@@ -378,14 +391,18 @@ impl ReviewView {
         });
         self._checkpoints_task = cx.spawn(async move |this, cx| {
             // A failed listing just hides the menu; the change list reports real git problems.
-            let checkpoints = cx
+            let (checkpoints, branch_base) = cx
                 .background_spawn(async move {
-                    tempa_git::list_checkpoints(&checkpoint_worktree).unwrap_or_default()
+                    (
+                        tempa_git::list_checkpoints(&checkpoint_worktree).unwrap_or_default(),
+                        tempa_git::branch_base(&checkpoint_worktree).ok().flatten(),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
                     this.checkpoints = checkpoints;
+                    this.branch_base = branch_base;
                     cx.notify();
                 }
             });
@@ -468,7 +485,7 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         // Checkpoint scope reads the cached patch; the working tree asks git.
         let cached = match self.scope {
-            DiffScope::Checkpoint(_) => {
+            DiffScope::Checkpoint(_) | DiffScope::Branch(_) => {
                 Some(self.scope_patches.get(&path).cloned().unwrap_or_default())
             }
             DiffScope::WorkingTree => None,
@@ -929,6 +946,13 @@ impl ReviewView {
         let mode = self.diff.read(cx).mode();
         let checkpoints = self.checkpoints.clone();
         let scope_checkpoints = self.checkpoints.clone();
+        let scope_base = self.branch_base.clone();
+        // The newest turn's checkpoint, whatever thread took it.
+        let last_turn = self
+            .checkpoints
+            .iter()
+            .find(|checkpoint| checkpoint.label.starts_with("run-"))
+            .map(|checkpoint| checkpoint.id.clone());
         let owner = cx.entity().downgrade();
         let scope_owner = owner.clone();
         let scope_name = scope_label(&self.scope);
@@ -1000,48 +1024,75 @@ impl ReviewView {
                         .on_click(cx.listener(|this, _, _, cx| this.send_comments(cx))),
                 )
             })
-            .when(!scope_checkpoints.is_empty(), |this| {
-                this.child(
-                    Button::new("review-scope")
-                        .ghost()
-                        .small()
-                        .label(scope_name)
-                        .dropdown_caret(true)
-                        .disabled(busy)
-                        .tooltip("Choose what the diff compares against")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let now = tempa_core::now_ms().max(0) as u64;
-                            let mut menu = menu.min_w(px(300.)).accessibility_label("Diff scope");
-                            let owner = scope_owner.clone();
-                            menu = menu.item(PopupMenuItem::new("Working tree").on_click(
-                                move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.set_scope(DiffScope::WorkingTree, cx)
-                                    });
-                                },
-                            ));
-                            for checkpoint in scope_checkpoints.iter() {
+            .when(
+                !scope_checkpoints.is_empty() || scope_base.is_some(),
+                |this| {
+                    this.child(
+                        Button::new("review-scope")
+                            .ghost()
+                            .small()
+                            .label(scope_name)
+                            .dropdown_caret(true)
+                            .disabled(busy)
+                            .tooltip("Choose what the diff compares against")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                let now = tempa_core::now_ms().max(0) as u64;
+                                let mut menu =
+                                    menu.min_w(px(300.)).accessibility_label("Diff scope");
                                 let owner = scope_owner.clone();
-                                let id = checkpoint.id.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(format!(
-                                        "Since {}",
-                                        checkpoint_label(checkpoint, now)
-                                    ))
-                                    .on_click(
+                                menu = menu.item(PopupMenuItem::new("Working tree").on_click(
+                                    move |_, _, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.set_scope(DiffScope::WorkingTree, cx)
+                                        });
+                                    },
+                                ));
+                                if let Some(base) = scope_base.clone() {
+                                    let owner = scope_owner.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(format!("Whole branch (since {base})"))
+                                            .on_click(move |_, _, cx| {
+                                                let base = base.clone();
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.set_scope(DiffScope::Branch(base), cx)
+                                                });
+                                            }),
+                                    );
+                                }
+                                if let Some(id) = last_turn.clone() {
+                                    let owner = scope_owner.clone();
+                                    menu = menu.item(PopupMenuItem::new("Last turn").on_click(
                                         move |_, _, cx| {
                                             let id = id.clone();
                                             let _ = owner.update(cx, |this, cx| {
                                                 this.set_scope(DiffScope::Checkpoint(id), cx)
                                             });
                                         },
-                                    ),
-                                );
-                            }
-                            menu
-                        }),
-                )
-            })
+                                    ));
+                                }
+                                menu = menu.separator();
+                                for checkpoint in scope_checkpoints.iter() {
+                                    let owner = scope_owner.clone();
+                                    let id = checkpoint.id.clone();
+                                    menu =
+                                        menu.item(
+                                            PopupMenuItem::new(format!(
+                                                "Since {}",
+                                                checkpoint_label(checkpoint, now)
+                                            ))
+                                            .on_click(move |_, _, cx| {
+                                                let id = id.clone();
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.set_scope(DiffScope::Checkpoint(id), cx)
+                                                });
+                                            }),
+                                        );
+                                }
+                                menu
+                            }),
+                    )
+                },
+            )
             .when(!checkpoints.is_empty(), |this| {
                 this.child(
                     Button::new("review-checkpoints")
@@ -1526,7 +1577,7 @@ impl ReviewView {
         let ready = matches!(self.pane, Pane::Ready);
         let busy = self.reverting;
         // A checkpoint diff is a read-only view: its hunks do not match the working tree.
-        let read_only = matches!(self.scope, DiffScope::Checkpoint(_));
+        let read_only = !matches!(self.scope, DiffScope::WorkingTree);
         // A tracked binary file has no hunks, so there is nothing to restore it from here.
         let revertable = !(change.binary && !deletes_on_revert(change.kind));
         let deletes = deletes_on_revert(change.kind);
@@ -1954,6 +2005,7 @@ fn scope_label(scope: &DiffScope) -> String {
     match scope {
         DiffScope::WorkingTree => "Working tree".to_string(),
         DiffScope::Checkpoint(id) => format!("Since checkpoint {}", short_id(id)),
+        DiffScope::Branch(base) => format!("Whole branch (since {base})"),
     }
 }
 
@@ -2206,6 +2258,10 @@ index 444..0000000
         assert_eq!(
             scope_label(&DiffScope::Checkpoint("0123456789abcdef".into())),
             "Since checkpoint 0123456"
+        );
+        assert_eq!(
+            scope_label(&DiffScope::Branch("origin/main".into())),
+            "Whole branch (since origin/main)"
         );
     }
 
