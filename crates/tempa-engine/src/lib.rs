@@ -5,7 +5,8 @@
 //! portable context handoff when the user switches provider or model in the
 //! middle of a thread ([`tempa_handoff`]), records what the agent does into
 //! the thread history ([`TurnRecorder`]), forks threads and merges them back,
-//! runs best-of-N comparisons of several agents on one task,
+//! runs best-of-N comparisons of several agents on one task, watches the CI
+//! of a thread's pull request (auto-fix) and starts threads from issues,
 //! keeps code-anchored memory ([`tempa_memory`]) and exposes change review
 //! (changes, diffs, checkpoints).
 //!
@@ -31,6 +32,7 @@
 
 mod accounts;
 mod check;
+mod ci_fix;
 mod compare;
 mod demo;
 mod engine;
@@ -42,11 +44,15 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod permission_rules;
+mod preview;
 mod recorder;
+mod registry;
 mod resume;
 mod rewind;
 mod schedule;
 mod settings;
+mod sha256;
+mod side_chat;
 mod spotlight;
 mod threads;
 mod turn;
@@ -54,6 +60,7 @@ mod worktree_setup;
 
 pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, run_check_script};
+pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
@@ -70,7 +77,16 @@ pub use permission_rules::{
     PermissionRule, RequestSubject, RuleAction, RuleError, RuleMatch, decide_permission,
     glob_matches, is_compound_command, parse_permission_rules,
 };
+pub use preview::{
+    default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
+};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use registry::{
+    ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
+    InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,
+    RegistryInstall, RegistryListing, built_in_preset, current_target, parse_registry,
+    registry_provider_id, safe_auth_env,
+};
 pub use resume::RESTORE_TIMEOUT;
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
@@ -80,6 +96,7 @@ pub use settings::{
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     normalize_trigger, workflows_matching,
 };
+pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};

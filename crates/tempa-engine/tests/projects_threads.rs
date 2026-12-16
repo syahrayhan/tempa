@@ -265,6 +265,7 @@ fn custom_providers_appear_in_agents() {
             env: vec![],
             default_model: "local-1".into(),
             enabled: true,
+            registry: None,
         })
         .unwrap();
     let agents = fx.engine.agents();
