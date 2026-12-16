@@ -428,6 +428,7 @@ impl Workspace {
                 live.connection.shutdown();
             }
         }
+        self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         self.reload_projects();
         if self
@@ -513,6 +514,7 @@ impl Workspace {
                 live.connection.shutdown();
             }
         }
+        self.drop_side_chats(|gone| gone == thread_id);
         self.reload_projects();
         if self
             .open

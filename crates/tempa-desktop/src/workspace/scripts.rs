@@ -39,6 +39,7 @@ impl Workspace {
                         if let Some(error) = new_error {
                             this.notice = Some(error.into());
                         }
+                        this.sync_browser(cx);
                     }
                     Err(error) => log::warn!("reading project scripts: {error}"),
                 }
@@ -109,6 +110,10 @@ impl Workspace {
             return;
         };
         let cwd = self.terminal_dir();
+        let starting = !self.run_script_running(cx);
+        if starting {
+            self.browser_run_started(cwd.clone());
+        }
         if let Some(ix) = self.script_tab(RUN_TAB, cx)
             && let Some(view) = self
                 .terminals
@@ -128,6 +133,12 @@ impl Workspace {
             return;
         }
         self.open_script_tab(RUN_TAB, &run, scripts.env, window, cx);
+    }
+
+    /// The Run tab of the current directory, if Run was started there.
+    pub(super) fn run_tab(&self, cx: &App) -> Option<Entity<TerminalView>> {
+        let ix = self.script_tab(RUN_TAB, cx)?;
+        self.terminals.get(&self.terminal_dir())?.get(ix).cloned()
     }
 
     /// Index of the tab named `label` in the current directory's terminals.
