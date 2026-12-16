@@ -662,6 +662,12 @@ impl SettingsView {
             |s, v| s.start_worktree_from_remote = v,
             cx,
         );
+        let archive_merged = self.toggle(
+            "archive-merged",
+            s.archive_merged_chats,
+            |s, v| s.archive_merged_chats = v,
+            cx,
+        );
         let confirm_archive = self.toggle(
             "confirm-archive",
             s.confirm_archive,
@@ -707,6 +713,12 @@ impl SettingsView {
                         "Start worktrees from remote",
                         Some("Branch new worktrees from the remote default branch".into()),
                         from_remote,
+                    ),
+                    setting_row(
+                        &look,
+                        "Archive chats when their PR merges",
+                        Some("Removes the worktree too, unless it has uncommitted changes. The branch is kept.".into()),
+                        archive_merged,
                     ),
                     setting_row(&look, "Confirm before archiving", None, confirm_archive),
                     setting_row(&look, "Confirm before deleting", None, confirm_delete),

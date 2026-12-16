@@ -422,6 +422,9 @@ pub struct AppSettings {
     /// Seconds between automatic `git fetch` runs; 0 disables.
     pub auto_fetch_secs: u32,
     pub open_pr_in_browser: bool,
+    /// Archive a worktree chat, and remove its clean worktree, once its pull
+    /// request has merged.
+    pub archive_merged_chats: bool,
     // Notifications & power
     pub desktop_notifications: bool,
     pub notification_sound: bool,
@@ -473,6 +476,7 @@ impl Default for AppSettings {
             start_worktree_from_remote: false,
             auto_fetch_secs: 0,
             open_pr_in_browser: true,
+            archive_merged_chats: false,
             desktop_notifications: true,
             notification_sound: true,
             power_profile: PowerProfile::default(),

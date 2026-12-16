@@ -42,6 +42,7 @@ mod import;
 mod limits;
 mod mcp_server;
 mod memory;
+mod merged;
 mod preview;
 mod recorder;
 mod registry;
@@ -69,6 +70,7 @@ pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use limits::{LimitHit, limit_hit};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
 pub use memory::{ContextPreamble, UsedMemory};
+pub use merged::MergedCleanup;
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
