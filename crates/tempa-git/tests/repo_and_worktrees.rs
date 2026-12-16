@@ -271,3 +271,52 @@ fn sanitized_names_are_valid_refs() {
         );
     }
 }
+
+#[test]
+fn carry_changes_brings_edits_and_untracked_files_into_a_new_worktree() {
+    let t = repo!(committed);
+    t.write("src/lib.rs", "fn a() {}\n");
+    t.write("gone.txt", "bye\n");
+    t.commit_all("more");
+    // Unstaged edit, staged new file, deletion, untracked file, ignored file.
+    t.write("README.md", "hello\nworld\n");
+    t.write("staged.txt", "staged\n");
+    t.git(&["add", "staged.txt"]);
+    std::fs::remove_file(t.path("gone.txt")).unwrap();
+    t.write("notes/todo.md", "- carry me\n");
+    t.write("debug.log", "ignored\n");
+
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("wt");
+    let wt = repo.create_worktree(&dir, "carry", None).unwrap();
+
+    let carried = tempa_git::carry_changes(&t.root, &wt.path).unwrap();
+    assert_eq!(carried.patched, 3);
+    assert_eq!(carried.copied, 1);
+    assert_eq!(carried.files(), 4);
+
+    let read = |rel: &str| std::fs::read_to_string(wt.path.join(rel)).unwrap();
+    assert_eq!(read("README.md"), "hello\nworld\n");
+    assert_eq!(read("staged.txt"), "staged\n");
+    assert_eq!(read("notes/todo.md"), "- carry me\n");
+    assert!(!wt.path.join("gone.txt").exists());
+    assert!(!wt.path.join("debug.log").exists());
+    // The original checkout keeps its changes.
+    assert_eq!(t.read("README.md"), "hello\nworld\n");
+    assert!(t.exists("notes/todo.md"));
+    assert!(!t.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn carry_changes_with_a_clean_checkout_brings_nothing() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let wt = repo
+        .create_worktree(&parent.path().join("wt"), "clean", None)
+        .unwrap();
+    let carried = tempa_git::carry_changes(&t.root, &wt.path).unwrap();
+    assert_eq!(carried.files(), 0);
+    assert!(tempa_git::carry_changes(&t.root, &t.root).is_err());
+}

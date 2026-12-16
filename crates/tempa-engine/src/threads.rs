@@ -64,11 +64,37 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
+        self.create_thread_inner(project_id, title, isolation, false)
+            .map(|(thread, _)| thread)
+    }
+
+    /// Like [`Engine::create_thread`] with [`Isolation::Worktree`], and then
+    /// brings the project checkout's uncommitted changes (edits, staged files
+    /// and untracked files that are not ignored) into the new worktree. The
+    /// worktree starts from the checkout's `HEAD` so the changes apply, and
+    /// the project checkout keeps its changes. Returns the thread and how many
+    /// files came along; a project that cannot have a worktree gets a plain
+    /// thread and `0`.
+    pub fn create_thread_with_changes(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+    ) -> Result<(Thread, usize)> {
+        self.create_thread_inner(project_id, title, Isolation::Worktree, true)
+    }
+
+    fn create_thread_inner(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        isolation: Isolation,
+        carry: bool,
+    ) -> Result<(Thread, usize)> {
         let project = self.project_of(project_id)?;
         let id = ThreadId::generate();
-        let (worktree_path, branch) = match isolation {
-            Isolation::ProjectRoot => (None, None),
-            Isolation::Worktree => self.try_create_worktree(&project, &id, title)?,
+        let (worktree_path, branch, carried) = match isolation {
+            Isolation::ProjectRoot => (None, None, 0),
+            Isolation::Worktree => self.try_create_worktree(&project, &id, title, carry)?,
         };
         let now = now_ms();
         let thread = Thread {
@@ -92,7 +118,7 @@ impl Engine {
             }
             return Err(error.into());
         }
-        Ok(thread)
+        Ok((thread, carried))
     }
 
     /// Creates the worktree, or reports `None` when the project cannot have
@@ -102,13 +128,14 @@ impl Engine {
         project: &Project,
         id: &ThreadId,
         title: &str,
-    ) -> Result<(Option<PathBuf>, Option<String>)> {
+        carry: bool,
+    ) -> Result<(Option<PathBuf>, Option<String>, usize)> {
         let root = Path::new(&project.root_path);
         let Ok(repo) = tempa_git::Repo::discover(root) else {
-            return Ok((None, None));
+            return Ok((None, None, 0));
         };
         if repo.head_commit()?.is_none() {
-            return Ok((None, None));
+            return Ok((None, None, 0));
         }
         let compact = id.as_str().replace('-', "");
         let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
@@ -124,10 +151,27 @@ impl Engine {
             std::fs::create_dir_all(parent)
                 .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
         }
-        let base = self.remote_base(&repo, root);
+        // Carried changes are relative to the checkout's HEAD, so the
+        // worktree starts there rather than from the remote branch.
+        let base = if carry {
+            None
+        } else {
+            self.remote_base(&repo, root)
+        };
         let worktree = repo.create_worktree(&dir, &branch, base.as_deref())?;
+        let carried = if carry {
+            match tempa_git::carry_changes(root, &worktree.path) {
+                Ok(carried) => carried.files(),
+                Err(error) => {
+                    remove_worktree_quietly(project, &worktree.path);
+                    return Err(error.into());
+                }
+            }
+        } else {
+            0
+        };
         self.prepare_new_worktree(root, &worktree.path);
-        Ok((Some(worktree.path), Some(branch)))
+        Ok((Some(worktree.path), Some(branch), carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
@@ -415,6 +459,59 @@ mod tests {
             std::fs::read_to_string(wt.join("scratch.txt")).unwrap(),
             "precious"
         );
+    }
+
+    #[test]
+    fn create_thread_with_changes_brings_uncommitted_work_along() {
+        let (_tmp, engine, project) = demo();
+        let root = PathBuf::from(&project.root_path);
+        let tracked = tempa_git::Repo::discover(&root).map(|_| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["ls-files"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .map(str::to_owned)
+        });
+        let Ok(Some(tracked)) = tracked else {
+            eprintln!("skipping: demo project is not a git repository");
+            return;
+        };
+        let edited = format!(
+            "{}\ncarried edit\n",
+            std::fs::read_to_string(root.join(&tracked)).unwrap()
+        );
+        std::fs::write(root.join(&tracked), &edited).unwrap();
+        std::fs::write(root.join("new-note.txt"), "untracked\n").unwrap();
+
+        let (thread, carried) = engine
+            .create_thread_with_changes(&project.id, "carry")
+            .unwrap();
+        assert_eq!(carried, 2);
+        let wt = PathBuf::from(thread.worktree_path.as_deref().unwrap());
+        assert_ne!(wt, root);
+        assert_eq!(std::fs::read_to_string(wt.join(&tracked)).unwrap(), edited);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("new-note.txt")).unwrap(),
+            "untracked\n"
+        );
+        // The project checkout keeps its changes.
+        assert_eq!(
+            std::fs::read_to_string(root.join(&tracked)).unwrap(),
+            edited
+        );
+        assert!(root.join("new-note.txt").exists());
+
+        // Carrying again copies the same changes into another worktree.
+        let (plain, carried) = engine
+            .create_thread_with_changes(&project.id, "nothing")
+            .unwrap();
+        assert!(plain.worktree_path.is_some());
+        assert_eq!(carried, 2);
     }
 
     #[test]
