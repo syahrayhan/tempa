@@ -351,6 +351,8 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
+    /// The open picker of an agent's earlier sessions.
+    importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
     unseen: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
@@ -397,6 +399,7 @@ mod ci;
 mod compare;
 mod cross_review;
 mod git;
+mod import;
 mod markers;
 mod mentions;
 mod needs_you;
@@ -667,6 +670,7 @@ impl Workspace {
             mention_files: None,
             mention_loading: None,
             resumes: HashMap::new(),
+            importer: None,
             unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,

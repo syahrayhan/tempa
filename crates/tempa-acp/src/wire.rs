@@ -4,6 +4,8 @@
 //! structs ignore unknown fields, and unknown or malformed `session/update`
 //! kinds produce no events instead of errors.
 
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -476,6 +478,8 @@ struct AuthMethodWire {
 struct SessionCapabilities {
     #[serde(default)]
     resume: Option<Value>,
+    #[serde(default)]
+    list: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -504,6 +508,11 @@ impl InitializeResult {
             .session_capabilities
             .resume
             .is_some()
+    }
+
+    /// Whether the agent advertised `sessionCapabilities.list`.
+    pub(crate) fn can_list_sessions(&self) -> bool {
+        self.agent_capabilities.session_capabilities.list.is_some()
     }
 
     pub(crate) fn supports_images(&self) -> bool {
@@ -541,6 +550,28 @@ impl InitializeResult {
             None => (fallback_name.to_owned(), String::new()),
         }
     }
+}
+
+/// One page of a `session/list` result.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListSessionsResult {
+    #[serde(default)]
+    pub(crate) sessions: Vec<SessionInfoWire>,
+    #[serde(default)]
+    pub(crate) next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionInfoWire {
+    pub(crate) session_id: String,
+    #[serde(default)]
+    pub(crate) cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    #[serde(default)]
+    pub(crate) updated_at: Option<String>,
 }
 
 #[cfg(test)]

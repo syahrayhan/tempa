@@ -339,6 +339,9 @@ impl Workspace {
             .into_iter()
             .filter(|(thread, project, _)| matches(thread, project) && !is_snoozed(thread))
             .collect();
+        if let Some(import) = self.render_import(cx) {
+            rows.push(import);
+        }
         if !needing.is_empty() {
             rows.push(self.section_label("Needs you", Some(needing.len()), cx));
             for (thread, project, reason) in needing {
@@ -732,6 +735,7 @@ impl Workspace {
     ) -> PopupMenu {
         let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
         let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
+        let (import_owner, import_id) = (owner.clone(), project.id.clone());
         let (root_owner, root_id) = (owner.clone(), project.id.clone());
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
@@ -750,6 +754,12 @@ impl Workspace {
                     });
                 },
             ),
+        )
+        .item(
+            PopupMenuItem::new("Import agent sessions").on_click(move |_, window, cx| {
+                let _ = import_owner
+                    .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
+            }),
         )
         .item(
             PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {

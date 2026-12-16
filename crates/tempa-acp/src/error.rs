@@ -30,6 +30,13 @@ pub enum AcpError {
     /// `sessionCapabilities.resume`.
     #[error("the agent does not support resuming sessions")]
     ResumeSessionUnsupported,
+    /// `list_sessions` was called but the agent did not advertise
+    /// `sessionCapabilities.list`.
+    #[error("the agent does not list its sessions")]
+    ListSessionsUnsupported,
+    /// `session/list` failed or timed out.
+    #[error("could not list the agent's sessions: {0}")]
+    ListSessions(String),
     /// [`crate::AgentConnection::restore_session`] could not bring the
     /// session back: the agent refused, timed out or supports neither method.
     #[error("could not restore the agent session: {0}")]

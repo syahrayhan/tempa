@@ -390,11 +390,12 @@ pub(super) enum SlashCommand {
     Agent,
     Goal,
     CrossReview,
+    Import,
     Btw,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 21] = [
+    pub(super) const ALL: [SlashCommand; 22] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -415,6 +416,7 @@ impl SlashCommand {
         SlashCommand::Agent,
         SlashCommand::Goal,
         SlashCommand::CrossReview,
+        SlashCommand::Import,
         SlashCommand::Btw,
     ];
 
@@ -440,6 +442,7 @@ impl SlashCommand {
             SlashCommand::Agent => "/agent",
             SlashCommand::Goal => "/goal",
             SlashCommand::CrossReview => "/crossreview",
+            SlashCommand::Import => "/import",
             SlashCommand::Btw => "/btw",
         }
     }
@@ -470,6 +473,9 @@ impl SlashCommand {
             SlashCommand::CrossReview => {
                 "Have another agent review these changes: /crossreview [agent]"
             }
+            SlashCommand::Import => {
+                "Import an agent's earlier sessions in this project: /import [agent]"
+            }
             SlashCommand::Btw => "Ask a side question without interrupting the agent",
         }
     }
@@ -484,6 +490,7 @@ impl SlashCommand {
                 | SlashCommand::Compare
                 | SlashCommand::Goal
                 | SlashCommand::CrossReview
+                | SlashCommand::Import
                 | SlashCommand::Btw
         )
     }
