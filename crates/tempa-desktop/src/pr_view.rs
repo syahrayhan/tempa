@@ -1,5 +1,7 @@
 //! Pull request / merge request panel: the open PRs of the repository, the selected PR with
-//! its CI checks, checkout, open-in-browser, and a collapsible "Create PR" form.
+//! its CI checks, checkout, open-in-browser, and a collapsible "Create PR" form. The checks
+//! of the thread's own PR can be sent to the agent ("Fix with agent") or watched ("Auto-fix");
+//! the Issues tab starts a new thread from an open issue. The owner does the agent side.
 //!
 //! Every `gh` / `glab` / `git` call runs on the background executor. Each load carries a
 //! revision number and each action an action number, so a slow answer can never overwrite
@@ -25,12 +27,15 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_git::{PrCheck, PrHost, PullRequestInfo};
+use tempa_git::{IssueInfo, PrCheck, PrHost, PullRequestInfo, check_failed};
 
 use crate::theme::{self, Palette};
 
 /// How many open PRs the left pane asks for.
 const LIST_LIMIT: usize = 30;
+
+/// How many open issues the Issues tab asks for.
+const ISSUE_LIMIT: usize = 50;
 
 /// Events a [`PrView`] emits for its owner.
 #[derive(Clone, Debug)]
@@ -39,6 +44,19 @@ pub enum PrViewEvent {
     Close,
     /// `gh pr checkout` / `glab mr checkout` succeeded for this PR number.
     CheckedOut(u64),
+    /// The user turned auto-fix for the thread's PR on or off.
+    SetAutoFix(bool),
+    /// The user asked to send the failing checks to the thread's agent now.
+    FixChecks,
+    /// The user asked for a new thread that works on this issue.
+    StartFromIssue(IssueInfo),
+}
+
+/// What the left pane lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListTab {
+    PullRequests,
+    Issues,
 }
 
 /// How a CI check state is drawn.
@@ -124,6 +142,16 @@ pub struct PrView {
     creating: bool,
     /// Outcome of the last checkout or create: `(is_error, text)`.
     status: Option<(bool, SharedString)>,
+    tab: ListTab,
+    issues: Vec<IssueInfo>,
+    issues_loading: bool,
+    issues_error: Option<SharedString>,
+    /// Whether the issues of this worktree were read at least once.
+    issues_loaded: bool,
+    /// Bumped by every issue load; older answers are dropped.
+    issues_revision: u64,
+    /// Auto-fix state of the thread's PR; `None` hides the switch (no worktree of its own).
+    auto_fix: Option<bool>,
     /// Bumped by every load; older answers are dropped.
     revision: u64,
     /// Bumped by every worktree switch; answers of actions for an old worktree are dropped.
@@ -131,6 +159,7 @@ pub struct PrView {
     _list_task: Task<()>,
     _detail_task: Task<()>,
     _action_task: Task<()>,
+    _issues_task: Task<()>,
 }
 
 impl EventEmitter<PrViewEvent> for PrView {}
@@ -168,11 +197,19 @@ impl PrView {
             draft: false,
             creating: false,
             status: None,
+            tab: ListTab::PullRequests,
+            issues: Vec::new(),
+            issues_loading: false,
+            issues_error: None,
+            issues_loaded: false,
+            issues_revision: 0,
+            auto_fix: None,
             revision: 0,
             action_revision: 0,
             _list_task: Task::ready(()),
             _detail_task: Task::ready(()),
             _action_task: Task::ready(()),
+            _issues_task: Task::ready(()),
         };
         this.load(cx);
         this
@@ -194,6 +231,15 @@ impl PrView {
         self.commenting = false;
         self.creating = false;
         self.status = None;
+        self.issues.clear();
+        self.issues_error = None;
+        self.issues_loaded = false;
+        self.issues_revision += 1;
+        self.issues_loading = false;
+        self._issues_task = Task::ready(());
+        if self.tab == ListTab::Issues {
+            self.load_issues(cx);
+        }
         // Invalidate every action that belongs to the previous worktree.
         self.action_revision += 1;
         self._action_task = Task::ready(());
@@ -203,6 +249,64 @@ impl PrView {
     /// Reads the PR list, the current branch's PR and its checks again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
+        if self.tab == ListTab::Issues {
+            self.load_issues(cx);
+        }
+    }
+
+    /// Shows the auto-fix switch with `state`, or hides it with `None`.
+    pub fn set_auto_fix(&mut self, state: Option<bool>, cx: &mut Context<Self>) {
+        self.auto_fix = state;
+        cx.notify();
+    }
+
+    /// Shows a one-line outcome from the owner (for example after "Fix with agent").
+    pub fn set_status(
+        &mut self,
+        is_error: bool,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = Some((is_error, text.into()));
+        cx.notify();
+    }
+
+    fn show_tab(&mut self, tab: ListTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == ListTab::Issues && !self.issues_loaded && !self.issues_loading {
+            self.load_issues(cx);
+        }
+        cx.notify();
+    }
+
+    fn load_issues(&mut self, cx: &mut Context<Self>) {
+        self.issues_revision += 1;
+        let revision = self.issues_revision;
+        self.issues_loading = true;
+        let dir = self.worktree.clone();
+        self._issues_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::list_open_issues(&dir, ISSUE_LIMIT).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.issues_revision != revision {
+                    return;
+                }
+                this.issues_loading = false;
+                this.issues_loaded = true;
+                match result {
+                    Ok(issues) => {
+                        this.issues = issues;
+                        this.issues_error = None;
+                    }
+                    Err(error) => this.issues_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -489,7 +593,12 @@ impl PrView {
                     .tooltip("Back to chat")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::Close))),
             )
-            .child(div().text_sm().font_medium().child("Pull requests"))
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .child("Pull requests & issues"),
+            )
             .when_some(self.host, |this, host| {
                 this.child(badge(
                     host_label(host),
@@ -504,8 +613,8 @@ impl PrView {
                     .small()
                     .icon(IconName::RefreshCw)
                     .label("Refresh")
-                    .loading(self.list_loading || self.detail_loading)
-                    .tooltip("Reload pull requests and checks")
+                    .loading(self.list_loading || self.detail_loading || self.issues_loading)
+                    .tooltip("Reload pull requests, checks and issues")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
@@ -597,128 +706,269 @@ impl PrView {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
-        let shown = self.shown_pr().map(|pr| pr.number);
-        let body = if self.prs.is_empty() {
-            let content = if self.list_loading {
-                v_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(Spinner::new())
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Loading pull requests\u{2026}"),
-                    )
-                    .into_any_element()
-            } else if let Some(error) = self.list_error.clone() {
-                div()
-                    .text_sm()
-                    .text_center()
-                    .text_color(palette.removed)
-                    .child(error)
-                    .into_any_element()
-            } else {
-                div()
-                    .text_sm()
-                    .text_center()
-                    .text_color(muted)
-                    .child(empty_list_hint(self.host))
-                    .into_any_element()
-            };
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .px_4()
-                .child(content)
-                .into_any_element()
+        let body = match self.tab {
+            ListTab::PullRequests => self.render_pr_rows(cx),
+            ListTab::Issues => self.render_issue_rows(cx),
+        };
+        let tab = self.tab;
+        let issue_label = if self.issues_loaded {
+            format!("Issues ({})", self.issues.len())
         } else {
-            let rows = self.prs.iter().map(|pr| {
-                let number = pr.number;
-                ListItem::new(SharedString::from(format!("pr-row:{number}")))
-                    .selected(shown == Some(number))
-                    .px_3()
-                    .py_1p5()
-                    .w_full()
-                    .min_w_0()
-                    .accessibility_label(format!("#{number} {}", pr.title))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(number);
-                        cx.notify();
-                    }))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .font_family(mono.clone())
-                                            .text_color(muted)
-                                            .child(format!("#{number}")),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .truncate()
-                                            .child(pr.title.clone()),
-                                    )
-                                    .when(pr.is_draft, |this| {
-                                        this.child(badge(
-                                            "Draft",
-                                            palette.text_secondary,
-                                            palette.inset,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .font_family(mono.clone())
-                                    .text_color(muted)
-                                    .child(format!(
-                                        "{} \u{2192} {}",
-                                        pr.head_branch, pr.base_branch
-                                    )),
-                            ),
-                    )
-            });
-            v_flex()
-                .id("pr-list")
-                .size_full()
-                .overflow_y_scroll()
-                .children(rows)
-                .into_any_element()
+            "Issues".to_string()
         };
         v_flex()
             .size_full()
             .min_h_0()
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .px_3()
-                    .py_1p5()
-                    .text_xs()
-                    .text_color(muted)
+                    .px_2()
+                    .py_1()
+                    .gap_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(format!("Open ({})", self.prs.len())),
+                    .child(
+                        Button::new("pr-tab-prs")
+                            .ghost()
+                            .xsmall()
+                            .label(format!("Open PRs ({})", self.prs.len()))
+                            .selected(tab == ListTab::PullRequests)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_tab(ListTab::PullRequests, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("pr-tab-issues")
+                            .ghost()
+                            .xsmall()
+                            .label(issue_label)
+                            .selected(tab == ListTab::Issues)
+                            .tooltip("Open issues; start a thread from one")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.show_tab(ListTab::Issues, cx)),
+                            ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// A centred spinner, error or hint for an empty list.
+    fn render_empty(
+        &self,
+        loading: bool,
+        loading_text: &'static str,
+        error: Option<SharedString>,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let content = if loading {
+            v_flex()
+                .items_center()
+                .gap_3()
+                .child(Spinner::new())
+                .child(div().text_sm().text_color(muted).child(loading_text))
+                .into_any_element()
+        } else if let Some(error) = error {
+            div()
+                .text_sm()
+                .text_center()
+                .text_color(palette.removed)
+                .child(error)
+                .into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .text_center()
+                .text_color(muted)
+                .child(hint)
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .px_4()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_issue_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.issues.is_empty() {
+            let hint = match self.host {
+                Some(h) if !host_supported(h) => {
+                    "Issues are only supported for GitHub and GitLab remotes."
+                }
+                _ => "No open issues.",
+            };
+            return self.render_empty(
+                self.issues_loading,
+                "Loading issues\u{2026}",
+                self.issues_error.clone(),
+                hint,
+                cx,
+            );
+        }
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let border = cx.theme().border;
+        let rows = self.issues.iter().enumerate().map(|(ix, issue)| {
+            let number = issue.number;
+            let url = issue.url.clone();
+            let start = issue.clone();
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(muted)
+                                        .child(format!("#{number}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .truncate()
+                                        .child(issue.title.clone()),
+                                ),
+                        )
+                        .when(!issue.labels.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(muted)
+                                    .child(issue.labels.join(" \u{b7} ")),
+                            )
+                        }),
+                )
+                .child(
+                    Button::new(("issue-start", ix))
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Play)
+                        .label("Start thread")
+                        .tooltip("New thread that works on this issue")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PrViewEvent::StartFromIssue(start.clone()))
+                        })),
+                )
+                .child(
+                    Button::new(("issue-open", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ExternalLink)
+                        .accessibility_label(format!("Open issue #{number} in the browser"))
+                        .tooltip("Open in browser")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+        });
+        v_flex()
+            .id("issue-list")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_pr_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let shown = self.shown_pr().map(|pr| pr.number);
+        if self.prs.is_empty() {
+            return self.render_empty(
+                self.list_loading,
+                "Loading pull requests\u{2026}",
+                self.list_error.clone(),
+                empty_list_hint(self.host),
+                cx,
+            );
+        }
+        let rows = self.prs.iter().map(|pr| {
+            let number = pr.number;
+            ListItem::new(SharedString::from(format!("pr-row:{number}")))
+                .selected(shown == Some(number))
+                .px_3()
+                .py_1p5()
+                .w_full()
+                .min_w_0()
+                .accessibility_label(format!("#{number} {}", pr.title))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(number);
+                    cx.notify();
+                }))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(muted)
+                                        .child(format!("#{number}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .truncate()
+                                        .child(pr.title.clone()),
+                                )
+                                .when(pr.is_draft, |this| {
+                                    this.child(badge(
+                                        "Draft",
+                                        palette.text_secondary,
+                                        palette.inset,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_color(muted)
+                                .child(format!("{} \u{2192} {}", pr.head_branch, pr.base_branch)),
+                        ),
+                )
+        });
+        v_flex()
+            .id("pr-list")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
             .into_any_element()
     }
 
@@ -892,12 +1142,50 @@ impl PrView {
                 )
                 .into_any_element()
         };
+        let github = self.host == Some(PrHost::GitHub);
+        let can_fix = is_current
+            && github
+            && !self.detail_loading
+            && self.checks.iter().any(|c| check_failed(&c.state));
+        let auto_fix = self.auto_fix.filter(|_| is_current && github);
         v_flex()
             .gap_2()
             .pt_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(div().text_sm().font_medium().child("CI Checks"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().font_medium().child("CI Checks"))
+                    .child(div().flex_1())
+                    .when(can_fix, |this| {
+                        this.child(
+                            Button::new("pr-fix-checks")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::Sparkles)
+                                .label("Fix with agent")
+                                .tooltip("Send the failing logs to this thread's agent")
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::FixChecks)),
+                                ),
+                        )
+                    })
+                    .when_some(auto_fix, |this, on| {
+                        this.child(Switch::new("pr-autofix").checked(on).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.auto_fix = Some(*checked);
+                                cx.emit(PrViewEvent::SetAutoFix(*checked));
+                                cx.notify();
+                            },
+                        )))
+                        .child(div().text_sm().child("Auto-fix"))
+                    }),
+            )
+            .when(auto_fix == Some(true), |this| {
+                this.child(note(AUTO_FIX_NOTE.into()))
+            })
             .child(body)
             .into_any_element()
     }
@@ -933,6 +1221,10 @@ impl Render for PrView {
             )
     }
 }
+
+/// What the checks section says while auto-fix is on.
+const AUTO_FIX_NOTE: &str = "Auto-fix is on: when every check has finished and one failed, \
+     Tempa sends the failing log to this thread once per push, at most 3 times in a row.";
 
 /// A small rounded label.
 fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {

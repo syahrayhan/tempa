@@ -341,6 +341,9 @@ pub struct CustomProviderConfig {
     pub default_model: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Set when the provider was added from the ACP Registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<crate::registry::RegistryInstall>,
 }
 
 fn default_model_name() -> String {
@@ -617,33 +620,32 @@ impl Engine {
         Ok(settings)
     }
 
-    /// Shows a desktop notification when `desktop_notifications` is on.
-    /// Only macOS is supported; elsewhere this does nothing. Title and body
-    /// reach `osascript` as argv, never as script text.
+    /// Shows a desktop notification when `desktop_notifications` is on: through
+    /// `osascript` on macOS, `notify-send` on Linux and the BSDs, and a
+    /// PowerShell toast on Windows. Title and body always travel as argv or
+    /// environment values, never as script text.
     pub fn notify_desktop(&self, title: &str, body: &str) {
         let Ok(settings) = self.settings() else {
             return;
         };
-        if !cfg!(target_os = "macos") || !settings.desktop_notifications {
+        if !settings.desktop_notifications {
             return;
         }
-        let script = if settings.notification_sound {
-            "display notification (item 2 of argv) with title (item 1 of argv) sound name \"Glass\""
-        } else {
-            "display notification (item 2 of argv) with title (item 1 of argv)"
+        let Some(mut command) = notification_command(
+            Platform::current(),
+            title,
+            body,
+            settings.notification_sound,
+        ) else {
+            return;
         };
-        let child = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                script,
-                "-e",
-                "end run",
-                "--",
-                title,
-                body,
-            ])
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -660,6 +662,115 @@ impl Engine {
     }
 }
 
+/// Where a desktop notification is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Platform {
+    MacOs,
+    Windows,
+    FreeDesktop,
+    Other,
+}
+
+impl Platform {
+    pub(crate) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )) {
+            Self::FreeDesktop
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// The environment variables that carry a Windows toast's text into PowerShell.
+const TOAST_TITLE_ENV: &str = "TEMPA_TOAST_TITLE";
+const TOAST_BODY_ENV: &str = "TEMPA_TOAST_BODY";
+
+/// Builds a WinRT toast from the two environment variables, escaping both
+/// for XML. It shows under PowerShell's own app id, which Windows lets any
+/// unpackaged process use. `{audio}` is filled in by [`notification_command`].
+const TOAST_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] > $null
+$title = [System.Security.SecurityElement]::Escape($env:TEMPA_TOAST_TITLE)
+$body = [System.Security.SecurityElement]::Escape($env:TEMPA_TOAST_BODY)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$title</text><text>$body</text></binding></visual>{audio}</toast>")
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))"#;
+
+/// The command that shows one notification on `platform`, or `None` where
+/// Tempa has no way to show one.
+pub(crate) fn notification_command(
+    platform: Platform,
+    title: &str,
+    body: &str,
+    sound: bool,
+) -> Option<std::process::Command> {
+    match platform {
+        Platform::MacOs => {
+            let script = if sound {
+                "display notification (item 2 of argv) with title (item 1 of argv) sound name \"Glass\""
+            } else {
+                "display notification (item 2 of argv) with title (item 1 of argv)"
+            };
+            let mut command = std::process::Command::new("osascript");
+            command.args([
+                "-e",
+                "on run argv",
+                "-e",
+                script,
+                "-e",
+                "end run",
+                "--",
+                title,
+                body,
+            ]);
+            Some(command)
+        }
+        Platform::FreeDesktop => {
+            let mut command = std::process::Command::new("notify-send");
+            command.args(["--app-name=Tempa", "--icon=dialog-information"]);
+            if sound {
+                // Servers that play sounds honour the standard sound name.
+                command.arg("--hint=string:sound-name:message-new-instant");
+            }
+            command.args(["--", title, body]);
+            Some(command)
+        }
+        Platform::Windows => {
+            let audio = if sound {
+                "<audio src='ms-winsoundevent:Notification.Default'/>"
+            } else {
+                "<audio silent='true'/>"
+            };
+            let mut command = std::process::Command::new("powershell.exe");
+            command
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &TOAST_SCRIPT.replace("{audio}", audio),
+                ])
+                .env(TOAST_TITLE_ENV, title)
+                .env(TOAST_BODY_ENV, body);
+            Some(command)
+        }
+        Platform::Other => None,
+    }
+}
+
 fn toggle(list: &mut Vec<String>, value: &str) {
     match list.iter().position(|v| v == value) {
         Some(i) => {
@@ -672,6 +783,52 @@ fn toggle(list: &mut Vec<String>, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(command: &std::process::Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn env(command: &std::process::Command, key: &str) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn notifications_pass_text_as_data_on_every_platform() {
+        let title = "Fix \"login\" & <ship>";
+        let body = "it's done; $(rm -rf /)";
+
+        let mac = notification_command(Platform::MacOs, title, body, true).unwrap();
+        assert_eq!(mac.get_program(), "osascript");
+        let mac_args = args(&mac);
+        assert_eq!(&mac_args[mac_args.len() - 2..], [title, body]);
+        assert!(mac_args.iter().any(|arg| arg.contains("Glass")));
+
+        let linux = notification_command(Platform::FreeDesktop, title, body, false).unwrap();
+        assert_eq!(linux.get_program(), "notify-send");
+        let linux_args = args(&linux);
+        assert_eq!(&linux_args[linux_args.len() - 3..], ["--", title, body]);
+        assert!(!linux_args.iter().any(|arg| arg.contains("sound-name")));
+        let loud = notification_command(Platform::FreeDesktop, title, body, true).unwrap();
+        assert!(args(&loud).iter().any(|arg| arg.contains("sound-name")));
+
+        let windows = notification_command(Platform::Windows, title, body, false).unwrap();
+        assert_eq!(windows.get_program(), "powershell.exe");
+        let script = args(&windows).pop().unwrap();
+        assert!(!script.contains(title) && !script.contains(body));
+        assert!(script.contains("silent='true'") && !script.contains("{audio}"));
+        assert_eq!(env(&windows, TOAST_TITLE_ENV).as_deref(), Some(title));
+        assert_eq!(env(&windows, TOAST_BODY_ENV).as_deref(), Some(body));
+        let loud = notification_command(Platform::Windows, title, body, true).unwrap();
+        assert!(args(&loud).pop().unwrap().contains("Notification.Default"));
+
+        assert!(notification_command(Platform::Other, title, body, true).is_none());
+    }
 
     fn workflow(trigger: &str, prompt: &str, enabled: bool) -> WorkflowConfig {
         WorkflowConfig {
@@ -782,6 +939,7 @@ mod tests {
             env: vec![],
             default_model: "v1".into(),
             enabled: true,
+            registry: None,
         };
         engine.upsert_custom_provider(custom.clone()).unwrap();
         assert_eq!(engine.custom_providers().unwrap(), vec![custom]);

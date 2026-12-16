@@ -269,6 +269,15 @@ impl TerminalView {
         self.title.clone()
     }
 
+    /// The visible screen as plain text, without trailing blank lines; empty
+    /// before the session starts.
+    pub fn screen_text(&self) -> String {
+        self.terminal
+            .as_ref()
+            .map(Terminal::text_contents)
+            .unwrap_or_default()
+    }
+
     /// Whether the child process is still running.
     pub fn is_alive(&self) -> bool {
         matches!(self.status, Status::Running)
