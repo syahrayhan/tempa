@@ -430,7 +430,8 @@ pub struct AppSettings {
     pub provider_overrides: Vec<ProviderOverride>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
-    /// Tempa chats.
+    /// Tempa chats in every project. Off unless the user turns it on, since
+    /// an agent in one project could then read chats from another.
     pub share_chats_with_agents: bool,
     pub workflows: Vec<WorkflowConfig>,
     pub linear_workspace: String,
@@ -477,7 +478,7 @@ impl Default for AppSettings {
             power_profile: PowerProfile::default(),
             provider_overrides: Vec::new(),
             mcp_servers: Vec::new(),
-            share_chats_with_agents: true,
+            share_chats_with_agents: false,
             workflows: Vec::new(),
             linear_workspace: String::new(),
             jira_site: String::new(),
@@ -1156,13 +1157,17 @@ mod tests {
         assert_eq!(specs[0].args, vec!["--x"]);
         assert_eq!(specs[0].env, vec![("K".to_owned(), "v-a".to_owned())]);
 
-        // Tempa's own server comes last while sharing chats is on.
+        // Tempa's own server comes last once sharing chats is on.
         engine.set_builtin_mcp(Some(tempa_acp::McpServerSpec {
             name: "tempa".into(),
             command: "/Applications/Tempa.app/Contents/MacOS/tempa".into(),
             args: vec!["mcp-server".into()],
             env: Vec::new(),
         }));
+        // Off by default: an agent only gets it once the user opts in.
+        assert_eq!(engine.enabled_mcp_specs().len(), 1);
+        s.share_chats_with_agents = true;
+        engine.save_settings(&s).unwrap();
         let names: Vec<_> = engine
             .enabled_mcp_specs()
             .into_iter()
