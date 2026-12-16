@@ -42,6 +42,9 @@ fn session(native: Option<&str>, last_run: u32) -> ProviderSession {
         context_window: None,
         used_tokens: None,
         created_at: 0,
+        cost_micros: None,
+        native_cost_micros: None,
+        cost_currency: None,
     }
 }
 

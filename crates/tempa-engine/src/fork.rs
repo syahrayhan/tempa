@@ -197,6 +197,9 @@ impl Engine {
             context_window: None,
             used_tokens: None,
             created_at: now_ms(),
+            cost_micros: None,
+            native_cost_micros: None,
+            cost_currency: None,
         };
         store.upsert_session(&session)?;
         Ok(session.id)

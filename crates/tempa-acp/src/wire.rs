@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::event::{
     AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption, ModelOption,
     PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig, TerminalAuth, ToolDiff,
-    ToolKind, ToolStatus,
+    ToolKind, ToolStatus, UsageCost,
 };
 
 /// Protocol version this client speaks.
@@ -83,6 +83,14 @@ fn default_plan_status() -> PlanStatus {
 struct UsageWire {
     used: u64,
     size: u64,
+    #[serde(default)]
+    cost: Option<CostWire>,
+}
+
+#[derive(Deserialize)]
+struct CostWire {
+    amount: f64,
+    currency: String,
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
@@ -322,6 +330,10 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
                 session_id,
                 used_tokens: u.used,
                 context_window: u.size,
+                cost: u.cost.map(|c| UsageCost {
+                    amount: c.amount,
+                    currency: c.currency,
+                }),
             }]
         }),
         "config_option_update" => update.get("configOptions").map(|c| {
@@ -630,7 +642,26 @@ mod tests {
             vec![AgentEvent::Usage {
                 session_id: "s1".into(),
                 used_tokens: 5,
-                context_window: 10
+                context_window: 10,
+                cost: None,
+            }]
+        );
+        let e = events(json!({
+            "sessionUpdate": "usage_update",
+            "used": 5,
+            "size": 10,
+            "cost": {"amount": 0.25, "currency": "USD"}
+        }));
+        assert_eq!(
+            e,
+            vec![AgentEvent::Usage {
+                session_id: "s1".into(),
+                used_tokens: 5,
+                context_window: 10,
+                cost: Some(UsageCost {
+                    amount: 0.25,
+                    currency: "USD".into()
+                }),
             }]
         );
     }

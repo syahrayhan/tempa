@@ -143,7 +143,53 @@ pub struct ProviderSession {
     pub context_window: Option<u32>,
     /// Tokens the provider last reported as used in this session.
     pub used_tokens: Option<u32>,
+    /// Everything this session has cost, in millionths of `cost_currency`,
+    /// summed over every native session the provider started for it.
+    #[serde(default)]
+    pub cost_micros: Option<i64>,
+    /// The cost the current native session last reported, in millionths;
+    /// `None` once that native session is abandoned.
+    #[serde(default)]
+    pub native_cost_micros: Option<i64>,
+    /// ISO 4217 code the provider reports costs in.
+    #[serde(default)]
+    pub cost_currency: Option<String>,
     pub created_at: TimestampMs,
+}
+
+impl ProviderSession {
+    /// Forgets the provider's own session, which is gone or abandoned. What
+    /// it cost stays in [`Self::cost_micros`].
+    pub fn drop_native(&mut self) {
+        self.native_session_id = None;
+        self.used_tokens = None;
+        self.native_cost_micros = None;
+    }
+
+    /// Takes in a cost the provider reported, cumulative for its current
+    /// native session, and adds what is new to [`Self::cost_micros`]. A
+    /// smaller figure than the last one means a new native session began.
+    /// A report in another currency than the earlier ones starts over.
+    pub fn record_cost(&mut self, amount: f64, currency: &str) {
+        if !amount.is_finite() || amount < 0.0 {
+            return;
+        }
+        let reported = (amount * 1_000_000.0).round() as i64;
+        let currency = currency.trim().to_uppercase();
+        if self.cost_currency.as_deref() != Some(currency.as_str()) {
+            self.cost_micros = None;
+            self.native_cost_micros = None;
+            self.cost_currency = Some(currency);
+        }
+        let previous = self.native_cost_micros.unwrap_or(0);
+        let added = if reported >= previous {
+            reported - previous
+        } else {
+            reported
+        };
+        self.cost_micros = Some(self.cost_micros.unwrap_or(0).saturating_add(added));
+        self.native_cost_micros = Some(reported);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +548,41 @@ pub struct Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cost_adds_up_across_native_sessions() {
+        let mut session = ProviderSession {
+            id: ProviderSessionId::generate(),
+            thread_id: ThreadId::generate(),
+            provider: "claude".into(),
+            model: "default".into(),
+            native_session_id: Some("n1".into()),
+            last_completed_run_ordinal: 0,
+            context_window: None,
+            used_tokens: None,
+            created_at: 0,
+            cost_micros: None,
+            native_cost_micros: None,
+            cost_currency: None,
+        };
+        session.record_cost(0.10, "usd");
+        session.record_cost(0.25, "USD");
+        assert_eq!(session.cost_micros, Some(250_000));
+        // A new native session reports from zero again.
+        session.drop_native();
+        session.record_cost(0.05, "USD");
+        assert_eq!(session.cost_micros, Some(300_000));
+        // A smaller figure without a drop also means a new native session.
+        session.record_cost(0.01, "USD");
+        assert_eq!(session.cost_micros, Some(310_000));
+        // Nonsense is ignored; another currency starts over.
+        session.record_cost(f64::NAN, "USD");
+        session.record_cost(-1.0, "USD");
+        assert_eq!(session.cost_micros, Some(310_000));
+        session.record_cost(2.0, "EUR");
+        assert_eq!(session.cost_micros, Some(2_000_000));
+        assert_eq!(session.cost_currency.as_deref(), Some("EUR"));
+    }
 
     #[test]
     fn generated_ids_are_unique_and_time_ordered() {

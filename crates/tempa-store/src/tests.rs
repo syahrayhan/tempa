@@ -55,6 +55,9 @@ fn session_in(
         context_window: Some(200_000),
         used_tokens: None,
         created_at: at,
+        cost_micros: None,
+        native_cost_micros: None,
+        cost_currency: None,
     };
     store.upsert_session(&session).unwrap();
     session
@@ -1639,11 +1642,45 @@ fn v1_database_upgrades_to_v2() {
     let version: i64 = store
         .with_conn(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, crate::schema::MIGRATIONS.len() as i64);
 
     let project = project(&store);
     let thread = thread_in(&store, &project, "t", 1);
     let it = item(&thread, ItemKind::UserMessage, "x", 2);
     store.insert_item(&it).unwrap();
     assert!(store.toggle_item_bookmark(&it.id, 3).unwrap());
+}
+
+#[test]
+fn v2_sessions_keep_their_rows_and_gain_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v2.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::schema::MIGRATIONS[0]).unwrap();
+        conn.execute_batch(crate::schema::MIGRATIONS[1]).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects VALUES ('p', 'p', '/tmp/p', 0);
+             INSERT INTO threads (id, project_id, title, status, created_at, updated_at)
+                 VALUES ('t', 'p', 't', 'idle', 0, 0);
+             INSERT INTO provider_sessions
+                 (id, thread_id, provider, model, last_completed_run_ordinal,
+                  used_tokens, created_at)
+                 VALUES ('s', 't', 'claude', 'default', 2, 900, 0);",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let mut session = store.get_session(&"s".to_string().into()).unwrap().unwrap();
+    assert_eq!(session.used_tokens, Some(900));
+    assert_eq!(session.cost_micros, None);
+
+    session.record_cost(1.25, "USD");
+    store.upsert_session(&session).unwrap();
+    let stored = store.get_session(&session.id).unwrap().unwrap();
+    assert_eq!(stored.cost_micros, Some(1_250_000));
+    assert_eq!(stored.native_cost_micros, Some(1_250_000));
+    assert_eq!(stored.cost_currency.as_deref(), Some("USD"));
 }

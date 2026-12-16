@@ -675,6 +675,40 @@ pub(super) fn compact(value: u64) -> String {
     }
 }
 
+/// What a thread's agents have cost so far, in millionths of the currency,
+/// summed over its sessions. `None` when no agent reported a cost, or when
+/// they reported in more than one currency.
+pub(super) fn thread_cost(sessions: &[ProviderSession]) -> Option<(i64, String)> {
+    let mut total: Option<(i64, String)> = None;
+    for session in sessions {
+        let (Some(micros), Some(currency)) = (session.cost_micros, &session.cost_currency) else {
+            continue;
+        };
+        match &mut total {
+            None => total = Some((micros, currency.clone())),
+            Some((sum, seen)) if seen == currency => *sum = sum.saturating_add(micros),
+            Some(_) => return None,
+        }
+    }
+    total
+}
+
+/// A cost for the status line: "$0.42", "<$0.01", or "1.20 EUR".
+pub(super) fn format_cost(micros: i64, currency: &str) -> String {
+    let amount = micros as f64 / 1_000_000.0;
+    let symbol = match currency {
+        "USD" => Some("$"),
+        "EUR" => Some("\u{20ac}"),
+        "GBP" => Some("\u{a3}"),
+        _ => None,
+    };
+    match symbol {
+        Some(symbol) if micros > 0 && amount < 0.01 => format!("<{symbol}0.01"),
+        Some(symbol) => format!("{symbol}{amount:.2}"),
+        None => format!("{amount:.2} {currency}"),
+    }
+}
+
 /// The handoff token cap in effect, for the "used / cap" readout.
 pub(super) fn tempa_engine_token_cap() -> u64 {
     tempa_handoff::token_cap_from_env() as u64
@@ -1357,6 +1391,41 @@ mod tests {
             DiffMode::Unified
         ));
         assert!(matches!(diff_mode_for(DiffLayout::Split), DiffMode::Split));
+    }
+
+    #[test]
+    fn thread_cost_sums_one_currency_only() {
+        let session = |micros: Option<i64>, currency: Option<&str>| ProviderSession {
+            id: tempa_core::ProviderSessionId::generate(),
+            thread_id: ThreadId::generate(),
+            provider: "claude".into(),
+            model: "default".into(),
+            native_session_id: None,
+            last_completed_run_ordinal: 0,
+            context_window: None,
+            used_tokens: None,
+            created_at: 0,
+            cost_micros: micros,
+            native_cost_micros: None,
+            cost_currency: currency.map(str::to_owned),
+        };
+        assert_eq!(thread_cost(&[session(None, None)]), None);
+        assert_eq!(
+            thread_cost(&[
+                session(Some(100_000), Some("USD")),
+                session(None, None),
+                session(Some(50_000), Some("USD")),
+            ]),
+            Some((150_000, "USD".to_owned()))
+        );
+        assert_eq!(
+            thread_cost(&[session(Some(1), Some("USD")), session(Some(1), Some("EUR"))]),
+            None
+        );
+        assert_eq!(format_cost(420_000, "USD"), "$0.42");
+        assert_eq!(format_cost(3_000, "USD"), "<$0.01");
+        assert_eq!(format_cost(0, "USD"), "$0.00");
+        assert_eq!(format_cost(1_200_000, "JPY"), "1.20 JPY");
     }
 
     #[test]

@@ -109,11 +109,13 @@ impl Engine {
                 context_window: None,
                 used_tokens: None,
                 created_at: now_ms(),
+                cost_micros: None,
+                native_cost_micros: None,
+                cost_currency: None,
             },
         };
         if !native_alive {
-            session.native_session_id = None;
-            session.used_tokens = None;
+            session.drop_native();
         }
         store.upsert_session(&session)?;
 
@@ -291,8 +293,7 @@ impl Engine {
         let selection = match first {
             Ok(selection) => selection,
             Err(HandoffError::BudgetExhausted) if session.native_session_id.is_some() => {
-                session.native_session_id = None;
-                session.used_tokens = None;
+                session.drop_native();
                 self.inner.store.upsert_session(session)?;
                 match self.select_handoff(
                     session,
