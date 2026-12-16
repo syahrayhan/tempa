@@ -206,6 +206,26 @@ impl Look {
 }
 
 /// A clickable card: accent border and wash when selected, hover tint otherwise.
+/// What to tell the user after a test notification, for this platform.
+fn test_notification_status() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Sent. If macOS asks, choose Allow. Nothing showed up? Check Notification settings."
+    } else if cfg!(windows) {
+        "Sent. Nothing showed up? Check that notifications are on in Windows Settings."
+    } else {
+        "Sent. Nothing showed up? Tempa uses notify-send, from your distribution's libnotify package."
+    }
+}
+
+/// The hint shown beside the test button where Tempa has no settings page to open.
+fn other_platform_notification_hint() -> &'static str {
+    if cfg!(windows) {
+        "Shown as Windows toasts."
+    } else {
+        "Shown through notify-send on Linux."
+    }
+}
+
 fn selectable(id: SharedString, look: &Look, selected: bool) -> Stateful<Div> {
     let hover = look.hover;
     div()
@@ -533,10 +553,7 @@ impl OnboardingView {
             )
         })
         .detach();
-        self.status = Some(
-            "Sent. If macOS asks, choose Allow. Nothing showed up? Check Notification settings."
-                .into(),
-        );
+        self.status = Some(test_notification_status().into());
         cx.notify();
     }
 
@@ -869,7 +886,7 @@ impl OnboardingView {
                     .outline()
                     .icon(IconName::BellRing)
                     .label("Send a test notification")
-                    .disabled(!mac || !s.desktop_notifications)
+                    .disabled(!s.desktop_notifications)
                     .on_click(cx.listener(|this, _, _, cx| this.test_notification(cx))),
             )
             .when(mac, |d| {
@@ -887,7 +904,7 @@ impl OnboardingView {
                     div()
                         .text_xs()
                         .text_color(look.muted)
-                        .child("Desktop notifications are available on macOS."),
+                        .child(other_platform_notification_hint()),
                 )
             })
             .into_any_element();
