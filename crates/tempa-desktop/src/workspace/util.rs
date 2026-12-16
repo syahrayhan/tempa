@@ -389,10 +389,11 @@ pub(super) enum SlashCommand {
     Model,
     Agent,
     Goal,
+    Btw,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 19] = [
+    pub(super) const ALL: [SlashCommand; 20] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -412,6 +413,7 @@ impl SlashCommand {
         SlashCommand::Model,
         SlashCommand::Agent,
         SlashCommand::Goal,
+        SlashCommand::Btw,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -435,6 +437,7 @@ impl SlashCommand {
             SlashCommand::Model => "/model",
             SlashCommand::Agent => "/agent",
             SlashCommand::Goal => "/goal",
+            SlashCommand::Btw => "/btw",
         }
     }
 
@@ -461,6 +464,7 @@ impl SlashCommand {
             SlashCommand::Goal => {
                 "Work until the project check passes: /goal <task>, or /goal to stop"
             }
+            SlashCommand::Btw => "Ask a side question without interrupting the agent",
         }
     }
 
@@ -473,6 +477,7 @@ impl SlashCommand {
                 | SlashCommand::Remember
                 | SlashCommand::Compare
                 | SlashCommand::Goal
+                | SlashCommand::Btw
         )
     }
 }
@@ -1444,6 +1449,17 @@ mod tests {
         assert_eq!(
             slash_parse("/remember"),
             Some((SlashCommand::Remember, String::new()))
+        );
+        assert_eq!(
+            slash_parse("/btw  what is it changing right now? "),
+            Some((
+                SlashCommand::Btw,
+                "what is it changing right now?".to_string()
+            ))
+        );
+        assert_eq!(
+            slash_parse("/btw"),
+            Some((SlashCommand::Btw, String::new()))
         );
         assert_eq!(slash_parse("/nope"), None);
         assert_eq!(slash_parse("hello /model"), None);

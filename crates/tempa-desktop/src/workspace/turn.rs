@@ -957,6 +957,7 @@ impl Workspace {
             SlashCommand::Export => self.export_thread(cx),
             SlashCommand::Model => self.slash_model(args, cx),
             SlashCommand::Agent => self.slash_agent(args, cx),
+            SlashCommand::Btw => self.slash_btw(args, window, cx),
         }
         cx.notify();
     }
