@@ -341,6 +341,9 @@ pub struct CustomProviderConfig {
     pub default_model: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Set when the provider was added from the ACP Registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<crate::registry::RegistryInstall>,
 }
 
 fn default_model_name() -> String {
@@ -922,6 +925,7 @@ mod tests {
             env: vec![],
             default_model: "v1".into(),
             enabled: true,
+            registry: None,
         };
         engine.upsert_custom_provider(custom.clone()).unwrap();
         assert_eq!(engine.custom_providers().unwrap(), vec![custom]);

@@ -1,7 +1,7 @@
 //! Application settings surface (`Cmd+,` / `Ctrl+,`): a navigation rail and a
 //! scrollable pane with eight tabs.
-//! - **Providers**: ACP agents, Tempa's own provider accounts, per-provider
-//!   binary overrides, custom providers.
+//! - **Providers**: ACP agents, Tempa's own provider accounts, agents from the
+//!   ACP Registry, per-provider binary overrides, custom providers.
 //! - **Appearance**: colour mode, theme presets, typography, chat width, diff layout.
 //! - **Behavior**: send shortcut, streaming, default modes, composer toggles.
 //! - **Threads & Projects**: isolation, confirmations, sidebar, title prompt.
@@ -11,6 +11,7 @@
 //! - **Storage & About**: disk use, worktree pruning, diagnostics.
 
 mod providers;
+mod registry;
 mod tabs;
 
 use std::collections::HashMap;
@@ -280,6 +281,10 @@ pub struct SettingsView {
     new_account_label: Entity<InputState>,
     /// Auth key of the account whose removal awaits confirmation.
     confirm_remove: Option<String>,
+    /// The ACP Registry: what was read, what is being added, sign-ins.
+    registry: registry::RegistryState,
+    registry_search: Entity<InputState>,
+    _registry_search_changed: Subscription,
     // Appearance
     color_background: Entity<InputState>,
     color_sidebar: Entity<InputState>,
@@ -340,6 +345,16 @@ impl SettingsView {
         let new_account_label = new_input(window, cx, "Account name (optional, e.g. Work)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
+        let registry_search = new_input(window, cx, "Search the registry (name, author, …)", "");
+        let registry_search_changed = cx.subscribe_in(
+            &registry_search,
+            window,
+            |_, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         let title_instructions = new_input(
             window,
             cx,
@@ -404,6 +419,9 @@ impl SettingsView {
             accounts: HashMap::new(),
             new_account_label,
             confirm_remove: None,
+            registry: registry::RegistryState::default(),
+            registry_search,
+            _registry_search_changed: registry_search_changed,
             color_background,
             color_sidebar,
             color_surface,
@@ -434,6 +452,7 @@ impl SettingsView {
         };
         view.refresh_agents();
         view.probe_all_auth(cx);
+        view.open_registry(cx);
         view
     }
 
@@ -484,6 +503,7 @@ impl SettingsView {
         }
         if tab == SettingsTab::Providers {
             self.probe_all_auth(cx);
+            self.open_registry(cx);
         }
         if tab == SettingsTab::Storage {
             self.refresh_stats(cx);

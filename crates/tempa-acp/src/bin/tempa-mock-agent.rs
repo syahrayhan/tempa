@@ -19,7 +19,9 @@
 //!
 //! With `TEMPA_MOCK_REQUIRE_AUTH=1` the agent advertises the auth method
 //! `mock-login` and answers `session/new` with error -32000 until the client
-//! called `authenticate` with it.
+//! called `authenticate` with it. With `TEMPA_MOCK_TERMINAL_AUTH=1` as well,
+//! a client that advertises `clientCapabilities.auth.terminal` is also offered
+//! the terminal method `mock-terminal` (`--login`, `TEMPA_MOCK_LOGIN=1`).
 //!
 //! `TEMPA_MOCK_ECHO_ENV=A,B` makes every turn start with a message chunk
 //! `[env A=<value>;B=<unset>] ` reporting those environment variables.
@@ -135,6 +137,10 @@ struct Mock {
     used_tokens: u64,
     require_auth: bool,
     authenticated: bool,
+    /// Offer the terminal sign-in method too (`TEMPA_MOCK_TERMINAL_AUTH=1`).
+    terminal_auth: bool,
+    /// The client advertised `clientCapabilities.auth.terminal`.
+    client_runs_terminal_auth: bool,
     can_resume: bool,
     can_load: bool,
 }
@@ -281,11 +287,20 @@ impl Mock {
     }
 
     fn auth_methods(&self) -> Value {
-        if self.require_auth {
-            json!([{"id": AUTH_METHOD, "name": "Mock login"}])
-        } else {
-            json!([])
+        if !self.require_auth {
+            return json!([]);
         }
+        let mut methods = vec![json!({"id": AUTH_METHOD, "name": "Mock login"})];
+        if self.terminal_auth && self.client_runs_terminal_auth {
+            methods.push(json!({
+                "id": "mock-terminal",
+                "name": "Mock terminal login",
+                "type": "terminal",
+                "args": ["--login"],
+                "env": {"TEMPA_MOCK_LOGIN": "1"},
+            }));
+        }
+        json!(methods)
     }
 
     fn next_message(&mut self) -> Option<Value> {
@@ -302,6 +317,10 @@ impl Mock {
             "initialize" => {
                 self.can_write = params
                     .pointer("/clientCapabilities/fs/writeTextFile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.client_runs_terminal_auth = params
+                    .pointer("/clientCapabilities/auth/terminal")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 respond(
@@ -774,6 +793,8 @@ fn main() {
         used_tokens: 0,
         require_auth: std::env::var("TEMPA_MOCK_REQUIRE_AUTH").is_ok_and(|v| v == "1"),
         authenticated: false,
+        terminal_auth: std::env::var("TEMPA_MOCK_TERMINAL_AUTH").is_ok_and(|v| v == "1"),
+        client_runs_terminal_auth: false,
         can_resume: matches!(restore.as_str(), "resume" | "both"),
         can_load: matches!(restore.as_str(), "load" | "both"),
     };
