@@ -218,6 +218,7 @@ impl Engine {
     /// branch is kept.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let mut thread = self.thread_of(thread_id)?;
+        self.end_spotlight_of(&thread)?;
         if remove_worktree && let Some(path) = thread.worktree_path.clone() {
             let shared = self
                 .inner
@@ -265,6 +266,7 @@ impl Engine {
     /// left on disk untouched, and deleting the thread still succeeds.
     pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
+        self.end_spotlight_of(&thread)?;
         if remove_worktree && let Some(path) = thread.worktree_path.clone() {
             let shared = self
                 .inner

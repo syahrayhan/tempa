@@ -24,6 +24,7 @@ mod issues;
 mod patch;
 mod pr;
 mod repo;
+mod spotlight;
 
 pub use branch::{
     BranchInfo, checkout_branch, create_branch, is_protected_branch, list_branches,
@@ -55,3 +56,4 @@ pub use pr::{
     parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
 };
 pub use repo::{Repo, Worktree};
+pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
