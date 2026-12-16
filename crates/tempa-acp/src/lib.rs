@@ -47,7 +47,7 @@ pub use error::{AcpError, Result};
 pub use event::{
     AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec, ModeOption,
     ModelOption, PermissionDecision, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
-    PromptBlock, SessionConfig, ToolDiff, ToolKind, ToolStatus, UsageCost,
+    PromptBlock, SessionConfig, TerminalAuth, ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
