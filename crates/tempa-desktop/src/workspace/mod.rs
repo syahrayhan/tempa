@@ -422,8 +422,8 @@ mod render;
 mod resume;
 mod rewind;
 mod scripts;
-mod spotlight;
 mod side_chat;
+mod spotlight;
 mod threads;
 mod turn;
 mod util;
@@ -906,7 +906,6 @@ impl Workspace {
         let workdir = open.workdir.clone();
         cx.spawn(async move |this, cx| {
             let (branches, pr, checks, merged, spotlight) = cx
-            let (branches, pr, checks, merged) = cx
                 .background_spawn(async move {
                     let pr = engine.current_pr(&thread_id).unwrap_or_default();
                     let checks = if pr.is_some() {
@@ -920,7 +919,6 @@ impl Workspace {
                     let branches = engine.branches(&thread_id).unwrap_or_default();
                     let spotlight = engine.spotlight(&project_id).unwrap_or_default();
                     (branches, pr, checks, merged, spotlight)
-                    (branches, pr, checks, merged)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
