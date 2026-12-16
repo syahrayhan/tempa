@@ -334,6 +334,26 @@ impl Workspace {
                     .map(|thread| (thread, &entry.project))
             })
             .collect();
+        let needing: Vec<(&Thread, &Project, &'static str)> = self
+            .threads_needing_you()
+            .into_iter()
+            .filter(|(thread, project, _)| matches(thread, project) && !is_snoozed(thread))
+            .collect();
+        if !needing.is_empty() {
+            rows.push(self.section_label("Needs you", Some(needing.len()), cx));
+            for (thread, project, reason) in needing {
+                let tag = format!("{reason} \u{b7} {}", project.name);
+                rows.push(self.render_thread_row(
+                    thread,
+                    "needs-you",
+                    Some(&tag),
+                    open_id.as_ref(),
+                    now,
+                    cx,
+                ));
+            }
+        }
+
         if !pinned.is_empty() {
             rows.push(self.section_label("Pinned", None, cx));
             for (thread, project) in pinned {

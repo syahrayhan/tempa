@@ -1,0 +1,114 @@
+//! The sidebar's "Needs you" section: threads waiting on the user, across
+//! every project, so nothing sits unnoticed in a collapsed group.
+
+use super::*;
+
+/// Why a thread needs the user, most pressing first; `None` when it doesn't.
+pub(super) fn needs_you_reason(
+    status: ThreadStatus,
+    unseen: bool,
+    check_failed: bool,
+    queue_paused: bool,
+) -> Option<&'static str> {
+    match status {
+        ThreadStatus::NeedsApproval => Some("Needs approval"),
+        // A failure the user has already looked at stays in its group.
+        ThreadStatus::Failed => unseen.then_some("Failed"),
+        ThreadStatus::Running | ThreadStatus::Archived => None,
+        ThreadStatus::Idle if check_failed => Some("Check fails"),
+        ThreadStatus::Idle if queue_paused => Some("Queue paused"),
+        ThreadStatus::Idle if unseen => Some("Done, not seen yet"),
+        ThreadStatus::Idle => None,
+    }
+}
+
+/// Order of reasons in the section.
+fn urgency(reason: &str) -> u8 {
+    match reason {
+        "Needs approval" => 0,
+        "Failed" => 1,
+        "Check fails" => 2,
+        "Queue paused" => 3,
+        _ => 4,
+    }
+}
+
+impl Workspace {
+    /// Threads that need the user, with the reason, most pressing first.
+    pub(super) fn threads_needing_you(&self) -> Vec<(&Thread, &Project, &'static str)> {
+        let open_id = self.open.as_ref().map(|open| &open.thread.id);
+        let mut out: Vec<(&Thread, &Project, &'static str)> = self
+            .projects
+            .iter()
+            .flat_map(|entry| {
+                entry.threads.iter().filter_map(|thread| {
+                    let check_failed = matches!(
+                        self.checks.get(&thread.id),
+                        Some(checks::CheckView::Done(outcome)) if !outcome.passed
+                    );
+                    let paused = self.queue.is_paused(&thread.id) && self.queue.has(&thread.id);
+                    // The thread on screen is already in front of the user,
+                    // unless it waits on a decision.
+                    let on_screen = open_id == Some(&thread.id);
+                    let reason = needs_you_reason(
+                        thread.status,
+                        self.unseen.contains(&thread.id) && !on_screen,
+                        check_failed && !on_screen,
+                        paused && !on_screen,
+                    )?;
+                    Some((thread, &entry.project, reason))
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            urgency(a.2)
+                .cmp(&urgency(b.2))
+                .then(b.0.updated_at.cmp(&a.0.updated_at))
+        });
+        out
+    }
+
+    /// Marks a thread's finished turn as not yet seen when it ended off
+    /// screen.
+    pub(super) fn mark_unseen(&mut self, thread_id: &ThreadId) {
+        let on_screen = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *thread_id);
+        if !on_screen {
+            self.unseen.insert(thread_id.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decisions_come_before_finished_work() {
+        use ThreadStatus::*;
+        assert_eq!(
+            needs_you_reason(NeedsApproval, false, false, false),
+            Some("Needs approval")
+        );
+        assert_eq!(needs_you_reason(Failed, true, true, true), Some("Failed"));
+        assert_eq!(needs_you_reason(Failed, false, false, false), None);
+        assert_eq!(
+            needs_you_reason(Idle, true, true, false),
+            Some("Check fails")
+        );
+        assert_eq!(
+            needs_you_reason(Idle, true, false, true),
+            Some("Queue paused")
+        );
+        assert_eq!(
+            needs_you_reason(Idle, true, false, false),
+            Some("Done, not seen yet")
+        );
+        assert_eq!(needs_you_reason(Idle, false, false, false), None);
+        assert_eq!(needs_you_reason(Running, true, true, true), None);
+        assert_eq!(needs_you_reason(Archived, true, false, false), None);
+        assert!(urgency("Needs approval") < urgency("Done, not seen yet"));
+    }
+}
