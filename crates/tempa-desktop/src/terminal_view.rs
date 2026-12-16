@@ -255,6 +255,15 @@ impl TerminalView {
         }
     }
 
+    /// The last `max_lines` lines of output, scrollback included, as plain
+    /// text. Empty before the shell starts.
+    pub fn recent_text(&self, max_lines: usize) -> String {
+        self.terminal
+            .as_ref()
+            .map(|terminal| terminal.recent_text(max_lines))
+            .unwrap_or_default()
+    }
+
     /// The window title the application running in the terminal has set.
     pub fn title(&self) -> Option<SharedString> {
         self.title.clone()

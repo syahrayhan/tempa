@@ -209,6 +209,43 @@ impl Workspace {
         tabs.get(ix.min(tabs.len().checked_sub(1)?))
     }
 
+    /// Puts the active shell's recent output into the composer, so the agent
+    /// sees the error or log without copy and paste.
+    pub(super) fn terminal_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            self.notice = Some("Open a thread to send terminal output to it.".into());
+            cx.notify();
+            return;
+        }
+        let Some(view) = self.active_terminal_view() else {
+            return;
+        };
+        let ix = self
+            .active_terminal
+            .get(&self.terminal_dir())
+            .copied()
+            .unwrap_or(0);
+        let view = view.read(cx);
+        let output = view.recent_text(TERMINAL_EXCERPT_LINES);
+        let label = view
+            .label()
+            .map(|label| label.to_string())
+            .unwrap_or_else(|| format!("Shell {}", ix + 1));
+        if output.trim().is_empty() {
+            self.notice = Some("That shell has no output yet.".into());
+            cx.notify();
+            return;
+        }
+        let current = self.composer.read(cx).value().trim_end().to_string();
+        let gap = if current.is_empty() { "" } else { "\n\n" };
+        let value = format!("{current}{gap}{}", terminal_excerpt(&output, &label));
+        self.composer.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(terminal) = self.active_terminal_view() {
             terminal.read(cx).focus_handle().focus(window, cx);

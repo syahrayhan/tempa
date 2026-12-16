@@ -3609,6 +3609,17 @@ impl Workspace {
                                 })),
                         )
                         .child(
+                            Button::new("terminal-to-chat")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::MessageSquare)
+                                .label("Send to chat")
+                                .tooltip("Put this shell's recent output in the message box")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.terminal_to_chat(window, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("terminal-clear")
                                 .ghost()
                                 .xsmall()

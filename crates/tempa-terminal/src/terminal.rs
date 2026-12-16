@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, build_screen};
+use crate::screen::{Screen, build_screen, recent_lines};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -469,6 +469,12 @@ impl Terminal {
         self.inner.wakeup_pending.store(false, Ordering::SeqCst);
         let title = lock(&self.inner.title).clone();
         build_screen(&lock(&self.inner.term), scroll_offset, title)
+    }
+
+    /// The last `max_lines` lines of scrollback and screen as plain text,
+    /// oldest first, without trailing spaces or trailing empty lines.
+    pub fn recent_text(&self, max_lines: usize) -> String {
+        recent_lines(&lock(&self.inner.term), max_lines).join("\n")
     }
 
     /// The visible screen as plain text: rows joined by `\n`, without
