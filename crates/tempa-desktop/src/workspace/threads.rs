@@ -474,6 +474,7 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
+        self.drop_split(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         self.reload_projects();
         if self
@@ -560,6 +561,7 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|gone| gone == thread_id);
+        self.drop_split(|gone| gone == thread_id);
         self.reload_projects();
         if self
             .open

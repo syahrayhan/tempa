@@ -427,6 +427,8 @@ pub struct Workspace {
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
     side_chat_input: Entity<InputState>,
+    /// A second chat shown beside the open one.
+    split: Option<split::SplitPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -452,6 +454,7 @@ mod rewind;
 mod scripts;
 mod side_chat;
 mod spec;
+mod split;
 mod spotlight;
 mod threads;
 mod turn;
@@ -751,6 +754,7 @@ impl Workspace {
             last_quit_press: None,
             side_chats: HashMap::new(),
             side_chat_input,
+            split: None,
             settings,
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
@@ -809,6 +813,8 @@ impl Workspace {
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.unseen.remove(thread_id);
+        // A chat is never shown in both halves of the split.
+        self.drop_split(|split| split == thread_id);
         let view = match self.engine.thread_view(thread_id) {
             Ok(view) => view,
             Err(error) => {

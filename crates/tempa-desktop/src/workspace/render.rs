@@ -1352,6 +1352,7 @@ impl Workspace {
         let (snooze_owner, snooze_id) = (owner.clone(), thread_id.clone());
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
+        let (split_owner, split_id) = (owner.clone(), thread_id.clone());
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
         let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
         menu.item(
@@ -1381,6 +1382,11 @@ impl Workspace {
         .item(
             PopupMenuItem::new("Fork thread").on_click(move |_, window, cx| {
                 let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+            }),
+        )
+        .item(
+            PopupMenuItem::new("Open in split view").on_click(move |_, _, cx| {
+                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
             }),
         )
         .separator()
@@ -4227,7 +4233,21 @@ impl Render for Workspace {
                 Some((review, _)) => review.clone().into_any_element(),
                 None => self.render_chat(open, cx),
             },
-            (Some(open), Panel::Chat) => self.render_chat(open, cx),
+            (Some(open), Panel::Chat) => match self.render_split(cx) {
+                Some(split) => h_resizable("chat-split")
+                    .child(
+                        resizable_panel()
+                            .size_range(px(320.)..px(8000.))
+                            .child(self.render_chat(open, cx)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(280.)..px(8000.))
+                            .child(split),
+                    )
+                    .into_any_element(),
+                None => self.render_chat(open, cx),
+            },
         };
         let terminal = self.render_terminal(cx);
         let right_dock = self.render_right_dock(cx);
