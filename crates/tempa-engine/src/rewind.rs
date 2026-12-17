@@ -21,6 +21,16 @@ pub(crate) fn run_checkpoint_label(thread_id: &ThreadId, ordinal: u32) -> String
     format!("run-{ordinal} {thread_id}")
 }
 
+/// Whether `label` is one of `thread_id`'s run checkpoints.
+pub(crate) fn is_thread_checkpoint(label: &str, thread_id: &ThreadId) -> bool {
+    label.starts_with("run-") && label.ends_with(&format!(" {thread_id}"))
+}
+
+/// Run checkpoints kept per chat; a rewind further back restores no files.
+pub(crate) const CHECKPOINTS_PER_THREAD: usize = 50;
+/// Checkpoints kept per repository across all chats, as a bound on growth.
+pub(crate) const CHECKPOINTS_PER_REPO: usize = 1000;
+
 impl Engine {
     /// Takes the thread back to just before the user's message `item_id`:
     /// that message's run and every later run are marked rolled back, so they

@@ -289,6 +289,14 @@ impl Engine {
     pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
+        // The chat's run checkpoints can't be rewound to any more.
+        if self.is_repo(&thread)
+            && let Ok(workdir) = self.workdir(&thread)
+        {
+            let _ = tempa_git::prune_checkpoints_where(&workdir, 0, |c| {
+                crate::rewind::is_thread_checkpoint(&c.label, thread_id)
+            });
+        }
         if remove_worktree && let Some(path) = thread.worktree_path.clone() {
             let shared = self
                 .inner

@@ -1,8 +1,8 @@
 mod common;
 
 use tempa_git::{
-    Error, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
-    restore_checkpoint,
+    Error, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_checkpoints_where,
+    prune_old_checkpoints, restore_checkpoint,
 };
 
 struct Snapshot {
@@ -309,4 +309,28 @@ fn prune_keeps_only_the_newest_checkpoints() {
     assert_eq!(prune_old_checkpoints(&t.root, 2).unwrap(), 0);
     assert_eq!(prune_old_checkpoints(&t.root, 0).unwrap(), 2);
     assert!(list_checkpoints(&t.root).unwrap().is_empty());
+}
+
+#[test]
+fn prune_where_leaves_other_checkpoints_alone() {
+    let Some(t) = common::init_with_commit() else {
+        return;
+    };
+    let mut made = Vec::new();
+    for i in 1..=4 {
+        t.write("f.txt", &format!("v{i}\n"));
+        made.push(create_checkpoint(&t.root, &format!("run-{i} a")).unwrap());
+        made.push(create_checkpoint(&t.root, &format!("run-{i} b")).unwrap());
+    }
+    let is_a = |c: &tempa_git::Checkpoint| c.label.ends_with(" a");
+    assert_eq!(prune_checkpoints_where(&t.root, 1, is_a).unwrap(), 3);
+    let left: Vec<String> = list_checkpoints(&t.root)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    assert_eq!(
+        left,
+        ["run-1 b", "run-2 b", "run-3 b", "run-4 a", "run-4 b"]
+    );
 }

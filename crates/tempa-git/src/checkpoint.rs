@@ -148,6 +148,27 @@ pub fn prune_old_checkpoints(dir: &Path, keep_latest: usize) -> Result<usize> {
     Ok(excess)
 }
 
+/// Like [`prune_old_checkpoints`], but only among the checkpoints `matches` selects: the
+/// oldest of those are deleted so that `keep_latest` remain, and every other checkpoint is
+/// left alone. Use it to prune one chat's checkpoints without touching other chats' ones in the
+/// same repository.
+pub fn prune_checkpoints_where(
+    dir: &Path,
+    keep_latest: usize,
+    matches: impl Fn(&Checkpoint) -> bool,
+) -> Result<usize> {
+    let dir = absolute(dir)?;
+    let selected: Vec<Checkpoint> = list_checkpoints(&dir)?
+        .into_iter()
+        .filter(|c| matches(c))
+        .collect();
+    let excess = selected.len().saturating_sub(keep_latest);
+    for c in &selected[..excess] {
+        Git::new(&dir, ["update-ref", "-d", &c.reference]).run()?;
+    }
+    Ok(excess)
+}
+
 /// Finds a checkpoint by full SHA or by a unique prefix of at least 7 characters.
 fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
     let all = list_checkpoints(dir)?;

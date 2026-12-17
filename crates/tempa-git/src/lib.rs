@@ -36,8 +36,8 @@ pub use changes::{
     head_text, status,
 };
 pub use checkpoint::{
-    Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
-    restore_checkpoint,
+    Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints,
+    prune_checkpoints_where, prune_old_checkpoints, restore_checkpoint,
 };
 pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
