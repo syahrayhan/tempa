@@ -2,7 +2,7 @@ mod common;
 
 use tempa_git::{
     ChangeKind, DiffLineKind, Error, FileChange, commit_all, diff_all, diff_between, diff_file,
-    parse_patch, revert_hunk, status,
+    head_text, parse_patch, revert_hunk, status,
 };
 
 fn find<'a>(changes: &'a [FileChange], path: &str) -> &'a FileChange {
@@ -212,6 +212,36 @@ fn diff_file_treats_glob_characters_literally() {
         patch.contains("+bracket") && !patch.contains("+plain"),
         "{patch}"
     );
+}
+
+#[test]
+fn head_text_reads_the_committed_version() {
+    let t = repo!(committed);
+    t.write("src/ünï.txt", "one\ntwo\n");
+    t.commit_all("base");
+    t.write("src/ünï.txt", "one\nTWO\n");
+    t.write("new.txt", "fresh\n");
+
+    assert_eq!(
+        head_text(&t.root, "src/ünï.txt").unwrap().as_deref(),
+        Some("one\ntwo\n")
+    );
+    assert_eq!(
+        head_text(&t.root, &t.path("src/ünï.txt").to_string_lossy())
+            .unwrap()
+            .as_deref(),
+        Some("one\ntwo\n")
+    );
+    assert_eq!(head_text(&t.root, "new.txt").unwrap(), None);
+    assert_eq!(head_text(&t.root, "src").unwrap(), None);
+    assert!(head_text(&t.root, "").is_err());
+}
+
+#[test]
+fn head_text_is_none_without_commits() {
+    let t = repo!();
+    t.write("first.txt", "1\n");
+    assert_eq!(head_text(&t.root, "first.txt").unwrap(), None);
 }
 
 #[test]

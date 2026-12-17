@@ -35,12 +35,14 @@ use tempa_git::{ChangeKind, DiffLineKind, FileChange};
 
 use crate::theme::{self, Palette};
 
+mod edit;
+
 /// Events a [`ReviewView`] emits for its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewEvent {
     /// The user asked to leave the review and go back to the chat.
     Closed,
-    /// A hunk or a whole file was reverted on disk.
+    /// A hunk or a whole file was reverted on disk, or an edited file was saved.
     ChangesReverted,
     /// The user asked to send the collected review comments to the agent. Carries the
     /// comments formatted as Markdown.
@@ -195,6 +197,13 @@ pub struct ReviewView {
     diff_revision: u64,
     files_focus: FocusHandle,
     files_scroll: UniformListScrollHandle,
+    /// The file open in the editor, kept while another file is selected.
+    editing: Option<edit::DiffEdit>,
+    /// The editor, not the diff, shows for the edited file.
+    edit_open: bool,
+    /// The file to edit is being read.
+    edit_loading: bool,
+    _edit_task: Task<()>,
     _changes_task: Task<()>,
     _checkpoints_task: Task<()>,
     _diff_task: Task<()>,
@@ -277,6 +286,10 @@ impl ReviewView {
             diff_revision: 0,
             files_focus,
             files_scroll: UniformListScrollHandle::new(),
+            editing: None,
+            edit_open: false,
+            edit_loading: false,
+            _edit_task: Task::ready(()),
             _changes_task: Task::ready(()),
             _checkpoints_task: Task::ready(()),
             _diff_task: Task::ready(()),
@@ -303,6 +316,7 @@ impl ReviewView {
         self.committing = false;
         self.commit_status = None;
         self.comments.clear();
+        self.reset_editor();
         self._git_task = Task::ready(());
         // Invalidate every request that belongs to the previous worktree.
         self.diff_revision += 1;
@@ -328,6 +342,7 @@ impl ReviewView {
             return;
         }
         self.scope = scope;
+        self.reset_editor();
         self.scope_patches = Arc::default();
         self.phase = Phase::Loading;
         self.changes = Arc::default();
@@ -1648,6 +1663,9 @@ impl ReviewView {
         // A tracked binary file has no hunks, so there is nothing to restore it from here.
         let revertable = !(change.binary && !deletes_on_revert(change.kind));
         let deletes = deletes_on_revert(change.kind);
+        let editing = self.editing_path(&change.path);
+        let editable = self.can_edit(change);
+        let unsaved = self.has_unsaved_edits(&change.path);
         h_flex()
             .h(theme::layout::subbar_h())
             .flex_none()
@@ -1690,7 +1708,20 @@ impl ReviewView {
                         .child(error),
                 )
             })
-            .when(ready && hunks.len() > 1, |this| {
+            .when(editing, |this| this.child(self.render_edit_actions(cx)))
+            .when(!editing && editable, |this| {
+                this.child(
+                    Button::new("review-edit")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::Pencil)
+                        .label(if unsaved { "Edit (unsaved)" } else { "Edit" })
+                        .disabled(busy)
+                        .tooltip("Edit this file here, with its changes marked")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
+                )
+            })
+            .when(!editing && ready && hunks.len() > 1, |this| {
                 this.child(
                     Button::new("review-revert-hunk")
                         .ghost()
@@ -1720,42 +1751,44 @@ impl ReviewView {
                         }),
                 )
             })
-            .child(
-                Button::new("review-stage")
-                    .outline()
-                    .small()
-                    .label("Stage")
-                    .disabled(busy || read_only)
-                    .tooltip("Add this file to the index")
-                    .on_click(cx.listener(|this, _, _, cx| this.stage_selected(true, cx))),
-            )
-            .child(
-                Button::new("review-unstage")
-                    .outline()
-                    .small()
-                    .label("Unstage")
-                    .disabled(busy || read_only)
-                    .tooltip("Remove this file from the index; the file itself is kept")
-                    .on_click(cx.listener(|this, _, _, cx| this.stage_selected(false, cx))),
-            )
-            .child(
-                Button::new("review-revert-file")
-                    .outline()
-                    .danger()
-                    .small()
-                    .icon(IconName::Undo2)
-                    .label("Revert file")
-                    .loading(busy)
-                    .disabled(busy || read_only || !revertable)
-                    .tooltip(if deletes {
-                        "Delete this new file from the working tree"
-                    } else {
-                        "Restore this file to the last commit"
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.confirm_revert_file(window, cx)),
-                    ),
-            )
+            .when(!editing, |this| {
+                this.child(
+                    Button::new("review-stage")
+                        .outline()
+                        .small()
+                        .label("Stage")
+                        .disabled(busy || read_only)
+                        .tooltip("Add this file to the index")
+                        .on_click(cx.listener(|this, _, _, cx| this.stage_selected(true, cx))),
+                )
+                .child(
+                    Button::new("review-unstage")
+                        .outline()
+                        .small()
+                        .label("Unstage")
+                        .disabled(busy || read_only)
+                        .tooltip("Remove this file from the index; the file itself is kept")
+                        .on_click(cx.listener(|this, _, _, cx| this.stage_selected(false, cx))),
+                )
+                .child(
+                    Button::new("review-revert-file")
+                        .outline()
+                        .danger()
+                        .small()
+                        .icon(IconName::Undo2)
+                        .label("Revert file")
+                        .loading(busy)
+                        .disabled(busy || read_only || !revertable)
+                        .tooltip(if deletes {
+                            "Delete this new file from the working tree"
+                        } else {
+                            "Restore this file to the last commit"
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_revert_file(window, cx)),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1764,6 +1797,7 @@ impl ReviewView {
             return self.render_empty(cx);
         };
         let body = match &self.pane {
+            _ if self.editing_path(&change.path) => self.render_editor(cx),
             Pane::Loading | Pane::Empty => self.render_loading("Reading diff\u{2026}", cx),
             Pane::Binary => self.render_centered(
                 cx,

@@ -33,7 +33,7 @@ pub use branch::{
 pub use carry::{CarriedChanges, carry_changes};
 pub use changes::{
     ChangeKind, FileChange, branch_base, diff_all, diff_between, diff_file, diff_since_branch_base,
-    status,
+    head_text, status,
 };
 pub use checkpoint::{
     Checkpoint, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_old_checkpoints,
