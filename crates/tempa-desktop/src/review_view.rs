@@ -150,6 +150,9 @@ struct FileDiff {
 /// A view that lets the user inspect and revert the changes an agent made in a worktree.
 pub struct ReviewView {
     worktree: PathBuf,
+    /// The repositories of a multi-repo project, by name, with the checkout
+    /// this chat uses in each. Empty for a single repository.
+    repositories: Vec<(SharedString, PathBuf)>,
     phase: Phase,
     changes: Arc<Vec<FileChange>>,
     /// Path of the selected file, relative to the repository root.
@@ -266,6 +269,7 @@ impl ReviewView {
             diff,
             refreshing: false,
             reverting: false,
+            repositories: Vec::new(),
             commit_message,
             committing: false,
             commit_status: None,
@@ -322,6 +326,37 @@ impl ReviewView {
         self.diff_revision += 1;
         self._diff_task = Task::ready(());
         self.load_changes(cx);
+    }
+
+    /// Sets the repositories the header can switch between. Shown only when
+    /// there is more than one.
+    pub fn set_repositories(
+        &mut self,
+        repositories: Vec<(SharedString, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.repositories = repositories;
+        cx.notify();
+    }
+
+    /// Shows the changes of another repository of the project. Refused while
+    /// an edit is unsaved, so nothing typed is lost.
+    fn switch_repository(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
+        if worktree == self.worktree {
+            return;
+        }
+        if let Some(edit) = self.editing.as_ref().filter(|edit| edit.dirty) {
+            self.action_error = Some(
+                format!(
+                    "Save or discard your edits to {} before switching repositories.",
+                    edit.path
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.set_worktree(worktree, cx);
     }
 
     /// Reads the status and the selected diff again. The selection is kept when the file still
@@ -1033,6 +1068,41 @@ impl ReviewView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Closed))),
             )
             .child(div().text_sm().font_medium().child("Review"))
+            .when(self.repositories.len() > 1, |this| {
+                let current = self
+                    .repositories
+                    .iter()
+                    .find(|(_, path)| *path == self.worktree)
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| "Repository".into());
+                let repositories = self.repositories.clone();
+                let repo_owner = owner.clone();
+                this.child(
+                    Button::new("review-repository")
+                        .ghost()
+                        .small()
+                        .label(current)
+                        .dropdown_caret(true)
+                        .disabled(busy)
+                        .tooltip("Choose which repository of the project to review")
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.accessibility_label("Repository");
+                            for (name, path) in repositories.iter() {
+                                let owner = repo_owner.clone();
+                                let path = path.clone();
+                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let path = path.clone();
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.switch_repository(path, cx)
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                )
+            })
             .when(matches!(self.phase, Phase::Ready) && count > 0, |this| {
                 this.child(
                     h_flex()

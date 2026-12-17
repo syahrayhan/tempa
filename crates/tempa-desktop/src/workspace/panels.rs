@@ -7,7 +7,11 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let review = cx.new(|cx| ReviewView::new(open.workdir.clone(), window, cx));
         let mode = diff_mode_for(self.settings.default_diff_layout);
-        review.update(cx, |review, cx| review.set_diff_mode(mode, cx));
+        let repositories = self.review_repositories();
+        review.update(cx, |review, cx| {
+            review.set_diff_mode(mode, cx);
+            review.set_repositories(repositories, cx);
+        });
         let subscription = cx.subscribe_in(
             &review,
             window,

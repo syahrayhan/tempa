@@ -78,6 +78,9 @@ pub struct ClientOptions {
     pub client_name: String,
     /// Client version sent in `clientInfo`.
     pub client_version: String,
+    /// More directories the file requests may reach besides the session cwd,
+    /// such as the other repositories of a multi-repo project.
+    pub extra_roots: Vec<PathBuf>,
 }
 
 impl Default for ClientOptions {
@@ -88,6 +91,7 @@ impl Default for ClientOptions {
             allow_fs_write: true,
             client_name: "tempa".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            extra_roots: Vec::new(),
         }
     }
 }
@@ -345,6 +349,14 @@ impl Core {
             .unwrap_or_else(|| self.root.clone())
     }
 
+    /// The root a file request is confined to: the session cwd, or the
+    /// extra root that holds `path`.
+    fn fs_root(&self, session_id: &str, path: &Path) -> PathBuf {
+        let mut roots = vec![self.session_root(session_id)];
+        roots.extend(self.options.extra_roots.iter().cloned());
+        fsops::pick_root(&roots, path)
+    }
+
     // ---- incoming messages -------------------------------------------------
 
     fn handle_line(&self, line: &str) {
@@ -441,7 +453,7 @@ impl Core {
             self.respond_error(id, -32602, "invalid fs/read_text_file params");
             return;
         };
-        let root = self.session_root(&p.session_id);
+        let root = self.fs_root(&p.session_id, Path::new(&p.path));
         match fsops::read_text(&root, Path::new(&p.path), p.line, p.limit) {
             Ok(content) => self.respond(id, json!({"content": content})),
             Err(e) => {
@@ -468,7 +480,7 @@ impl Core {
             self.respond_error(id, -32602, "invalid fs/write_text_file params");
             return;
         };
-        let root = self.session_root(&p.session_id);
+        let root = self.fs_root(&p.session_id, Path::new(&p.path));
         match fsops::write_text(&root, Path::new(&p.path), &p.content) {
             Ok(path) => {
                 self.respond(id, json!({}));

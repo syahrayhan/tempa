@@ -48,6 +48,7 @@ mod permission_rules;
 mod preview;
 mod recorder;
 mod registry;
+mod repos;
 mod resume;
 mod rewind;
 mod schedule;
@@ -97,6 +98,7 @@ pub use registry::{
     RegistryInstall, RegistryListing, built_in_preset, current_target, parse_registry,
     registry_provider_id, safe_auth_env,
 };
+pub use repos::{LinkedRepo, ThreadRepo, repos_note};
 pub use resume::RESTORE_TIMEOUT;
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};

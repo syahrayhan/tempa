@@ -133,6 +133,7 @@ impl Engine {
         };
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
+                self.remove_linked_worktrees(&project.id, path, true);
                 remove_worktree_quietly(&project, path);
             }
             return Err(error.into());
@@ -190,6 +191,7 @@ impl Engine {
             0
         };
         self.prepare_new_worktree(root, &worktree.path);
+        self.create_linked_worktrees(project, &worktree.path, &branch);
         Ok((Some(worktree.path), Some(branch), carried))
     }
 
@@ -251,6 +253,7 @@ impl Engine {
                 });
             if !shared && Path::new(&path).exists() {
                 let project = self.project_of(&thread.project_id)?;
+                self.remove_linked_worktrees(&project.id, Path::new(&path), true);
                 let repo = tempa_git::Repo::discover(&project.root_path)?;
                 repo.remove_worktree(Path::new(&path), true)?;
             }
@@ -302,6 +305,7 @@ impl Engine {
                 // Unknown status counts as dirty: never delete what we cannot inspect.
                 let clean = tempa_git::status(wt).is_ok_and(|changes| changes.is_empty());
                 let project = self.project_of(&thread.project_id)?;
+                self.remove_linked_worktrees(&project.id, wt, false);
                 if clean && let Ok(repo) = tempa_git::Repo::discover(&project.root_path) {
                     if let Err(error) = repo.remove_worktree(wt, false) {
                         log::warn!("kept worktree {}: {error}", wt.display());

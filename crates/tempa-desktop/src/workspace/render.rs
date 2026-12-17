@@ -740,6 +740,7 @@ impl Workspace {
         let new_id = project.id.clone();
         let menu_project = project.clone();
         let context_project = project.clone();
+        let (menu_repos, context_repos) = (entry.repos.clone(), entry.repos.clone());
         let (menu_owner, context_owner) = (owner.clone(), owner);
         let palette = theme::palette(cx);
         h_flex()
@@ -793,7 +794,7 @@ impl Workspace {
                             .child(entry.threads.len().to_string()),
                     )
                     .context_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &context_owner, &context_project)
+                        Self::project_menu(menu, &context_owner, &context_project, &context_repos)
                     }),
             )
             .child(
@@ -817,7 +818,7 @@ impl Workspace {
                     .accessibility_label("Project menu")
                     .tooltip("Project menu")
                     .dropdown_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &menu_owner, &menu_project)
+                        Self::project_menu(menu, &menu_owner, &menu_project, &menu_repos)
                     }),
             )
             .into_any_element()
@@ -828,6 +829,7 @@ impl Workspace {
         menu: PopupMenu,
         owner: &WeakEntity<Self>,
         project: &Project,
+        repos: &[tempa_engine::LinkedRepo],
     ) -> PopupMenu {
         let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
         let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
@@ -835,45 +837,62 @@ impl Workspace {
         let (root_owner, root_id) = (owner.clone(), project.id.clone());
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
-        menu.item(
-            PopupMenuItem::new("New chat (Worktree)").on_click(move |_, window, cx| {
-                let _ = wt_owner.update(cx, |this, cx| {
-                    this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
-                });
-            }),
-        )
-        .item(
-            PopupMenuItem::new("New chat (Worktree, with my changes)").on_click(
-                move |_, window, cx| {
-                    let _ = carry_owner.update(cx, |this, cx| {
-                        this.new_chat_with_changes(&carry_id, window, cx)
+        let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let menu = menu
+            .item(
+                PopupMenuItem::new("New chat (Worktree)").on_click(move |_, window, cx| {
+                    let _ = wt_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
                     });
+                }),
+            )
+            .item(
+                PopupMenuItem::new("New chat (Worktree, with my changes)").on_click(
+                    move |_, window, cx| {
+                        let _ = carry_owner.update(cx, |this, cx| {
+                            this.new_chat_with_changes(&carry_id, window, cx)
+                        });
+                    },
+                ),
+            )
+            .item(
+                PopupMenuItem::new("Import agent sessions").on_click(move |_, window, cx| {
+                    let _ = import_owner
+                        .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
+                    let _ = root_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
+                    });
+                }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Link another repository…").on_click(move |_, window, cx| {
+                    let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
+                }),
+            );
+        let menu = repos.iter().fold(menu, |menu, repo| {
+            let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
+            menu.item(
+                PopupMenuItem::new(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
+                }),
+            )
+        });
+        menu.separator()
+            .item(
+                PopupMenuItem::new(REVEAL_LABEL)
+                    .on_click(move |_, _, _| reveal_in_file_manager(&path)),
+            )
+            .separator()
+            .item(PopupMenuItem::new("Remove project from Tempa…").on_click(
+                move |_, window, cx| {
+                    Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
                 },
-            ),
-        )
-        .item(
-            PopupMenuItem::new("Import agent sessions").on_click(move |_, window, cx| {
-                let _ = import_owner
-                    .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
-            }),
-        )
-        .item(
-            PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
-                let _ = root_owner.update(cx, |this, cx| {
-                    this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
-                });
-            }),
-        )
-        .separator()
-        .item(
-            PopupMenuItem::new(REVEAL_LABEL).on_click(move |_, _, _| reveal_in_file_manager(&path)),
-        )
-        .separator()
-        .item(
-            PopupMenuItem::new("Remove project from Tempa…").on_click(move |_, window, cx| {
-                Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
-            }),
-        )
+            ))
     }
 
     /// Whether the user snoozed `thread` out of the main lists.

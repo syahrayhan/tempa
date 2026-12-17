@@ -226,6 +226,15 @@ impl Engine {
                     warnings.push(format!("could not build the context preamble: {error}"))
                 }
             }
+            match self.thread_repos(&thread) {
+                Ok(repos) if !repos.is_empty() => {
+                    prompt_text = format!("{}\n\n{prompt_text}", crate::repos_note(&repos));
+                }
+                Ok(_) => {}
+                Err(error) => warnings.push(format!(
+                    "could not list the project's other repositories: {error}"
+                )),
+            }
         } else {
             match self.memory_delta(&thread.project_id, &workdir, &session.id, user_text) {
                 Ok(delta) if !delta.text.is_empty() => {
