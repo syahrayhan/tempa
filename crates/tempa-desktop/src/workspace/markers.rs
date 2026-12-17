@@ -288,8 +288,8 @@ impl Workspace {
                     .when(hovered, |row| {
                         row.child(deferred(
                             anchored()
-                                .anchor(Anchor::TopRight)
-                                .offset(point(px(-28.), px(-16.)))
+                                .anchor(Anchor::TopLeft)
+                                .offset(point(px(0.), px(-16.)))
                                 .snap_to_window_with_margin(gpui_kit::Edges {
                                     top: px(12.),
                                     right: px(36.),
