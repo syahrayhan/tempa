@@ -577,13 +577,7 @@ impl PrView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        h_flex()
-            .h(px(40.))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        theme::layout::panel_header(cx)
             .child(
                 Button::new("pr-back")
                     .ghost()
@@ -638,8 +632,8 @@ impl PrView {
         self.status.clone().map(|(is_error, text)| {
             div()
                 .flex_none()
-                .px_3()
-                .py_1p5()
+                .px_4()
+                .py_2()
                 .text_xs()
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -658,9 +652,9 @@ impl PrView {
         let creating = self.creating;
         v_flex()
             .flex_none()
-            .px_3()
-            .py_2()
-            .gap_2()
+            .px_4()
+            .py_4()
+            .gap_3()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
@@ -676,7 +670,11 @@ impl PrView {
                             .child("Pushes the current branch, then opens the PR."),
                     ),
             )
-            .child(Input::new(&self.title_input))
+            .child(
+                Input::new(&self.title_input)
+                    .px_3()
+                    .h(theme::layout::input_h()),
+            )
             .child(Textarea::new(&self.body_input))
             .child(
                 h_flex()
@@ -722,9 +720,10 @@ impl PrView {
             .child(
                 h_flex()
                     .flex_none()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
+                    .h(theme::layout::subbar_h())
+                    .px_3()
+                    .gap_1p5()
+                    .items_center()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -821,8 +820,8 @@ impl PrView {
             h_flex()
                 .w_full()
                 .min_w_0()
-                .px_3()
-                .py_1p5()
+                .px_3p5()
+                .py_2p5()
                 .gap_2()
                 .items_center()
                 .border_b_1()
@@ -831,7 +830,7 @@ impl PrView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_0p5()
+                        .gap_1()
                         .child(
                             h_flex()
                                 .w_full()
@@ -911,8 +910,8 @@ impl PrView {
             let number = pr.number;
             ListItem::new(SharedString::from(format!("pr-row:{number}")))
                 .selected(shown == Some(number))
-                .px_3()
-                .py_1p5()
+                .px_3p5()
+                .py_2p5()
                 .w_full()
                 .min_w_0()
                 .accessibility_label(format!("#{number} {}", pr.title))
@@ -924,7 +923,7 @@ impl PrView {
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_0p5()
+                        .gap_1()
                         .child(
                             h_flex()
                                 .w_full()
@@ -1007,12 +1006,12 @@ impl PrView {
             .id("pr-detail")
             .size_full()
             .overflow_y_scroll()
-            .px_4()
-            .py_3()
-            .gap_3()
+            .px_6()
+            .py_5()
+            .gap_4()
             .child(
                 v_flex()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         h_flex()
                             .gap_2()
@@ -1081,9 +1080,15 @@ impl PrView {
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_2p5()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&self.comment_input)))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.comment_input)
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
+                    )
                     .child(
                         Button::new("pr-comment")
                             .outline()
@@ -1149,8 +1154,8 @@ impl PrView {
             && self.checks.iter().any(|c| check_failed(&c.state));
         let auto_fix = self.auto_fix.filter(|_| is_current && github);
         v_flex()
-            .gap_2()
-            .pt_2()
+            .gap_3()
+            .pt_4()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(

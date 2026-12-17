@@ -706,7 +706,13 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
-        crate::notify_desktop(cx, &self.engine, "Tempa", &body, self.settings.notification_sound);
+        crate::notify_desktop(
+            cx,
+            &self.engine,
+            "Tempa",
+            &body,
+            self.settings.notification_sound,
+        );
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.

@@ -119,9 +119,9 @@ impl Workspace {
                 let selected = open_id.as_ref() == Some(&card.thread_id);
                 v_flex()
                     .id(SharedString::from(format!("board-{}", card.thread_id)))
-                    .p_2()
-                    .gap_0p5()
-                    .rounded_md()
+                    .p_3()
+                    .gap_1()
+                    .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(if selected { palette.accent } else { border })
                     .bg(palette.surface)
@@ -144,13 +144,26 @@ impl Workspace {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_2()
+                .max_h_full()
+                .p_3()
+                .gap_2p5()
+                .rounded(cx.theme().radius_lg)
+                .bg(palette.inset)
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(div().text_sm().child(column.title()))
-                        .child(div().text_xs().text_color(muted).child(count.to_string())),
+                        .child(div().text_sm().font_medium().child(column.title()))
+                        .child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(palette.surface)
+                                .text_xs()
+                                .text_color(muted)
+                                .child(count.to_string()),
+                        ),
                 )
                 .child(
                     v_flex()
@@ -167,13 +180,10 @@ impl Workspace {
         });
         v_flex()
             .size_full()
-            .p_4()
-            .gap_3()
             .child(
-                h_flex()
+                theme::layout::panel_header(cx)
                     .justify_between()
-                    .items_center()
-                    .child(div().text_lg().child("Board"))
+                    .child(div().text_sm().font_medium().child("Board"))
                     .child(
                         Button::new("board-close")
                             .ghost()
@@ -186,8 +196,9 @@ impl Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .p_6()
+                    .gap_5()
                     .items_start()
-                    .gap_3()
                     .children(columns),
             )
             .into_any_element()

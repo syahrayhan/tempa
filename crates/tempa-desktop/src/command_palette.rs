@@ -14,7 +14,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use tempa_core::{Memory, ProjectId, ThreadId};
 use tempa_engine::{Engine, SearchHit};
@@ -381,8 +381,9 @@ impl Render for CommandPaletteView {
             .child(
                 h_flex()
                     .flex_none()
-                    .px_3()
-                    .py_2()
+                    .px_4()
+                    .py_3p5()
+                    .gap_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -399,48 +400,54 @@ impl Render for CommandPaletteView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_1()
-                    .child(v_flex().children(entries.into_iter().enumerate().map(
-                        |(ix, entry)| {
-                            match entry {
-                                PaletteEntry::Command {
-                                    label,
-                                    shortcut,
-                                    icon,
-                                    event,
-                                } => ListItem::new(SharedString::from(format!("pal-cmd-{ix}")))
-                                    .h(px(34.))
-                                    .px_3()
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(event.clone());
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .gap_2()
-                                            .child(Icon::new(icon).small())
-                                            .child(div().flex_1().text_sm().child(label))
-                                            .when(!shortcut.is_empty(), |this| {
-                                                this.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(shortcut),
-                                                )
-                                            }),
-                                    ),
-                                PaletteEntry::Thread(thread) => {
-                                    let tid = thread.id.clone();
-                                    ListItem::new(SharedString::from(format!("pal-thread-{ix}")))
-                                        .h(px(34.))
+                    .p_2()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .children(entries.into_iter().enumerate().map(|(ix, entry)| {
+                                match entry {
+                                    PaletteEntry::Command {
+                                        label,
+                                        shortcut,
+                                        icon,
+                                        event,
+                                    } => ListItem::new(SharedString::from(format!("pal-cmd-{ix}")))
+                                        .h(theme::layout::palette_row_h())
                                         .px_3()
+                                        .rounded(cx.theme().radius)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(event.clone());
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .gap_2p5()
+                                                .child(Icon::new(icon).small())
+                                                .child(div().flex_1().text_sm().child(label))
+                                                .when(!shortcut.is_empty(), |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child(shortcut),
+                                                    )
+                                                }),
+                                        ),
+                                    PaletteEntry::Thread(thread) => {
+                                        let tid = thread.id.clone();
+                                        ListItem::new(SharedString::from(format!(
+                                            "pal-thread-{ix}"
+                                        )))
+                                        .h(theme::layout::palette_row_h())
+                                        .px_3()
+                                        .rounded(cx.theme().radius)
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(PaletteEvent::OpenThread(tid.clone()));
                                         }))
                                         .child(
                                             h_flex()
                                                 .w_full()
-                                                .gap_2()
+                                                .gap_2p5()
                                                 .child(
                                                     Icon::new(IconName::MessageSquare)
                                                         .small()
@@ -461,85 +468,124 @@ impl Render for CommandPaletteView {
                                                         .child(thread.project_name),
                                                 ),
                                         )
-                                }
-                                PaletteEntry::Workflow { id, name } => {
-                                    ListItem::new(SharedString::from(format!("pal-wf-{ix}")))
-                                        .h(px(34.))
+                                    }
+                                    PaletteEntry::Workflow { id, name } => {
+                                        ListItem::new(SharedString::from(format!("pal-wf-{ix}")))
+                                            .h(theme::layout::palette_row_h())
+                                            .px_3()
+                                            .rounded(cx.theme().radius)
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(PaletteEvent::RunWorkflow(id.clone()));
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap_2p5()
+                                                    .child(Icon::new(IconName::Play).small())
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_sm()
+                                                            .child(format!("Workflow: {name}")),
+                                                    ),
+                                            )
+                                    }
+                                    PaletteEntry::ToggleSidebar => ListItem::new(
+                                        SharedString::from(format!("pal-sidebar-{ix}")),
+                                    )
+                                    .h(theme::layout::palette_row_h())
+                                    .px_3()
+                                    .rounded(cx.theme().radius)
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        cx.emit(PaletteEvent::Close);
+                                        window.dispatch_action(Box::new(ToggleSidebar), cx);
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .gap_2p5()
+                                            .child(Icon::new(IconName::PanelLeft).small())
+                                            .child(div().flex_1().text_sm().child("Toggle Sidebar"))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child("⌘\\"),
+                                            ),
+                                    ),
+                                    PaletteEntry::Link { label, url } => {
+                                        ListItem::new(SharedString::from(format!("pal-link-{ix}")))
+                                            .h(theme::layout::palette_row_h())
+                                            .px_3()
+                                            .rounded(cx.theme().radius)
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.open_url(&url);
+                                                cx.emit(PaletteEvent::Close);
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        Icon::new(IconName::ExternalLink).small(),
+                                                    )
+                                                    .child(div().flex_1().text_sm().child(label)),
+                                            )
+                                    }
+                                    PaletteEntry::MemoryHit { text } => {
+                                        ListItem::new(SharedString::from(format!("pal-mem-{ix}")))
+                                            .h(theme::layout::palette_row_h())
+                                            .px_3()
+                                            .rounded(cx.theme().radius)
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(PaletteEvent::OpenMemory);
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        Icon::new(IconName::Database)
+                                                            .small()
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .child(text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(palette.text_faint)
+                                                            .child("memory"),
+                                                    ),
+                                            )
+                                    }
+                                    PaletteEntry::SearchHit {
+                                        thread_id,
+                                        snippet,
+                                        kind,
+                                    } => ListItem::new(SharedString::from(format!("pal-hit-{ix}")))
+                                        .h(theme::layout::palette_row_h())
                                         .px_3()
+                                        .rounded(cx.theme().radius)
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(PaletteEvent::RunWorkflow(id.clone()));
+                                            cx.emit(PaletteEvent::OpenThread(thread_id.clone()));
                                         }))
                                         .child(
                                             h_flex()
                                                 .w_full()
-                                                .gap_2()
-                                                .child(Icon::new(IconName::Play).small())
+                                                .gap_2p5()
                                                 .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .child(format!("Workflow: {name}")),
-                                                ),
-                                        )
-                                }
-                                PaletteEntry::ToggleSidebar => {
-                                    ListItem::new(SharedString::from(format!("pal-sidebar-{ix}")))
-                                        .h(px(34.))
-                                        .px_3()
-                                        .on_click(cx.listener(|_, _, window, cx| {
-                                            cx.emit(PaletteEvent::Close);
-                                            window.dispatch_action(Box::new(ToggleSidebar), cx);
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2()
-                                                .child(Icon::new(IconName::PanelLeft).small())
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .text_sm()
-                                                        .child("Toggle Sidebar"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child("⌘\\"),
-                                                ),
-                                        )
-                                }
-                                PaletteEntry::Link { label, url } => {
-                                    ListItem::new(SharedString::from(format!("pal-link-{ix}")))
-                                        .h(px(34.))
-                                        .px_3()
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.open_url(&url);
-                                            cx.emit(PaletteEvent::Close);
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2()
-                                                .child(Icon::new(IconName::ExternalLink).small())
-                                                .child(div().flex_1().text_sm().child(label)),
-                                        )
-                                }
-                                PaletteEntry::MemoryHit { text } => {
-                                    ListItem::new(SharedString::from(format!("pal-mem-{ix}")))
-                                        .h(px(38.))
-                                        .px_3()
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(PaletteEvent::OpenMemory);
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2()
-                                                .child(
-                                                    Icon::new(IconName::Database)
+                                                    Icon::new(IconName::Search)
                                                         .small()
                                                         .text_color(cx.theme().muted_foreground),
                                                 )
@@ -549,53 +595,18 @@ impl Render for CommandPaletteView {
                                                         .min_w_0()
                                                         .truncate()
                                                         .text_xs()
-                                                        .child(text),
+                                                        .child(snippet),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .text_color(palette.text_faint)
-                                                        .child("memory"),
+                                                        .child(kind),
                                                 ),
-                                        )
+                                        ),
                                 }
-                                PaletteEntry::SearchHit {
-                                    thread_id,
-                                    snippet,
-                                    kind,
-                                } => ListItem::new(SharedString::from(format!("pal-hit-{ix}")))
-                                    .h(px(38.))
-                                    .px_3()
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(PaletteEvent::OpenThread(thread_id.clone()));
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .gap_2()
-                                            .child(
-                                                Icon::new(IconName::Search)
-                                                    .small()
-                                                    .text_color(cx.theme().muted_foreground),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .child(snippet),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(palette.text_faint)
-                                                    .child(kind),
-                                            ),
-                                    ),
-                            }
-                        },
-                    ))),
+                            })),
+                    ),
             )
     }
 }

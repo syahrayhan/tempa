@@ -914,16 +914,18 @@ impl ReviewView {
         let palette = theme::palette(cx);
         h_flex()
             .flex_none()
-            .px_2()
-            .py_1p5()
-            .gap_2()
+            .items_center()
+            .px_4()
+            .py_3()
+            .gap_2p5()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.commit_message)),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.commit_message)
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
             )
             .when_some(self.commit_status.clone(), |this, (is_error, text)| {
                 this.child(
@@ -1005,13 +1007,7 @@ impl ReviewView {
         let scope_owner = owner.clone();
         let scope_name = scope_label(&self.scope);
         let busy = self.reverting || self.committing;
-        h_flex()
-            .h(px(40.))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        theme::layout::panel_header(cx)
             .child(
                 Button::new("review-back")
                     .ghost()
@@ -1317,8 +1313,8 @@ impl ReviewView {
                     .flex_1()
                     .min_w(px(160.))
                     .max_w(px(320.))
-                    .p_2()
-                    .gap_1()
+                    .p_3()
+                    .gap_1p5()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(if current {
@@ -1339,9 +1335,9 @@ impl ReviewView {
         Some(
             v_flex()
                 .flex_none()
-                .px_3()
-                .py_2()
-                .gap_2()
+                .px_4()
+                .py_3()
+                .gap_2p5()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
@@ -1434,16 +1430,18 @@ impl ReviewView {
     fn render_file_filter(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
-            .px_2()
-            .py_1p5()
-            .gap_1p5()
+            .min_h(theme::layout::subbar_h())
+            .px_3()
+            .py_2p5()
+            .gap_2()
+            .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.filter_input)),
+                    .child(Input::new(&self.filter_input).px_3()),
             )
             .when_some(
                 Some(self.viewed_progress()).filter(|(_, total)| *total > 0),
@@ -1575,16 +1573,16 @@ impl ReviewView {
                         .id("review-comment-list")
                         .max_h(px(132.))
                         .overflow_y_scroll()
-                        .px_3()
-                        .pt_2()
-                        .gap_1p5()
+                        .px_4()
+                        .pt_3()
+                        .gap_2()
                         .children(notes.into_iter().map(|comment| {
                             let id = comment.id;
                             h_flex()
                                 .items_start()
                                 .gap_2()
-                                .px_2p5()
-                                .py_1p5()
+                                .px_3()
+                                .py_2()
                                 .rounded_md()
                                 .border_1()
                                 .border_color(cx.theme().border)
@@ -1614,14 +1612,16 @@ impl ReviewView {
             })
             .child(
                 h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
+                    .items_center()
+                    .px_4()
+                    .py_3()
+                    .gap_2p5()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.comment_input)),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.comment_input)
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
                     )
                     .child(
                         Button::new("review-add-comment")
@@ -1649,9 +1649,9 @@ impl ReviewView {
         let revertable = !(change.binary && !deletes_on_revert(change.kind));
         let deletes = deletes_on_revert(change.kind);
         h_flex()
-            .h(px(36.))
+            .h(theme::layout::subbar_h())
             .flex_none()
-            .px_3()
+            .px_4()
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -1809,7 +1809,7 @@ impl Render for ReviewView {
             Phase::Ready => h_resizable("review-panes")
                 .child(
                     resizable_panel()
-                        .size(px(250.))
+                        .size(theme::layout::inspector_list_w())
                         .size_range(px(200.)..px(420.))
                         .child(self.render_files(window, cx)),
                 )
@@ -1867,8 +1867,8 @@ fn file_row(
     ListItem::new(SharedString::from(format!("review-file:{path}")))
         .selected(selected)
         .secondary_selected(focused)
-        .h(px(46.))
-        .px_3()
+        .h(px(48.))
+        .px_3p5()
         .w_full()
         .min_w_0()
         .accessibility_label(format!(

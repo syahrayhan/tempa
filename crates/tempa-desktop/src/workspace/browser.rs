@@ -12,27 +12,15 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Workspace {
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.browser_open = !self.browser_open;
-        if self.browser_open {
-            self.ensure_browser(window, cx);
-            self.sync_browser(cx);
-        }
-        self.sync_browser_visibility(cx);
-        cx.notify();
+        self.toggle_dock_tab(RightDockTab::Browser, window, cx);
     }
 
     /// Opens the pane (if closed) on the worktree's own app.
     pub(super) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.browser_open {
-            self.browser_open = true;
-            self.ensure_browser(window, cx);
-        }
-        self.sync_browser(cx);
-        self.sync_browser_visibility(cx);
-        cx.notify();
+        self.open_dock_tab(RightDockTab::Browser, window, cx);
     }
 
-    fn ensure_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ensure_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.browser.is_some() {
             return;
         }
@@ -43,8 +31,9 @@ impl Workspace {
             |this, _, event: &BrowserEvent, window, cx| {
                 match event {
                     BrowserEvent::Close => {
-                        this.browser_open = false;
-                        this.sync_browser_visibility(cx);
+                        if this.right_dock == Some(RightDockTab::Browser) {
+                            this.close_right_dock(cx);
+                        }
                     }
                     BrowserEvent::Navigated(url) => {
                         let dir = this.terminal_dir();
@@ -104,7 +93,7 @@ impl Workspace {
     /// Points the pane at the open worktree's page: the one the user chose
     /// there, else its own app.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        if !self.browser_open {
+        if self.right_dock != Some(RightDockTab::Browser) {
             return;
         }
         let Some((view, _)) = &self.browser else {
@@ -125,7 +114,9 @@ impl Workspace {
     /// The native page draws above everything in its bounds, so it is hidden
     /// while the pane is closed or the command palette or onboarding is up.
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
-        let shown = self.browser_open && self.palette.is_none() && self.panel != Panel::Onboarding;
+        let shown = self.right_dock == Some(RightDockTab::Browser)
+            && self.palette.is_none()
+            && self.panel != Panel::Onboarding;
         if let Some((view, _)) = &self.browser {
             view.update(cx, |view, cx| view.set_shown(shown, cx));
         }
@@ -157,7 +148,8 @@ impl Workspace {
             return;
         }
         let dir = self.terminal_dir();
-        let wants_url = self.browser_open || self.browser_open_on_url.contains(&dir);
+        let browser_active = self.right_dock == Some(RightDockTab::Browser);
+        let wants_url = browser_active || self.browser_open_on_url.contains(&dir);
         if wants_url
             && let Some(view) = self.run_tab(cx)
             && view.read(cx).is_alive()
@@ -165,7 +157,7 @@ impl Workspace {
             && self.browser_run_urls.get(&dir) != Some(&url)
         {
             self.browser_run_urls.insert(dir.clone(), url);
-            if self.browser_open_on_url.remove(&dir) && !self.browser_open {
+            if self.browser_open_on_url.remove(&dir) && !browser_active {
                 self.show_browser(window, cx);
                 return;
             }

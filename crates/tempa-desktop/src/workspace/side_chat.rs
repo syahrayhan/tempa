@@ -46,15 +46,7 @@ impl Workspace {
     /// Cmd+; (Ctrl+; elsewhere): shows or hides the side chat of the open
     /// thread. Hiding keeps the conversation; the panel's close button ends it.
     pub(super) fn toggle_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_none() {
-            return;
-        }
-        self.side_chat_open = !self.side_chat_open;
-        if self.side_chat_open {
-            self.side_chat_input
-                .update(cx, |state, cx| state.focus(window, cx));
-        }
-        cx.notify();
+        self.toggle_dock_tab(RightDockTab::SideChat, window, cx);
     }
 
     /// `/btw` with a question asks it; `/btw` alone opens the side chat.
@@ -67,11 +59,8 @@ impl Workspace {
         if self.open.is_none() {
             return;
         }
-        self.side_chat_open = true;
-        if question.trim().is_empty() {
-            self.side_chat_input
-                .update(cx, |state, cx| state.focus(window, cx));
-        } else {
+        self.open_dock_tab(RightDockTab::SideChat, window, cx);
+        if !question.trim().is_empty() {
             self.ask_side_question(question.trim().to_string(), cx);
         }
     }
@@ -332,7 +321,10 @@ impl Workspace {
         {
             connection.shutdown();
         }
-        self.side_chat_open = false;
+        if self.right_dock == Some(RightDockTab::SideChat) {
+            self.right_dock = None;
+        }
+        self.sync_browser_visibility(cx);
         cx.notify();
     }
 
@@ -349,10 +341,14 @@ impl Workspace {
 
     /// The side chat panel for the open thread.
     pub(super) fn render_side_chat(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.open.as_ref().filter(|_| self.side_chat_open)?;
+        let open = self
+            .open
+            .as_ref()
+            .filter(|_| self.right_dock == Some(RightDockTab::SideChat))?;
         let palette = theme::palette(cx);
         let chat = self.side_chats.get(&open.thread.id);
         let busy = chat.is_some_and(|chat| chat.busy);
+        let has_chat = chat.is_some();
         let label = chat
             .map(|chat| chat.agent_label.clone())
             .or_else(|| self.agents.get(self.agent_ix).map(|a| a.label.clone()))
@@ -360,13 +356,13 @@ impl Workspace {
 
         let header = h_flex()
             .flex_none()
-            .h(px(36.))
+            .min_w_0()
+            .h(theme::layout::subbar_h())
             .px_3()
             .gap_2()
+            .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(Icon::new(IconName::MessageSquareText).xsmall())
-            .child(div().text_sm().font_medium().child("Side chat"))
             .child(
                 div()
                     .flex_1()
@@ -376,31 +372,25 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             )
-            .child(
-                Button::new("side-chat-hide")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronRight)
-                    .accessibility_label("Hide side chat")
-                    .tooltip_with_action("Hide side chat", &ToggleSideChat, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_side_chat(window, cx))),
-            )
-            .child(
-                Button::new("side-chat-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .accessibility_label("End side chat")
-                    .tooltip("End this side chat")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_side_chat(cx))),
-            );
+            .when(has_chat, |this| {
+                this.child(
+                    Button::new("side-chat-close")
+                        .ghost()
+                        .xsmall()
+                        .flex_none()
+                        .icon(IconName::Trash)
+                        .accessibility_label("End side chat")
+                        .tooltip("End this side chat")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_side_chat(cx))),
+                )
+            });
 
         let entries = chat.map(|chat| chat.entries.as_slice()).unwrap_or_default();
         let body: AnyElement = if entries.is_empty() {
             v_flex()
                 .flex_1()
                 .p_4()
-                .gap_2()
+                .gap_4()
                 .justify_center()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -415,26 +405,34 @@ impl Workspace {
             div()
                 .id("side-chat-scroll")
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .p_3()
                         .gap_3()
                         .children(entries.iter().enumerate().map(|(ix, entry)| {
                             match entry {
                                 SideEntry::Question(text) => div()
                                     .self_end()
-                                    .max_w(px(280.))
+                                    .max_w(gpui_kit::relative(0.85))
+                                    .min_w_0()
                                     .px_3()
-                                    .py_1p5()
+                                    .py_2()
                                     .rounded(cx.theme().radius_lg)
-                                    .bg(palette.inset)
+                                    .bg(palette.accent_surface)
+                                    .border_1()
+                                    .border_color(palette.accent.opacity(0.35))
                                     .text_sm()
                                     .child(text.clone())
                                     .into_any_element(),
                                 SideEntry::Answer(text) => div()
+                                    .w_full()
+                                    .min_w_0()
                                     .text_sm()
                                     .child(
                                         TextView::markdown(
@@ -468,20 +466,26 @@ impl Workspace {
 
         let composer = h_flex()
             .flex_none()
-            .p_2()
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .py_2p5()
             .gap_2()
+            .items_center()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.side_chat_input).small()),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.side_chat_input)
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
             )
             .child(
                 Button::new("side-chat-ask")
                     .primary()
-                    .xsmall()
+                    .small()
+                    .flex_none()
                     .label("Ask")
                     .disabled(busy)
                     .on_click(
@@ -492,9 +496,9 @@ impl Workspace {
         Some(
             v_flex()
                 .size_full()
+                .min_w_0()
                 .min_h_0()
-                .border_l_1()
-                .border_color(cx.theme().border)
+                .overflow_hidden()
                 .bg(cx.theme().background)
                 .child(header)
                 .child(body)

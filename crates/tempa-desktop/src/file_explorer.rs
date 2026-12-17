@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -47,6 +47,7 @@ pub enum FileExplorerEvent {
     MentionFile(String),
     /// Open this absolute path in the rich preview panel.
     OpenPreview(PathBuf),
+    #[allow(dead_code)]
     Close,
 }
 
@@ -432,10 +433,10 @@ impl FileExplorerView {
         h_flex()
             .id(("file-row", ix))
             .items_center()
-            .gap_1p5()
-            .h(px(26.))
+            .gap_2()
+            .h(theme::layout::row_h_compact())
             .pl(px(8. + 14. * depth as f32))
-            .pr_2()
+            .pr_2p5()
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .when(selected, |this| this.bg(cx.theme().list_active))
@@ -490,7 +491,7 @@ impl FileExplorerView {
             Preview::Text { lines, truncated } => {
                 let width = lines.len().to_string().len();
                 v_flex()
-                    .p_2()
+                    .p_3()
                     .text_xs()
                     .font_family(mono)
                     .children(lines.iter().enumerate().map(|(i, line)| {
@@ -528,9 +529,11 @@ impl FileExplorerView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap_2()
-                    .h(px(34.))
+                    .gap_1p5()
+                    .h(theme::layout::subbar_h())
                     .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
                         div()
                             .flex_1()
@@ -623,10 +626,17 @@ impl Render for FileExplorerView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap_1()
-                    .h(px(38.))
+                    .gap_2()
+                    .h(theme::layout::subbar_h())
                     .px_3()
-                    .child(div().flex_1().text_sm().font_medium().child("Files"))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.filter).px_3()),
+                    )
                     .child(
                         Button::new("files-new")
                             .ghost()
@@ -654,17 +664,8 @@ impl Render for FileExplorerView {
                             .icon(IconName::RefreshCw)
                             .tooltip("Refresh files")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("files-close")
-                            .ghost()
-                            .small()
-                            .icon(IconName::X)
-                            .tooltip("Close files")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FileExplorerEvent::Close))),
                     ),
             )
-            .child(div().px_3().pb_2().child(Input::new(&self.filter)))
             .when(self.show_new_file, |this| {
                 let label = match self.input_mode {
                     InputMode::Rename(_) => "Rename",
@@ -672,14 +673,15 @@ impl Render for FileExplorerView {
                 };
                 this.child(
                     h_flex()
+                        .items_center()
                         .px_3()
-                        .pb_2()
+                        .py_2p5()
                         .gap_2()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&self.new_file_input)),
+                                .child(Input::new(&self.new_file_input).px_3()),
                         )
                         .child(
                             Button::new("files-create")
@@ -710,7 +712,8 @@ impl Render for FileExplorerView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_1()
+                    .px_2()
+                    .py_1p5()
                     .children(rows)
                     .when(empty, |this| {
                         this.child(centered(

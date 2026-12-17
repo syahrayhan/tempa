@@ -457,7 +457,7 @@ impl SettingsView {
         );
 
         v_flex()
-            .gap_5()
+            .gap_6()
             .child(section_with_action(
                 &look,
                 "Composer & Chat",
@@ -499,9 +499,7 @@ impl SettingsView {
                         setting_row(
                             &look,
                             "Check after each turn",
-                            Some(
-                                "Run the \"check\" script from tempa.json after edits".into(),
-                            ),
+                            Some("Run the \"check\" script from tempa.json after edits".into()),
                             check,
                         ),
                         setting_row(
@@ -567,8 +565,8 @@ impl SettingsView {
         );
 
         let preset_grid = h_flex()
-            .p_3()
-            .gap_2()
+            .p_4()
+            .gap_2p5()
             .flex_wrap()
             .children(ThemePreset::all().iter().map(|&preset| {
                 let selected = preset == active_preset;
@@ -581,7 +579,7 @@ impl SettingsView {
                 let accent = look.accent;
                 h_flex()
                     .id(SharedString::from(format!("preset-{}", preset.id())))
-                    .px_2p5()
+                    .px_3()
                     .py_2()
                     .gap_2()
                     .items_center()
@@ -686,7 +684,7 @@ impl SettingsView {
                 .min_w_0()
                 .gap_1()
                 .child(div().text_xs().text_color(look.muted).child(label))
-                .child(Input::new(input).small())
+                .child(Input::new(input).px_3().h(theme::layout::input_h()))
         };
         let custom_colors_disclosure = disclosure(
             "toggle-custom-colors",
@@ -696,7 +694,7 @@ impl SettingsView {
             |this, _| this.show_custom_colors = !this.show_custom_colors,
             |cx| {
                 v_flex()
-                    .gap_2p5()
+                    .gap_3()
                     .child(
                         div()
                             .text_xs()
@@ -705,14 +703,14 @@ impl SettingsView {
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_2p5()
                             .child(color_field("Background", &self.color_background))
                             .child(color_field("Sidebar", &self.color_sidebar))
                             .child(color_field("Surface", &self.color_surface)),
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_2p5()
                             .child(color_field("Accent", &self.color_accent))
                             .child(color_field("Text", &self.color_text))
                             .child(div().flex_1()),
@@ -746,7 +744,7 @@ impl SettingsView {
         );
 
         v_flex()
-            .gap_5()
+            .gap_6()
             .child(section_with_action(
                 &look,
                 "Theme",
@@ -872,8 +870,14 @@ impl SettingsView {
             |this, _| this.show_title_instructions = !this.show_title_instructions,
             |cx| {
                 h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.title_instructions).small()))
+                    .gap_2p5()
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.title_instructions)
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
+                    )
                     .child(
                         Button::new("save-title-instructions")
                             .primary()
@@ -905,7 +909,7 @@ impl SettingsView {
         );
 
         v_flex()
-            .gap_5()
+            .gap_6()
             .child(section_with_action(
                 &look,
                 "Threads & Worktrees",
@@ -923,7 +927,10 @@ impl SettingsView {
                         setting_row(
                             &look,
                             "Archive chats when PR merges",
-                            Some("Removes clean worktrees automatically while keeping the branch".into()),
+                            Some(
+                                "Removes clean worktrees automatically while keeping the branch"
+                                    .into(),
+                            ),
                             archive_merged,
                         ),
                         setting_row(&look, "Confirm before archiving", None, confirm_archive),
@@ -996,9 +1003,9 @@ impl SettingsView {
             )
         };
         v_flex()
-            .gap_2()
+            .gap_2p5()
             .child(div().text_xs().text_color(look.muted).child(summary))
-            .child(Textarea::new(&self.permission_rules))
+            .child(Textarea::new(&self.permission_rules).p_1())
             .children(errors.iter().map(|error| {
                 div()
                     .text_xs()
@@ -1037,9 +1044,9 @@ impl SettingsView {
                     format!("{} {}", server.command, server.args.join(" "))
                 };
                 h_flex()
-                    .px_3p5()
-                    .py_2p5()
-                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
                     .items_center()
                     .child(
                         v_flex()
@@ -1099,9 +1106,9 @@ impl SettingsView {
                 let toggle_id = id.clone();
                 let run_id = id.clone();
                 h_flex()
-                    .px_3p5()
-                    .py_2p5()
-                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
                     .items_center()
                     .child(
                         v_flex()
@@ -1167,8 +1174,8 @@ impl SettingsView {
 
         let form_box = |children: Vec<AnyElement>| {
             v_flex()
-                .p_3()
-                .gap_2()
+                .p_4()
+                .gap_3()
                 .rounded(look.radius)
                 .border_1()
                 .border_color(look.border)
@@ -1179,8 +1186,7 @@ impl SettingsView {
 
         let empty_row = |text: &'static str| {
             div()
-                .px_3p5()
-                .py_3()
+                .p_4()
                 .rounded(look.radius)
                 .border_1()
                 .border_color(look.border)
@@ -1230,7 +1236,7 @@ impl SettingsView {
             .into_any_element();
 
         v_flex()
-            .gap_5()
+            .gap_6()
             .child(section_with_action(
                 &look,
                 "MCP Servers",
@@ -1245,21 +1251,37 @@ impl SettingsView {
                     .when(self.show_add_mcp, |this| {
                         this.child(form_box(vec![
                             h_flex()
-                                .gap_2()
-                                .child(div().w(px(160.)).child(Input::new(&self.mcp_name).small()))
+                                .gap_2p5()
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .child(Input::new(&self.mcp_command).small()),
+                                    div().w(px(160.)).child(
+                                        Input::new(&self.mcp_name)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.mcp_command)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
                                 )
                                 .into_any_element(),
                             h_flex()
-                                .gap_2()
-                                .child(div().flex_1().child(Input::new(&self.mcp_args).small()))
+                                .gap_2p5()
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .child(Input::new(&self.new_mcp_env).small()),
+                                    div().flex_1().child(
+                                        Input::new(&self.mcp_args)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.new_mcp_env)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
                                 )
                                 .into_any_element(),
                             h_flex()
@@ -1292,20 +1314,34 @@ impl SettingsView {
                     .when(self.show_add_workflow, |this| {
                         this.child(form_box(vec![
                             h_flex()
-                                .gap_2()
-                                .child(div().w(px(150.)).child(Input::new(&self.wf_name).small()))
+                                .gap_2p5()
+                                .child(div().w(px(150.)).child(
+                                    Input::new(&self.wf_name).px_3().h(theme::layout::input_h()),
+                                ))
                                 .child(
-                                    div().w(px(150.)).child(Input::new(&self.wf_trigger).small()),
+                                    div().w(px(150.)).child(
+                                        Input::new(&self.wf_trigger)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .child(Input::new(&self.wf_schedule).small()),
+                                    div().flex_1().child(
+                                        Input::new(&self.wf_schedule)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
                                 )
                                 .into_any_element(),
                             h_flex()
-                                .gap_2()
-                                .child(div().flex_1().child(Input::new(&self.wf_prompt).small()))
+                                .gap_2p5()
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.wf_prompt)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
+                                )
                                 .child(
                                     Button::new("wf-add")
                                         .primary()
@@ -1326,9 +1362,17 @@ impl SettingsView {
                 None,
                 form_box(vec![
                     h_flex()
-                        .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.linear).small()))
-                        .child(div().flex_1().child(Input::new(&self.jira).small()))
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.linear).px_3().h(theme::layout::input_h())),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.jira).px_3().h(theme::layout::input_h())),
+                        )
                         .into_any_element(),
                     h_flex()
                         .gap_2()
@@ -1378,8 +1422,8 @@ impl SettingsView {
         let muted = look.muted;
 
         let about = h_flex()
-            .p_4()
-            .gap_3p5()
+            .p_5()
+            .gap_4()
             .items_center()
             .rounded(look.radius)
             .border_1()
@@ -1392,15 +1436,10 @@ impl SettingsView {
                     .min_w_0()
                     .gap_0p5()
                     .child(div().text_base().font_semibold().child("Tempa"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!(
-                                "Version {} · Native Rust + GPUI Workspace",
-                                env!("CARGO_PKG_VERSION")
-                            )),
-                    ),
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "Version {} · Native Rust + GPUI Workspace",
+                        env!("CARGO_PKG_VERSION")
+                    ))),
             )
             .child(
                 h_flex()
@@ -1448,7 +1487,14 @@ impl SettingsView {
         let stat_rows = match &self.stats {
             Some(stats) => vec![
                 stat_row("Database", format_bytes(stats.db_bytes)),
-                stat_row("Worktrees", format!("{} ({})", stats.worktree_count, format_bytes(stats.worktrees_bytes))),
+                stat_row(
+                    "Worktrees",
+                    format!(
+                        "{} ({})",
+                        stats.worktree_count,
+                        format_bytes(stats.worktrees_bytes)
+                    ),
+                ),
                 stat_row("Data directory", stats.data_dir.display().to_string()),
             ],
             None => vec![stat_row(
@@ -1483,7 +1529,7 @@ impl SettingsView {
             );
 
         v_flex()
-            .gap_5()
+            .gap_6()
             .child(about)
             .child(section_with_action(
                 &look,

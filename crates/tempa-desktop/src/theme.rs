@@ -87,7 +87,11 @@ impl ThemePreset {
     /// Three representative colours `(background, surface, accent)` for theme pickers.
     pub fn preview_swatches(self) -> (Hsla, Hsla, Hsla) {
         let s = scheme(self, self.default_mode().is_dark());
-        (hsla(rgb(s.background)), hsla(rgb(s.muted)), hsla(rgb(s.accent)))
+        (
+            hsla(rgb(s.background)),
+            hsla(rgb(s.muted)),
+            hsla(rgb(s.accent)),
+        )
     }
 
     fn index(self) -> u8 {
@@ -637,9 +641,221 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Palette {
     }
 }
 
+/// Shared 4px spacing, radius, and shell geometry tokens so every surface
+/// speaks the same visual rhythm.
+#[allow(dead_code)]
+pub mod layout {
+    use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
+    use gpui_kit::{
+        AnyElement, App, Div, IntoElement as _, ParentElement as _, Pixels, SharedString,
+        Styled as _, div, prelude::FluentBuilder as _, px,
+    };
+
+    // 4px spacing scale
+    pub const SPACE_1_PX: f32 = 4.;
+    pub const SPACE_2_PX: f32 = 8.;
+    pub const SPACE_3_PX: f32 = 12.;
+    pub const SPACE_4_PX: f32 = 16.;
+    pub const SPACE_5_PX: f32 = 20.;
+    pub const SPACE_6_PX: f32 = 24.;
+    pub const SPACE_8_PX: f32 = 32.;
+
+    pub fn space_1() -> Pixels {
+        px(SPACE_1_PX)
+    }
+    pub fn space_2() -> Pixels {
+        px(SPACE_2_PX)
+    }
+    pub fn space_3() -> Pixels {
+        px(SPACE_3_PX)
+    }
+    pub fn space_4() -> Pixels {
+        px(SPACE_4_PX)
+    }
+    pub fn space_5() -> Pixels {
+        px(SPACE_5_PX)
+    }
+    pub fn space_6() -> Pixels {
+        px(SPACE_6_PX)
+    }
+    pub fn space_8() -> Pixels {
+        px(SPACE_8_PX)
+    }
+
+    // Radii
+    pub fn radius_sm() -> Pixels {
+        px(6.)
+    }
+    pub fn radius_md() -> Pixels {
+        px(8.)
+    }
+    pub fn radius_lg() -> Pixels {
+        px(10.)
+    }
+    pub fn radius_pill() -> Pixels {
+        px(999.)
+    }
+
+    // Standard bar and row heights
+    pub const PANEL_HEADER_H_PX: f32 = 44.;
+    pub const SUBBAR_H_PX: f32 = 44.;
+    pub const DOCK_TAB_H_PX: f32 = 40.;
+    pub const TERMINAL_BAR_H_PX: f32 = 34.;
+    pub const INPUT_H_PX: f32 = 36.;
+    pub const ROW_H_COMPACT_PX: f32 = 28.;
+    pub const ROW_H_COMFORTABLE_PX: f32 = 34.;
+    pub const PALETTE_ROW_H_PX: f32 = 38.;
+
+    pub fn panel_header_h() -> Pixels {
+        px(PANEL_HEADER_H_PX)
+    }
+    pub fn subbar_h() -> Pixels {
+        px(SUBBAR_H_PX)
+    }
+    pub fn dock_tab_h() -> Pixels {
+        px(DOCK_TAB_H_PX)
+    }
+    pub fn terminal_bar_h() -> Pixels {
+        px(TERMINAL_BAR_H_PX)
+    }
+    pub fn input_h() -> Pixels {
+        px(INPUT_H_PX)
+    }
+    pub fn row_h_compact() -> Pixels {
+        px(ROW_H_COMPACT_PX)
+    }
+    pub fn row_h_comfortable() -> Pixels {
+        px(ROW_H_COMFORTABLE_PX)
+    }
+    pub fn palette_row_h() -> Pixels {
+        px(PALETTE_ROW_H_PX)
+    }
+
+    // Panel and column widths
+    pub const SIDEBAR_W_PX: f32 = 256.;
+    pub const SIDEBAR_MIN_W_PX: f32 = 180.;
+    pub const SIDEBAR_MAX_W_PX: f32 = 360.;
+    pub const RIGHT_DOCK_W_PX: f32 = 340.;
+    pub const RIGHT_DOCK_MIN_W_PX: f32 = 240.;
+    pub const RIGHT_DOCK_MAX_W_PX: f32 = 1200.;
+    pub const INSPECTOR_LIST_W_PX: f32 = 280.;
+    pub const SETTINGS_RAIL_W_PX: f32 = 216.;
+    pub const PAGE_MAX_W_PX: f32 = 760.;
+
+    pub fn sidebar_w() -> Pixels {
+        px(SIDEBAR_W_PX)
+    }
+    pub fn sidebar_min_w() -> Pixels {
+        px(SIDEBAR_MIN_W_PX)
+    }
+    pub fn sidebar_max_w() -> Pixels {
+        px(SIDEBAR_MAX_W_PX)
+    }
+    pub fn right_dock_w() -> Pixels {
+        px(RIGHT_DOCK_W_PX)
+    }
+    pub fn right_dock_min_w() -> Pixels {
+        px(RIGHT_DOCK_MIN_W_PX)
+    }
+    pub fn right_dock_max_w() -> Pixels {
+        px(RIGHT_DOCK_MAX_W_PX)
+    }
+    pub fn inspector_list_w() -> Pixels {
+        px(INSPECTOR_LIST_W_PX)
+    }
+    pub fn settings_rail_w() -> Pixels {
+        px(SETTINGS_RAIL_W_PX)
+    }
+    pub fn page_max_w() -> Pixels {
+        px(PAGE_MAX_W_PX)
+    }
+
+    // Semantic spacing
+    /// Shared between the chat transcript gap and folded-trace negative margin
+    /// so `ScrollHandle::top_item` and folded rows never drift.
+    pub const TRANSCRIPT_GAP_PX: f32 = 16.;
+
+    pub fn page_pad_x() -> Pixels {
+        space_6()
+    }
+    pub fn page_pad_y() -> Pixels {
+        space_5()
+    }
+    pub fn card_pad_x() -> Pixels {
+        space_4()
+    }
+    pub fn card_pad_y() -> Pixels {
+        space_3()
+    }
+
+    /// Standard top bar for full-area workspace panels (Board, Memory, Review,
+    /// PRs, Devices, Preview).
+    pub fn panel_header(cx: &App) -> Div {
+        h_flex()
+            .flex_none()
+            .h(panel_header_h())
+            .px(space_4())
+            .gap(space_3())
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+    }
+
+    /// Muted section heading with an optional faint count.
+    pub fn section_label(
+        label: impl Into<SharedString>,
+        count: Option<usize>,
+        cx: &App,
+    ) -> AnyElement {
+        let label = label.into();
+        h_flex()
+            .mt(space_3())
+            .h(px(24.))
+            .px(space_2())
+            .gap(space_1())
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(super::palette(cx).text_faint)
+                        .child(count.to_string()),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_tokens_follow_4px_grid_and_width_bounds() {
+        for v in [
+            layout::SPACE_1_PX,
+            layout::SPACE_2_PX,
+            layout::SPACE_3_PX,
+            layout::SPACE_4_PX,
+            layout::SPACE_5_PX,
+            layout::SPACE_6_PX,
+            layout::SPACE_8_PX,
+            layout::TRANSCRIPT_GAP_PX,
+        ] {
+            assert_eq!(v % 4.0, 0.0, "spacing {v} must sit on the 4px grid");
+        }
+        assert!(layout::sidebar_min_w() < layout::sidebar_w());
+        assert!(layout::sidebar_w() < layout::sidebar_max_w());
+        assert!(layout::right_dock_min_w() < layout::right_dock_w());
+        assert!(layout::right_dock_w() < layout::right_dock_max_w());
+    }
 
     #[test]
     fn preset_ids_round_trip() {

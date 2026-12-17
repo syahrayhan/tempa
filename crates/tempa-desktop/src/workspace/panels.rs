@@ -320,7 +320,11 @@ impl Workspace {
                     FileExplorerEvent::OpenPreview(path) => {
                         this.open_preview(Some(path.clone()), window, cx)
                     }
-                    FileExplorerEvent::Close => this.explorer_open = false,
+                    FileExplorerEvent::Close => {
+                        if this.right_dock == Some(RightDockTab::Files) {
+                            this.close_right_dock(cx);
+                        }
+                    }
                 }
                 cx.notify();
             },
@@ -328,12 +332,54 @@ impl Workspace {
         self.file_explorer = Some((view, subscription));
     }
 
-    pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.explorer_open = !self.explorer_open;
-        if self.explorer_open {
-            self.ensure_explorer(window, cx);
+    pub(super) fn open_dock_tab(
+        &mut self,
+        tab: RightDockTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(tab, RightDockTab::SideChat | RightDockTab::Files) && self.open.is_none() {
+            return;
         }
+        self.right_dock = Some(tab);
+        match tab {
+            RightDockTab::Files => self.ensure_explorer(window, cx),
+            RightDockTab::SideChat => {
+                self.side_chat_input
+                    .update(cx, |state, cx| state.focus(window, cx));
+            }
+            RightDockTab::Browser => {
+                self.ensure_browser(window, cx);
+                self.sync_browser(cx);
+            }
+        }
+        self.sync_browser_visibility(cx);
         cx.notify();
+    }
+
+    pub(super) fn toggle_dock_tab(
+        &mut self,
+        tab: RightDockTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.right_dock == Some(tab) {
+            self.right_dock = None;
+            self.sync_browser_visibility(cx);
+            cx.notify();
+        } else {
+            self.open_dock_tab(tab, window, cx);
+        }
+    }
+
+    pub(super) fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock = None;
+        self.sync_browser_visibility(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock_tab(RightDockTab::Files, window, cx);
     }
 
     /// Appends ` @path ` to the composer.

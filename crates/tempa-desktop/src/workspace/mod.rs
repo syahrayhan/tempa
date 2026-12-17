@@ -85,13 +85,6 @@ const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
 const PINNED_SECTION: &str = "pinned";
 const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
-const EXPLORER_WIDTH: f32 = 340.;
-/// Default width of the side chat panel.
-const SIDE_CHAT_WIDTH: f32 = 360.;
-/// Default width of the browser pane.
-const BROWSER_WIDTH: f32 = 560.;
-/// Default width of the resizable sidebar.
-const SIDEBAR_WIDTH: f32 = 256.;
 /// Label of the "show in file manager" project menu entry.
 #[cfg(target_os = "macos")]
 const REVEAL_LABEL: &str = "Reveal in Finder";
@@ -160,6 +153,14 @@ enum SidebarGroupBy {
     Projects,
     Recent,
     Status,
+}
+
+/// Which pane is currently active in the unified right inspector dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RightDockTab {
+    Files,
+    SideChat,
+    Browser,
 }
 
 /// A running agent process and the turn it is working on, if any.
@@ -297,6 +298,8 @@ pub struct Workspace {
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
     transcript_scroll: ScrollHandle,
+    /// Active smooth scroll-to-bottom animation task, cancelled on manual scroll.
+    scroll_anim: Option<gpui_kit::Task<()>>,
     /// The marker-rail dash under the pointer, whose hover card is open.
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
@@ -312,7 +315,8 @@ pub struct Workspace {
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
-    browser_open: bool,
+    /// Active tab in the unified right inspector dock, if open.
+    right_dock: Option<RightDockTab>,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -324,7 +328,6 @@ pub struct Workspace {
     /// Unsent composer text per thread, restored when the thread is reopened.
     drafts: HashMap<ThreadId, String>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
-    explorer_open: bool,
     sidebar_filter: Entity<InputState>,
     sidebar_open: bool,
     group_by: SidebarGroupBy,
@@ -420,8 +423,6 @@ pub struct Workspace {
     last_quit_press: Option<std::time::Instant>,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
-    /// The side chat panel is shown beside the open thread.
-    side_chat_open: bool,
     side_chat_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -498,7 +499,7 @@ impl Workspace {
         let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
-        let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter chats"));
+        let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
         let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
         let delegate_input = cx.new(|cx| {
@@ -673,6 +674,7 @@ impl Workspace {
             memory_filter,
             memory_query: String::new(),
             transcript_scroll: ScrollHandle::new(),
+            scroll_anim: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
             review: None,
@@ -684,13 +686,12 @@ impl Workspace {
             device_view: None,
             preview_view: None,
             browser: None,
-            browser_open: false,
+            right_dock: None,
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
             file_explorer: None,
-            explorer_open: false,
             sidebar_filter,
             sidebar_open: true,
             group_by: SidebarGroupBy::default(),
@@ -744,7 +745,6 @@ impl Workspace {
             open_comparison: None,
             last_quit_press: None,
             side_chats: HashMap::new(),
-            side_chat_open: false,
             side_chat_input,
             settings,
             scheduler: WorkflowScheduler::new(),
@@ -846,7 +846,11 @@ impl Workspace {
             );
         }
         if let Some(choice) = self.thread_models.get(thread_id).cloned() {
-            if let Some(ix) = self.agents.iter().position(|agent| agent.id == choice.agent_id) {
+            if let Some(ix) = self
+                .agents
+                .iter()
+                .position(|agent| agent.id == choice.agent_id)
+            {
                 self.agent_ix = ix;
             }
             self.selected_model = choice.model;
@@ -899,7 +903,7 @@ impl Workspace {
             if let Some(root) = root {
                 explorer.update(cx, |explorer, cx| explorer.set_root(root, Vec::new(), cx));
             }
-        } else if self.explorer_open {
+        } else if self.right_dock == Some(RightDockTab::Files) {
             self.ensure_explorer(window, cx);
         }
         self.sync_browser(cx);

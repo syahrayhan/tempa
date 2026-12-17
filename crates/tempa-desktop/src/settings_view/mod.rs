@@ -188,6 +188,7 @@ fn section_with_action(
 }
 
 /// A collapsible disclosure card: header row toggles `open`; body renders below a hairline.
+#[allow(clippy::too_many_arguments)]
 fn disclosure(
     id: &'static str,
     title: &'static str,
@@ -220,8 +221,8 @@ fn disclosure(
         .child(
             h_flex()
                 .id(id)
-                .px_3p5()
-                .py_2p5()
+                .px_4()
+                .py_3()
                 .gap_2()
                 .items_center()
                 .cursor_pointer()
@@ -245,13 +246,7 @@ fn disclosure(
                 }),
         )
         .when_some(content, |card, content| {
-            card.child(
-                div()
-                    .border_t_1()
-                    .border_color(border)
-                    .p_3()
-                    .child(content),
-            )
+            card.child(div().border_t_1().border_color(border).p_4().child(content))
         })
         .into_any_element()
 }
@@ -265,8 +260,8 @@ fn setting_row(
 ) -> AnyElement {
     let muted = look.muted;
     h_flex()
-        .px_3p5()
-        .py_2p5()
+        .px_4()
+        .py_3()
         .gap_4()
         .items_center()
         .child(
@@ -483,17 +478,15 @@ impl SettingsView {
         let new_model = new_input(window, cx, "Default model (default)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
-        let auth_code_input = new_input(
-            window,
-            cx,
-            "Paste verification code or callback URL…",
-            "",
-        );
+        let auth_code_input = new_input(window, cx, "Paste verification code or callback URL…", "");
         let auth_code_enter = cx.subscribe_in(
             &auth_code_input,
             window,
             |this, _, event: &gpui_kit::component::input::InputEvent, window, cx| {
-                if matches!(event, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+                if matches!(
+                    event,
+                    gpui_kit::component::input::InputEvent::PressEnter { .. }
+                ) {
                     this.submit_auth_code(window, cx);
                 }
             },
@@ -805,9 +798,9 @@ impl SettingsView {
             (theme.muted_foreground, theme.border, palette.surface)
         };
         h_flex()
-            .px_3()
-            .py_1p5()
-            .gap_2()
+            .px_4()
+            .py_2()
+            .gap_2p5()
             .items_center()
             .rounded(theme.radius_lg)
             .border_1()
@@ -881,13 +874,14 @@ impl Render for SettingsView {
         };
 
         let look = Look::new(cx);
+        let tab_radius = cx.theme().radius;
         let rail = v_flex()
-            .w(px(204.))
+            .w(theme::layout::settings_rail_w())
             .h_full()
             .flex_none()
             .bg(look.sidebar)
-            .p_2p5()
-            .gap_1()
+            .p_3()
+            .gap_1p5()
             .border_r_1()
             .border_color(look.border)
             .child(
@@ -919,27 +913,23 @@ impl Render for SettingsView {
                         let active = look.active;
                         h_flex()
                             .id(SharedString::from(format!("tab-{}", tab.label())))
-                            .px_2p5()
-                            .py_1p5()
-                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .gap_2p5()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(tab_radius)
                             .cursor_pointer()
-                            .when(selected, |row| {
-                                row.bg(active).text_color(fg).font_medium()
-                            })
+                            .when(selected, |row| row.bg(active).text_color(fg).font_medium())
                             .when(!selected, |row| {
                                 row.text_color(muted)
                                     .hover(move |s| s.bg(hover).text_color(fg))
                             })
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)),
-                            )
-                            .child(
-                                Icon::new(tab.icon())
-                                    .small()
-                                    .text_color(if selected { accent } else { muted }),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+                            .child(Icon::new(tab.icon()).small().text_color(if selected {
+                                accent
+                            } else {
+                                muted
+                            }))
                             .child(div().text_sm().child(tab.label()))
                     })),
             )
@@ -966,20 +956,15 @@ impl Render for SettingsView {
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(680.))
+                            .max_w(theme::layout::page_max_w())
                             .mx_auto()
                             .px_6()
-                            .py_5()
-                            .gap_5()
+                            .py_6()
+                            .gap_6()
                             .child(
                                 v_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_semibold()
-                                            .child(self.tab.label()),
-                                    )
+                                    .gap_1()
+                                    .child(div().text_lg().font_semibold().child(self.tab.label()))
                                     .child(
                                         div()
                                             .text_xs()

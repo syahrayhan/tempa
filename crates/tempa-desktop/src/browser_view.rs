@@ -31,6 +31,8 @@ use gpui_kit::{
 };
 use tempa_engine::{local_endpoint, normalize_address};
 
+use crate::theme;
+
 /// How long the pane waits for a local server before giving up.
 const WAIT_LIMIT: Duration = Duration::from_secs(180);
 /// Pause between attempts to reach a local server.
@@ -71,6 +73,7 @@ const ERROR_HOOK: &str = r#"(() => {
 /// Events a [`BrowserView`] emits for its owner.
 #[derive(Clone, Debug)]
 pub enum BrowserEvent {
+    #[allow(dead_code)]
     Close,
     /// The user typed an address or followed a link to `url`.
     Navigated(String),
@@ -421,9 +424,9 @@ impl BrowserView {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
         h_flex()
-            .gap_1()
-            .px_2()
-            .py_1p5()
+            .h(theme::layout::subbar_h())
+            .gap_2()
+            .px_3()
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -458,7 +461,7 @@ impl BrowserView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.address).xsmall()),
+                    .child(Input::new(&self.address).px_3()),
             )
             .child(
                 Button::new("browser-home")
@@ -480,14 +483,6 @@ impl BrowserView {
                             cx.open_url(url);
                         }
                     })),
-            )
-            .child(
-                Button::new("browser-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .accessibility_label("Close the browser pane")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::Close))),
             )
             .into_any_element()
     }
@@ -526,7 +521,7 @@ impl BrowserView {
             h_flex()
                 .gap_2()
                 .px_3()
-                .py_1()
+                .py_2()
                 .items_center()
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -607,8 +602,9 @@ impl BrowserView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap_3()
             .px_6()
+            .py_8()
             .text_center()
             .child(if spinner {
                 Spinner::new().into_any_element()
@@ -619,7 +615,13 @@ impl BrowserView {
                     .into_any_element()
             })
             .child(div().text_sm().font_semibold().child(title))
-            .child(div().text_xs().text_color(muted).child(detail))
+            .child(
+                div()
+                    .max_w(px(360.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(detail),
+            )
             .when(open_external, |this| {
                 this.child(
                     Button::new("browser-open-default")

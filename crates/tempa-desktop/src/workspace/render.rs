@@ -1,18 +1,14 @@
 //! Rendering of the workspace and its parts.
 
 use super::*;
-use gpui_kit::relative;
+use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The widest a user's message bubble grows, as a share of the chat column.
 const USER_BUBBLE_MAX_WIDTH: f32 = 0.85;
 
 impl Workspace {
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let title: SharedString = self
-            .open
-            .as_ref()
-            .map(|open| open.thread.title.clone().into())
-            .unwrap_or_else(|| "Tempa".into());
+        let palette = theme::palette(cx);
         let is_fork = self
             .open
             .as_ref()
@@ -22,9 +18,247 @@ impl Workspace {
                 .open
                 .as_ref()
                 .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
-        let dark = cx.theme().is_dark();
         let has_run = self.has_run_script();
         let run_running = has_run && self.run_script_running(cx);
+        let changes_count = self.open.as_ref().map_or(0, |open| open.changes.len());
+        let owner = cx.entity().downgrade();
+
+        let left_zone = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("toggle-sidebar")
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelLeft)
+                    .toggled(self.sidebar_open)
+                    .accessibility_label("Toggle sidebar")
+                    .tooltip_with_action("Toggle sidebar", &ToggleSidebar, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            )
+            .child(
+                img(theme::logo_image())
+                    .size(px(18.))
+                    .flex_none()
+                    .rounded(px(4.)),
+            )
+            .child(if let Some(open) = &self.open {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(open.project.name.clone()),
+                    )
+                    .child(div().flex_none().text_color(palette.text_faint).child("/"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_medium()
+                            .text_color(palette.text_secondary)
+                            .child(open.thread.title.clone()),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(palette.text_secondary)
+                    .child("Tempa")
+                    .into_any_element()
+            });
+
+        let right_zone = h_flex()
+            .flex_none()
+            .justify_end()
+            .items_center()
+            .gap_1()
+            .when(is_fork && idle, |this| {
+                this.child(
+                    Button::new("merge-back")
+                        .outline()
+                        .small()
+                        .icon(IconName::GitMerge)
+                        .label("Merge back")
+                        .tooltip("Copy this fork's work into its parent thread")
+                        .on_click(cx.listener(|this, _, window, cx| this.merge_back(window, cx))),
+                )
+            })
+            .when(has_run, |this| {
+                this.child(
+                    Button::new("run-script")
+                        .ghost()
+                        .small()
+                        .icon(if run_running {
+                            IconName::CircleStop
+                        } else {
+                            IconName::Play
+                        })
+                        .label(if run_running { "Stop" } else { "Run" })
+                        .tooltip(if run_running {
+                            "Stop the run script"
+                        } else {
+                            "Start the project's run script (tempa.json)"
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_run_script(window, cx)),
+                        ),
+                )
+            })
+            .when(self.open.is_some(), |this| {
+                let review_owner = owner.clone();
+                let preview_owner = owner.clone();
+                let fork_owner = owner.clone();
+                let delegate_owner = owner.clone();
+                let compare_owner = owner.clone();
+                let compare_open = self.compare_bar_open;
+                let review_label: SharedString = if changes_count > 0 {
+                    format!("Review changes ({changes_count})").into()
+                } else {
+                    "Review changes".into()
+                };
+                this.child(
+                    Button::new("thread-actions-menu")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Ellipsis)
+                        .accessibility_label("Thread actions")
+                        .tooltip("Thread actions")
+                        .dropdown_menu_with_anchor(
+                            gpui_kit::Anchor::TopRight,
+                            move |mut menu, _, _| {
+                                let review_owner = review_owner.clone();
+                                let preview_owner = preview_owner.clone();
+                                menu = menu
+                                    .item(PopupMenuItem::new(review_label.clone()).on_click(
+                                        move |_, window, cx| {
+                                            let _ = review_owner.update(cx, |this, cx| {
+                                                this.open_review(window, cx)
+                                            });
+                                        },
+                                    ))
+                                    .item(PopupMenuItem::new("Rich file preview").on_click(
+                                        move |_, window, cx| {
+                                            let _ = preview_owner.update(cx, |this, cx| {
+                                                this.open_preview(None, window, cx)
+                                            });
+                                        },
+                                    ))
+                                    .separator();
+                                if idle {
+                                    let fork_owner = fork_owner.clone();
+                                    menu = menu.item(PopupMenuItem::new("Fork thread").on_click(
+                                        move |_, window, cx| {
+                                            let _ = fork_owner
+                                                .update(cx, |this, cx| this.fork(window, cx));
+                                        },
+                                    ));
+                                }
+                                let delegate_owner = delegate_owner.clone();
+                                let compare_owner = compare_owner.clone();
+                                menu.item(PopupMenuItem::new("Delegate subagent").on_click(
+                                    move |_, window, cx| {
+                                        let _ = delegate_owner.update(cx, |this, cx| {
+                                            this.toggle_delegate_bar(window, cx)
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Compare agents").on_click(
+                                        move |_, window, cx| {
+                                            let _ = compare_owner.update(cx, |this, cx| {
+                                                if compare_open {
+                                                    this.compare_bar_open = false;
+                                                    cx.notify();
+                                                } else {
+                                                    this.open_compare_bar("", window, cx);
+                                                }
+                                            });
+                                        },
+                                    ),
+                                )
+                            },
+                        ),
+                )
+            })
+            .when(self.open.is_some() || has_run, |this| {
+                this.child(title_divider(cx))
+            })
+            .child(
+                Button::new("toggle-explorer")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Folder)
+                    .toggled(self.right_dock == Some(RightDockTab::Files))
+                    .selected(self.right_dock == Some(RightDockTab::Files))
+                    .accessibility_label("File explorer")
+                    .tooltip_with_action("File explorer", &ToggleFileExplorer, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_file_explorer(window, cx)),
+                    ),
+            )
+            .when(self.open.is_some(), |this| {
+                this.child(
+                    Button::new("toggle-side-chat")
+                        .ghost()
+                        .small()
+                        .icon(IconName::MessageSquareText)
+                        .toggled(self.right_dock == Some(RightDockTab::SideChat))
+                        .selected(self.right_dock == Some(RightDockTab::SideChat))
+                        .accessibility_label("Side chat")
+                        .tooltip_with_action("Side chat (/btw)", &ToggleSideChat, Some(KEY_CONTEXT))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_side_chat(window, cx)),
+                        ),
+                )
+            })
+            .child(
+                Button::new("toggle-browser")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Globe)
+                    .toggled(self.right_dock == Some(RightDockTab::Browser))
+                    .selected(self.right_dock == Some(RightDockTab::Browser))
+                    .accessibility_label("Browser")
+                    .tooltip_with_action("Browser", &ToggleBrowser, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_browser(window, cx))),
+            )
+            .child(
+                Button::new("toggle-terminal")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SquareTerminal)
+                    .toggled(self.terminal_open)
+                    .selected(self.terminal_open)
+                    .accessibility_label("Terminal")
+                    .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+            )
+            .child(title_divider(cx))
+            .child(
+                Button::new("open-palette")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Search)
+                    .toggled(self.palette.is_some())
+                    .selected(self.palette.is_some())
+                    .accessibility_label("Command palette")
+                    .tooltip_with_action("Command palette", &OpenCommandPalette, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_command_palette(window, cx)),
+                    ),
+            );
+
         TitleBar::new()
             .child(
                 h_flex()
@@ -32,281 +266,9 @@ impl Workspace {
                     .pl_1()
                     .pr_2()
                     .gap_2()
-                    .child(
-                        Button::new("toggle-sidebar")
-                            .ghost()
-                            .small()
-                            .icon(IconName::PanelLeft)
-                            .toggled(self.sidebar_open)
-                            .accessibility_label("Toggle sidebar")
-                            .tooltip_with_action(
-                                "Toggle sidebar",
-                                &ToggleSidebar,
-                                Some(KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                    )
-                    .child(
-                        img(theme::logo_image())
-                            .size(px(18.))
-                            .flex_none()
-                            .rounded(px(4.)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(theme::palette(cx).text_secondary)
-                            .child(title),
-                    )
-                    .child(div().flex_1())
-                    .when(is_fork && idle, |this| {
-                        this.child(
-                            Button::new("merge-back")
-                                .outline()
-                                .small()
-                                .icon(IconName::GitMerge)
-                                .label("Merge back")
-                                .tooltip("Copy this fork's work into its parent thread")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.merge_back(window, cx)),
-                                ),
-                        )
-                    })
-                    .when(idle, |this| {
-                        this.child(
-                            Button::new("fork")
-                                .ghost()
-                                .small()
-                                .icon(IconName::GitFork)
-                                .accessibility_label("Fork thread")
-                                .tooltip("Fork this thread")
-                                .on_click(cx.listener(|this, _, window, cx| this.fork(window, cx))),
-                        )
-                    })
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            Button::new("toggle-delegate")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Bot)
-                                .toggled(self.delegate_bar_open)
-                                .selected(self.delegate_bar_open)
-                                .accessibility_label("Delegate subagent")
-                                .tooltip("Delegate a task to a subagent thread")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_delegate_bar(window, cx)
-                                })),
-                        )
-                    })
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            Button::new("toggle-compare")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Sparkles)
-                                .toggled(self.compare_bar_open)
-                                .selected(self.compare_bar_open)
-                                .accessibility_label("Compare agents")
-                                .tooltip("Send one task to several agents and compare the results")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.compare_bar_open {
-                                        this.compare_bar_open = false;
-                                        cx.notify();
-                                    } else {
-                                        this.open_compare_bar("", window, cx);
-                                    }
-                                })),
-                        )
-                    })
-                    .when(has_run, |this| {
-                        this.child(
-                            Button::new("run-script")
-                                .ghost()
-                                .small()
-                                .icon(if run_running {
-                                    IconName::CircleStop
-                                } else {
-                                    IconName::Play
-                                })
-                                .label(if run_running { "Stop" } else { "Run" })
-                                .tooltip(if run_running {
-                                    "Stop the run script"
-                                } else {
-                                    "Start the project's run script (tempa.json)"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_run_script(window, cx)
-                                })),
-                        )
-                    })
-                    .when(self.open.is_some(), |this| this.child(title_divider(cx)))
-                    .child(
-                        Button::new("toggle-explorer")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Folder)
-                            .toggled(self.explorer_open)
-                            .selected(self.explorer_open)
-                            .accessibility_label("File explorer")
-                            .tooltip_with_action(
-                                "File explorer",
-                                &ToggleFileExplorer,
-                                Some(KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_file_explorer(window, cx)
-                            })),
-                    )
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            Button::new("toggle-side-chat")
-                                .ghost()
-                                .small()
-                                .icon(IconName::MessageSquareText)
-                                .toggled(self.side_chat_open)
-                                .selected(self.side_chat_open)
-                                .accessibility_label("Side chat")
-                                .tooltip_with_action(
-                                    "Side chat (/btw)",
-                                    &ToggleSideChat,
-                                    Some(KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_side_chat(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("toggle-browser")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Globe)
-                            .toggled(self.browser_open)
-                            .selected(self.browser_open)
-                            .accessibility_label("Browser")
-                            .tooltip_with_action("Browser", &ToggleBrowser, Some(KEY_CONTEXT))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_browser(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("toggle-terminal")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SquareTerminal)
-                            .toggled(self.terminal_open)
-                            .selected(self.terminal_open)
-                            .accessibility_label("Terminal")
-                            .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                            ),
-                    )
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            Button::new("open-preview")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Eye)
-                                .toggled(self.panel == Panel::Preview)
-                                .selected(self.panel == Panel::Preview)
-                                .accessibility_label("Rich file preview")
-                                .tooltip("Rich file preview")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_preview(None, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("open-prs")
-                                .ghost()
-                                .small()
-                                .icon(IconName::GitPullRequest)
-                                .toggled(self.panel == Panel::Prs)
-                                .selected(self.panel == Panel::Prs)
-                                .accessibility_label("Pull requests")
-                                .tooltip("Pull requests")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_prs(window, cx)),
-                                ),
-                        )
-                    })
-                    .child(
-                        Button::new("open-board")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ListTodo)
-                            .toggled(self.panel == Panel::Board)
-                            .selected(self.panel == Panel::Board)
-                            .accessibility_label("Board")
-                            .tooltip("Board of every chat")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_board(cx))),
-                    )
-                    .child(
-                        Button::new("open-devices")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Monitor)
-                            .toggled(self.panel == Panel::Devices)
-                            .selected(self.panel == Panel::Devices)
-                            .accessibility_label("Devices")
-                            .tooltip("iOS / Android devices")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_devices(window, cx)),
-                            ),
-                    )
-                    .child(title_divider(cx))
-                    .child(
-                        Button::new("open-palette")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Search)
-                            .toggled(self.palette.is_some())
-                            .selected(self.palette.is_some())
-                            .accessibility_label("Command palette")
-                            .tooltip_with_action(
-                                "Command palette",
-                                &OpenCommandPalette,
-                                Some(KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command_palette(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("open-settings")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Settings)
-                            .toggled(self.panel == Panel::Settings)
-                            .selected(self.panel == Panel::Settings)
-                            .accessibility_label("Settings")
-                            .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("toggle-appearance")
-                            .ghost()
-                            .small()
-                            .icon(if dark { IconName::Sun } else { IconName::Moon })
-                            .accessibility_label(if dark {
-                                "Switch to light mode"
-                            } else {
-                                "Switch to dark mode"
-                            })
-                            .tooltip(if dark {
-                                "Switch to light mode"
-                            } else {
-                                "Switch to dark mode"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_appearance(window, cx)
-                            })),
-                    ),
+                    .items_center()
+                    .child(left_zone)
+                    .child(right_zone),
             )
             .into_any_element()
     }
@@ -317,7 +279,6 @@ impl Workspace {
         let now = now_ms();
 
         let query = self.sidebar_query.as_str();
-        let row_h = self.row_height();
         let matches = |thread: &Thread, project: &Project| {
             query.is_empty()
                 || project.name.to_lowercase().contains(query)
@@ -511,6 +472,7 @@ impl Workspace {
             Button::new(id)
                 .ghost()
                 .xsmall()
+                .w_full()
                 .label(label)
                 .toggled(active)
                 .selected(active)
@@ -519,70 +481,79 @@ impl Workspace {
                     cx.notify();
                 }))
         };
+        let dark = cx.theme().is_dark();
+        let owner = cx.entity().downgrade();
+        let has_open = self.open.is_some();
+        let mem_count = self.memories.len();
+        let tools_active = matches!(
+            self.panel,
+            Panel::Board | Panel::Prs | Panel::Memory | Panel::Devices
+        );
 
         v_flex()
             .size_full()
             .min_w_0()
             .min_h_0()
-            .p_2()
-            .gap_px()
+            .px_3()
+            .py_3()
+            .gap_2p5()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
-            .child(Input::new(&self.sidebar_filter).small())
             .child(
-                h_flex()
-                    .py_1()
-                    .gap_1()
-                    .child(group_pill(
-                        "group-projects",
-                        "Projects",
-                        SidebarGroupBy::Projects,
-                    ))
-                    .child(group_pill("group-recent", "Recent", SidebarGroupBy::Recent))
-                    .child(group_pill("group-status", "Status", SidebarGroupBy::Status)),
-            )
-            .child(
-                ListItem::new("new-chat")
-                    .h(row_h)
-                    .px_2()
-                    .rounded(cx.theme().radius)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))
+                v_flex()
+                    .flex_none()
+                    .gap_2()
                     .child(
                         h_flex()
-                            .gap_2()
-                            .child(Icon::new(IconName::Plus).small())
-                            .child(div().text_sm().child("New chat")),
-                    ),
-            )
-            .child(
-                ListItem::new("shared-memory")
-                    .h(row_h)
-                    .px_2()
-                    .rounded(cx.theme().radius)
-                    .selected(self.panel == Panel::Memory)
-                    .disabled(self.open.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.panel = Panel::Memory;
-                        // Code may have changed since the last check.
-                        this.refresh_side_data(cx);
-                        cx.notify();
-                    }))
+                            .h(px(32.))
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div().flex_1().min_w_0().h_full().child(
+                                    Input::new(&self.sidebar_filter).h_full().px_2p5().prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                Button::new("new-chat")
+                                    .outline()
+                                    .small()
+                                    .flex_none()
+                                    .h_full()
+                                    .w(px(32.))
+                                    .icon(IconName::Plus)
+                                    .accessibility_label("New chat")
+                                    .tooltip_with_action("New chat", &NewChat, Some(KEY_CONTEXT))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.new_chat(window, cx)
+                                        }),
+                                    ),
+                            ),
+                    )
                     .child(
-                        h_flex()
+                        div()
                             .w_full()
-                            .gap_2()
-                            .child(Icon::new(IconName::Database).small())
-                            .child(div().flex_1().text_sm().child("Project memory"))
-                            .when(!self.memories.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(self.memories.len().to_string()),
-                                )
-                            }),
+                            .grid()
+                            .grid_cols(3)
+                            .gap_0p5()
+                            .p_0p5()
+                            .bg(palette.inset)
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child(group_pill(
+                                "group-projects",
+                                "Projects",
+                                SidebarGroupBy::Projects,
+                            ))
+                            .child(group_pill("group-recent", "Recent", SidebarGroupBy::Recent))
+                            .child(group_pill("group-status", "Status", SidebarGroupBy::Status)),
                     ),
             )
             .child(
@@ -591,22 +562,135 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(v_flex().gap_px().children(rows)),
+                    .child(v_flex().gap_0p5().children(rows)),
             )
-            .children(self.render_snoozed_drawer(cx))
-            .children(self.render_archived_drawer(cx))
             .child(
-                ListItem::new("open-folder")
-                    .h(row_h)
-                    .px_2()
-                    .rounded(cx.theme().radius)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx)))
+                v_flex()
+                    .flex_none()
+                    .gap_1p5()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .children(self.render_snoozed_drawer(cx))
+                    .children(self.render_archived_drawer(cx))
                     .child(
                         h_flex()
-                            .gap_2()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(IconName::FolderOpen).small())
-                            .child(div().text_sm().child("Open folder…")),
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                Button::new("open-folder")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .accessibility_label("Open folder")
+                                    .tooltip("Open folder…")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_folder(window, cx)
+                                    })),
+                            )
+                            .child({
+                                let board_owner = owner.clone();
+                                let prs_owner = owner.clone();
+                                let mem_owner = owner.clone();
+                                let dev_owner = owner.clone();
+                                let mem_label: SharedString = if mem_count > 0 {
+                                    format!("Memory ({mem_count})").into()
+                                } else {
+                                    "Memory".into()
+                                };
+                                Button::new("sidebar-tools")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Ellipsis)
+                                    .accessibility_label("Tools")
+                                    .toggled(tools_active)
+                                    .selected(tools_active)
+                                    .tooltip("Pull requests, Memory, Devices, Board")
+                                    .dropdown_menu_with_anchor(
+                                        gpui_kit::Anchor::BottomLeft,
+                                        move |menu, _, _| {
+                                            let board_owner = board_owner.clone();
+                                            let prs_owner = prs_owner.clone();
+                                            let mem_owner = mem_owner.clone();
+                                            let dev_owner = dev_owner.clone();
+                                            menu.item(
+                                                PopupMenuItem::new("Pull Requests")
+                                                    .disabled(!has_open)
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = prs_owner.update(cx, |this, cx| {
+                                                            this.open_prs(window, cx)
+                                                        });
+                                                    }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(mem_label.clone())
+                                                    .disabled(!has_open)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = mem_owner.update(cx, |this, cx| {
+                                                            this.panel = Panel::Memory;
+                                                            this.refresh_side_data(cx);
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            )
+                                            .item(PopupMenuItem::new("Devices").on_click(
+                                                move |_, window, cx| {
+                                                    let _ = dev_owner.update(cx, |this, cx| {
+                                                        this.open_devices(window, cx)
+                                                    });
+                                                },
+                                            ))
+                                            .separator()
+                                            .item(
+                                                PopupMenuItem::new("Board").on_click(
+                                                    move |_, _, cx| {
+                                                        let _ = board_owner
+                                                            .update(cx, |this, cx| {
+                                                                this.toggle_board(cx)
+                                                            });
+                                                    },
+                                                ),
+                                            )
+                                        },
+                                    )
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("open-settings")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Settings)
+                                    .accessibility_label("Settings")
+                                    .toggled(self.panel == Panel::Settings)
+                                    .selected(self.panel == Panel::Settings)
+                                    .tooltip_with_action(
+                                        "Settings",
+                                        &OpenSettings,
+                                        Some(KEY_CONTEXT),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("toggle-appearance")
+                                    .ghost()
+                                    .small()
+                                    .icon(if dark { IconName::Sun } else { IconName::Moon })
+                                    .accessibility_label(if dark {
+                                        "Switch to light mode"
+                                    } else {
+                                        "Switch to dark mode"
+                                    })
+                                    .tooltip(if dark {
+                                        "Switch to light mode"
+                                    } else {
+                                        "Switch to dark mode"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_appearance(window, cx)
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()
@@ -620,7 +704,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         h_flex()
-            .mt_2()
+            .mt_3()
             .h(px(26.))
             .pl_2()
             .gap_1()
@@ -657,19 +741,22 @@ impl Workspace {
         let menu_project = project.clone();
         let context_project = project.clone();
         let (menu_owner, context_owner) = (owner.clone(), owner);
+        let palette = theme::palette(cx);
         h_flex()
-            .mt_2()
-            .h(px(26.))
+            .mt_2p5()
+            .h(px(28.))
             .pr_1()
             .gap_1()
+            .items_center()
             .child(
                 h_flex()
                     .id(SharedString::from(format!("project-toggle-{project_id}")))
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pl_1()
-                    .gap_1()
+                    .px_1p5()
+                    .gap_1p5()
+                    .items_center()
                     .rounded(cx.theme().radius)
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().sidebar_accent))
@@ -686,25 +773,23 @@ impl Workspace {
                         .text_color(cx.theme().muted_foreground),
                     )
                     .child(
-                        Icon::new(IconName::Folder)
-                            .xsmall()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_xs()
-                            .font_medium()
+                            .font_semibold()
                             .text_color(cx.theme().muted_foreground)
                             .child(project.name.clone()),
                     )
                     .child(
                         div()
                             .flex_none()
+                            .px_1p5()
+                            .rounded(theme::layout::radius_pill())
+                            .bg(palette.inset)
                             .text_xs()
-                            .text_color(theme::palette(cx).text_faint)
+                            .text_color(palette.text_faint)
                             .child(entry.threads.len().to_string()),
                     )
                     .context_menu(move |menu, _, _| {
@@ -978,8 +1063,8 @@ impl Workspace {
     /// Sidebar row height for the density preference.
     pub(super) fn row_height(&self) -> Pixels {
         match self.settings.sidebar_density {
-            SidebarDensity::Compact => px(26.),
-            SidebarDensity::Comfortable => px(30.),
+            SidebarDensity::Compact => theme::layout::row_h_compact(),
+            SidebarDensity::Comfortable => theme::layout::row_h_comfortable(),
         }
     }
 
@@ -1014,7 +1099,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&self.rename_input).xsmall()),
+                        .child(Input::new(&self.rename_input).small().px_2()),
                 )
                 .child(
                     Button::new(SharedString::from(format!(
@@ -1034,9 +1119,20 @@ impl Workspace {
                 .into_any_element();
         }
         let status = match thread.status {
-            ThreadStatus::Running => Some(("Working", cx.theme().muted_foreground)),
+            ThreadStatus::Running => Some(("Working", palette.accent)),
             ThreadStatus::NeedsApproval => Some(("Needs approval", palette.warning)),
             ThreadStatus::Failed => Some(("Failed", palette.removed)),
+            _ => None,
+        };
+        let subtitle: Option<(SharedString, gpui_kit::Hsla)> = match (status, tag, &thread.branch) {
+            (Some((label, color)), Some(tag), _) => {
+                Some((format!("{label} · {tag}").into(), color))
+            }
+            (Some((label, color)), None, _) => Some((label.into(), color)),
+            (None, Some(tag), _) => Some((tag.to_owned().into(), palette.text_faint)),
+            (None, None, Some(branch)) if !branch.is_empty() => {
+                Some((branch.clone().into(), palette.text_faint))
+            }
             _ => None,
         };
         let group = SharedString::from(format!("row-{section}-{}", thread.id));
@@ -1074,8 +1170,9 @@ impl Workspace {
                 }),
             );
         ListItem::new(SharedString::from(format!("{section}-{}", thread.id)))
-            .h(row_h)
-            .px_2()
+            .min_h(row_h)
+            .py_1p5()
+            .px_2p5()
             .rounded(cx.theme().radius)
             .selected(selected)
             .accessibility_label(thread.title.clone())
@@ -1100,47 +1197,54 @@ impl Workspace {
                     .group(group.clone())
                     .w_full()
                     .min_w_0()
+                    .items_center()
                     .gap_2()
-                    .when(thread.parent_thread_id.is_some(), |this| {
-                        this.child(
-                            Icon::new(IconName::GitFork)
-                                .xsmall()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(thread.title.clone()),
-                    )
-                    .when_some(tag, |this, tag| {
+                    .when_some(status, |this, (_, color)| {
                         this.child(
                             div()
                                 .flex_none()
-                                .max_w(px(72.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(palette.text_faint)
-                                .child(tag.to_owned()),
+                                .size(px(6.))
+                                .rounded(theme::layout::radius_pill())
+                                .bg(color),
                         )
                     })
-                    .map(|this| match status {
-                        Some((label, color)) => {
-                            this.child(div().flex_none().text_xs().text_color(color).child(label))
-                        }
-                        None => this.when(!show_actions, |this| {
+                    .when(
+                        status.is_none() && thread.parent_thread_id.is_some(),
+                        |this| {
                             this.child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_color(palette.text_faint)
-                                    .child(age(now, thread.updated_at)),
+                                Icon::new(IconName::GitFork)
+                                    .xsmall()
+                                    .text_color(cx.theme().muted_foreground),
                             )
-                        }),
+                        },
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .when(selected, |d| {
+                                        d.font_medium().text_color(cx.theme().foreground)
+                                    })
+                                    .child(thread.title.clone()),
+                            )
+                            .when_some(subtitle, |this, (text, color)| {
+                                this.child(div().truncate().text_xs().text_color(color).child(text))
+                            }),
+                    )
+                    .when(!show_actions, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_color(palette.text_faint)
+                                .child(age(now, thread.updated_at)),
+                        )
                     })
                     // Hover is tracked in state, not toggled with `group_hover` on
                     // `display`: a child that is hidden in prepaint but shown in paint
@@ -1309,10 +1413,12 @@ impl Workspace {
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
+            .px_6()
+            .py_8()
             .items_center()
             .justify_center()
             .text_center()
-            .gap_2()
+            .gap_3()
             .child(
                 img(theme::logo_image())
                     .size(px(72.))
@@ -1339,8 +1445,8 @@ impl Workspace {
             )
             .child(
                 h_flex()
-                    .mt_3()
-                    .gap_2()
+                    .mt_4()
+                    .gap_3()
                     .child(
                         Button::new("welcome-open")
                             .primary()
@@ -1383,17 +1489,18 @@ impl Workspace {
 
         match item.kind {
             ItemKind::UserMessage => {
-                // The user's turns sit on the right as a bubble; the agent's replies
-                // keep the full column on the left, so the two read apart at a glance.
+                // User turns sit on the right with an accent-tinted bubble; assistant
+                // replies sit on the left on a neutral surface so the two read apart
+                // immediately.
                 let bubble = div()
                     .max_w(relative(USER_BUBBLE_MAX_WIDTH))
                     .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius_lg)
+                    .px_4()
+                    .py_2p5()
+                    .rounded(px(14.))
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(palette.surface)
+                    .border_color(palette.accent.opacity(0.35))
+                    .bg(palette.accent_surface)
                     .shadow_xs()
                     .text_sm()
                     .child(item.text.clone());
@@ -1477,7 +1584,14 @@ impl Workspace {
                         .gap_1()
                         .on_hover(on_hover)
                         .child(bubble)
-                        .children(actions)
+                        // Fixed-height action slot prevents layout shift on hover.
+                        .child(
+                            h_flex()
+                                .h(px(24.))
+                                .items_center()
+                                .justify_end()
+                                .children(actions),
+                        )
                         .into_any_element();
                 }
                 // One element per item keeps the transcript 1:1 with `open.items`.
@@ -1571,7 +1685,15 @@ impl Workspace {
                     .gap_1()
                     .on_hover(on_hover)
                     .child(bubble)
-                    .child(h_flex().px_1().gap_2().child(pill).children(actions))
+                    .child(
+                        h_flex()
+                            .h(px(24.))
+                            .items_center()
+                            .px_1()
+                            .gap_2()
+                            .child(pill)
+                            .children(actions),
+                    )
                     .children(card)
                     .into_any_element()
             }
@@ -1583,6 +1705,13 @@ impl Workspace {
                     &item.text
                 };
                 div()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(palette.surface)
                     .text_sm()
                     .when(!text.is_empty(), |this| {
                         this.child(
@@ -1904,8 +2033,16 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child("Handed off to")
-                            .child(div().font_medium().text_color(cx.theme().foreground).child(target)),
+                            .child(div().flex_none().child("Handed off to"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_medium()
+                                    .text_color(cx.theme().foreground)
+                                    .child(target),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -2267,9 +2404,10 @@ impl Workspace {
                     .disabled(disabled)
                     .tooltip("Model"),
             )
-            .p_1()
+            .p_2()
+            .gap_2()
             .w(px(340.))
-            .child(Input::new(&self.model_search).small().cleanable(true))
+            .child(Input::new(&self.model_search).cleanable(true).px_3())
             .child(
                 v_flex()
                     .id("model-choices")
@@ -2481,14 +2619,13 @@ impl Workspace {
             .collect();
 
         // The left group says who answers and how: agent, model and its tuning.
-        // It may wrap on a narrow window; the right group never does, so Send
-        // keeps its place at the far right.
+        // On a narrow chat column, the toolbar wraps cleanly into two horizontal rows
+        // instead of crushing the pickers into a narrow vertical stack.
         let mut pickers = h_flex()
-            .flex_1()
             .min_w_0()
             .flex_wrap()
             .items_center()
-            .gap_0p5()
+            .gap_1()
             .child(
                 Button::new("attach")
                     .ghost()
@@ -2550,7 +2687,7 @@ impl Workspace {
         let actions = h_flex()
             .flex_none()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .child(
                 Button::new("plan-toggle")
                     .ghost()
@@ -2627,10 +2764,10 @@ impl Workspace {
             });
 
         let input = v_flex()
-            .px_3()
-            .pt_2()
-            .pb_1p5()
-            .gap_1()
+            .px_4()
+            .pt_3p5()
+            .pb_3()
+            .gap_3()
             .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(cx.theme().input)
@@ -2691,13 +2828,28 @@ impl Workspace {
                         .unwrap_or(false)
                 }
             }))
-            .child(h_flex().items_end().gap_2().child(pickers).child(actions));
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(pickers)
+                    .child(actions.ml_auto()),
+            );
 
         // Where the turn runs and how full the context is: quiet facts, so they
         // sit in a small grey line under the box rather than among the controls.
         let status = h_flex()
-            .px_1()
-            .gap_2()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .px_1p5()
+            .pt_0p5()
+            .gap_x_3()
+            .gap_y_1()
             .items_center()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
@@ -2985,9 +3137,9 @@ impl Workspace {
             let count = picks.len();
             out.push(
                 v_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_1p5()
+                    .px_3p5()
+                    .py_2p5()
+                    .gap_2p5()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -3007,13 +3159,14 @@ impl Workspace {
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_2p5()
                             .child(Icon::new(IconName::Sparkles).xsmall())
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.compare_input).small()),
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.compare_input)
+                                        .px_3()
+                                        .h(theme::layout::input_h()),
+                                ),
                             )
                             .child(
                                 Button::new("compare-submit")
@@ -3044,19 +3197,20 @@ impl Workspace {
         if self.delegate_bar_open {
             out.push(
                 h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
+                    .px_3p5()
+                    .py_2p5()
+                    .gap_2p5()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(palette.surface)
                     .child(Icon::new(IconName::Bot).xsmall())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.delegate_input).small()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.delegate_input)
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
                     )
                     .child(
                         Button::new("delegate-submit")
@@ -3085,19 +3239,20 @@ impl Workspace {
         if self.branch_bar_open {
             out.push(
                 h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
+                    .px_3p5()
+                    .py_2p5()
+                    .gap_2p5()
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(palette.surface)
                     .child(Icon::new(IconName::GitBranch).xsmall())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.branch_input).small()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.branch_input)
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
                     )
                     .child(
                         Button::new("branch-create")
@@ -3167,9 +3322,9 @@ impl Workspace {
                 h_flex()
                     .id(SharedString::from(format!("starter-{ix}")))
                     .cursor_pointer()
-                    .gap_2()
+                    .gap_2p5()
                     .items_center()
-                    .p_3()
+                    .p_3p5()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -3189,8 +3344,9 @@ impl Workspace {
             .min_h_0()
             .items_center()
             .justify_center()
-            .gap_3()
-            .px_5()
+            .gap_4()
+            .px_6()
+            .py_6()
             .child(img(theme::logo_image()).size(px(40.)).rounded(px(10.)))
             .child(
                 div()
@@ -3217,10 +3373,10 @@ impl Workspace {
                 div()
                     .mt_2()
                     .w_full()
-                    .max_w(px(560.))
+                    .max_w(px(600.))
                     .grid()
                     .grid_cols(2)
-                    .gap_2()
+                    .gap_3()
                     .children(cards),
             )
             .into_any_element()
@@ -3304,7 +3460,7 @@ impl Workspace {
 
         // One direct child of `#transcript` per item, so the scroll handle's item
         // index is the index into `open.items` (the marker rail relies on it).
-        let row = |el: AnyElement| div().flex_none().w_full().child(column().px_5().child(el));
+        let row = |el: AnyElement| div().flex_none().w_full().child(column().px_6().child(el));
         let runs = trace_runs(&open.items, TRACE_RUN_MIN);
         // Steps of an opened run sit under the summary text, past its chevron.
         let run_step = |el: AnyElement, live: bool| -> AnyElement {
@@ -3339,7 +3495,7 @@ impl Workspace {
                         .flex_none()
                         .w_full()
                         .h_0()
-                        .mt(gpui_kit::rems(-0.75))
+                        .mt(px(-theme::layout::TRANSCRIPT_GAP_PX))
                         .into_any_element()
                 } else {
                     row(run_step(self.render_item(open, item, cx), live)).into_any_element()
@@ -3415,16 +3571,56 @@ impl Workspace {
             .child(if empty {
                 self.render_start_screen(open, cx)
             } else {
+                let max_y = f32::from(self.transcript_scroll.max_offset().y);
+                let scrolled_y = -f32::from(self.transcript_scroll.offset().y);
+                let show_scroll_bottom = max_y > 40.0 && scrolled_y < max_y - 32.0;
+                let scroll_bottom = show_scroll_bottom.then(|| {
+                    let palette = theme::palette(cx);
+                    h_flex()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded(theme::layout::radius_pill())
+                                .bg(palette.surface)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .shadow_md()
+                                .child(
+                                    Button::new("scroll-to-bottom")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ChevronDown)
+                                        .accessibility_label("Scroll to bottom")
+                                        .tooltip("Scroll to bottom")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.smooth_scroll_to_bottom(cx);
+                                        })),
+                                ),
+                        )
+                        .with_animation(
+                            "scroll-bottom-enter",
+                            Animation::new(Duration::from_millis(180))
+                                .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                            |el, t| el.bottom(px(6. + 6. * t)).opacity(t),
+                        )
+                });
                 let scroll = div()
                     .id("transcript")
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.transcript_scroll)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        this.scroll_anim = None;
+                        cx.notify();
+                    }))
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .pt_4()
-                    .pb_3()
+                    .gap(px(theme::layout::TRANSCRIPT_GAP_PX))
+                    .pt_6()
+                    .pb_4()
                     .children(rows);
                 div()
                     .relative()
@@ -3432,17 +3628,54 @@ impl Workspace {
                     .min_h_0()
                     .child(scroll)
                     .children(self.render_marker_overlay(open, cx))
+                    .children(scroll_bottom)
                     .into_any_element()
             })
             .child(
                 column()
-                    .px_5()
-                    .pb_4()
-                    .gap_2()
+                    .px_6()
+                    .pb_5()
+                    .gap_2p5()
                     .children(self.render_composer_extras(open, cx))
                     .child(self.render_composer(open, cx)),
             )
             .into_any_element()
+    }
+
+    /// Smoothly animates the chat transcript to the bottom with a cubic ease-out curve.
+    pub(super) fn smooth_scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        let start = self.transcript_scroll.offset();
+        let start_y = f32::from(start.y);
+        let x = start.x;
+        let duration = Duration::from_millis(280);
+        let started = std::time::Instant::now();
+        self.scroll_anim = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let elapsed = started.elapsed();
+                let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let done = t >= 1.0;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if done {
+                            this.transcript_scroll.scroll_to_bottom();
+                            this.scroll_anim = None;
+                        } else {
+                            let target_y = -f32::from(this.transcript_scroll.max_offset().y);
+                            let y = start_y + (target_y - start_y) * ease;
+                            this.transcript_scroll.set_offset(gpui_kit::point(x, px(y)));
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if done || !keep_going {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+            }
+        }));
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.
@@ -3450,12 +3683,14 @@ impl Workspace {
         let palette = theme::palette(cx);
         h_flex()
             .flex_none()
-            .mx_3()
+            .mx_4()
             .mt_2()
-            .px_3()
-            .py_1p5()
-            .gap_2()
+            .px_3p5()
+            .py_2()
+            .gap_2p5()
             .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .bg(palette.inset)
             .text_xs()
             .text_color(palette.text_secondary)
@@ -3491,9 +3726,9 @@ impl Workspace {
             });
             let row = h_flex()
                 .items_start()
-                .px_3()
-                .py_2p5()
-                .gap_2()
+                .px_4()
+                .py_3()
+                .gap_3()
                 .border_t_1()
                 .border_color(cx.theme().border);
             if self.editing_memory.as_ref() == Some(&memory.id) {
@@ -3505,7 +3740,13 @@ impl Workspace {
                     ))
                     .child(
                         row.items_center()
-                            .child(div().flex_1().child(Input::new(&self.memory_edit_input)))
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.memory_edit_input)
+                                        .px_3()
+                                        .h(theme::layout::input_h()),
+                                ),
+                            )
                             .child(
                                 Button::new(SharedString::from(format!("cancel-{}", memory.id)))
                                     .ghost()
@@ -3589,13 +3830,7 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .child(
-                h_flex()
-                    .h(px(40.))
-                    .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                theme::layout::panel_header(cx)
                     .child(
                         Button::new("memory-back")
                             .ghost()
@@ -3630,13 +3865,19 @@ impl Workspace {
                             .w_full()
                             .max_w(self.chat_max_width())
                             .mx_auto()
-                            .px_5()
-                            .py_4()
-                            .gap_3()
+                            .px_6()
+                            .py_5()
+                            .gap_4()
                             .child(
                                 h_flex()
-                                    .gap_2()
-                                    .child(div().flex_1().child(Input::new(&self.memory_text)))
+                                    .gap_2p5()
+                                    .child(
+                                        div().flex_1().child(
+                                            Input::new(&self.memory_text)
+                                                .px_3()
+                                                .h(theme::layout::input_h()),
+                                        ),
+                                    )
                                     .child(
                                         Button::new("memory-add")
                                             .primary()
@@ -3649,7 +3890,13 @@ impl Workspace {
                             )
                             .when(
                                 self.memories.len() > 3 || !self.memory_query.is_empty(),
-                                |this| this.child(Input::new(&self.memory_filter).small()),
+                                |this| {
+                                    this.child(
+                                        Input::new(&self.memory_filter)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    )
+                                },
                             )
                             .child(if visible.is_empty() {
                                 let (title, hint) = if self.memories.is_empty() {
@@ -3720,11 +3967,12 @@ impl Workspace {
                 .bg(palette.terminal)
                 .child(
                     h_flex()
-                        .h(px(30.))
+                        .h(theme::layout::terminal_bar_h())
                         .flex_none()
-                        .pl_2()
-                        .pr_1()
-                        .gap_1()
+                        .px_3()
+                        .gap_1p5()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
                         .children(labels.into_iter().enumerate().map(|(ix, label)| {
                             h_flex()
                                 .gap_0p5()
@@ -3832,9 +4080,112 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .px_3()
-                        .pb_2()
+                        .px_4()
+                        .py_2()
                         .child(terminal.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Unified single-slot right inspector dock (`Files`, `SideChat`, `Browser`).
+    fn render_right_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self
+            .right_dock
+            .filter(|_| self.panel != Panel::Onboarding)?;
+        let content: AnyElement = match active {
+            RightDockTab::Files => self
+                .file_explorer
+                .as_ref()
+                .map(|(view, _)| view.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+            RightDockTab::SideChat => self
+                .render_side_chat(cx)
+                .unwrap_or_else(|| div().into_any_element()),
+            RightDockTab::Browser => self
+                .browser
+                .as_ref()
+                .map(|(view, _)| view.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+        };
+
+        let dock_tab = |id: &'static str,
+                        icon: IconName,
+                        label: &'static str,
+                        tab: RightDockTab,
+                        disabled: bool| {
+            let selected = active == tab;
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .label(label)
+                .toggled(selected)
+                .selected(selected)
+                .disabled(disabled)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_dock_tab(tab, window, cx)),
+                )
+        };
+
+        Some(
+            v_flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .min_w_0()
+                        .h(theme::layout::dock_tab_h())
+                        .px_2()
+                        .gap_0p5()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(dock_tab(
+                            "dock-tab-files",
+                            IconName::Folder,
+                            "Files",
+                            RightDockTab::Files,
+                            self.open.is_none(),
+                        ))
+                        .child(dock_tab(
+                            "dock-tab-side-chat",
+                            IconName::MessageSquareText,
+                            "Side",
+                            RightDockTab::SideChat,
+                            self.open.is_none(),
+                        ))
+                        .child(dock_tab(
+                            "dock-tab-browser",
+                            IconName::Globe,
+                            "Web",
+                            RightDockTab::Browser,
+                            false,
+                        ))
+                        .child(div().flex_1().min_w_0())
+                        .child(
+                            Button::new("dock-close")
+                                .ghost()
+                                .xsmall()
+                                .flex_none()
+                                .icon(IconName::X)
+                                .accessibility_label("Close inspector")
+                                .tooltip("Close inspector")
+                                .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(content),
                 )
                 .into_any_element(),
         )
@@ -3875,16 +4226,7 @@ impl Render for Workspace {
             (Some(open), Panel::Chat) => self.render_chat(open, cx),
         };
         let terminal = self.render_terminal(cx);
-        let side_chat = self.render_side_chat(cx);
-        let explorer = self
-            .explorer_open
-            .then_some(self.file_explorer.as_ref())
-            .flatten()
-            .map(|(explorer, _)| explorer.clone());
-        let browser = (self.browser_open && self.panel != Panel::Onboarding)
-            .then_some(self.browser.as_ref())
-            .flatten()
-            .map(|(browser, _)| browser.clone());
+        let right_dock = self.render_right_dock(cx);
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
@@ -3928,69 +4270,56 @@ impl Render for Workspace {
                 div()
                     .relative()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(
                         h_resizable("tempa-layout")
                             .child(
                                 resizable_panel()
                                     .visible(self.sidebar_open)
-                                    .size(px(SIDEBAR_WIDTH))
-                                    .size_range(px(190.)..px(380.))
+                                    .size(theme::layout::sidebar_w())
+                                    .size_range(
+                                        theme::layout::sidebar_min_w()
+                                            ..theme::layout::sidebar_max_w(),
+                                    )
                                     .child(self.render_sidebar(cx)),
                             )
                             .child(
-                                resizable_panel().size_range(px(360.)..px(8000.)).child(
-                                    div().size_full().min_w_0().min_h_0().child(
-                                        v_resizable("tempa-terminal-split")
-                                            .child(
-                                                resizable_panel()
-                                                    .size_range(px(160.)..px(8000.))
-                                                    .child(div().size_full().min_h_0().child(main)),
-                                            )
-                                            .child(
-                                                resizable_panel()
-                                                    .visible(terminal.is_some())
-                                                    .size(px(240.))
-                                                    .size_range(px(140.)..px(560.))
-                                                    .children(terminal),
-                                            ),
-                                    ),
+                                resizable_panel().size_range(px(300.)..px(8000.)).child(
+                                    div()
+                                        .size_full()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            v_resizable("tempa-terminal-split")
+                                                .child(
+                                                    resizable_panel()
+                                                        .size_range(px(160.)..px(8000.))
+                                                        .child(
+                                                            div().size_full().min_h_0().child(main),
+                                                        ),
+                                                )
+                                                .child(
+                                                    resizable_panel()
+                                                        .visible(terminal.is_some())
+                                                        .size(px(240.))
+                                                        .size_range(px(140.)..px(560.))
+                                                        .children(terminal),
+                                                ),
+                                        ),
                                 ),
                             )
                             .child(
                                 resizable_panel()
-                                    .visible(browser.is_some())
-                                    .size(px(BROWSER_WIDTH))
-                                    .size_range(px(320.)..px(1600.))
-                                    .child(
-                                        div()
-                                            .size_full()
-                                            .min_h_0()
-                                            .border_l_1()
-                                            .border_color(cx.theme().border)
-                                            .children(browser),
-                                    ),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .visible(explorer.is_some())
-                                    .size(px(EXPLORER_WIDTH))
-                                    .size_range(px(240.)..px(480.))
-                                    .child(
-                                        div()
-                                            .size_full()
-                                            .min_h_0()
-                                            .border_l_1()
-                                            .border_color(cx.theme().border)
-                                            .children(explorer),
-                                    ),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .visible(side_chat.is_some())
-                                    .size(px(SIDE_CHAT_WIDTH))
-                                    .size_range(px(280.)..px(560.))
-                                    .children(side_chat),
+                                    .visible(right_dock.is_some())
+                                    .size(theme::layout::right_dock_w())
+                                    .size_range(
+                                        theme::layout::right_dock_min_w()
+                                            ..theme::layout::right_dock_max_w(),
+                                    )
+                                    .children(right_dock),
                             ),
                     )
                     .children(self.render_palette_overlay(cx)),

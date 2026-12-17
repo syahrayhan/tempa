@@ -23,6 +23,7 @@ use tempa_engine::{
 
 use super::{Look, SettingsView, card, read_text};
 use crate::terminal_view::{TerminalExited, TerminalView};
+use crate::theme;
 
 /// The registry is read again when the kept copy is older than this.
 const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
@@ -463,13 +464,17 @@ impl SettingsView {
         };
 
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(header)
             .when_some(self.registry.error.clone(), |this, error| {
                 this.child(div().text_xs().text_color(muted).child(error))
             })
             .when(!self.registry.entries.is_empty(), |this| {
-                this.child(Input::new(&self.registry_search).small())
+                this.child(
+                    Input::new(&self.registry_search)
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                )
             })
             .when_some(empty, |this, text| {
                 this.child(div().text_xs().text_color(muted).child(text))

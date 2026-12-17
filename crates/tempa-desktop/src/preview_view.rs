@@ -294,14 +294,8 @@ impl PreviewView {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "No file open".to_string());
         let has_file = self.path.is_some();
-        h_flex()
-            .items_center()
+        theme::layout::panel_header(cx)
             .gap_2()
-            .h(px(44.))
-            .px_3()
-            .flex_none()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 Button::new("preview-back")
                     .ghost()
@@ -381,8 +375,9 @@ impl PreviewView {
         let mut bar = h_flex()
             .items_center()
             .gap_2()
-            .min_h(px(34.))
-            .px_3()
+            .min_h(theme::layout::subbar_h())
+            .px_4()
+            .py_1()
             .flex_none()
             .border_b_1()
             .border_color(cx.theme().border);
@@ -581,7 +576,7 @@ impl PreviewView {
                 (Some(zoom), Some((w, h))) => h_flex()
                     .min_w_full()
                     .min_h_full()
-                    .p_4()
+                    .p_6()
                     .child(
                         img(image.clone())
                             .w(px(*w as f32 * zoom))
@@ -592,7 +587,7 @@ impl PreviewView {
                     .into_any_element(),
                 _ => div()
                     .size_full()
-                    .p_4()
+                    .p_6()
                     .child(img(image.clone()).size_full())
                     .into_any_element(),
             },
@@ -601,7 +596,7 @@ impl PreviewView {
                     render_lines(body, palette, mono)
                 } else {
                     v_flex()
-                        .p_4()
+                        .p_6()
                         .child(
                             TextView::markdown("preview-markdown", source.clone()).selectable(true),
                         )
@@ -613,9 +608,10 @@ impl PreviewView {
             Content::Mermaid { summary, body, .. } => v_flex()
                 .child(
                     v_flex()
-                        .m_3()
-                        .p_3()
-                        .gap_1()
+                        .mx_4()
+                        .mt_4()
+                        .p_4()
+                        .gap_1p5()
                         .rounded(cx.theme().radius)
                         .bg(palette.surface)
                         .child(div().text_sm().font_medium().child(summary.diagram.clone()))
@@ -629,7 +625,7 @@ impl PreviewView {
                 .child(render_lines(body, palette, mono))
                 .into_any_element(),
             Content::Document { body, meta, note } => v_flex()
-                .p_4()
+                .p_6()
                 .gap_3()
                 .when(!meta.is_empty(), |this| {
                     this.child(v_flex().gap_1().children(meta.iter().map(|(key, value)| {
@@ -722,7 +718,7 @@ fn truncated_note(palette: Palette) -> AnyElement {
 fn render_lines(body: &TextBody, palette: Palette, mono: SharedString) -> AnyElement {
     let width = body.lines.len().to_string().len();
     v_flex()
-        .p_2()
+        .p_4()
         .text_xs()
         .font_family(mono)
         .children(body.lines.iter().enumerate().map(|(i, line)| {

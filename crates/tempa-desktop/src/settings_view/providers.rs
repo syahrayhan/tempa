@@ -35,6 +35,7 @@ use super::{
     read_text, section_with_action, slugify,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
+use crate::theme;
 
 /// Auth shortcuts shown as a quick row: `(button label, command line)`.
 const QUICK_AUTH: [(&str, &str); 2] = [
@@ -181,22 +182,28 @@ fn is_default_account_label(label: &str) -> bool {
 /// Extracts an OAuth device-flow code (e.g. `ABCD-1234` or `WXYZ-5678`) from
 /// CLI terminal output, if present.
 fn extract_device_code(text: &str) -> Option<String> {
-    text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\''))
-        .find_map(|token| {
-            let token = token.trim_matches(|c: char| matches!(c, '.' | ':'));
-            let (left, right) = token.split_once('-')?;
-            if left.len() == 4
-                && right.len() == 4
-                && left.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-                && right.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-                && token.chars().any(|c| c.is_ascii_uppercase())
-                && token.chars().any(|c| c.is_ascii_digit())
-            {
-                Some(token.to_owned())
-            } else {
-                None
-            }
-        })
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\'')
+    })
+    .find_map(|token| {
+        let token = token.trim_matches(|c: char| matches!(c, '.' | ':'));
+        let (left, right) = token.split_once('-')?;
+        if left.len() == 4
+            && right.len() == 4
+            && left
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && right
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && token.chars().any(|c| c.is_ascii_uppercase())
+            && token.chars().any(|c| c.is_ascii_digit())
+        {
+            Some(token.to_owned())
+        } else {
+            None
+        }
+    })
 }
 
 /// Whether a multi-account provider can add another account right now.
@@ -626,9 +633,8 @@ impl SettingsView {
             return;
         }
         if let Some(auth) = &self.auth_terminal {
-            auth.view.update(cx, |terminal, _| {
-                terminal.send_text(&format!("{code}\n"))
-            });
+            auth.view
+                .update(cx, |terminal, _| terminal.send_text(&format!("{code}\n")));
             clear_input(&self.auth_code_input, window, cx);
             self.status = Some("Code submitted. Finishing sign-in…".into());
             cx.notify();
@@ -952,17 +958,22 @@ impl SettingsView {
                         })),
                 )
             })
-            .when(!is_probing && !is_signing_out && !agent.offline && !unavailable, |row| {
-                let id = agent.id.clone();
-                row.child(
-                    Button::new(SharedString::from(format!("check-{}", agent.id)))
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .accessibility_label("Check status")
-                        .on_click(cx.listener(move |this, _, _, cx| this.probe_provider(&id, cx))),
-                )
-            });
+            .when(
+                !is_probing && !is_signing_out && !agent.offline && !unavailable,
+                |row| {
+                    let id = agent.id.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("check-{}", agent.id)))
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .accessibility_label("Check status")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.probe_provider(&id, cx)),
+                            ),
+                    )
+                },
+            );
 
         if !multi_account || accounts.is_empty() {
             return header.into_any_element();
@@ -1074,18 +1085,21 @@ impl SettingsView {
             .when(!confirming_any, |row| {
                 row.child(div().text_xs().text_color(color).child(badge))
             })
-            .when(managed && !active && is_signed_in(status) && !confirming_any, |row| {
-                let account = account.clone();
-                row.child(
-                    Button::new(SharedString::from(format!("use-account-{key}")))
-                        .ghost()
-                        .small()
-                        .label("Set default")
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
-                        ),
-                )
-            })
+            .when(
+                managed && !active && is_signed_in(status) && !confirming_any,
+                |row| {
+                    let account = account.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("use-account-{key}")))
+                            .ghost()
+                            .small()
+                            .label("Set default")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
+                            ),
+                    )
+                },
+            )
             .when_some(
                 cli.filter(|_| {
                     !confirming_any
@@ -1107,7 +1121,8 @@ impl SettingsView {
                 },
             )
             .when(
-                can_show_sign_out(can_logout, status, is_probing, is_signing_out) && !confirming_any,
+                can_show_sign_out(can_logout, status, is_probing, is_signing_out)
+                    && !confirming_any,
                 |row| {
                     let key = key.clone();
                     row.child(
@@ -1190,9 +1205,11 @@ impl SettingsView {
                         .small()
                         .icon(IconName::RefreshCw)
                         .accessibility_label("Check status")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.probe_target(target.clone(), cx)
-                        })),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.probe_target(target.clone(), cx)
+                            }),
+                        ),
                 )
             })
             .into_any_element()
@@ -1261,7 +1278,11 @@ impl SettingsView {
     /// Guided UI card for an active sign-in flow: opens the browser link, shows
     /// any device code, lets the user paste a verification code / callback URL
     /// without touching a terminal, and keeps the raw terminal hidden behind a toggle.
-    fn render_active_auth_terminal(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_active_auth_terminal(
+        &self,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let mono = look.mono.clone();
         let muted = look.muted;
         let accent = look.accent;
@@ -1373,8 +1394,12 @@ impl SettingsView {
                 )
                 .child(
                     h_flex()
-                        .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.auth_code_input).small()))
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.auth_code_input).px_3().h(theme::layout::input_h())),
+                        )
                         .child(
                             Button::new("auth-submit-code")
                                 .primary()
@@ -1443,7 +1468,7 @@ impl SettingsView {
                 )
                 .child(
                     v_flex()
-                        .p_3p5()
+                        .p_4()
                         .gap_3()
                         .when_some(exit_error, |col, code| {
                             col.child(
@@ -1548,84 +1573,94 @@ impl SettingsView {
             .collect();
 
         let override_count = self.settings.provider_overrides.len();
-        let override_badge = (override_count > 0)
-            .then(|| SharedString::from(format!("{override_count} active")));
-        let overrides_disclosure = disclosure(
-            "toggle-binary-overrides",
-            "Binary Path Overrides",
-            override_badge,
-            self.show_overrides,
-            |this, _| this.show_overrides = !this.show_overrides,
-            |cx| {
-                v_flex()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Pick a provider to override its binary path or extra arguments."),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .children(builtin.iter().map(|agent| {
-                                let id = agent.id.clone();
-                                let selected =
-                                    self.override_provider.as_deref() == Some(id.as_str());
-                                let has_override = self
-                                    .settings
-                                    .provider_overrides
-                                    .iter()
-                                    .any(|o| o.provider_id == id);
-                                let label = if has_override {
-                                    format!("{} •", agent.label)
-                                } else {
-                                    agent.label.clone()
-                                };
-                                Button::new(SharedString::from(format!("ovr-{id}")))
-                                    .small()
-                                    .label(label)
-                                    .when(selected, |b| b.primary())
-                                    .when(!selected, |b| b.outline())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_override_provider(&id, window, cx)
-                                    }))
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.override_path).small()))
-                            .child(div().flex_1().child(Input::new(&self.override_args).small())),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("override-save")
-                                    .primary()
-                                    .small()
-                                    .label("Save override")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_override(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("override-reset")
-                                    .outline()
-                                    .small()
-                                    .label("Reset")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_override(true, window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
+        let override_badge =
+            (override_count > 0).then(|| SharedString::from(format!("{override_count} active")));
+        let overrides_disclosure =
+            disclosure(
+                "toggle-binary-overrides",
+                "Binary Path Overrides",
+                override_badge,
+                self.show_overrides,
+                |this, _| this.show_overrides = !this.show_overrides,
+                |cx| {
+                    v_flex()
+                        .gap_3()
+                        .child(div().text_xs().text_color(muted).child(
+                            "Pick a provider to override its binary path or extra arguments.",
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .children(builtin.iter().map(|agent| {
+                                    let id = agent.id.clone();
+                                    let selected =
+                                        self.override_provider.as_deref() == Some(id.as_str());
+                                    let has_override = self
+                                        .settings
+                                        .provider_overrides
+                                        .iter()
+                                        .any(|o| o.provider_id == id);
+                                    let label = if has_override {
+                                        format!("{} •", agent.label)
+                                    } else {
+                                        agent.label.clone()
+                                    };
+                                    Button::new(SharedString::from(format!("ovr-{id}")))
+                                        .small()
+                                        .label(label)
+                                        .when(selected, |b| b.primary())
+                                        .when(!selected, |b| b.outline())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_override_provider(&id, window, cx)
+                                        }))
+                                })),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2p5()
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.override_path)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.override_args)
+                                            .px_3()
+                                            .h(theme::layout::input_h()),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("override-save")
+                                        .primary()
+                                        .small()
+                                        .label("Save override")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_override(false, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("override-reset")
+                                        .outline()
+                                        .small()
+                                        .label("Reset")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_override(true, window, cx)
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                },
+                &look,
+                cx,
+            );
 
         // Registry agents are managed in the ACP Registry disclosure.
         let custom_rows: Vec<AnyElement> = self
@@ -1761,32 +1796,46 @@ impl SettingsView {
                 .when(self.show_add_custom_provider, |this| {
                     this.child(
                         v_flex()
-                            .p_3()
-                            .gap_2()
+                            .p_4()
+                            .gap_3()
                             .rounded(look.radius)
                             .border_1()
                             .border_color(look.border)
                             .bg(look.surface)
                             .child(
                                 h_flex()
-                                    .gap_2()
+                                    .gap_2p5()
                                     .child(
-                                        div().flex_1().child(Input::new(&self.new_label).small()),
+                                        div().flex_1().child(
+                                            Input::new(&self.new_label)
+                                                .px_3()
+                                                .h(theme::layout::input_h()),
+                                        ),
                                     )
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .child(Input::new(&self.new_program).small()),
+                                        div().flex_1().child(
+                                            Input::new(&self.new_program)
+                                                .px_3()
+                                                .h(theme::layout::input_h()),
+                                        ),
                                     ),
                             )
                             .child(
                                 h_flex()
-                                    .gap_2()
-                                    .child(div().flex_1().child(Input::new(&self.new_args).small()))
+                                    .gap_2p5()
                                     .child(
-                                        div()
-                                            .w(px(180.))
-                                            .child(Input::new(&self.new_model).small()),
+                                        div().flex_1().child(
+                                            Input::new(&self.new_args)
+                                                .px_3()
+                                                .h(theme::layout::input_h()),
+                                        ),
+                                    )
+                                    .child(
+                                        div().w(px(180.)).child(
+                                            Input::new(&self.new_model)
+                                                .px_3()
+                                                .h(theme::layout::input_h()),
+                                        ),
                                     )
                                     .child(
                                         Button::new("add-custom-provider")
