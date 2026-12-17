@@ -362,13 +362,14 @@ mod tests {
         // The background `sleep` holds the pipes open past the child's exit.
         let started = Instant::now();
         let out = run_with_timeout(
-            Command::new("sh").args(["-c", "echo out; echo err >&2; sleep 3 &"]),
-            Duration::from_secs(5),
+            Command::new("sh").args(["-c", "echo out; echo err >&2; sleep 20 &"]),
+            Duration::from_secs(30),
         )
         .expect("runs");
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // Far below the grandchild's 20 s: the pipe grace ended the wait.
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[cfg(unix)]
@@ -390,15 +391,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn group_is_killed_after_a_normal_exit_when_asked() {
-        let started = Instant::now();
         let out = run(
-            Command::new("sh").args(["-c", "echo out; sleep 30 &"]),
-            Duration::from_secs(5),
+            Command::new("sh").args(["-c", "sleep 30 & echo $!"]),
+            Duration::from_secs(30),
             true,
         )
         .expect("runs");
-        assert_eq!(out.stdout, b"out\n");
-        assert!(started.elapsed() < PIPE_GRACE, "waited for the pipe grace");
+        let pid: i32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("background pid");
+        // The background sleep shared the group, so it must be gone soon.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        while alive() {
+            assert!(Instant::now() < deadline, "background child survived");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

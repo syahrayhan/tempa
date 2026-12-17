@@ -164,10 +164,25 @@ mod tests {
         let old = spec_path(dir.path(), "old");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("tasks.md"), "- [x] a\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
         let new = spec_path(dir.path(), "new");
         std::fs::create_dir_all(&new).unwrap();
         std::fs::write(new.join("tasks.md"), "- [x] a\n- [ ] b\n").unwrap();
+        // Set the times outright; a short sleep can fall inside one tick of a
+        // coarse file system clock.
+        let now = std::time::SystemTime::now();
+        let touch = |path: std::path::PathBuf, at| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        touch(
+            old.join("tasks.md"),
+            now - std::time::Duration::from_secs(60),
+        );
+        touch(new.join("tasks.md"), now);
         let specs = list_specs(dir.path());
         assert_eq!(specs[0].slug, "new");
         assert_eq!(specs[0].next.as_deref(), Some("b"));
