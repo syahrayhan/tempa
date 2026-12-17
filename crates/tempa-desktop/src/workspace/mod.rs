@@ -389,6 +389,10 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
+    /// Projects whose unapproved scripts card was put off for this session.
+    scripts_put_off: HashSet<ProjectId>,
+    /// New worktree threads whose setup script waits for the user to allow it.
+    setup_waiting: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
@@ -736,6 +740,8 @@ impl Workspace {
             mention_files: None,
             mention_loading: None,
             resumes: HashMap::new(),
+            scripts_put_off: HashSet::new(),
+            setup_waiting: HashSet::new(),
             importer: None,
             unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),

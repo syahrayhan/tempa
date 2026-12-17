@@ -203,7 +203,8 @@ fn kill_group(pid: u32) {
 impl Engine {
     /// Runs the project's check script for `thread_id` when there is one and
     /// either `always` is set (goal mode) or the thread's latest turn changed
-    /// files. `None` means no check ran.
+    /// files. `None` means no check ran, which includes a check the user
+    /// has not allowed yet (see [`Engine::trust_project_scripts`]).
     pub fn check_after_turn(
         &self,
         thread_id: &ThreadId,
@@ -214,6 +215,9 @@ impl Engine {
         let Some(check) = scripts.check else {
             return Ok(None);
         };
+        if !scripts.trusted {
+            return Ok(None);
+        }
         if !always {
             let items = self.inner.store.list_items(thread_id)?;
             let last = items.iter().map(|item| item.run_ordinal).max().unwrap_or(0);

