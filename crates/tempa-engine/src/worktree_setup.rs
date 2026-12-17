@@ -99,6 +99,44 @@ pub struct WorktreeScripts {
     pub preview_url: Option<String>,
     /// Problem reading `tempa.json`, shown to the user instead of failing.
     pub config_error: Option<String>,
+    /// Whether the user allowed these scripts to run by themselves (the
+    /// setup script on a new worktree, the check after a turn). True when
+    /// there is no setup or check script. A script that changed since it was
+    /// allowed needs allowing again; see [`Engine::trust_project_scripts`].
+    pub trusted: bool,
+    /// What the user allows: a fingerprint of the scripts as they are now.
+    pub fingerprint: String,
+}
+
+impl WorktreeScripts {
+    /// Whether there is a script Tempa would run without being asked.
+    pub fn runs_by_itself(&self) -> bool {
+        self.setup.is_some() || self.check.is_some()
+    }
+}
+
+/// A fingerprint of the scripts a project runs, so a change asks again.
+fn scripts_fingerprint(
+    setup: &Option<String>,
+    run: &Option<String>,
+    check: &Option<String>,
+) -> String {
+    let text = format!(
+        "setup\0{}\0run\0{}\0check\0{}",
+        setup.as_deref().unwrap_or_default(),
+        run.as_deref().unwrap_or_default(),
+        check.as_deref().unwrap_or_default()
+    );
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn trust_key(project_id: &tempa_core::ProjectId) -> String {
+    format!("trusted_scripts:{project_id}")
 }
 
 impl ProjectConfig {
@@ -132,21 +170,48 @@ impl Engine {
         let project = self.project_of(&thread.project_id)?;
         let env = self.worktree_env(thread)?;
         Ok(match ProjectConfig::load(Path::new(&project.root_path)) {
-            Ok(config) => WorktreeScripts {
-                setup: non_blank(&config.scripts.setup),
-                run: non_blank(&config.scripts.run),
-                check: non_blank(&config.scripts.check),
-                preview_url: non_blank(&config.preview_url)
-                    .map(|url| crate::preview::expand_vars(&url, &env)),
-                env,
-                config_error: None,
-            },
+            Ok(config) => {
+                let setup = non_blank(&config.scripts.setup);
+                let run = non_blank(&config.scripts.run);
+                let check = non_blank(&config.scripts.check);
+                let fingerprint = scripts_fingerprint(&setup, &run, &check);
+                let allowed = self.inner.store.get_setting(&trust_key(&project.id))?;
+                let trusted = (setup.is_none() && check.is_none())
+                    || allowed.as_deref() == Some(&fingerprint);
+                WorktreeScripts {
+                    setup,
+                    run,
+                    check,
+                    preview_url: non_blank(&config.preview_url)
+                        .map(|url| crate::preview::expand_vars(&url, &env)),
+                    env,
+                    config_error: None,
+                    trusted,
+                    fingerprint,
+                }
+            }
             Err(error) => WorktreeScripts {
                 env,
                 config_error: Some(error.to_string()),
+                trusted: true,
                 ..WorktreeScripts::default()
             },
         })
+    }
+
+    /// Lets the scripts with `fingerprint` (from
+    /// [`WorktreeScripts::fingerprint`]) in `project_id`'s `tempa.json` run by
+    /// themselves: the setup script on new worktrees and the check after
+    /// turns. Editing the scripts later asks again.
+    pub fn trust_project_scripts(
+        &self,
+        project_id: &tempa_core::ProjectId,
+        fingerprint: &str,
+    ) -> Result<()> {
+        self.inner
+            .store
+            .set_setting(&trust_key(project_id), fingerprint)?;
+        Ok(())
     }
 
     /// Variables describing `thread`'s working directory, for its scripts

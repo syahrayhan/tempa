@@ -3094,6 +3094,10 @@ impl Workspace {
             );
         }
 
+        if let Some(trust) = self.render_script_trust(open, cx) {
+            out.push(trust);
+        }
+
         if let Some(resume) = self.render_resume(open, cx) {
             out.push(resume);
         }

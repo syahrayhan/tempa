@@ -89,7 +89,120 @@ impl Workspace {
         let Some(setup) = scripts.setup.clone() else {
             return;
         };
+        if !scripts.trusted {
+            // The card above the composer asks first; allowing runs it.
+            if let Some(open) = &self.open {
+                self.setup_waiting.insert(open.thread.id.clone());
+            }
+            cx.notify();
+            return;
+        }
         self.open_script_tab(SETUP_TAB, &setup, scripts.env.clone(), window, cx);
+    }
+
+    /// Allows the open project's `tempa.json` scripts to run by themselves,
+    /// and runs a setup script that was waiting for it.
+    pub(super) fn allow_project_scripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project_id, thread_id, mut scripts)) = self.open.as_ref().and_then(|open| {
+            Some((
+                open.thread.project_id.clone(),
+                open.thread.id.clone(),
+                open.scripts.clone()?,
+            ))
+        }) else {
+            return;
+        };
+        if let Err(error) = self
+            .engine
+            .trust_project_scripts(&project_id, &scripts.fingerprint)
+        {
+            self.fail("Couldn't allow the scripts", error);
+            cx.notify();
+            return;
+        }
+        scripts.trusted = true;
+        if let Some(open) = &mut self.open {
+            open.scripts = Some(scripts.clone());
+        }
+        if self.setup_waiting.remove(&thread_id) {
+            self.start_setup(&scripts, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The card above the composer when the open project's `tempa.json` has
+    /// a setup or check script the user has not allowed yet.
+    pub(super) fn render_script_trust(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let scripts = open.scripts.as_ref()?;
+        if scripts.trusted
+            || !scripts.runs_by_itself()
+            || self.scripts_put_off.contains(&open.thread.project_id)
+        {
+            return None;
+        }
+        let palette = theme::palette(cx);
+        let listed: Vec<String> = [("setup", &scripts.setup), ("check", &scripts.check)]
+            .into_iter()
+            .filter_map(|(name, script)| Some(format!("{name}: {}", script.as_deref()?)))
+            .collect();
+        let title = format!(
+            "{} wants to run scripts by itself. Allow them?",
+            tempa_engine::PROJECT_CONFIG_FILE
+        );
+        Some(
+            h_flex()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .text_xs()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(palette.warning.opacity(0.35))
+                .bg(palette.warning_surface)
+                .child(
+                    Icon::new(IconName::ShieldCheck)
+                        .xsmall()
+                        .text_color(palette.warning),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(title))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(palette.text_secondary)
+                                .child(listed.join("  ·  ")),
+                        ),
+                )
+                .child(
+                    Button::new("scripts-allow")
+                        .ghost()
+                        .xsmall()
+                        .label("Allow")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.allow_project_scripts(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("scripts-later")
+                        .ghost()
+                        .xsmall()
+                        .label("Not now")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(open) = &this.open {
+                                this.scripts_put_off.insert(open.thread.project_id.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The Run button: starts the run script on the "Run" tab, or stops it
