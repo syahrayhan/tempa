@@ -107,3 +107,27 @@ fn rewind_refuses_what_is_not_a_sent_message() {
     assert!(fx.engine.rewind_thread(&other.id, &user.id, false).is_err());
     assert_eq!(fx.engine.thread_view(&thread.id).unwrap().items, view.items);
 }
+
+#[test]
+fn deleting_a_chat_drops_only_its_own_checkpoints() {
+    let fx = Fixture::new();
+    let first = fx.thread("First", Isolation::Worktree);
+    let second = fx.thread("Second", Isolation::Worktree);
+    let mut driver = fx.driver();
+    driver.turn(&first, &fx.a, "hello from the first chat");
+    driver.turn(&second, &fx.a, "hello from the second chat");
+    let workdir = std::path::PathBuf::from(second.worktree_path.clone().unwrap());
+    let labels = || -> Vec<String> {
+        tempa_git::list_checkpoints(&workdir)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    };
+    assert_eq!(labels().len(), 2, "{:?}", labels());
+
+    fx.engine.delete_thread(&first.id, true).unwrap();
+    let left = labels();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(&second.id.to_string()), "{left:?}");
+}

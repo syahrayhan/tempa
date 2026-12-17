@@ -158,7 +158,17 @@ impl Engine {
             let label = crate::rewind::run_checkpoint_label(thread_id, ordinal);
             match tempa_git::create_checkpoint(&workdir, &label) {
                 Ok(_) => {
-                    let _ = tempa_git::prune_old_checkpoints(&workdir, 50);
+                    // Checkpoint refs are shared by every worktree of the
+                    // repository, so prune only this chat's own ones.
+                    let _ = tempa_git::prune_checkpoints_where(
+                        &workdir,
+                        crate::rewind::CHECKPOINTS_PER_THREAD,
+                        |c| crate::rewind::is_thread_checkpoint(&c.label, thread_id),
+                    );
+                    let _ = tempa_git::prune_old_checkpoints(
+                        &workdir,
+                        crate::rewind::CHECKPOINTS_PER_REPO,
+                    );
                 }
                 Err(error) => {
                     warnings.push(format!("could not create checkpoint {label}: {error}"));
