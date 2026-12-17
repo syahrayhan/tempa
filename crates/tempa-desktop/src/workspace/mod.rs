@@ -73,7 +73,10 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleBrowser,
         QuitApp,
-        ToggleSideChat
+        ToggleSideChat,
+        MinimizeWindow,
+        ZoomWindow,
+        CloseWindow
     ]
 );
 
@@ -137,6 +140,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
         KeyBinding::new(keys[9], ToggleSideChat, Some(KEY_CONTEXT)),
+    ]);
+    // The usual macOS window keys; the Window menu shows them too.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseWindow, Some(KEY_CONTEXT)),
     ]);
 }
 

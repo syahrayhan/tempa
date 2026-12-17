@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
+use gpui_kit::component::input as edit;
 use gpui_kit::component::{ThemeMode, TitleBar};
 use gpui_kit::{
-    AppContext as _, Menu, MenuItem, TaskExt as _, WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, Menu, MenuItem, OsAction, TaskExt as _, WindowBounds, WindowOptions, px,
+    size,
 };
 use tempa_desktop::workspace::{
-    self, NewChat, OpenCommandPalette, OpenSettings, QuitApp, ToggleAppearance, ToggleBrowser,
-    ToggleFileExplorer, ToggleSidebar, ToggleTerminal, Workspace,
+    self, CloseWindow, MinimizeWindow, NewChat, OpenCommandPalette, OpenSettings, QuitApp,
+    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSidebar, ToggleTerminal, Workspace,
+    ZoomWindow,
 };
 use tempa_engine::Engine;
 
@@ -95,6 +98,8 @@ fn main() {
         serve_mcp(&data_dir);
     }
     install_panic_hook(&data_dir);
+    // A Finder launch has no terminal: warnings go to a file instead.
+    tempa_engine::file_log::install(&data_dir.join("tempa.log"));
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
         Err(error) => {
@@ -118,45 +123,85 @@ fn main() {
         _ => ThemeMode::Light,
     };
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            workspace::init(cx);
-            cx.set_menus(vec![
-                Menu::new("Tempa").items([
-                    MenuItem::action("Settings…", OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Tempa", QuitApp),
-                ]),
-                Menu::new("File").items([MenuItem::action("New Chat", NewChat)]),
-                Menu::new("View").items([
-                    MenuItem::action("Toggle Sidebar", ToggleSidebar),
-                    MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
-                    MenuItem::action("Toggle Terminal", ToggleTerminal),
-                    MenuItem::action("Toggle Browser", ToggleBrowser),
-                    MenuItem::action("Command Palette", OpenCommandPalette),
-                    MenuItem::action("Toggle Appearance", ToggleAppearance),
-                ]),
-            ]);
-            tempa_desktop::theme::apply_preset(
-                tempa_desktop::theme::ThemePreset::from_id(&settings.theme_preset),
-                mode,
-                None,
-                cx,
-            );
-            tempa_desktop::theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
-            tempa_desktop::theme::apply_custom_colors(&settings.custom_theme_colors, cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
-                window_min_size: Some(size(px(820.), px(520.))),
-                app_id: Some("dev.tempa.desktop".into()),
-                ..TitleBar::window_options()
-            };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Workspace::new(engine, data_dir, window, cx))
-            })
-            .detach_and_log_err(cx);
-            cx.activate(true);
-        });
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // Closing the window leaves Tempa running, as Mac apps do; clicking the
+    // Dock icon then opens it again.
+    app.on_reopen({
+        let engine = engine.clone();
+        let data_dir = data_dir.clone();
+        move |cx| {
+            if cx.windows().is_empty() {
+                open_main_window(engine.clone(), data_dir.clone(), cx);
+            }
+        }
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        workspace::init(cx);
+        // Elsewhere there is no Dock to reopen from: closing the last window quits.
+        #[cfg(not(target_os = "macos"))]
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.set_menus(vec![
+            Menu::new("Tempa").items([
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit Tempa", QuitApp),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("New Chat", NewChat),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
+            ]),
+            Menu::new("Edit").items([
+                MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
+            ]),
+            Menu::new("View").items([
+                MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
+                MenuItem::action("Toggle Terminal", ToggleTerminal),
+                MenuItem::action("Toggle Browser", ToggleBrowser),
+                MenuItem::action("Command Palette", OpenCommandPalette),
+                MenuItem::action("Toggle Appearance", ToggleAppearance),
+            ]),
+            Menu::new("Window").items([
+                MenuItem::action("Minimize", MinimizeWindow),
+                MenuItem::action("Zoom", ZoomWindow),
+            ]),
+        ]);
+        tempa_desktop::theme::apply_preset(
+            tempa_desktop::theme::ThemePreset::from_id(&settings.theme_preset),
+            mode,
+            None,
+            cx,
+        );
+        tempa_desktop::theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
+        tempa_desktop::theme::apply_custom_colors(&settings.custom_theme_colors, cx);
+        open_main_window(engine, data_dir, cx);
+    });
+}
+
+/// Opens Tempa's window and brings the app to the front.
+fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
+        window_min_size: Some(size(px(820.), px(520.))),
+        app_id: Some("dev.tempa.desktop".into()),
+        ..TitleBar::window_options()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Workspace::new(engine, data_dir, window, cx))
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
 }
