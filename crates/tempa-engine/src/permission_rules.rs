@@ -10,7 +10,18 @@
 //! Commands are matched with care, because an allow rule must not let a
 //! second command ride along: a command joined with `;`, `&&`, `||`, `|`,
 //! redirection, backticks, `$(` or a newline is never allowed by a rule,
-//! and a deny rule is checked against every part of it.
+//! and a deny rule is checked against every part of it. For deny rules each
+//! part is also tried with its spacing collapsed, with wrappers such as
+//! `sudo`, `env`, `command` or `nohup` and leading `VAR=value` words taken
+//! off, with the program's directory dropped (`/bin/rm` reads as `rm`), and
+//! with the script inside `sh -c '...'` looked at too. A deny rule is a
+//! guard, not a sandbox: a command can still be spelled in ways it misses
+//! (`rm -fr` for `rm -rf*`), so write deny rules broadly.
+//!
+//! Paths are resolved lexically first, so `src/../.env` is checked as
+//! `.env`, and a path that leaves the work tree is only ever seen as
+//! absolute. Deny rules ignore letter case, because macOS file systems
+//! usually do.
 
 use tempa_acp::ToolKind;
 
@@ -177,6 +188,179 @@ fn command_parts(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// Programs that run the command after them, possibly after some options.
+const WRAPPERS: [&str; 13] = [
+    "sudo",
+    "doas",
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "time",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "timeout",
+    "caffeinate",
+];
+/// Options of the wrappers above that take a value in the next word.
+const OPTIONS_WITH_VALUE: [&str; 8] = ["-u", "-g", "-n", "-c", "-p", "-s", "-k", "-C"];
+/// Shells whose `-c` script is looked at as a command of its own.
+const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "ksh", "fish"];
+
+/// The word `word` names as a program: quotes, a leading backslash and the
+/// directory taken off.
+fn program_name(word: &str) -> &str {
+    let word = word.trim_matches(['"', '\'']).trim_start_matches('\\');
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// `part` without wrappers and leading assignments, with the program named
+/// by its bare name.
+fn bare_command(part: &str) -> String {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    let mut ix = 0;
+    while ix < words.len() {
+        let word = words[ix];
+        if is_assignment(word) {
+            ix += 1;
+        } else if WRAPPERS.contains(&program_name(word)) {
+            let wrapper = program_name(word);
+            ix += 1;
+            // The wrapper's own options, and `timeout`'s duration.
+            while ix < words.len() {
+                let option = words[ix];
+                if option == "--" {
+                    ix += 1;
+                    break;
+                }
+                if option.starts_with('-') {
+                    ix += if OPTIONS_WITH_VALUE.contains(&option) {
+                        2
+                    } else {
+                        1
+                    };
+                } else if (wrapper == "timeout" && option.starts_with(|c: char| c.is_ascii_digit()))
+                    || (wrapper == "env" && is_assignment(option))
+                {
+                    ix += 1;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    let Some((first, rest)) = words.get(ix..).and_then(|w| w.split_first()) else {
+        return String::new();
+    };
+    std::iter::once(program_name(first))
+        .chain(rest.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The script of `sh -c 'script'` (or bash, zsh, ...), when `bare` is one.
+fn shell_script(bare: &str) -> Option<String> {
+    let (shell, rest) = bare.split_once(' ')?;
+    if !SHELLS.contains(&shell) {
+        return None;
+    }
+    let mut rest = rest.trim_start();
+    // Options such as -e, -l or -lc; the script follows the one with a `c`.
+    loop {
+        let (option, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        if !option.starts_with('-') || option.starts_with("--") {
+            return None;
+        }
+        rest = after.trim_start();
+        if option.contains('c') {
+            break;
+        }
+    }
+    let script = rest.trim();
+    let unquoted = ['\'', '"']
+        .iter()
+        .find_map(|q| {
+            script
+                .strip_prefix(*q)
+                .and_then(|s| s.split(*q).next())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| script.to_owned());
+    (!unquoted.trim().is_empty()).then_some(unquoted)
+}
+
+/// Every spelling of `command` that deny rules are checked against.
+fn deny_candidates(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |text: String| {
+        if !text.is_empty() && !out.contains(&text) {
+            out.push(text);
+        }
+    };
+    let mut pending = vec![(command.to_owned(), 0)];
+    while let Some((command, depth)) = pending.pop() {
+        push(command.clone());
+        push(command.split_whitespace().collect::<Vec<_>>().join(" "));
+        let mut parts = vec![command.clone()];
+        parts.extend(command_parts(&command));
+        for part in parts {
+            push(part.clone());
+            let bare = bare_command(&part);
+            if depth < 3
+                && let Some(script) = shell_script(&bare)
+            {
+                pending.push((script, depth + 1));
+            }
+            push(bare);
+        }
+    }
+    out
+}
+
+/// `path` with `.` and `..` resolved without touching the disk. A relative
+/// path that climbs above its start keeps its leading `..`.
+fn normalize_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+/// Glob matching for deny rules, which ignore letter case.
+fn deny_matches(pattern: &str, text: &str) -> bool {
+    glob_matches(&pattern.to_lowercase(), &text.to_lowercase())
+}
+
 fn rule_line(rule: &PermissionRule) -> String {
     let action = match rule.action {
         RuleAction::Allow => "allow",
@@ -200,9 +384,8 @@ pub fn decide_permission(rules: &[PermissionRule], subject: &RequestSubject) -> 
         .filter(|r| r.action == RuleAction::Deny && applies(r))
     {
         if let Some(command) = command {
-            let mut candidates = vec![command.to_owned()];
-            candidates.extend(command_parts(command));
-            if let Some(hit) = candidates.iter().find(|c| glob_matches(&rule.pattern, c)) {
+            let candidates = deny_candidates(command);
+            if let Some(hit) = candidates.iter().find(|c| deny_matches(&rule.pattern, c)) {
                 return Some(RuleMatch {
                     action: RuleAction::Deny,
                     rule: rule_line(rule),
@@ -213,7 +396,7 @@ pub fn decide_permission(rules: &[PermissionRule], subject: &RequestSubject) -> 
         if let Some(path) = subject
             .paths
             .iter()
-            .find(|p| glob_matches(&rule.pattern, p))
+            .find(|p| deny_matches(&rule.pattern, p))
         {
             return Some(RuleMatch {
                 action: RuleAction::Deny,
@@ -280,13 +463,23 @@ impl RequestSubject {
             }
             _ => None,
         };
+        let root = normalize_path(&workdir.to_string_lossy());
         let mut paths = Vec::new();
         for location in locations {
-            let relative = std::path::Path::new(location)
-                .strip_prefix(workdir)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| location.clone());
-            paths.push(location.clone());
+            let absolute =
+                if location.starts_with('/') || std::path::Path::new(location).is_absolute() {
+                    normalize_path(location)
+                } else {
+                    normalize_path(&format!("{root}/{location}"))
+                };
+            // Inside the work tree it also reads relative; outside it is
+            // only ever seen whole, so `src/*` can't reach `../../etc`.
+            let relative = absolute
+                .strip_prefix(&root)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .filter(|rest| !rest.is_empty())
+                .map_or_else(|| absolute.clone(), str::to_owned);
+            paths.push(absolute);
             paths.push(relative);
         }
         Self {
@@ -399,6 +592,62 @@ mod tests {
         let mut call = run("make all");
         call.paths = vec!["src/x".into(), "src/x".into()];
         assert_eq!(decide_permission(&any, &call), None);
+    }
+
+    #[test]
+    fn deny_rules_see_through_wrappers_spacing_and_shells() {
+        let r = rules("deny execute rm -rf*");
+        for sneaky in [
+            "sudo rm -rf /",
+            "sudo -u root rm -rf /",
+            "/bin/rm -rf /",
+            "env FOO=1 rm -rf /",
+            "FOO=1 rm -rf /",
+            "command rm -rf /",
+            "nohup rm -rf / &",
+            "timeout 5 rm -rf /",
+            "rm  -rf /",
+            "\\rm -rf /",
+            "bash -c 'rm -rf /'",
+            "sh -lc \"cd /tmp && rm -rf x\"",
+            "sudo bash -c 'echo hi; /usr/bin/rm -rf x'",
+            "RM -RF /",
+        ] {
+            assert_eq!(
+                decide_permission(&r, &run(sneaky)).map(|m| m.action),
+                Some(RuleAction::Deny),
+                "{sneaky}"
+            );
+        }
+        assert_eq!(decide_permission(&r, &run("echo rm -rf")), None);
+        assert_eq!(decide_permission(&r, &run("cargo test")), None);
+    }
+
+    #[test]
+    fn paths_are_resolved_before_matching() {
+        let allow = rules("allow edit src/*");
+        assert_eq!(
+            decide_permission(&allow, &edit(&["/w/src/../../etc/passwd"])),
+            None
+        );
+        assert_eq!(
+            decide_permission(&allow, &edit(&["/w/src/../Cargo.toml"])),
+            None
+        );
+        assert_eq!(
+            decide_permission(&allow, &edit(&["/w/src/./lib.rs"])).map(|m| m.action),
+            Some(RuleAction::Allow)
+        );
+        let deny = rules("allow any *\ndeny edit .env\ndeny edit *.pem");
+        for sneaky in ["/w/src/../.env", "/w/.ENV", "src/../.env", "/w/keys/ID.PEM"] {
+            assert_eq!(
+                decide_permission(&deny, &edit(&[sneaky])).map(|m| m.action),
+                Some(RuleAction::Deny),
+                "{sneaky}"
+            );
+        }
+        assert_eq!(normalize_path("/a/b/../../../c"), "/c");
+        assert_eq!(normalize_path("a/../../b"), "../b");
     }
 
     #[test]
