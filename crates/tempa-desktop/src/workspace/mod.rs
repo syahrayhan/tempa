@@ -144,6 +144,8 @@ pub fn init(cx: &mut App) {
 struct ProjectEntry {
     project: Project,
     threads: Vec<Thread>,
+    /// Other repositories linked to the project.
+    repos: Vec<tempa_engine::LinkedRepo>,
 }
 
 /// How the sidebar groups threads.
@@ -449,6 +451,7 @@ mod panels;
 mod plan;
 mod queue;
 mod render;
+mod repos;
 mod resume;
 mod rewind;
 mod scripts;
@@ -803,7 +806,12 @@ impl Workspace {
                     .into_iter()
                     .map(|project| {
                         let threads = self.engine.threads(&project.id).unwrap_or_default();
-                        ProjectEntry { project, threads }
+                        let repos = self.engine.linked_repos(&project.id).unwrap_or_default();
+                        ProjectEntry {
+                            project,
+                            threads,
+                            repos,
+                        }
                     })
                     .collect();
             }

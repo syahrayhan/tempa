@@ -28,7 +28,7 @@ use std::sync::Mutex;
 
 use async_channel::Receiver;
 use serde::{Deserialize, Serialize};
-use tempa_acp::{AgentConnection, AgentEvent};
+use tempa_acp::{AgentConnection, AgentEvent, ClientOptions};
 use tempa_core::{Thread, ThreadId};
 
 use crate::engine::{AgentChoice, Engine};
@@ -192,14 +192,26 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        let env = self
-            .thread_of(thread_id)
-            .and_then(|thread| self.worktree_env(&thread));
+        let thread = self.thread_of(thread_id);
+        // The project's other repositories are open to the agent's file
+        // requests too.
+        let options = ClientOptions {
+            extra_roots: thread
+                .as_ref()
+                .ok()
+                .and_then(|thread| self.thread_repos(thread).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|repo| repo.path)
+                .collect(),
+            ..ClientOptions::default()
+        };
+        let env = thread.and_then(|thread| self.worktree_env(&thread));
         match env {
-            Ok(env) => self.connect(&with_env(choice, env), workdir),
+            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options),
             Err(error) => {
                 log::warn!("starting the agent without TEMPA_* variables: {error}");
-                self.connect(choice, workdir)
+                self.connect_with(choice, workdir, options)
             }
         }
     }

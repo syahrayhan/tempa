@@ -70,6 +70,17 @@ pub(crate) fn resolve_in_root(root: &Path, requested: &Path) -> Result<PathBuf, 
     }
 }
 
+/// The first of `roots` that holds `requested`, or the first root when none
+/// does (so the error names the main workspace).
+pub(crate) fn pick_root(roots: &[PathBuf], requested: &Path) -> PathBuf {
+    roots
+        .iter()
+        .find(|root| resolve_in_root(root, requested).is_ok())
+        .or_else(|| roots.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Read a UTF-8 text file, optionally a window of it (`line` is 1-based).
 pub(crate) fn read_text(
     root: &Path,
@@ -104,6 +115,18 @@ mod tests {
 
     fn is_outside<T: std::fmt::Debug>(r: Result<T, FsError>) -> bool {
         matches!(r, Err(FsError::Outside(_)))
+    }
+
+    #[test]
+    fn picks_the_root_that_holds_the_path() {
+        let main = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let roots = vec![main.path().to_path_buf(), other.path().to_path_buf()];
+        let inside_other = other.path().canonicalize().unwrap().join("src/lib.rs");
+        assert_eq!(pick_root(&roots, &inside_other), roots[1]);
+        assert_eq!(pick_root(&roots, Path::new("src/main.rs")), roots[0]);
+        assert_eq!(pick_root(&roots, Path::new("/elsewhere/x")), roots[0]);
+        assert!(write_text(&pick_root(&roots, &inside_other), &inside_other, "x").is_ok());
     }
 
     #[test]
