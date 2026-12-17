@@ -6,6 +6,10 @@ use gpui_kit::{Animation, AnimationExt as _, relative};
 /// The widest a user's message bubble grows, as a share of the chat column.
 const USER_BUBBLE_MAX_WIDTH: f32 = 0.85;
 
+/// The shared height of the sidebar's search field and its "+" button, so the
+/// two line up.
+const SIDEBAR_CONTROL_H_PX: f32 = 32.;
+
 impl Workspace {
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
@@ -507,15 +511,22 @@ impl Workspace {
                     .gap_2()
                     .child(
                         h_flex()
-                            .h(px(32.))
+                            .h(px(SIDEBAR_CONTROL_H_PX))
                             .items_center()
                             .gap_1p5()
                             .child(
-                                div().flex_1().min_w_0().h_full().child(
-                                    Input::new(&self.sidebar_filter).h_full().px_2p5().prefix(
-                                        Icon::new(IconName::Search)
-                                            .small()
-                                            .text_color(cx.theme().muted_foreground),
+                                div().flex_1().min_w_0().child(
+                                    // `Input::h` only sizes multi-line inputs and
+                                    // shadows `Styled::h`, so set the height through
+                                    // the trait; otherwise the field keeps its own
+                                    // rem-based height and sits shorter than the button.
+                                    gpui_kit::Styled::h(
+                                        Input::new(&self.sidebar_filter).px_2p5().prefix(
+                                            Icon::new(IconName::Search)
+                                                .small()
+                                                .text_color(cx.theme().muted_foreground),
+                                        ),
+                                        px(SIDEBAR_CONTROL_H_PX),
                                     ),
                                 ),
                             )
@@ -524,8 +535,8 @@ impl Workspace {
                                     .outline()
                                     .small()
                                     .flex_none()
-                                    .h_full()
-                                    .w(px(32.))
+                                    .h(px(SIDEBAR_CONTROL_H_PX))
+                                    .w(px(SIDEBAR_CONTROL_H_PX))
                                     .icon(IconName::Plus)
                                     .accessibility_label("New chat")
                                     .tooltip_with_action("New chat", &NewChat, Some(KEY_CONTEXT))
