@@ -289,13 +289,8 @@ impl Workspace {
                         row.child(deferred(
                             anchored()
                                 .anchor(Anchor::TopLeft)
-                                .offset(point(px(0.), px(-16.)))
-                                .snap_to_window_with_margin(gpui_kit::Edges {
-                                    top: px(12.),
-                                    right: px(36.),
-                                    bottom: px(12.),
-                                    left: px(12.),
-                                })
+                                .offset(point(px(-28.), px(-16.)))
+                                .snap_to_window_with_margin(px(8.))
                                 .child(self.render_marker_card(open, item, bookmarked, cx)),
                         ))
                     }),
