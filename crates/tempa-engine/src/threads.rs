@@ -64,7 +64,7 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
-        self.create_thread_inner(project_id, title, isolation, false)
+        self.create_thread_inner(project_id, title, isolation, false, None)
             .map(|(thread, _)| thread)
     }
 
@@ -80,7 +80,25 @@ impl Engine {
         project_id: &ProjectId,
         title: &str,
     ) -> Result<(Thread, usize)> {
-        self.create_thread_inner(project_id, title, Isolation::Worktree, true)
+        self.create_thread_inner(project_id, title, Isolation::Worktree, true, None)
+    }
+
+    /// A new thread under `parent`, in its project, with `isolation`. The
+    /// sidebar and the chat's subagent strip show it as the parent's child.
+    pub(crate) fn create_child_thread(
+        &self,
+        parent: &Thread,
+        title: &str,
+        isolation: Isolation,
+    ) -> Result<Thread> {
+        self.create_thread_inner(
+            &parent.project_id,
+            title,
+            isolation,
+            false,
+            Some(parent.id.clone()),
+        )
+        .map(|(thread, _)| thread)
     }
 
     fn create_thread_inner(
@@ -89,6 +107,7 @@ impl Engine {
         title: &str,
         isolation: Isolation,
         carry: bool,
+        parent: Option<ThreadId>,
     ) -> Result<(Thread, usize)> {
         let project = self.project_of(project_id)?;
         let id = ThreadId::generate();
@@ -105,7 +124,7 @@ impl Engine {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             branch,
-            parent_thread_id: None,
+            parent_thread_id: parent,
             forked_from_item_id: None,
             active_session_id: None,
             status: ThreadStatus::Idle,

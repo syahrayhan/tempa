@@ -292,7 +292,7 @@ fn thread_key(thread_id: &ThreadId) -> String {
 }
 
 /// The first line of `prompt`, cut to [`TITLE_CHARS`] characters.
-fn short_title(prompt: &str) -> String {
+pub(crate) fn short_title(prompt: &str) -> String {
     let line = prompt.lines().next().unwrap_or("").trim();
     if line.chars().count() <= TITLE_CHARS {
         return line.to_owned();

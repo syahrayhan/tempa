@@ -400,6 +400,9 @@ pub struct Workspace {
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
+    /// Splits (by the user message that asked for them) already run or
+    /// dismissed, so their card stays away.
+    splits_handled: HashSet<ItemId>,
     /// The latest check of each thread that ran one.
     checks: HashMap<ThreadId, checks::CheckView>,
     /// Threads in goal mode.
@@ -440,6 +443,7 @@ mod import;
 mod markers;
 mod mentions;
 mod merged;
+mod multitask;
 mod needs_you;
 mod panels;
 mod plan;
@@ -735,6 +739,7 @@ impl Workspace {
             renaming_thread: None,
             hovered_row: None,
             plans_dismissed: HashSet::new(),
+            splits_handled: HashSet::new(),
             checks: HashMap::new(),
             goals: HashMap::new(),
             rename_input,

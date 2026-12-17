@@ -3076,6 +3076,10 @@ impl Workspace {
             out.push(plan);
         }
 
+        if let Some(split) = self.render_split_card(open, cx) {
+            out.push(split);
+        }
+
         if let Some(check) = self.render_check(open, cx) {
             out.push(check);
         }
