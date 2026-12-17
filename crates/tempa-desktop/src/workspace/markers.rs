@@ -237,7 +237,7 @@ impl Workspace {
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(2.))
+            .right(px(6.))
             .w(px(20.))
             .justify_center()
             .items_end();
@@ -288,9 +288,14 @@ impl Workspace {
                     .when(hovered, |row| {
                         row.child(deferred(
                             anchored()
-                                .anchor(Anchor::TopLeft)
-                                .offset(point(px(-10.), px(-14.)))
-                                .snap_to_window_with_margin(px(8.))
+                                .anchor(Anchor::TopRight)
+                                .offset(point(px(-28.), px(-16.)))
+                                .snap_to_window_with_margin(gpui_kit::Edges {
+                                    top: px(12.),
+                                    right: px(36.),
+                                    bottom: px(12.),
+                                    left: px(12.),
+                                })
                                 .child(self.render_marker_card(open, item, bookmarked, cx)),
                         ))
                     }),
@@ -336,27 +341,39 @@ impl Workspace {
                 }
             });
         let divider = || div().h(px(1.)).w_full().bg(theme.border);
+        let icon_slot = |icon: AnyElement| {
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon)
+                .into_any_element()
+        };
         let meta_row = |lead: AnyElement, text: SharedString| {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(lead)
-                .child(div().min_w_0().child(text))
+                .child(icon_slot(lead))
+                .child(div().flex_1().min_w_0().truncate().child(text))
         };
         let [bookmark_hint, scroll_hint] = marker_hints(bookmarked, cfg!(target_os = "macos"));
         v_flex()
-            .w(px(290.))
+            .w(px(276.))
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
-            .rounded(theme.radius_lg)
-            .shadow_lg()
+            .rounded(px(10.))
+            .shadow_md()
+            .overflow_hidden()
             .text_xs()
             .child(
                 div()
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .text_sm()
+                    .font_medium()
                     .text_color(theme.foreground)
                     .line_clamp(2)
                     .child(marker_preview(&item.text)),
@@ -364,28 +381,29 @@ impl Workspace {
             .child(divider())
             .child(
                 v_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_1p5()
+                    .px_3p5()
+                    .py_2p5()
+                    .gap_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(meta_row(avatar.into_any_element(), name.into()))
                     .child(meta_row(
-                        Icon::new(IconName::Bot).small().into_any_element(),
+                        Icon::new(IconName::Bot).xsmall().into_any_element(),
                         self.marker_agent_label(open, item),
                     ))
                     .child(meta_row(
-                        Icon::new(IconName::Clock).small().into_any_element(),
+                        Icon::new(IconName::Clock).xsmall().into_any_element(),
                         format_marker_time(now_ms(), item.created_at, local_offset_ms()).into(),
                     )),
             )
             .child(divider())
             .child(
                 v_flex()
-                    .px_3()
+                    .px_3p5()
                     .py_2()
                     .gap_1()
-                    .text_xs()
+                    .bg(theme.background.opacity(0.35))
+                    .text_size(px(11.))
                     .text_color(palette.text_faint)
                     .child(bookmark_hint)
                     .child(scroll_hint),
@@ -405,7 +423,14 @@ impl Workspace {
             });
         session.map_or_else(
             || "Agent".into(),
-            |s| self.agent_label(&s.provider, &s.model),
+            |s| {
+                let prefix = format!("{}/", s.provider);
+                if s.model.starts_with(&prefix) {
+                    s.model.clone().into()
+                } else {
+                    self.agent_label(&s.provider, &s.model)
+                }
+            },
         )
     }
 
