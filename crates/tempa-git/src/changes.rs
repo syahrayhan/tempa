@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::{Git, absolute, diff_base, snapshot_tree};
+use crate::git::{Git, absolute, diff_base, head_sha, snapshot_tree};
 use crate::repo::Repo;
 use crate::{Error, Result};
 
@@ -156,6 +156,45 @@ pub fn diff_file(worktree: &Path, path: &str) -> Result<String> {
     let base = diff_base(&root)?;
     let tree = snapshot_tree(&root)?;
     patch_between(&root, &base, &tree, Some(rel))
+}
+
+/// The text `path` has at `HEAD`, or `None` when `HEAD` has no file there (a new file, or a
+/// repository without commits). Bytes that are not UTF-8 are read lossily.
+///
+/// The path is repository-relative (an absolute path inside the work tree is accepted).
+pub fn head_text(worktree: &Path, path: &str) -> Result<Option<String>> {
+    if path.is_empty() {
+        return Err(Error::InvalidInput("empty path".to_string()));
+    }
+    let root = Repo::discover(worktree)?.root().to_path_buf();
+    let rel = Path::new(path)
+        .strip_prefix(&root)
+        .ok()
+        .and_then(Path::to_str)
+        .unwrap_or(path);
+    if head_sha(&root)?.is_none() {
+        return Ok(None);
+    }
+    let spec = format!("HEAD:{rel}");
+    let blob = Git::new(&root, ["rev-parse", "--verify", "--quiet", spec.as_str()])
+        .allow_exit(1)
+        .allow_exit(128)
+        .run()?;
+    if blob.code != 0 {
+        return Ok(None);
+    }
+    let id = blob.text();
+    let kind = Git::new(&root, ["cat-file", "-t", id.as_str()])
+        .run()?
+        .text();
+    if kind != "blob" {
+        return Ok(None);
+    }
+    Ok(Some(
+        Git::new(&root, ["cat-file", "blob", id.as_str()])
+            .run()?
+            .raw_text(),
+    ))
 }
 
 /// Unified patch for every change of the work tree against `HEAD`, with rename detection.
