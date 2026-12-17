@@ -95,28 +95,39 @@ pub fn run_check_script(
         timed_out: false,
         duration: started.elapsed(),
     };
-    let mut child = match Command::new(&shell)
+    let mut command = Command::new(&shell);
+    command
         .arg("-lc")
         .arg(script)
         .current_dir(workdir)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    // Its own process group, so a timeout reaches everything the script
+    // started, not just the shell.
+    #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return failed(format!("could not start {shell}: {error}")),
     };
     // Read both pipes while the script runs so a chatty one never blocks.
+    // The text arrives on a channel so a process that escaped the group and
+    // still holds a pipe can't keep the check waiting.
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        rx
     };
     let out = reader(
         child
@@ -136,6 +147,7 @@ pub fn run_check_script(
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() >= timeout => {
                 timed_out = true;
+                kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -144,8 +156,16 @@ pub fn run_check_script(
             Err(_) => break None,
         }
     };
-    let mut output = out.join().unwrap_or_default();
-    let err = err.join().unwrap_or_default();
+    // Whatever the script left running in the background is part of the
+    // check, and would otherwise hold the pipes open.
+    kill_group(child.id());
+    let grace = Instant::now() + PIPE_GRACE;
+    let collect = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(grace.saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+    };
+    let mut output = collect(out);
+    let err = collect(err);
     if !err.trim().is_empty() {
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
@@ -161,6 +181,23 @@ pub fn run_check_script(
         timed_out,
         duration: started.elapsed(),
     }
+}
+
+/// How long to wait for a check's output once its process group is gone.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// Kills the process group led by `pid` (a no-op if it is already gone).
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 impl Engine {
@@ -237,6 +274,43 @@ mod tests {
         assert!(slow.timed_out && !slow.passed);
         assert!(slow.duration < Duration::from_secs(4));
         assert!(slow.failure_prompt().contains("timed out"));
+    }
+
+    #[test]
+    fn a_slow_check_with_children_is_stopped() {
+        // `sleep` runs as the shell's child here, holding the output pipe.
+        let dir = tempfile::tempdir().unwrap();
+        let slow = run_check_script(
+            "echo started; sleep 20; true",
+            dir.path(),
+            &[],
+            Duration::from_millis(200),
+        );
+        assert!(slow.timed_out && !slow.passed);
+        assert!(
+            slow.duration < Duration::from_secs(10),
+            "{:?}",
+            slow.duration
+        );
+        assert!(slow.output.contains("started"));
+    }
+
+    #[test]
+    fn a_background_process_does_not_hold_up_a_finished_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = run_check_script(
+            "echo ok; sleep 20 &",
+            dir.path(),
+            &[],
+            Duration::from_secs(30),
+        );
+        assert!(done.passed, "{done:?}");
+        assert!(
+            done.duration < Duration::from_secs(10),
+            "{:?}",
+            done.duration
+        );
+        assert_eq!(done.output.trim(), "ok");
     }
 
     #[test]
