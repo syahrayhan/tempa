@@ -84,6 +84,12 @@ impl ThemePreset {
         }
     }
 
+    /// Three representative colours `(background, surface, accent)` for theme pickers.
+    pub fn preview_swatches(self) -> (Hsla, Hsla, Hsla) {
+        let s = scheme(self, self.default_mode().is_dark());
+        (hsla(rgb(s.background)), hsla(rgb(s.muted)), hsla(rgb(s.accent)))
+    }
+
     fn index(self) -> u8 {
         Self::all().iter().position(|p| *p == self).unwrap_or(0) as u8
     }

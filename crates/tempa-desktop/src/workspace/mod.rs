@@ -21,16 +21,17 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+    popover::Popover,
     resizable::{h_resizable, resizable_panel, v_resizable},
     spinner::Spinner,
     text::TextView,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use tempa_acp::{
     AgentConnection, AgentEvent, ConfigOption, PermissionDecision, PermissionKind,
@@ -270,6 +271,14 @@ enum Panel {
     Board,
 }
 
+/// Composer picks that belong to one chat, not the whole workspace.
+#[derive(Clone)]
+struct ChatModelChoice {
+    agent_id: String,
+    model: Option<String>,
+    options: HashMap<String, String>,
+}
+
 /// The root view of a Tempa window.
 pub struct Workspace {
     engine: Engine,
@@ -330,6 +339,18 @@ pub struct Workspace {
     sidebar_query: String,
     selected_model: Option<String>,
     selected_options: HashMap<String, String>,
+    /// Composer picks per thread, restored when the thread is reopened.
+    thread_models: HashMap<ThreadId, ChatModelChoice>,
+    /// Last session config each provider reported, by provider id, so the
+    /// model picker has a list before the chat's own agent starts.
+    known_configs: HashMap<String, SessionConfig>,
+    /// Providers whose model list is being fetched in the background.
+    probing_models: HashSet<String>,
+    /// The search box of the model picker, its lower-cased text, and whether
+    /// the picker is open.
+    model_search: Entity<InputState>,
+    model_query: String,
+    model_menu_open: bool,
     runtime_mode: RuntimeMode,
     interaction_mode: InteractionMode,
     /// Shells per working directory, kept while their thread is off screen.
@@ -476,6 +497,7 @@ impl Workspace {
         });
         let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter chats"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
         let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
@@ -600,6 +622,16 @@ impl Workspace {
                 },
             ),
             cx.subscribe_in(
+                &model_search,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.model_query = state.read(cx).value().trim().to_lowercase();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &sidebar_filter,
                 window,
                 |this, state, event: &InputEvent, _, cx| {
@@ -610,14 +642,14 @@ impl Workspace {
                 },
             ),
         ];
-        let agents = engine.agents();
+        let agents = engine.workspace_agents();
         let agent_ix = settings
             .default_provider_id
             .as_ref()
             .and_then(|id| {
                 agents
                     .iter()
-                    .position(|agent| &agent.id == id && agent.available)
+                    .position(|agent| (agent.id == *id || agent.provider == *id) && agent.available)
             })
             .or_else(|| {
                 agents
@@ -669,6 +701,12 @@ impl Workspace {
             sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
+            thread_models: HashMap::new(),
+            known_configs: HashMap::new(),
+            probing_models: HashSet::new(),
+            model_search,
+            model_query: String::new(),
+            model_menu_open: false,
             runtime_mode: settings.runtime_mode,
             interaction_mode: settings.interaction_mode,
             terminals: HashMap::new(),
@@ -723,6 +761,7 @@ impl Workspace {
         this.start_ci_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
+        this.ensure_model_list(cx);
         this
     }
 
@@ -785,7 +824,7 @@ impl Workspace {
         let permission = running.and_then(|(_, live)| live.permission());
         let running = running.map(|(key, _)| key.clone());
         window.set_window_title(&format!("{} — Tempa", view.thread.title));
-        // Keep what was typed for the thread being left.
+        // Keep what was typed and picked for the thread being left.
         if let Some(previous) = &self.open {
             let text = self.composer.read(cx).value().to_string();
             if text.trim().is_empty() {
@@ -793,6 +832,25 @@ impl Workspace {
             } else {
                 self.drafts.insert(previous.thread.id.clone(), text);
             }
+            self.thread_models.insert(
+                previous.thread.id.clone(),
+                ChatModelChoice {
+                    agent_id: self
+                        .agents
+                        .get(self.agent_ix)
+                        .map(|agent| agent.id.clone())
+                        .unwrap_or_default(),
+                    model: self.selected_model.clone(),
+                    options: self.selected_options.clone(),
+                },
+            );
+        }
+        if let Some(choice) = self.thread_models.get(thread_id).cloned() {
+            if let Some(ix) = self.agents.iter().position(|agent| agent.id == choice.agent_id) {
+                self.agent_ix = ix;
+            }
+            self.selected_model = choice.model;
+            self.selected_options = choice.options;
         }
         let draft = self
             .drafts

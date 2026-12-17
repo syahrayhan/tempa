@@ -545,14 +545,13 @@ impl OnboardingView {
     /// Sends a notification the same way finished turns do, so macOS asks
     /// for permission now instead of in the middle of a task.
     fn test_notification(&mut self, cx: &mut Context<Self>) {
-        let engine = self.engine.clone();
-        cx.background_spawn(async move {
-            engine.notify_desktop(
-                "Tempa",
-                "Notifications are on. You'll hear from Tempa when an agent finishes or needs you.",
-            )
-        })
-        .detach();
+        crate::notify_desktop(
+            cx,
+            &self.engine,
+            "Tempa",
+            "Notifications are on. You'll hear from Tempa when an agent finishes or needs you.",
+            self.settings.notification_sound,
+        );
         self.status = Some(test_notification_status().into());
         cx.notify();
     }

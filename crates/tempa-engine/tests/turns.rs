@@ -308,6 +308,13 @@ fn a_turn_left_running_by_a_closed_app_is_settled_on_the_next_start() {
     let run = runs.iter().find(|run| run.id == plan.run.id).unwrap();
     assert_eq!(run.status, RunStatus::Interrupted);
     assert!(run.finished_at.is_some());
+    let marker = store
+        .list_items(&thread.id)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == tempa_core::ItemKind::RunInterruptResult)
+        .expect("an interrupted run leaves a marker");
+    assert_eq!(marker.run_id.as_ref(), Some(&plan.run.id));
     assert_eq!(
         store.get_thread(&quiet.id).unwrap().unwrap().status,
         ThreadStatus::Idle

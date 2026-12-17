@@ -288,7 +288,7 @@ impl Workspace {
                     .when(hovered, |row| {
                         row.child(deferred(
                             anchored()
-                                .anchor(Anchor::TopRight)
+                                .anchor(Anchor::TopLeft)
                                 .offset(point(px(-10.), px(-14.)))
                                 .snap_to_window_with_margin(px(8.))
                                 .child(self.render_marker_card(open, item, bookmarked, cx)),

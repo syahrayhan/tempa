@@ -136,7 +136,6 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
                 pair("GEMINI_HOME", &d),
                 pair("AGY_ACP_FORCE_FILE_STORAGE", "1"),
                 pair("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-                pair("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
             ],
             ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA]
                 .map(str::to_owned)
@@ -642,10 +641,7 @@ mod tests {
         assert_eq!(env_of(&l.env, "GEMINI_HOME"), Some("/p/acct"));
         assert_eq!(env_of(&l.env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
         assert_eq!(env_of(&l.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true"));
-        assert_eq!(
-            env_of(&l.env, "SSH_CONNECTION"),
-            Some("127.0.0.1 0 127.0.0.1 0")
-        );
+        assert_eq!(env_of(&l.env, "SSH_CONNECTION"), None);
     }
 
     #[test]

@@ -2197,6 +2197,100 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The model picker: a menu with a search box, since some agents (OpenCode)
+    /// offer dozens of models.
+    fn model_picker(
+        &self,
+        label: String,
+        choices: Vec<MenuChoice>,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let accent = cx.theme().accent;
+        let muted = cx.theme().muted_foreground;
+        let rows: Vec<AnyElement> = choices
+            .into_iter()
+            .filter(|choice| {
+                choice.value == TOGGLE_FAVORITE
+                    || matches_search(&self.model_query, &[&choice.label, &choice.value])
+            })
+            .enumerate()
+            .map(|(ix, choice)| {
+                let value = choice.value.clone();
+                h_flex()
+                    .id(("model-choice", ix))
+                    .w_full()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .when(choice.disabled, |row| row.opacity(0.5))
+                    .when(!choice.disabled, |row| {
+                        row.cursor_pointer()
+                            .hover(move |style| style.bg(accent))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.model_menu_open = false;
+                                this.model_search
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                if value == TOGGLE_FAVORITE {
+                                    this.toggle_favorite_model(cx);
+                                } else {
+                                    this.select_model(value.clone(), cx);
+                                }
+                            }))
+                    })
+                    .child(div().w_4().flex_none().when(choice.checked, |cell| {
+                        cell.child(Icon::new(IconName::Check).xsmall())
+                    }))
+                    .child(div().min_w_0().truncate().child(choice.label))
+                    .into_any_element()
+            })
+            .collect();
+        // Only the pin row left: nothing matched the search.
+        let empty = rows.len() <= 1 && !self.model_query.is_empty();
+        Popover::new("model-picker")
+            // Grows upward from the button, so filtering never moves it.
+            .anchor(gpui_kit::Anchor::BottomLeft)
+            .open(self.model_menu_open && !disabled)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.model_menu_open = *open;
+                cx.notify();
+            }))
+            .track_focus(&self.model_search.focus_handle(cx))
+            .trigger(
+                Button::new("model-picker-button")
+                    .ghost()
+                    .small()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .disabled(disabled)
+                    .tooltip("Model"),
+            )
+            .p_1()
+            .w(px(340.))
+            .child(Input::new(&self.model_search).small().cleanable(true))
+            .child(
+                v_flex()
+                    .id("model-choices")
+                    .mt_1()
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .children(rows)
+                    .when(empty, |list| {
+                        list.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("No models match"),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// The branch indicator: a menu of branches and push when the thread has git.
     pub(super) fn render_branch(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
@@ -2421,20 +2515,7 @@ impl Workspace {
                     }
                 },
             ))
-            .child(Self::selector(
-                "model-picker",
-                PickerFace::new(model_label, "Model"),
-                model_choices,
-                running,
-                cx,
-                |this, value, cx| {
-                    if value == TOGGLE_FAVORITE {
-                        this.toggle_favorite_model(cx);
-                    } else {
-                        this.select_model(value, cx);
-                    }
-                },
-            ));
+            .child(self.model_picker(model_label, model_choices, running, cx));
         for spec in options {
             let id = spec.id.clone();
             let choices = spec
@@ -3218,7 +3299,8 @@ impl Workspace {
     pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let max_width = self.chat_max_width();
         let column = || v_flex().w_full().max_w(max_width).mx_auto();
-        let empty = open.items.is_empty();
+        let preparing = self.preparing_open();
+        let empty = open.items.is_empty() && !preparing;
 
         // One direct child of `#transcript` per item, so the scroll handle's item
         // index is the index into `open.items` (the marker rail relies on it).
@@ -3272,6 +3354,23 @@ impl Workspace {
                     .when(!folded, |this| {
                         this.child(run_step(self.render_item(open, item, cx), live))
                     })
+                    .into_any_element())
+                .into_any_element(),
+            );
+        }
+        if preparing && open.running.is_none() {
+            let label = self
+                .agents
+                .get(self.agent_ix)
+                .map(|a| format!("Starting {}…", a.label))
+                .unwrap_or_else(|| "Starting agent…".to_owned());
+            rows.push(
+                row(h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Spinner::new().small())
+                    .child(label)
                     .into_any_element())
                 .into_any_element(),
             );

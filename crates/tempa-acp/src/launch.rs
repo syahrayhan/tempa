@@ -142,9 +142,10 @@ pub fn presets() -> Vec<AgentPreset> {
             &["-y", "@agentclientprotocol/claude-agent-acp"],
             NPX_NOTE,
             &[
-                ("claude-opus-4-6", "Claude Opus 4.6"),
-                ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
-                ("claude-haiku-4-5", "Claude Haiku 4.5"),
+                ("claude-fable-5-2", "Claude Fable 5.2"),
+                ("claude-opus-5-5", "Claude Opus 5.5"),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ("claude-haiku-5-5", "Claude Haiku 5.5"),
             ],
             &[(
                 "effort",
@@ -357,7 +358,7 @@ mod tests {
         assert_eq!(opencode.options.len(), 2);
         assert_eq!(opencode.options[1].default, "default");
         assert_eq!(by_id("fx").options[0].values.len(), 6);
-        assert_eq!(by_id("claude-code").models.len(), 3);
+        assert_eq!(by_id("claude-code").models.len(), 4);
         assert_eq!(by_id("codex").models[2].id, "o3");
         assert_eq!(by_id("gemini").options.len(), 0);
         assert_eq!(by_id("kiro").launch.program, "kiro-cli");

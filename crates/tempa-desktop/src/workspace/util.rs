@@ -32,6 +32,35 @@ pub(super) fn model_label(id: &str) -> String {
     }
 }
 
+/// The model shown in the composer. An explicit pick wins, then the preset's
+/// model, then the model the running agent reports. OpenCode lists its models
+/// only in `configOptions`, so the last step is what makes its model visible.
+pub(super) fn resolve_active_model(
+    selected: Option<&String>,
+    choice: Option<&AgentChoice>,
+    config: Option<&SessionConfig>,
+) -> Option<String> {
+    if let Some(model) = selected.filter(|m| m.as_str() != "default") {
+        return Some(model.clone());
+    }
+    let choice = choice?;
+    if choice.model != "default" {
+        return Some(choice.model.clone());
+    }
+    config
+        .and_then(|c| c.config_options.iter().find(|o| is_model_option(o)))
+        .map(|o| o.current_value.clone())
+        .filter(|v| !v.is_empty())
+        .or_else(|| Some(choice.model.clone()))
+}
+
+/// Whether every word of `query` (already lower-cased) appears in one of
+/// `fields`, ignoring case. An empty query matches everything.
+pub(super) fn matches_search(query: &str, fields: &[&str]) -> bool {
+    let haystack = fields.join(" ").to_lowercase();
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
 /// `text` with the plan-mode instruction in front, unless it already has it.
 pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
     if mode == InteractionMode::Plan && !text.starts_with(PLAN_PREFIX) {
@@ -1384,6 +1413,44 @@ mod tests {
         for command in SlashCommand::ALL {
             assert_eq!(slash_exact(command.name()), Some(command));
         }
+    }
+
+    #[test]
+    fn model_search_matches_every_word_in_any_field() {
+        let fields = ["OpenCode/Hy4 flash Free", "opencode/hy4-flash-free"];
+        assert!(matches_search("", &fields));
+        assert!(matches_search("hy4 free", &fields));
+        assert!(matches_search("flash-free", &fields));
+        assert!(!matches_search("gemini", &fields));
+        assert!(!matches_search("hy4 pro", &fields));
+    }
+
+    #[test]
+    fn active_model_falls_back_to_the_runtime_model() {
+        let choice = agent("opencode", "opencode", true);
+        let config = SessionConfig {
+            config_options: vec![ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: Some("model".into()),
+                current_value: "opencode/big-pickle".into(),
+                options: Vec::new(),
+            }],
+            ..SessionConfig::default()
+        };
+        assert_eq!(
+            resolve_active_model(None, Some(&choice), Some(&config)).as_deref(),
+            Some("opencode/big-pickle")
+        );
+        assert_eq!(
+            resolve_active_model(None, Some(&choice), None).as_deref(),
+            Some("default")
+        );
+        let picked = "google/gemini-4-neon".to_string();
+        assert_eq!(
+            resolve_active_model(Some(&picked), Some(&choice), Some(&config)).as_deref(),
+            Some("google/gemini-4-neon")
+        );
     }
 
     #[test]

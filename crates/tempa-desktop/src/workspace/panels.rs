@@ -400,9 +400,20 @@ impl Workspace {
     /// Re-reads the agent list, keeping the current pick when it still exists.
     pub(super) fn reload_agents(&mut self) {
         let current = self.agents.get(self.agent_ix).map(|agent| agent.id.clone());
-        self.agents = self.engine.agents();
+        let current_provider = self
+            .agents
+            .get(self.agent_ix)
+            .map(|agent| agent.provider.clone());
+        self.agents = self.engine.workspace_agents();
         self.agent_ix = current
             .and_then(|id| self.agents.iter().position(|agent| agent.id == id))
+            .or_else(|| {
+                current_provider.and_then(|provider| {
+                    self.agents
+                        .iter()
+                        .position(|agent| agent.provider == provider)
+                })
+            })
             .or_else(|| self.agents.iter().position(|agent| agent.available))
             .unwrap_or(0);
     }
@@ -417,10 +428,9 @@ impl Workspace {
                     OnboardingEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx);
                         if let Some(id) = &settings.default_provider_id
-                            && let Some(ix) = this
-                                .agents
-                                .iter()
-                                .position(|agent| &agent.id == id && agent.available)
+                            && let Some(ix) = this.agents.iter().position(|agent| {
+                                (agent.id == *id || agent.provider == *id) && agent.available
+                            })
                         {
                             this.agent_ix = ix;
                         }

@@ -1,24 +1,21 @@
 //! Application settings surface (`Cmd+,` / `Ctrl+,`): a navigation rail and a
-//! scrollable pane with eight tabs.
-//! - **Providers**: ACP agents, Tempa's own provider accounts, agents from the
-//!   ACP Registry, per-provider binary overrides, custom providers.
-//! - **Appearance**: colour mode, theme presets, typography, chat width, diff layout.
-//! - **Behavior**: send shortcut, streaming, default modes, composer toggles.
-//! - **Threads & Projects**: isolation, confirmations, sidebar, title prompt.
-//! - **Git & PR**: auto-fetch, PR links, CLI availability.
-//! - **Notifications & Power**: desktop notifications, sound, power profile.
+//! scrollable pane with six tabs.
+//! - **General**: composer, agent defaults, notifications, power & quit.
+//! - **Appearance**: colour mode, theme presets, typography, layout, custom colours.
+//! - **Providers**: ACP agents, accounts, registry, binary overrides, custom providers.
+//! - **Workspace**: threads, worktrees, sidebar, Git & PR, title prompt, permission rules.
 //! - **Integrations**: MCP servers, workflows, issue trackers.
-//! - **Storage & About**: disk use, worktree pruning, diagnostics.
+//! - **About**: app info, storage stats, maintenance, diagnostics.
 
 mod providers;
 mod registry;
 mod tabs;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputState, TextareaState},
@@ -54,38 +51,54 @@ pub enum SettingsEvent {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
-    Providers,
+    General,
     Appearance,
-    Behavior,
-    Threads,
-    Git,
-    Notifications,
+    Providers,
+    Workspace,
     Integrations,
-    Storage,
+    About,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 8] = [
-        Self::Providers,
+    const ALL: [SettingsTab; 6] = [
+        Self::General,
         Self::Appearance,
-        Self::Behavior,
-        Self::Threads,
-        Self::Git,
-        Self::Notifications,
+        Self::Providers,
+        Self::Workspace,
         Self::Integrations,
-        Self::Storage,
+        Self::About,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Providers => "Providers",
+            Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Behavior => "Behavior",
-            Self::Threads => "Threads & Projects",
-            Self::Git => "Git & PR",
-            Self::Notifications => "Notifications & Power",
+            Self::Providers => "Providers",
+            Self::Workspace => "Workspace",
             Self::Integrations => "Integrations",
-            Self::Storage => "Storage & About",
+            Self::About => "About",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::General => "Chat behavior, agent defaults, and notifications",
+            Self::Appearance => "Theme, typography, and layout",
+            Self::Providers => "AI agents, accounts, and registry",
+            Self::Workspace => "Threads, worktrees, Git, and permission rules",
+            Self::Integrations => "MCP servers, workflows, and issue trackers",
+            Self::About => "App info, storage, and diagnostics",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::General => IconName::Settings,
+            Self::Appearance => IconName::Palette,
+            Self::Providers => IconName::Bot,
+            Self::Workspace => IconName::GitBranch,
+            Self::Integrations => IconName::Plug,
+            Self::About => IconName::Info,
         }
     }
 }
@@ -94,9 +107,15 @@ const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
 
 /// Colours and metrics shared by every card.
 struct Look {
+    bg: Hsla,
+    sidebar: Hsla,
     border: Hsla,
     surface: Hsla,
+    fg: Hsla,
     muted: Hsla,
+    accent: Hsla,
+    hover: Hsla,
+    active: Hsla,
     radius: Pixels,
     mono: SharedString,
     added: Hsla,
@@ -108,9 +127,15 @@ impl Look {
         let palette = theme::palette(cx);
         let theme = cx.theme();
         Self {
+            bg: theme.background,
+            sidebar: theme.sidebar,
             border: theme.border,
             surface: palette.surface,
+            fg: theme.foreground,
             muted: theme.muted_foreground,
+            accent: palette.accent,
+            hover: theme.list_hover,
+            active: theme.list_active,
             radius: theme.radius_lg,
             mono: theme.mono_font_family.clone(),
             added: palette.added,
@@ -135,12 +160,99 @@ fn card(look: &Look, rows: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
-/// A titled group: heading above its body.
-fn section(title: &'static str, body: AnyElement) -> AnyElement {
+/// A titled group with an optional right-aligned action (e.g. "+ Add" or "Refresh").
+fn section_with_action(
+    look: &Look,
+    title: &'static str,
+    action: Option<AnyElement>,
+    body: AnyElement,
+) -> AnyElement {
     v_flex()
         .gap_2()
-        .child(div().text_sm().font_medium().child(title))
+        .child(
+            h_flex()
+                .px_0p5()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(look.muted)
+                        .child(title),
+                )
+                .when_some(action, |row, act| row.child(act)),
+        )
         .child(body)
+        .into_any_element()
+}
+
+/// A collapsible disclosure card: header row toggles `open`; body renders below a hairline.
+fn disclosure(
+    id: &'static str,
+    title: &'static str,
+    badge: Option<SharedString>,
+    open: bool,
+    on_toggle: impl Fn(&mut SettingsView, &mut Context<SettingsView>) + 'static,
+    body: impl FnOnce(&mut Context<SettingsView>) -> AnyElement,
+    look: &Look,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let border = look.border;
+    let hover = look.hover;
+    let muted = look.muted;
+    let chevron = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    let toggle_listener = cx.listener(move |this, _, _, cx| {
+        on_toggle(this, cx);
+        cx.notify();
+    });
+    let content = open.then(|| body(cx));
+    v_flex()
+        .rounded(look.radius)
+        .border_1()
+        .border_color(border)
+        .bg(look.surface)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .id(id)
+                .px_3p5()
+                .py_2p5()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(toggle_listener)
+                .child(Icon::new(chevron).xsmall().text_color(muted))
+                .child(div().flex_1().text_sm().font_medium().child(title))
+                .when_some(badge, |row, badge| {
+                    row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(look.bg)
+                            .border_1()
+                            .border_color(border)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(badge),
+                    )
+                }),
+        )
+        .when_some(content, |card, content| {
+            card.child(
+                div()
+                    .border_t_1()
+                    .border_color(border)
+                    .p_3()
+                    .child(content),
+            )
+        })
         .into_any_element()
 }
 
@@ -153,9 +265,9 @@ fn setting_row(
 ) -> AnyElement {
     let muted = look.muted;
     h_flex()
-        .px_3()
-        .py_2()
-        .gap_3()
+        .px_3p5()
+        .py_2p5()
+        .gap_4()
         .items_center()
         .child(
             v_flex()
@@ -244,11 +356,17 @@ struct AuthProbe {
 
 /// The inline terminal that runs a vendor CLI sign-in or sign-out.
 struct AuthTerminal {
-    /// The command shown in the terminal header.
+    /// Human-readable label shown in the sign-in card header (e.g. "Claude Code · Account 1").
+    label: SharedString,
+    /// The command shown when the raw terminal is expanded.
     title: SharedString,
     view: Entity<TerminalView>,
     /// Re-probes the provider when the CLI exits. Dropping it unsubscribes.
     _exited: Option<Subscription>,
+    /// Re-renders SettingsView when terminal output / detected URL updates.
+    _observed: Subscription,
+    /// Non-zero exit code if the CLI failed before finishing sign-in.
+    exit_error: Option<i32>,
 }
 
 /// Settings view rendered inside the main workspace area.
@@ -268,19 +386,26 @@ pub struct SettingsView {
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
     auth_terminal: Option<AuthTerminal>,
+    /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
+    auth_code_input: Entity<InputState>,
+    _auth_code_enter: Subscription,
+    /// Whether the raw terminal output is expanded inside the sign-in card (hidden by default).
+    show_auth_terminal: bool,
     /// Latest status probe per built-in provider id. A new probe keeps the
     /// previous result (and its CLI path) until it finishes.
     auth: HashMap<String, AuthProbe>,
-    /// Probe in flight (or finished) per provider id; replacing one cancels it.
+    /// Probe in flight per auth key; removed when the probe finishes.
     auth_tasks: HashMap<String, Task<()>>,
+    /// Auth keys currently being probed.
+    probing: HashSet<String>,
     /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
     /// Tempa's own accounts per managed provider id.
     accounts: HashMap<String, Vec<ProviderAccount>>,
-    /// Name for the next account added to a managed provider.
-    new_account_label: Entity<InputState>,
     /// Auth key of the account whose removal awaits confirmation.
     confirm_remove: Option<String>,
+    /// Target of the active CLI auth terminal, if any.
+    auth_terminal_target: Option<providers::AuthTarget>,
     /// The ACP Registry: what was read, what is being added, sign-ins.
     registry: registry::RegistryState,
     registry_search: Entity<InputState>,
@@ -316,8 +441,10 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
-    /// Sign-out or account removal in flight (or finished) per auth key.
+    /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
+    /// Auth keys currently signing out or being removed.
+    signing_out: HashSet<String>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
     /// Neutral confirmation text.
@@ -325,6 +452,17 @@ pub struct SettingsView {
     /// Shows only the provider sign-in (agents, accounts and the auth
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
+    // Progressive disclosure toggles (collapsed by default to keep settings calm).
+    show_custom_colors: bool,
+    show_title_instructions: bool,
+    show_permission_rules: bool,
+    show_registry: bool,
+    show_quick_auth: bool,
+    show_overrides: bool,
+    show_add_custom_provider: bool,
+    show_add_mcp: bool,
+    show_add_workflow: bool,
+    show_unavailable_agents: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -343,9 +481,23 @@ impl SettingsView {
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
         let new_args = new_input(window, cx, "Args (e.g. --acp)", "");
         let new_model = new_input(window, cx, "Default model (default)", "");
-        let new_account_label = new_input(window, cx, "Account name (optional, e.g. Work)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
+        let auth_code_input = new_input(
+            window,
+            cx,
+            "Paste verification code or callback URL…",
+            "",
+        );
+        let auth_code_enter = cx.subscribe_in(
+            &auth_code_input,
+            window,
+            |this, _, event: &gpui_kit::component::input::InputEvent, window, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::PressEnter { .. }) {
+                    this.submit_auth_code(window, cx);
+                }
+            },
+        );
         let registry_search = new_input(window, cx, "Search the registry (name, author, …)", "");
         let registry_search_changed = cx.subscribe_in(
             &registry_search,
@@ -411,7 +563,7 @@ impl SettingsView {
 
         let mut view = Self {
             engine,
-            tab: SettingsTab::Providers,
+            tab: SettingsTab::General,
             settings,
             custom_providers,
             agents: Vec::new(),
@@ -424,12 +576,16 @@ impl SettingsView {
             override_path,
             override_args,
             auth_terminal: None,
+            auth_code_input,
+            _auth_code_enter: auth_code_enter,
+            show_auth_terminal: false,
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
+            probing: HashSet::new(),
             confirm_signout: None,
             accounts: HashMap::new(),
-            new_account_label,
             confirm_remove: None,
+            auth_terminal_target: None,
             registry: registry::RegistryState::default(),
             registry_search,
             _registry_search_changed: registry_search_changed,
@@ -458,9 +614,20 @@ impl SettingsView {
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
             signout_tasks: HashMap::new(),
+            signing_out: HashSet::new(),
             notice: None,
             status: None,
             sign_in_only: false,
+            show_custom_colors: false,
+            show_title_instructions: false,
+            show_permission_rules: false,
+            show_registry: false,
+            show_quick_auth: false,
+            show_overrides: false,
+            show_add_custom_provider: false,
+            show_add_mcp: false,
+            show_add_workflow: false,
+            show_unavailable_agents: false,
         };
         view.refresh_agents();
         view.probe_all_auth(cx);
@@ -479,7 +646,7 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.agents = self.engine.agents();
-        self.accounts = tempa_engine::MANAGED_PROVIDERS
+        self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
                 let list = self.engine.provider_accounts(id).unwrap_or_else(|e| {
@@ -507,8 +674,10 @@ impl SettingsView {
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.status = None;
+        self.confirm_signout = None;
+        self.confirm_remove = None;
         match tab {
-            SettingsTab::Providers | SettingsTab::Git | SettingsTab::Storage => {
+            SettingsTab::Providers | SettingsTab::Workspace | SettingsTab::About => {
                 self.refresh_agents();
             }
             _ => {}
@@ -517,7 +686,7 @@ impl SettingsView {
             self.probe_all_auth(cx);
             self.open_registry(cx);
         }
-        if tab == SettingsTab::Storage {
+        if tab == SettingsTab::About {
             self.refresh_stats(cx);
         }
         cx.notify();
@@ -547,7 +716,7 @@ impl SettingsView {
 
     // ----- Controls ----------------------------------------------------------
 
-    /// A row of exclusive choices. `apply` runs on click.
+    /// A calm pill-track segmented control. `apply` runs on click.
     fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
@@ -556,19 +725,46 @@ impl SettingsView {
         apply: fn(&mut Self, T, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let look = Look::new(cx);
         h_flex()
-            .gap_1()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(look.bg)
+            .border_1()
+            .border_color(look.border)
             .flex_wrap()
             .children(options.iter().enumerate().map(|(ix, &(label, value))| {
                 let selected = value == current;
-                Button::new(SharedString::from(format!("{id}-{ix}")))
-                    .small()
-                    .label(label)
-                    .when(selected, |b| b.primary())
-                    .when(!selected, |b| b.outline())
+                let fg = look.fg;
+                let muted = look.muted;
+                let surface = look.surface;
+                let border = look.border;
+                let hover = look.hover;
+                div()
+                    .id(SharedString::from(format!("{id}-{ix}")))
+                    .px_2p5()
+                    .py_1()
+                    .rounded(px(5.))
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(surface)
+                            .border_1()
+                            .border_color(border)
+                            .text_color(fg)
+                            .font_medium()
+                    })
+                    .when(!selected, |d| {
+                        d.border_1()
+                            .border_color(gpui_kit::transparent_black())
+                            .text_color(muted)
+                            .hover(move |s| s.text_color(fg).bg(hover))
+                    })
                     .on_click(
                         cx.listener(move |this, _, window, cx| apply(this, value, window, cx)),
                     )
+                    .child(label)
             }))
             .into_any_element()
     }
@@ -588,50 +784,117 @@ impl SettingsView {
             }))
             .into_any_element()
     }
+
+    fn render_banner(
+        &self,
+        id: &'static str,
+        text: SharedString,
+        is_error: bool,
+        on_dismiss: fn(&mut Self),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let theme = cx.theme();
+        let (text_color, border_color, bg) = if is_error {
+            (
+                palette.removed,
+                palette.removed.opacity(0.4),
+                palette.removed.opacity(0.08),
+            )
+        } else {
+            (theme.muted_foreground, theme.border, palette.surface)
+        };
+        h_flex()
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(border_color)
+            .bg(bg)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(text_color)
+                    .child(text),
+            )
+            .child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .label("×")
+                    .accessibility_label("Dismiss")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_dismiss(this);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut banners = Vec::new();
+        if let Some(notice) = self.notice.clone() {
+            banners.push(self.render_banner(
+                "banner-notice-dismiss",
+                notice,
+                true,
+                |this| this.notice = None,
+                cx,
+            ));
+        }
+        if let Some(status) = self.status.clone() {
+            banners.push(self.render_banner(
+                "banner-status-dismiss",
+                status,
+                false,
+                |this| this.status = None,
+                cx,
+            ));
+        }
+        banners
+    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = theme::palette(cx);
+        let banners = self.render_banners(cx);
         if self.sign_in_only {
-            let muted = cx.theme().muted_foreground;
             return v_flex()
                 .w_full()
                 .gap_3()
-                .when_some(self.notice.clone(), |this, notice| {
-                    this.child(div().text_xs().text_color(palette.removed).child(notice))
-                })
-                .when_some(self.status.clone(), |this, status| {
-                    this.child(div().text_xs().text_color(muted).child(status))
-                })
+                .children(banners)
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
         }
         let body = match self.tab {
-            SettingsTab::Providers => self.render_providers_tab(cx),
+            SettingsTab::General => self.render_general_tab(cx),
             SettingsTab::Appearance => self.render_appearance_tab(cx),
-            SettingsTab::Behavior => self.render_behavior_tab(cx),
-            SettingsTab::Threads => self.render_threads_tab(cx),
-            SettingsTab::Git => self.render_git_tab(cx),
-            SettingsTab::Notifications => self.render_notifications_tab(cx),
+            SettingsTab::Providers => self.render_providers_tab(cx),
+            SettingsTab::Workspace => self.render_workspace_tab(cx),
             SettingsTab::Integrations => self.render_integrations_tab(cx),
-            SettingsTab::Storage => self.render_storage_tab(cx),
+            SettingsTab::About => self.render_about_tab(cx),
         };
-        let muted = cx.theme().muted_foreground;
 
+        let look = Look::new(cx);
         let rail = v_flex()
-            .w(px(180.))
+            .w(px(204.))
             .h_full()
             .flex_none()
-            .p_2()
+            .bg(look.sidebar)
+            .p_2p5()
             .gap_1()
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(look.border)
             .child(
                 h_flex()
-                    .gap_1()
-                    .pb_2()
+                    .gap_1p5()
+                    .pb_3()
+                    .px_1()
                     .items_center()
                     .child(
                         Button::new("settings-back")
@@ -641,18 +904,53 @@ impl Render for SettingsView {
                             .accessibility_label("Back to chat")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
                     )
-                    .child(div().text_sm().font_medium().child("Settings")),
+                    .child(div().text_sm().font_semibold().child("Settings")),
             )
-            .children(SettingsTab::ALL.iter().map(|&tab| {
-                let selected = self.tab == tab;
-                Button::new(SharedString::from(format!("tab-{}", tab.label())))
-                    .small()
-                    .w_full()
-                    .label(tab.label())
-                    .when(selected, |b| b.primary())
-                    .when(!selected, |b| b.ghost())
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
-            }));
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_0p5()
+                    .children(SettingsTab::ALL.iter().map(|&tab| {
+                        let selected = self.tab == tab;
+                        let fg = look.fg;
+                        let muted = look.muted;
+                        let accent = look.accent;
+                        let hover = look.hover;
+                        let active = look.active;
+                        h_flex()
+                            .id(SharedString::from(format!("tab-{}", tab.label())))
+                            .px_2p5()
+                            .py_1p5()
+                            .gap_2()
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(selected, |row| {
+                                row.bg(active).text_color(fg).font_medium()
+                            })
+                            .when(!selected, |row| {
+                                row.text_color(muted)
+                                    .hover(move |s| s.bg(hover).text_color(fg))
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)),
+                            )
+                            .child(
+                                Icon::new(tab.icon())
+                                    .small()
+                                    .text_color(if selected { accent } else { muted }),
+                            )
+                            .child(div().text_sm().child(tab.label()))
+                    })),
+            )
+            .child(
+                div()
+                    .px_2p5()
+                    .pt_2()
+                    .text_xs()
+                    .text_color(look.faint)
+                    .child(format!("Tempa v{}", env!("CARGO_PKG_VERSION"))),
+            );
 
         h_flex()
             .size_full()
@@ -668,20 +966,28 @@ impl Render for SettingsView {
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(760.))
+                            .max_w(px(680.))
                             .mx_auto()
-                            .px_5()
-                            .py_4()
-                            .gap_3()
-                            .child(div().text_lg().font_semibold().child(self.tab.label()))
-                            .when_some(self.notice.clone(), |this, notice| {
-                                this.child(
-                                    div().text_xs().text_color(palette.removed).child(notice),
-                                )
-                            })
-                            .when_some(self.status.clone(), |this, status| {
-                                this.child(div().text_xs().text_color(muted).child(status))
-                            })
+                            .px_6()
+                            .py_5()
+                            .gap_5()
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_semibold()
+                                            .child(self.tab.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(look.muted)
+                                            .child(self.tab.subtitle()),
+                                    ),
+                            )
+                            .children(banners)
                             .child(body),
                     ),
             )

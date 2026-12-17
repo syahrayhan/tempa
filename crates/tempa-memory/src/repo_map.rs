@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,30 @@ use crate::symbols::{Symbol, analyze};
 
 /// Files larger than this are not indexed.
 const MAX_FILE_BYTES: u64 = 512 * 1024;
+/// Maximum wall-clock time spent walking and parsing files for a repo map.
+const MAX_INDEX_DURATION: Duration = Duration::from_secs(3);
+/// Maximum number of parsed source files before stopping the walk.
+const MAX_INDEXED_FILES: usize = 2_000;
+/// Maximum number of filesystem entries visited before stopping the walk.
+const MAX_WALKED_ENTRIES: usize = 25_000;
+/// Heavy dependency, build, cache, or OS directories skipped even when no
+/// `.gitignore` is present (e.g. if a user opens their home directory).
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "Library",
+    "Applications",
+    "DerivedData",
+    "Pods",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    "vendor",
+    "Pictures",
+    "Movies",
+    "Music",
+];
 /// Bytes inspected for NUL when deciding whether a file is binary.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// Weight of one referencing file for a name defined in exactly one file.
@@ -107,16 +131,43 @@ fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-/// Walks `root` and parses every eligible source file, sorted by path.
+/// Walks `root` and parses eligible source files, bounded by time and entry
+/// caps so huge or non-repo directories (like `$HOME`) never stall a turn.
 fn index_files(root: &Path) -> Vec<IndexedFile> {
+    let started = Instant::now();
     let walker = WalkBuilder::new(root)
         // Honour .gitignore even when the tree is not a git checkout, but do
         // not let a machine-specific global ignore change the result.
         .require_git(false)
         .git_global(false)
+        .filter_entry(|entry| {
+            if entry.depth() > 0
+                && entry.file_type().is_some_and(|t| t.is_dir())
+                && let Some(name) = entry.file_name().to_str()
+                && SKIP_DIRS.contains(&name)
+            {
+                return false;
+            }
+            true
+        })
         .build();
     let mut files = Vec::new();
+    let mut walked = 0usize;
     for entry in walker {
+        walked += 1;
+        if walked > MAX_WALKED_ENTRIES
+            || files.len() >= MAX_INDEXED_FILES
+            || (walked.is_multiple_of(64) && started.elapsed() >= MAX_INDEX_DURATION)
+        {
+            log::warn!(
+                "repo map walk hit safety limit for {} (walked={}, indexed={}, elapsed={:?})",
+                root.display(),
+                walked,
+                files.len(),
+                started.elapsed()
+            );
+            break;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {

@@ -1,8 +1,8 @@
-//! Appearance, Behavior, Threads, Git, Notifications, Integrations and Storage tabs.
+//! General, Appearance, Workspace, Integrations and About tabs.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, ThemeMode,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea},
@@ -10,9 +10,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -21,8 +21,8 @@ use tempa_engine::{
 };
 
 use super::{
-    Look, SettingsEvent, SettingsView, card, clear_input, format_bytes, normalize_hex,
-    parse_env_pairs, read_text, section, setting_row, slugify,
+    Look, SettingsEvent, SettingsView, card, clear_input, disclosure, format_bytes, normalize_hex,
+    parse_env_pairs, read_text, section_with_action, setting_row, slugify,
 };
 use crate::theme::{self, ThemePreset};
 
@@ -137,6 +137,7 @@ impl SettingsView {
         ] {
             clear_input(&input, window, cx);
         }
+        self.show_add_mcp = false;
         self.save_settings(cx);
     }
 
@@ -184,6 +185,7 @@ impl SettingsView {
         ] {
             clear_input(&input, window, cx);
         }
+        self.show_add_workflow = false;
         self.save_settings(cx);
     }
 
@@ -319,70 +321,317 @@ impl SettingsView {
         )
     }
 
+    pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::new(cx);
+        let s = &self.settings;
+
+        let send = self.segmented(
+            "send",
+            &[
+                ("Enter", SendShortcut::Enter),
+                ("Cmd+Enter", SendShortcut::CmdEnter),
+            ],
+            s.send_shortcut,
+            |this, v, _, cx| this.set(cx, |s| s.send_shortcut = v),
+            cx,
+        );
+        let streaming = self.segmented(
+            "stream",
+            &[
+                ("Live", StreamingMode::Live),
+                ("Paragraphs", StreamingMode::Paragraphs),
+                ("On finish", StreamingMode::OnFinish),
+            ],
+            s.streaming_mode,
+            |this, v, _, cx| this.set(cx, |s| s.streaming_mode = v),
+            cx,
+        );
+        let slash = self.toggle(
+            "slash-menu",
+            s.show_slash_menu,
+            |s, v| s.show_slash_menu = v,
+            cx,
+        );
+        let queue = self.toggle(
+            "queue",
+            s.queue_follow_ups,
+            |s, v| s.queue_follow_ups = v,
+            cx,
+        );
+
+        let runtime_options: Vec<(&'static str, RuntimeMode)> =
+            RuntimeMode::ALL.iter().map(|&m| (m.label(), m)).collect();
+        let runtime = self.segmented(
+            "runtime",
+            &runtime_options,
+            s.runtime_mode,
+            |this, v, _, cx| this.set(cx, |s| s.runtime_mode = v),
+            cx,
+        );
+        let interaction_options: Vec<(&'static str, InteractionMode)> = InteractionMode::ALL
+            .iter()
+            .map(|&m| (m.label(), m))
+            .collect();
+        let interaction = self.segmented(
+            "interaction",
+            &interaction_options,
+            s.interaction_mode,
+            |this, v, _, cx| this.set(cx, |s| s.interaction_mode = v),
+            cx,
+        );
+        let check = self.toggle(
+            "check-after-turn",
+            s.check_after_turn,
+            |s, v| s.check_after_turn = v,
+            cx,
+        );
+        let resume = self.toggle(
+            "resume-after-limit",
+            s.resume_after_limit,
+            |s, v| s.resume_after_limit = v,
+            cx,
+        );
+        let share_chats = self.toggle(
+            "share-chats-with-agents",
+            s.share_chats_with_agents,
+            |s, v| s.share_chats_with_agents = v,
+            cx,
+        );
+
+        let desktop = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("notify-test")
+                    .ghost()
+                    .small()
+                    .label("Test")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.settings.desktop_notifications {
+                            crate::notify_desktop(
+                                cx,
+                                &this.engine,
+                                "Tempa",
+                                "Notifications are working.",
+                                this.settings.notification_sound,
+                            );
+                            this.status = Some("Test notification sent.".into());
+                        } else {
+                            this.status = Some("Turn on desktop notifications first.".into());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(self.toggle(
+                "notify-desktop",
+                s.desktop_notifications,
+                |s, v| s.desktop_notifications = v,
+                cx,
+            ));
+        let sound = self.toggle(
+            "notify-sound",
+            s.notification_sound,
+            |s, v| s.notification_sound = v,
+            cx,
+        );
+        let power = self.segmented(
+            "power",
+            &[
+                ("Balanced", PowerProfile::Balanced),
+                ("Performance", PowerProfile::Performance),
+                ("Battery", PowerProfile::BatterySaver),
+            ],
+            s.power_profile,
+            |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
+            cx,
+        );
+        let quit = self.segmented(
+            "quit",
+            &[
+                ("Direct", QuitShortcut::Direct),
+                ("Double press", QuitShortcut::DoublePress),
+            ],
+            s.quit_shortcut,
+            |this, v, _, cx| this.set(cx, |s| s.quit_shortcut = v),
+            cx,
+        );
+
+        v_flex()
+            .gap_5()
+            .child(section_with_action(
+                &look,
+                "Composer & Chat",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(&look, "Send shortcut", None, send),
+                        setting_row(&look, "Response streaming", None, streaming),
+                        setting_row(
+                            &look,
+                            "Show / slash menu",
+                            Some("Open the command menu when typing / in the composer".into()),
+                            slash,
+                        ),
+                        setting_row(
+                            &look,
+                            "Queue follow-ups",
+                            Some("Hold messages sent while the agent is busy".into()),
+                            queue,
+                        ),
+                    ],
+                ),
+            ))
+            .child(section_with_action(
+                &look,
+                "Agent Defaults",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(
+                            &look,
+                            "Runtime mode",
+                            Some(s.runtime_mode.description().into()),
+                            runtime,
+                        ),
+                        setting_row(&look, "Interaction mode", None, interaction),
+                        setting_row(
+                            &look,
+                            "Check after each turn",
+                            Some(
+                                "Run the \"check\" script from tempa.json after edits".into(),
+                            ),
+                            check,
+                        ),
+                        setting_row(
+                            &look,
+                            "Continue after usage limit",
+                            Some("Resume automatically when a rate limit resets".into()),
+                            resume,
+                        ),
+                        setting_row(
+                            &look,
+                            "Share chat history with agents",
+                            Some(
+                                "Expose Tempa's MCP server so agents can search past chats".into(),
+                            ),
+                            share_chats,
+                        ),
+                    ],
+                ),
+            ))
+            .child(section_with_action(
+                &look,
+                "Notifications & System",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(
+                            &look,
+                            "Desktop notifications",
+                            Some("Notify when a turn finishes or needs approval".into()),
+                            desktop,
+                        ),
+                        setting_row(&look, "Notification sound", None, sound),
+                        setting_row(&look, "Power profile", None, power),
+                        setting_row(&look, "Quit shortcut", None, quit),
+                    ],
+                ),
+            ))
+            .into_any_element()
+    }
+
     pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
         let active_preset = ThemePreset::from_id(&self.settings.theme_preset);
         let dark = cx.theme().is_dark();
-        let border = look.border;
 
-        let mode_buttons = h_flex()
+        let mode_control = self.segmented(
+            "color-mode",
+            &[("Light", false), ("Dark", true)],
+            dark,
+            |this, is_dark, window, cx| {
+                this.settings.dark_mode = is_dark;
+                let preset = ThemePreset::from_id(&this.settings.theme_preset);
+                let mode = if is_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                theme::apply_preset(preset, mode, Some(window), cx);
+                this.save_settings(cx);
+            },
+            cx,
+        );
+
+        let preset_grid = h_flex()
+            .p_3()
             .gap_2()
-            .child(
-                Button::new("mode-light")
-                    .small()
-                    .icon(IconName::Sun)
-                    .label("Light")
-                    .when(!dark, |b| b.primary())
-                    .when(dark, |b| b.outline())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settings.dark_mode = false;
-                        let preset = ThemePreset::from_id(&this.settings.theme_preset);
-                        theme::apply_preset(preset, ThemeMode::Light, Some(window), cx);
-                        this.save_settings(cx);
-                    })),
-            )
-            .child(
-                Button::new("mode-dark")
-                    .small()
-                    .icon(IconName::Moon)
-                    .label("Dark")
-                    .when(dark, |b| b.primary())
-                    .when(!dark, |b| b.outline())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settings.dark_mode = true;
-                        let preset = ThemePreset::from_id(&this.settings.theme_preset);
-                        theme::apply_preset(preset, ThemeMode::Dark, Some(window), cx);
-                        this.save_settings(cx);
-                    })),
-            );
-
-        let preset_rows = ThemePreset::all()
-            .iter()
-            .map(|&preset| {
+            .flex_wrap()
+            .children(ThemePreset::all().iter().map(|&preset| {
                 let selected = preset == active_preset;
+                let (bg_c, surf_c, acc_c) = preset.preview_swatches();
+                let border = if selected { look.accent } else { look.border };
+                let tile_bg = if selected { look.active } else { look.bg };
+                let hover = look.hover;
+                let fg = look.fg;
+                let muted = look.muted;
+                let accent = look.accent;
                 h_flex()
-                    .px_3()
+                    .id(SharedString::from(format!("preset-{}", preset.id())))
+                    .px_2p5()
                     .py_2()
-                    .gap_3()
-                    .child(div().flex_1().text_sm().child(preset.label()))
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(tile_bg)
+                    .cursor_pointer()
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings.theme_preset = preset.id().to_owned();
+                        let mode = preset.default_mode();
+                        this.settings.dark_mode = mode.is_dark();
+                        theme::apply_preset(preset, mode, Some(window), cx);
+                        this.save_settings(cx);
+                    }))
                     .child(
-                        Button::new(SharedString::from(format!("preset-{}", preset.id())))
-                            .small()
-                            .label(if selected { "Active" } else { "Apply" })
-                            .when(selected, |b| b.primary())
-                            .when(!selected, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.settings.theme_preset = preset.id().to_owned();
-                                let mode = preset.default_mode();
-                                this.settings.dark_mode = mode.is_dark();
-                                theme::apply_preset(preset, mode, Some(window), cx);
-                                this.save_settings(cx);
-                            })),
+                        h_flex()
+                            .gap_0p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .bg(bg_c)
+                                    .border_1()
+                                    .border_color(look.border),
+                            )
+                            .child(
+                                div()
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .bg(surf_c)
+                                    .border_1()
+                                    .border_color(look.border),
+                            )
+                            .child(div().size(px(10.)).rounded_full().bg(acc_c)),
                     )
-                    .into_any_element()
-            })
-            .collect();
-        let _ = border;
+                    .child(
+                        div()
+                            .text_xs()
+                            .when(selected, |d| d.font_medium().text_color(fg))
+                            .when(!selected, |d| d.text_color(muted))
+                            .child(preset.label()),
+                    )
+                    .when(selected, |row| {
+                        row.child(Icon::new(IconName::Check).xsmall().text_color(accent))
+                    })
+            }))
+            .into_any_element();
 
         let ui_size = self.segmented(
             "ui-font",
@@ -424,6 +673,13 @@ impl SettingsView {
             cx,
         );
 
+        let c = &self.settings.custom_theme_colors;
+        let has_custom_colors = !c.background.is_empty()
+            || !c.sidebar.is_empty()
+            || !c.surface.is_empty()
+            || !c.accent.is_empty()
+            || !c.foreground.is_empty();
+
         let color_field = |label: &'static str, input: &Entity<InputState>| {
             v_flex()
                 .flex_1()
@@ -432,64 +688,81 @@ impl SettingsView {
                 .child(div().text_xs().text_color(look.muted).child(label))
                 .child(Input::new(input).small())
         };
-        let custom_colors = v_flex()
-            .p_3()
-            .gap_2()
-            .rounded(look.radius)
-            .border_1()
-            .border_color(look.border)
-            .bg(look.surface)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Hex overrides on top of the active preset. Leave a field blank to keep the preset colour."),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(color_field("Background", &self.color_background))
-                    .child(color_field("Sidebar", &self.color_sidebar))
-                    .child(color_field("Surface", &self.color_surface)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(color_field("Accent", &self.color_accent))
-                    .child(color_field("Text", &self.color_text))
-                    .child(div().flex_1()),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
+        let custom_colors_disclosure = disclosure(
+            "toggle-custom-colors",
+            "Custom Color Overrides",
+            has_custom_colors.then(|| SharedString::from("Active")),
+            self.show_custom_colors,
+            |this, _| this.show_custom_colors = !this.show_custom_colors,
+            |cx| {
+                v_flex()
+                    .gap_2p5()
                     .child(
-                        Button::new("colors-apply")
-                            .primary()
-                            .small()
-                            .label("Apply colors")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply_colors(false, window, cx)
-                            })),
+                        div()
+                            .text_xs()
+                            .text_color(look.muted)
+                            .child("Override preset colours with #RRGGBB hex values. Leave blank to keep preset defaults."),
                     )
                     .child(
-                        Button::new("colors-reset")
-                            .outline()
-                            .small()
-                            .label("Reset colors")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply_colors(true, window, cx)
-                            })),
-                    ),
-            )
-            .into_any_element();
+                        h_flex()
+                            .gap_2()
+                            .child(color_field("Background", &self.color_background))
+                            .child(color_field("Sidebar", &self.color_sidebar))
+                            .child(color_field("Surface", &self.color_surface)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(color_field("Accent", &self.color_accent))
+                            .child(color_field("Text", &self.color_text))
+                            .child(div().flex_1()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("colors-apply")
+                                    .primary()
+                                    .small()
+                                    .label("Apply colors")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.apply_colors(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("colors-reset")
+                                    .outline()
+                                    .small()
+                                    .label("Reset")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.apply_colors(true, window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            },
+            &look,
+            cx,
+        );
 
         v_flex()
-            .gap_4()
-            .child(section("Color Mode", mode_buttons.into_any_element()))
-            .child(section("Theme Presets", card(&look, preset_rows)))
-            .child(section("Custom Colors (Hex Override)", custom_colors))
-            .child(section(
+            .gap_5()
+            .child(section_with_action(
+                &look,
+                "Theme",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(&look, "Appearance", None, mode_control),
+                        preset_grid,
+                    ],
+                ),
+            ))
+            .child(section_with_action(
+                &look,
                 "Typography & Layout",
+                None,
                 card(
                     &look,
                     vec![
@@ -500,152 +773,11 @@ impl SettingsView {
                     ],
                 ),
             ))
+            .child(custom_colors_disclosure)
             .into_any_element()
     }
 
-    pub(super) fn render_behavior_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
-        let s = &self.settings;
-
-        let send = self.segmented(
-            "send",
-            &[
-                ("Enter", SendShortcut::Enter),
-                ("Cmd+Enter", SendShortcut::CmdEnter),
-            ],
-            s.send_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.send_shortcut = v),
-            cx,
-        );
-        let streaming = self.segmented(
-            "stream",
-            &[
-                ("Live", StreamingMode::Live),
-                ("Paragraphs", StreamingMode::Paragraphs),
-                ("On finish", StreamingMode::OnFinish),
-            ],
-            s.streaming_mode,
-            |this, v, _, cx| this.set(cx, |s| s.streaming_mode = v),
-            cx,
-        );
-        let runtime_options: Vec<(&'static str, RuntimeMode)> =
-            RuntimeMode::ALL.iter().map(|&m| (m.label(), m)).collect();
-        let runtime = self.segmented(
-            "runtime",
-            &runtime_options,
-            s.runtime_mode,
-            |this, v, _, cx| this.set(cx, |s| s.runtime_mode = v),
-            cx,
-        );
-        let interaction_options: Vec<(&'static str, InteractionMode)> = InteractionMode::ALL
-            .iter()
-            .map(|&m| (m.label(), m))
-            .collect();
-        let interaction = self.segmented(
-            "interaction",
-            &interaction_options,
-            s.interaction_mode,
-            |this, v, _, cx| this.set(cx, |s| s.interaction_mode = v),
-            cx,
-        );
-        let slash = self.toggle(
-            "slash-menu",
-            s.show_slash_menu,
-            |s, v| s.show_slash_menu = v,
-            cx,
-        );
-        let queue = self.toggle(
-            "queue",
-            s.queue_follow_ups,
-            |s, v| s.queue_follow_ups = v,
-            cx,
-        );
-        let check = self.toggle(
-            "check-after-turn",
-            s.check_after_turn,
-            |s, v| s.check_after_turn = v,
-            cx,
-        );
-        let resume = self.toggle(
-            "resume-after-limit",
-            s.resume_after_limit,
-            |s, v| s.resume_after_limit = v,
-            cx,
-        );
-        let share_chats = self.toggle(
-            "share-chats-with-agents",
-            s.share_chats_with_agents,
-            |s, v| s.share_chats_with_agents = v,
-            cx,
-        );
-        let quit = self.segmented(
-            "quit",
-            &[
-                ("Direct", QuitShortcut::Direct),
-                ("Double press", QuitShortcut::DoublePress),
-            ],
-            s.quit_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.quit_shortcut = v),
-            cx,
-        );
-
-        card(
-            &look,
-            vec![
-                setting_row(&look, "Send shortcut", None, send),
-                setting_row(&look, "Response streaming", None, streaming),
-                setting_row(
-                    &look,
-                    "Default runtime mode",
-                    Some(s.runtime_mode.description().into()),
-                    runtime,
-                ),
-                setting_row(&look, "Default interaction mode", None, interaction),
-                setting_row(
-                    &look,
-                    "Show / slash menu",
-                    Some("Open the command menu when typing / in the composer".into()),
-                    slash,
-                ),
-                setting_row(
-                    &look,
-                    "Queue follow-ups",
-                    Some("Hold messages sent while the agent is busy".into()),
-                    queue,
-                ),
-                setting_row(
-                    &look,
-                    "Check after each turn",
-                    Some(
-                        "Run the \"check\" script from tempa.json after a turn that changed files"
-                            .into(),
-                    ),
-                    check,
-                ),
-                setting_row(
-                    &look,
-                    "Continue after a usage limit",
-                    Some(
-                        "When an agent stops on a usage or rate limit, carry on once it resets"
-                            .into(),
-                    ),
-                    resume,
-                ),
-                setting_row(
-                    &look,
-                    "Let agents search your chats",
-                    Some(
-                        "Give every agent Tempa's MCP server, so it can find and read earlier chats in any project"
-                            .into(),
-                    ),
-                    share_chats,
-                ),
-                setting_row(&look, "Quit shortcut", None, quit),
-            ],
-        )
-    }
-
-    pub(super) fn render_threads_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_workspace_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
         let s = &self.settings;
 
@@ -702,59 +834,149 @@ impl SettingsView {
             cx,
         );
 
-        v_flex()
-            .gap_4()
-            .child(card(
-                &look,
-                vec![
-                    setting_row(&look, "New thread isolation", None, isolation),
-                    setting_row(
-                        &look,
-                        "Start worktrees from remote",
-                        Some("Branch new worktrees from the remote default branch".into()),
-                        from_remote,
-                    ),
-                    setting_row(
-                        &look,
-                        "Archive chats when their PR merges",
-                        Some("Removes the worktree too, unless it has uncommitted changes. The branch is kept.".into()),
-                        archive_merged,
-                    ),
-                    setting_row(&look, "Confirm before archiving", None, confirm_archive),
-                    setting_row(&look, "Confirm before deleting", None, confirm_delete),
-                    setting_row(&look, "Sidebar density", None, density),
-                    setting_row(&look, "Project order", None, order),
-                ],
-            ))
-            .child(section(
-                "Custom Thread Title Instructions",
-                v_flex()
-                    .p_3()
+        let fetch = self.segmented(
+            "fetch",
+            &[("Off", 0u32), ("60s", 60), ("300s", 300)],
+            s.auto_fetch_secs,
+            |this, v, _, cx| this.set(cx, |s| s.auto_fetch_secs = v),
+            cx,
+        );
+        let open_pr = self.toggle(
+            "open-pr",
+            s.open_pr_in_browser,
+            |s, v| s.open_pr_in_browser = v,
+            cx,
+        );
+        let cli_badges = h_flex()
+            .gap_3()
+            .children(self.clis.iter().map(|&(tool, available)| {
+                let color = if available { look.added } else { look.faint };
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(div().text_xs().font_family(look.mono.clone()).child(tool))
+                    .child(div().text_xs().text_color(color).child(if available {
+                        "Installed"
+                    } else {
+                        "Missing"
+                    }))
+            }));
+
+        let title_badge = (!s.custom_title_instructions.trim().is_empty())
+            .then(|| SharedString::from("Configured"));
+        let title_disclosure = disclosure(
+            "toggle-title-instructions",
+            "Custom Thread Title Prompt",
+            title_badge,
+            self.show_title_instructions,
+            |this, _| this.show_title_instructions = !this.show_title_instructions,
+            |cx| {
+                h_flex()
                     .gap_2()
-                    .rounded(look.radius)
-                    .border_1()
-                    .border_color(look.border)
-                    .bg(look.surface)
+                    .child(div().flex_1().child(Input::new(&self.title_instructions).small()))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.title_instructions)))
-                            .child(
-                                Button::new("save-title-instructions")
-                                    .primary()
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let text = read_text(&this.title_instructions, cx);
-                                        this.set(cx, |s| s.custom_title_instructions = text);
-                                    })),
-                            ),
+                        Button::new("save-title-instructions")
+                            .primary()
+                            .small()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let text = read_text(&this.title_instructions, cx);
+                                this.set(cx, |s| s.custom_title_instructions = text);
+                            })),
                     )
-                    .into_any_element(),
+                    .into_any_element()
+            },
+            &look,
+            cx,
+        );
+
+        let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
+        let rules_badge = (!parsed_rules.is_empty())
+            .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
+        let rules_disclosure = disclosure(
+            "toggle-permission-rules",
+            "Permission Rules",
+            rules_badge,
+            self.show_permission_rules,
+            |this, _| this.show_permission_rules = !this.show_permission_rules,
+            |cx| self.render_permission_rules(&look, cx),
+            &look,
+            cx,
+        );
+
+        v_flex()
+            .gap_5()
+            .child(section_with_action(
+                &look,
+                "Threads & Worktrees",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(&look, "New thread isolation", None, isolation),
+                        setting_row(
+                            &look,
+                            "Start worktrees from remote",
+                            Some("Branch new worktrees from the remote default branch".into()),
+                            from_remote,
+                        ),
+                        setting_row(
+                            &look,
+                            "Archive chats when PR merges",
+                            Some("Removes clean worktrees automatically while keeping the branch".into()),
+                            archive_merged,
+                        ),
+                        setting_row(&look, "Confirm before archiving", None, confirm_archive),
+                        setting_row(&look, "Confirm before deleting", None, confirm_delete),
+                    ],
+                ),
             ))
-            .child(section(
-                "Permission Rules",
-                self.render_permission_rules(&look, cx),
+            .child(section_with_action(
+                &look,
+                "Sidebar",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(&look, "Sidebar density", None, density),
+                        setting_row(&look, "Project order", None, order),
+                    ],
+                ),
             ))
+            .child(section_with_action(
+                &look,
+                "Git & Pull Requests",
+                None,
+                card(
+                    &look,
+                    vec![
+                        setting_row(
+                            &look,
+                            "Auto-fetch interval",
+                            Some("Run git fetch in the background".into()),
+                            fetch,
+                        ),
+                        setting_row(
+                            &look,
+                            "Open PRs in browser",
+                            Some("Open a pull request right after creating it".into()),
+                            open_pr,
+                        ),
+                        setting_row(
+                            &look,
+                            "CLI tools",
+                            Some("git for repos; gh and glab for PRs/MRs".into()),
+                            cli_badges,
+                        ),
+                    ],
+                ),
+            ))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(title_disclosure)
+                    .child(rules_disclosure),
+            )
             .into_any_element()
     }
 
@@ -762,7 +984,7 @@ impl SettingsView {
         let saved = &self.settings.permission_rules;
         let (rules, errors) = parse_permission_rules(saved);
         let summary = if saved.trim().is_empty() {
-            "No rules yet. Each line is allow or deny, a tool kind (execute, edit, delete, any) and a pattern where * matches anything.".to_owned()
+            "Each line is allow or deny, a tool kind (execute, edit, delete, any), and a pattern where * matches anything.".to_owned()
         } else {
             let allow = rules
                 .iter()
@@ -770,16 +992,11 @@ impl SettingsView {
                 .count();
             let deny = rules.len() - allow;
             format!(
-                "{allow} allow and {deny} deny rule(s). Deny wins, and a command joined with ; && | or > is never allowed by a rule."
+                "{allow} allow and {deny} deny rule(s). Deny wins; chained shell commands (; && | >) are never auto-allowed."
             )
         };
         v_flex()
-            .p_3()
             .gap_2()
-            .rounded(look.radius)
-            .border_1()
-            .border_color(look.border)
-            .bg(look.surface)
             .child(div().text_xs().text_color(look.muted).child(summary))
             .child(Textarea::new(&self.permission_rules))
             .children(errors.iter().map(|error| {
@@ -803,123 +1020,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn render_git_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
-        let s = &self.settings;
-
-        let fetch = self.segmented(
-            "fetch",
-            &[("Off", 0u32), ("60s", 60), ("300s", 300)],
-            s.auto_fetch_secs,
-            |this, v, _, cx| this.set(cx, |s| s.auto_fetch_secs = v),
-            cx,
-        );
-        let open_pr = self.toggle(
-            "open-pr",
-            s.open_pr_in_browser,
-            |s, v| s.open_pr_in_browser = v,
-            cx,
-        );
-        let cli_badges = h_flex()
-            .gap_3()
-            .children(self.clis.iter().map(|&(tool, available)| {
-                let color = if available { look.added } else { look.faint };
-                h_flex()
-                    .gap_1()
-                    .child(div().text_xs().font_family(look.mono.clone()).child(tool))
-                    .child(div().text_xs().text_color(color).child(if available {
-                        "Installed"
-                    } else {
-                        "Not found"
-                    }))
-            }));
-
-        card(
-            &look,
-            vec![
-                setting_row(
-                    &look,
-                    "Auto-fetch interval",
-                    Some("Run git fetch in the background".into()),
-                    fetch,
-                ),
-                setting_row(
-                    &look,
-                    "Open PRs in browser",
-                    Some("Open a pull request after creating it".into()),
-                    open_pr,
-                ),
-                setting_row(
-                    &look,
-                    "CLI tools",
-                    Some("git for repositories; gh and glab for pull and merge requests".into()),
-                    cli_badges,
-                ),
-            ],
-        )
-    }
-
-    pub(super) fn render_notifications_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
-        let s = &self.settings;
-
-        let desktop = h_flex()
-            .gap_2()
-            .child(
-                Button::new("notify-test")
-                    .outline()
-                    .small()
-                    .label("Send test notification")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings.desktop_notifications {
-                            this.engine
-                                .notify_desktop("Tempa", "Notifications are working.");
-                            this.status = Some("Test notification sent.".into());
-                        } else {
-                            this.status = Some("Turn on desktop notifications first.".into());
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(self.toggle(
-                "notify-desktop",
-                s.desktop_notifications,
-                |s, v| s.desktop_notifications = v,
-                cx,
-            ));
-        let sound = self.toggle(
-            "notify-sound",
-            s.notification_sound,
-            |s, v| s.notification_sound = v,
-            cx,
-        );
-        let power = self.segmented(
-            "power",
-            &[
-                ("Balanced", PowerProfile::Balanced),
-                ("Performance", PowerProfile::Performance),
-                ("Battery saver", PowerProfile::BatterySaver),
-            ],
-            s.power_profile,
-            |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
-            cx,
-        );
-
-        card(
-            &look,
-            vec![
-                setting_row(
-                    &look,
-                    "Desktop notifications",
-                    Some("Notify when a turn finishes or needs approval".into()),
-                    desktop,
-                ),
-                setting_row(&look, "Notification sound", None, sound),
-                setting_row(&look, "Power profile", None, power),
-            ],
-        )
-    }
-
     pub(super) fn render_integrations_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
         let muted = look.muted;
@@ -937,8 +1037,8 @@ impl SettingsView {
                     format!("{} {}", server.command, server.args.join(" "))
                 };
                 h_flex()
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .gap_2()
                     .items_center()
                     .child(
@@ -999,8 +1099,8 @@ impl SettingsView {
                 let toggle_id = id.clone();
                 let run_id = id.clone();
                 h_flex()
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .gap_2()
                     .items_center()
                     .child(
@@ -1019,9 +1119,9 @@ impl SettingsView {
                     )
                     .child(
                         Button::new(SharedString::from(format!("wf-run-{id}")))
-                            .outline()
+                            .ghost()
                             .small()
-                            .icon(IconName::ArrowRight)
+                            .icon(IconName::Play)
                             .label("Run")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::RunWorkflow(run_id.clone()));
@@ -1065,7 +1165,7 @@ impl SettingsView {
             }
         });
 
-        let form = |children: Vec<AnyElement>| {
+        let form_box = |children: Vec<AnyElement>| {
             v_flex()
                 .p_3()
                 .gap_2()
@@ -1077,81 +1177,166 @@ impl SettingsView {
                 .into_any_element()
         };
 
+        let empty_row = |text: &'static str| {
+            div()
+                .px_3p5()
+                .py_3()
+                .rounded(look.radius)
+                .border_1()
+                .border_color(look.border)
+                .bg(look.surface)
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+                .into_any_element()
+        };
+
+        let mcp_add_btn = Button::new("toggle-add-mcp")
+            .ghost()
+            .small()
+            .icon(if self.show_add_mcp {
+                IconName::Close
+            } else {
+                IconName::Plus
+            })
+            .label(if self.show_add_mcp {
+                "Cancel"
+            } else {
+                "Add server"
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_add_mcp = !this.show_add_mcp;
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let wf_add_btn = Button::new("toggle-add-wf")
+            .ghost()
+            .small()
+            .icon(if self.show_add_workflow {
+                IconName::Close
+            } else {
+                IconName::Plus
+            })
+            .label(if self.show_add_workflow {
+                "Cancel"
+            } else {
+                "Add workflow"
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_add_workflow = !this.show_add_workflow;
+                cx.notify();
+            }))
+            .into_any_element();
+
         v_flex()
-            .gap_4()
-            .child(section(
+            .gap_5()
+            .child(section_with_action(
+                &look,
                 "MCP Servers",
+                Some(mcp_add_btn),
                 v_flex()
                     .gap_2()
-                    .when(!mcp_rows.is_empty(), |this| {
-                        this.child(card(&look, mcp_rows))
+                    .child(if mcp_rows.is_empty() {
+                        empty_row("No MCP servers configured yet.")
+                    } else {
+                        card(&look, mcp_rows)
                     })
-                    .child(form(vec![
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(160.)).child(Input::new(&self.mcp_name)))
-                            .child(div().flex_1().child(Input::new(&self.mcp_command)))
-                            .into_any_element(),
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.mcp_args)))
-                            .child(div().flex_1().child(Input::new(&self.new_mcp_env)))
-                            .into_any_element(),
-                        h_flex()
-                            .child(
-                                Button::new("mcp-add")
-                                    .primary()
-                                    .label("Add MCP server")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_mcp_server(window, cx)
-                                    })),
-                            )
-                            .into_any_element(),
-                    ]))
+                    .when(self.show_add_mcp, |this| {
+                        this.child(form_box(vec![
+                            h_flex()
+                                .gap_2()
+                                .child(div().w(px(160.)).child(Input::new(&self.mcp_name).small()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.mcp_command).small()),
+                                )
+                                .into_any_element(),
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(Input::new(&self.mcp_args).small()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.new_mcp_env).small()),
+                                )
+                                .into_any_element(),
+                            h_flex()
+                                .justify_end()
+                                .child(
+                                    Button::new("mcp-add")
+                                        .primary()
+                                        .small()
+                                        .label("Add MCP server")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_mcp_server(window, cx)
+                                        })),
+                                )
+                                .into_any_element(),
+                        ]))
+                    })
                     .into_any_element(),
             ))
-            .child(section(
+            .child(section_with_action(
+                &look,
                 "Workflows",
+                Some(wf_add_btn),
                 v_flex()
                     .gap_2()
-                    .when(!workflow_rows.is_empty(), |this| {
-                        this.child(card(&look, workflow_rows))
+                    .child(if workflow_rows.is_empty() {
+                        empty_row("No workflows configured yet.")
+                    } else {
+                        card(&look, workflow_rows)
                     })
-                    .child(form(vec![
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(160.)).child(Input::new(&self.wf_name)))
-                            .child(div().w(px(160.)).child(Input::new(&self.wf_trigger)))
-                            .child(div().flex_1().child(Input::new(&self.wf_schedule)))
-                            .into_any_element(),
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.wf_prompt)))
-                            .child(
-                                Button::new("wf-add")
-                                    .primary()
-                                    .label("Add workflow")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_workflow(window, cx)
-                                    })),
-                            )
-                            .into_any_element(),
-                    ]))
+                    .when(self.show_add_workflow, |this| {
+                        this.child(form_box(vec![
+                            h_flex()
+                                .gap_2()
+                                .child(div().w(px(150.)).child(Input::new(&self.wf_name).small()))
+                                .child(
+                                    div().w(px(150.)).child(Input::new(&self.wf_trigger).small()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.wf_schedule).small()),
+                                )
+                                .into_any_element(),
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(Input::new(&self.wf_prompt).small()))
+                                .child(
+                                    Button::new("wf-add")
+                                        .primary()
+                                        .small()
+                                        .label("Add workflow")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_workflow(window, cx)
+                                        })),
+                                )
+                                .into_any_element(),
+                        ]))
+                    })
                     .into_any_element(),
             ))
-            .child(section(
+            .child(section_with_action(
+                &look,
                 "Issue Trackers",
-                form(vec![
+                None,
+                form_box(vec![
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.linear)))
-                        .child(div().flex_1().child(Input::new(&self.jira)))
+                        .child(div().flex_1().child(Input::new(&self.linear).small()))
+                        .child(div().flex_1().child(Input::new(&self.jira).small()))
                         .into_any_element(),
                     h_flex()
                         .gap_2()
+                        .items_center()
                         .child(
                             Button::new("trackers-save")
                                 .primary()
+                                .small()
                                 .label("Save")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let linear = read_text(&this.linear, cx);
@@ -1166,7 +1351,9 @@ impl SettingsView {
                             row.child(
                                 Button::new("open-linear")
                                     .outline()
-                                    .label("Open Linear")
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("Linear")
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                             )
                         })
@@ -1174,7 +1361,9 @@ impl SettingsView {
                             row.child(
                                 Button::new("open-jira")
                                     .outline()
-                                    .label("Open Jira")
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("Jira")
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                             )
                         })
@@ -1184,34 +1373,62 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn render_storage_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_about_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
         let muted = look.muted;
 
         let about = h_flex()
-            .p_3()
-            .gap_3()
+            .p_4()
+            .gap_3p5()
             .items_center()
             .rounded(look.radius)
             .border_1()
             .border_color(look.border)
             .bg(look.surface)
-            .child(img(theme::logo_image()).size(px(56.)).rounded(px(12.)))
+            .child(img(theme::logo_image()).size(px(52.)).rounded(px(12.)))
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_0p5()
-                    .child(div().text_lg().font_semibold().child("Tempa"))
+                    .child(div().text_base().font_semibold().child("Tempa"))
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                            .child(format!(
+                                "Version {} · Native Rust + GPUI Workspace",
+                                env!("CARGO_PKG_VERSION")
+                            )),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(
+                        Button::new("setup-wizard")
+                            .outline()
+                            .small()
+                            .icon(IconName::Rocket)
+                            .label("Setup Wizard")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.engine.reset_onboarding();
+                                cx.emit(SettingsEvent::OpenOnboarding);
+                            })),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Native Rust + GPUI AI Coding Workspace"),
+                        Button::new("copy-diagnostics")
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label("Diagnostics")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    this.diagnostics_text(),
+                                ));
+                                this.status = Some("Diagnostics copied.".into());
+                                cx.notify();
+                            })),
                     ),
             )
             .into_any_element();
@@ -1230,9 +1447,8 @@ impl SettingsView {
         };
         let stat_rows = match &self.stats {
             Some(stats) => vec![
-                stat_row("tempa.db", format_bytes(stats.db_bytes)),
-                stat_row("Worktrees", stats.worktree_count.to_string()),
-                stat_row("Worktree size", format_bytes(stats.worktrees_bytes)),
+                stat_row("Database", format_bytes(stats.db_bytes)),
+                stat_row("Worktrees", format!("{} ({})", stats.worktree_count, format_bytes(stats.worktrees_bytes))),
                 stat_row("Data directory", stats.data_dir.display().to_string()),
             ],
             None => vec![stat_row(
@@ -1243,7 +1459,7 @@ impl SettingsView {
             )],
         };
 
-        let actions = h_flex()
+        let maintenance = h_flex()
             .gap_2()
             .child(
                 Button::new("prune-worktrees")
@@ -1264,36 +1480,21 @@ impl SettingsView {
                     .label("Clear screenshots")
                     .disabled(self.pruning)
                     .on_click(cx.listener(|this, _, _, cx| this.prune_screenshots(cx))),
-            )
-            .child(
-                Button::new("setup-wizard")
-                    .outline()
-                    .small()
-                    .icon(IconName::Rocket)
-                    .label("Setup Wizard")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.engine.reset_onboarding();
-                        cx.emit(SettingsEvent::OpenOnboarding);
-                    })),
-            )
-            .child(
-                Button::new("copy-diagnostics")
-                    .outline()
-                    .small()
-                    .icon(IconName::Copy)
-                    .label("Copy diagnostics")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(this.diagnostics_text()));
-                        this.status = Some("Diagnostics copied.".into());
-                        cx.notify();
-                    })),
             );
 
         v_flex()
-            .gap_4()
+            .gap_5()
             .child(about)
-            .child(section("Storage", card(&look, stat_rows)))
-            .child(actions)
+            .child(section_with_action(
+                &look,
+                "Storage",
+                None,
+                v_flex()
+                    .gap_2p5()
+                    .child(card(&look, stat_rows))
+                    .child(maintenance)
+                    .into_any_element(),
+            ))
             .into_any_element()
     }
 }

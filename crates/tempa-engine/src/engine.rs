@@ -154,6 +154,20 @@ impl Engine {
                                 )?;
                             }
                         }
+                        // Say so in the chat, or a resent prompt reads as a duplicate.
+                        store.insert_item(&tempa_core::Item {
+                            id: tempa_core::ItemId::generate(),
+                            thread_id: thread.id.clone(),
+                            run_id: Some(run.id.clone()),
+                            run_ordinal: run.ordinal,
+                            session_id: Some(run.session_id.clone()),
+                            kind: tempa_core::ItemKind::RunInterruptResult,
+                            text: "The run was interrupted because Tempa closed.".to_owned(),
+                            detail: None,
+                            status: ItemStatus::Completed,
+                            run_status: None,
+                            created_at: now,
+                        })?;
                     }
                 }
                 thread.status = ThreadStatus::Idle;
@@ -412,6 +426,157 @@ impl Engine {
                 options: preset.options,
             }
         }));
+        if let Ok(custom) = self.custom_providers() {
+            for cfg in custom.into_iter().filter(|c| c.enabled) {
+                if choices.iter().any(|existing| existing.id == cfg.id) {
+                    continue;
+                }
+                let launch = cfg.to_launch();
+                let default_model = cfg.default_model.clone();
+                choices.push(AgentChoice {
+                    available: tempa_acp::is_available(&launch),
+                    id: cfg.id.clone(),
+                    label: cfg.label,
+                    provider: cfg.id,
+                    model: default_model.clone(),
+                    launch,
+                    offline: false,
+                    models: vec![PresetModel {
+                        id: default_model.clone(),
+                        label: default_model,
+                    }],
+                    options: Vec::new(),
+                    account: None,
+                    needs_account: false,
+                });
+            }
+        }
+        choices
+    }
+
+    /// Runnable agent choices for the chat workspace, expanding multi-account
+    /// providers so every Tempa account can be selected and run concurrently
+    /// in separate chats.
+    ///
+    /// Managed providers with 2+ accounts emit one choice per account (with
+    /// the default account first). Other providers that support isolated
+    /// accounts emit their default terminal login plus one choice per added
+    /// Tempa account.
+    pub fn workspace_agents(&self) -> Vec<AgentChoice> {
+        let demo = |id: &str, label: &str, model: &str| {
+            let launch = tempa_acp::mock_launch();
+            AgentChoice {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                provider: id.to_owned(),
+                model: model.to_owned(),
+                available: tempa_acp::is_available(&launch),
+                launch,
+                offline: true,
+                models: vec![
+                    PresetModel {
+                        id: "demo-fast".to_owned(),
+                        label: "Demo Fast".to_owned(),
+                    },
+                    PresetModel {
+                        id: "demo-pro".to_owned(),
+                        label: "Demo Pro".to_owned(),
+                    },
+                ],
+                options: vec![PresetOption {
+                    id: "thought_level".to_owned(),
+                    label: "Thinking".to_owned(),
+                    values: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+                    default: "medium".to_owned(),
+                }],
+                account: None,
+                needs_account: false,
+            }
+        };
+        let mut choices = vec![
+            demo("tempa-demo", "Tempa Demo Agent", "demo"),
+            demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
+        ];
+        let overrides = self
+            .settings()
+            .map(|s| s.provider_overrides)
+            .unwrap_or_default();
+        for mut preset in tempa_acp::presets() {
+            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
+                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
+                    && !bin.is_empty()
+                {
+                    preset.launch.program = bin.to_owned();
+                }
+                preset.launch.args.extend(over.extra_args.iter().cloned());
+            }
+            let available = tempa_acp::is_preset_available(&preset);
+            let default_model = preset
+                .models
+                .first()
+                .map(|m| m.id.clone())
+                .unwrap_or_else(|| "default".to_owned());
+            let managed = crate::is_managed_provider(&preset.id);
+            let mut accounts = if crate::supports_accounts(&preset.id) {
+                self.provider_accounts(&preset.id).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+            let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
+                let mut launch = preset.launch.clone();
+                let account_dir = account
+                    .as_ref()
+                    .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
+                let profile = tempa_acp::Profile {
+                    dir: account_dir.as_deref(),
+                    mode: tempa_acp::AuthMode::OfficialCli,
+                };
+                tempa_acp::isolate(&preset.id, &mut launch, &profile);
+                let (id, label) = match (&account, qualified) {
+                    (Some(acct), true) => (
+                        format!("{}@{}", preset.id, acct.id),
+                        format!("{} ({})", preset.label, acct.label),
+                    ),
+                    _ => (preset.id.clone(), preset.label.clone()),
+                };
+                AgentChoice {
+                    needs_account: managed && account_dir.is_none(),
+                    account,
+                    available,
+                    id,
+                    label,
+                    provider: preset.id.clone(),
+                    model: default_model.clone(),
+                    launch,
+                    offline: false,
+                    models: preset.models.clone(),
+                    options: preset.options.clone(),
+                }
+            };
+
+            if managed {
+                if accounts.is_empty() {
+                    choices.push(build_choice(None, false));
+                } else {
+                    if let Ok(Some(active)) = self.active_provider_account(&preset.id)
+                        && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
+                    {
+                        let first = accounts.remove(pos);
+                        accounts.insert(0, first);
+                    }
+                    let qualified = accounts.len() > 1;
+                    for account in accounts {
+                        choices.push(build_choice(Some(account), qualified));
+                    }
+                }
+            } else {
+                choices.push(build_choice(None, false));
+                for account in accounts {
+                    choices.push(build_choice(Some(account), true));
+                }
+            }
+        }
         if let Ok(custom) = self.custom_providers() {
             for cfg in custom.into_iter().filter(|c| c.enabled) {
                 if choices.iter().any(|existing| existing.id == cfg.id) {

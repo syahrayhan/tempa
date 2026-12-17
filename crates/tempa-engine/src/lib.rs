@@ -60,7 +60,10 @@ mod tour;
 mod turn;
 mod worktree_setup;
 
-pub use accounts::{MANAGED_PROVIDERS, ProviderAccount, is_managed_provider};
+pub use accounts::{
+    MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, is_managed_provider,
+    supports_accounts,
+};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{

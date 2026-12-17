@@ -8,15 +8,15 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, StyledExt as _,
+    Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,11 +27,12 @@ use tempa_acp::{
 };
 use tempa_engine::{
     AgentChoice, CustomProviderConfig, ProviderAccount, ProviderOverride, is_managed_provider,
+    supports_accounts,
 };
 
 use super::{
-    AuthProbe, AuthTerminal, Look, SettingsEvent, SettingsView, card, clear_input, read_text,
-    section, slugify,
+    AuthProbe, AuthTerminal, Look, SettingsEvent, SettingsView, card, clear_input, disclosure,
+    read_text, section_with_action, slugify,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 
@@ -47,7 +48,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 /// What a status probe, sign-in or sign-out acts on: a provider's default
 /// account, or one of Tempa's own accounts with its config home.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AuthTarget {
+pub(super) struct AuthTarget {
     provider: String,
     account: Option<ProviderAccount>,
     dir: Option<PathBuf>,
@@ -108,6 +109,102 @@ fn status_label(status: &AuthStatus) -> String {
     }
 }
 
+fn is_signed_in(status: Option<&AuthStatus>) -> bool {
+    matches!(status, Some(AuthStatus::SignedIn { .. }))
+}
+
+fn can_show_sign_out(
+    can_logout: bool,
+    status: Option<&AuthStatus>,
+    is_probing: bool,
+    is_signing_out: bool,
+) -> bool {
+    can_logout && is_signed_in(status) && !is_probing && !is_signing_out
+}
+
+fn can_show_sign_in(provider_id: &str, status: Option<&AuthStatus>, is_signing_out: bool) -> bool {
+    !is_signing_out && (!is_signed_in(status) || provider_id == "opencode")
+}
+
+fn sign_in_button_label(provider_id: &str, status: Option<&AuthStatus>) -> &'static str {
+    if provider_id == "opencode" && is_signed_in(status) {
+        "Add login"
+    } else {
+        "Sign in"
+    }
+}
+
+fn remove_confirm_label(status: Option<&AuthStatus>) -> &'static str {
+    if is_signed_in(status) {
+        "Sign out and remove"
+    } else {
+        "Remove"
+    }
+}
+
+/// Extracts a connected email address from a signed-in status detail, e.g.
+/// `"me@x.dev"` or `"me@x.dev (Google OAuth)"`.
+fn extract_email(status: &AuthStatus) -> Option<String> {
+    let AuthStatus::SignedIn {
+        detail: Some(detail),
+    } = status
+    else {
+        return None;
+    };
+    detail
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '<' | '>' | '(' | ')'))
+        .find_map(|token| {
+            let token = token.trim_matches(|c: char| matches!(c, '.' | ':' | '"' | '\''));
+            let (local, domain) = token.split_once('@')?;
+            if !local.is_empty()
+                && !domain.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+            {
+                Some(token.to_owned())
+            } else {
+                None
+            }
+        })
+}
+
+/// True when `label` is an auto-generated placeholder (`Account 1`, `Account 2`, …).
+fn is_default_account_label(label: &str) -> bool {
+    label
+        .trim()
+        .strip_prefix("Account ")
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Extracts an OAuth device-flow code (e.g. `ABCD-1234` or `WXYZ-5678`) from
+/// CLI terminal output, if present.
+fn extract_device_code(text: &str) -> Option<String> {
+    text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\''))
+        .find_map(|token| {
+            let token = token.trim_matches(|c: char| matches!(c, '.' | ':'));
+            let (left, right) = token.split_once('-')?;
+            if left.len() == 4
+                && right.len() == 4
+                && left.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && right.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && token.chars().any(|c| c.is_ascii_uppercase())
+                && token.chars().any(|c| c.is_ascii_digit())
+            {
+                Some(token.to_owned())
+            } else {
+                None
+            }
+        })
+}
+
+/// Whether a multi-account provider can add another account right now.
+/// Always allowed as long as the vendor CLI is installed.
+fn can_show_add_account(cli_available: bool) -> bool {
+    cli_available
+}
+
 fn command_line(program: &Path, args: &[String]) -> String {
     let name = program
         .file_name()
@@ -161,6 +258,7 @@ impl SettingsView {
                     clear_input(&input, window, cx);
                 }
                 self.notice = None;
+                self.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
             Err(error) => {
@@ -176,6 +274,7 @@ impl SettingsView {
                 self.custom_providers = self.engine.custom_providers().unwrap_or_default();
                 self.refresh_agents();
                 self.notice = None;
+                self.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
             Err(error) => {
@@ -270,13 +369,15 @@ impl SettingsView {
             // Also resolves the CLI, which "Add account" needs before any
             // account exists.
             self.probe_target(self.cli_target(id), cx);
+        } else {
+            self.probe_target(self.default_target(id), cx);
+        }
+        if supports_accounts(id) {
             for account in self.accounts.get(id).cloned().unwrap_or_default() {
                 if let Some(target) = self.account_target(&account) {
                     self.probe_target(target, cx);
                 }
             }
-        } else {
-            self.probe_target(self.default_target(id), cx);
         }
     }
 
@@ -317,7 +418,9 @@ impl SettingsView {
         let binary = self.binary_override(&target.provider);
         let key = target.key();
         let insert_key = key.clone();
+        self.probing.insert(key.clone());
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
+        let probed_account = target.account.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -334,6 +437,28 @@ impl SettingsView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.probing.remove(&insert_key);
+                this.auth_tasks.remove(&insert_key);
+                if let Some(account) = probed_account.as_ref()
+                    && let Some(email) = extract_email(&result.status)
+                {
+                    let current_label = this
+                        .accounts
+                        .get(&account.provider_id)
+                        .and_then(|list| list.iter().find(|a| a.id == account.id))
+                        .map(|a| a.label.as_str())
+                        .unwrap_or(account.label.as_str());
+                    if is_default_account_label(current_label)
+                        && current_label != email
+                        && this
+                            .engine
+                            .rename_provider_account(&account.provider_id, &account.id, &email)
+                            .is_ok()
+                    {
+                        this.refresh_agents();
+                        cx.emit(SettingsEvent::ProvidersChanged);
+                    }
+                }
                 this.auth.insert(insert_key, result);
                 cx.notify();
             });
@@ -349,20 +474,27 @@ impl SettingsView {
 
     /// Adds a Tempa account to managed provider `id` and opens its sign-in.
     fn add_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_signout = None;
+        self.confirm_remove = None;
         let Some(cli) = self.known_cli(id) else {
             self.notice =
                 Some("Couldn't add an account: the CLI was not found. Check again.".into());
             cx.notify();
             return;
         };
-        let label = read_text(&self.new_account_label, cx);
-        match self.engine.add_provider_account(id, &label) {
+        match self.engine.add_provider_account(id, "") {
             Ok(account) => {
-                clear_input(&self.new_account_label.clone(), window, cx);
                 self.notice = None;
                 self.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
                 if let Some(target) = self.account_target(&account) {
+                    self.auth.insert(
+                        target.key(),
+                        AuthProbe {
+                            cli: Some(cli.clone()),
+                            status: AuthStatus::SignedOut,
+                        },
+                    );
                     self.sign_in(target, &cli, window, cx);
                 }
             }
@@ -379,6 +511,8 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.confirm_signout = None;
+        self.confirm_remove = None;
         match login_command(&target.provider, cli, &target.profile()) {
             Some(command) => self.open_cli_terminal(target, command, window, cx),
             None => self.notice = Some("This provider has no CLI sign-in.".into()),
@@ -414,18 +548,36 @@ impl SettingsView {
         let Some(target) = self.account_target(&account) else {
             return;
         };
-        let cli = self.known_cli(&account.provider_id);
         let key = target.key();
+        if self
+            .auth_terminal_target
+            .as_ref()
+            .is_some_and(|t| t.key() == key)
+        {
+            self.auth_terminal = None;
+            self.auth_terminal_target = None;
+        }
+        let was_signed_in = matches!(
+            self.auth.get(&key).map(|p| &p.status),
+            Some(AuthStatus::SignedIn { .. }) | Some(AuthStatus::Unknown { .. })
+        );
+        let cli = self.known_cli(&account.provider_id);
+        let remove_key = key.clone();
+        self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
             let job = target.clone();
             let signed_out = cx
                 .background_spawn(async move {
-                    match &cli {
-                        Some(cli) => logout(&job.provider, cli, &job.profile()),
-                        None => Err(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "the CLI was not found",
-                        )),
+                    if !was_signed_in {
+                        Ok(())
+                    } else {
+                        match &cli {
+                            Some(cli) => logout(&job.provider, cli, &job.profile()),
+                            None => Err(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "the CLI was not found",
+                            )),
+                        }
                     }
                 })
                 .await;
@@ -433,7 +585,11 @@ impl SettingsView {
                 let removed = this
                     .engine
                     .remove_provider_account(&account.provider_id, &account.id);
-                this.auth.remove(&target.key());
+                this.signing_out.remove(&remove_key);
+                this.signout_tasks.remove(&remove_key);
+                this.auth.remove(&remove_key);
+                this.auth_tasks.remove(&remove_key);
+                this.probing.remove(&remove_key);
                 this.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
                 match (removed, signed_out) {
@@ -463,8 +619,38 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Opens (or replaces) the inline terminal on the vendor CLI `command`,
-    /// run directly without a shell. The provider is re-probed when it exits.
+    /// Sends the pasted verification code or callback URL to the running auth CLI.
+    pub(super) fn submit_auth_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = read_text(&self.auth_code_input, cx);
+        if code.is_empty() {
+            return;
+        }
+        if let Some(auth) = &self.auth_terminal {
+            auth.view.update(cx, |terminal, _| {
+                terminal.send_text(&format!("{code}\n"))
+            });
+            clear_input(&self.auth_code_input, window, cx);
+            self.status = Some("Code submitted. Finishing sign-in…".into());
+            cx.notify();
+        }
+    }
+
+    /// Human-readable label for a sign-in target (e.g. "Claude Code · Account 1").
+    fn auth_target_label(&self, target: &AuthTarget) -> SharedString {
+        let provider_name = self
+            .agents
+            .iter()
+            .find(|a| a.id == target.provider)
+            .map(|a| a.label.as_str())
+            .unwrap_or(target.provider.as_str());
+        match &target.account {
+            Some(account) => format!("{provider_name} · {}", account.label).into(),
+            None => provider_name.to_owned().into(),
+        }
+    }
+
+    /// Opens (or replaces) the guided sign-in flow on the vendor CLI `command`,
+    /// run directly without a shell. The raw terminal stays hidden by default.
     fn open_cli_terminal(
         &mut self,
         target: AuthTarget,
@@ -472,12 +658,17 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.confirm_signout = None;
+        self.confirm_remove = None;
+        self.show_auth_terminal = false;
+        clear_input(&self.auth_code_input, window, cx);
+        let label = self.auth_target_label(&target);
         let title = command_line(&command.program, &command.args);
         let program = command.program.to_string_lossy().into_owned();
         let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
         let cwd = self.terminal_cwd();
         let view = cx.new(|cx| {
-            TerminalView::with_command_env(
+            let mut terminal = TerminalView::with_command_env(
                 cwd,
                 &program,
                 &args,
@@ -485,16 +676,37 @@ impl SettingsView {
                 command.env_remove,
                 window,
                 cx,
-            )
+            );
+            terminal.set_auto_open_urls(true);
+            terminal
         });
-        let exited = cx.subscribe(&view, move |this, _, _: &TerminalExited, cx| {
-            this.probe_target(target.clone(), cx)
+        let probe_target = target.clone();
+        let exited = cx.subscribe(&view, move |this, _, event: &TerminalExited, cx| {
+            this.probe_target(probe_target.clone(), cx);
+            match event.0 {
+                None | Some(0) => {
+                    this.auth_terminal = None;
+                    this.auth_terminal_target = None;
+                    this.status = Some("Sign-in finished.".into());
+                }
+                Some(code) => {
+                    if let Some(auth) = this.auth_terminal.as_mut() {
+                        auth.exit_error = Some(code);
+                    }
+                    this.show_auth_terminal = true;
+                }
+            }
+            cx.notify();
         });
-        window.focus(&view.read(cx).focus_handle(), cx);
+        let observed = cx.observe(&view, |_, _, cx| cx.notify());
+        self.auth_terminal_target = Some(target);
         self.auth_terminal = Some(AuthTerminal {
+            label,
             title: title.into(),
             view,
             _exited: Some(exited),
+            _observed: observed,
+            exit_error: None,
         });
         cx.notify();
     }
@@ -506,16 +718,26 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_auth_terminal = false;
+        clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
-        let view = cx.new(|cx| TerminalView::new(cwd, window, cx));
+        let view = cx.new(|cx| {
+            let mut terminal = TerminalView::new(cwd, window, cx);
+            terminal.set_auto_open_urls(true);
+            terminal
+        });
         view.update(cx, |terminal, _| {
             terminal.send_text(&format!("{command}\n"))
         });
-        window.focus(&view.read(cx).focus_handle(), cx);
+        let observed = cx.observe(&view, |_, _, cx| cx.notify());
+        self.auth_terminal_target = None;
         self.auth_terminal = Some(AuthTerminal {
+            label: command.clone().into(),
             title: command.into(),
             view,
             _exited: None,
+            _observed: observed,
+            exit_error: None,
         });
         cx.notify();
     }
@@ -530,12 +752,16 @@ impl SettingsView {
             return;
         };
         let key = target.key();
+        let remove_key = key.clone();
+        self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
             let (job, job_cli) = (target.clone(), cli.clone());
             let result = cx
                 .background_spawn(async move { logout(&job.provider, &job_cli, &job.profile()) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.signing_out.remove(&remove_key);
+                this.signout_tasks.remove(&remove_key);
                 match result {
                     Ok(()) => {
                         this.status = Some("Signed out.".into());
@@ -559,119 +785,166 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// One agent of the "Available Agents" card. Managed providers list
-    /// their Tempa accounts under the agent; the rest show the default
-    /// account's sign-in.
+    /// One agent card/row in the Agents section. Multi-account providers show
+    /// their connected accounts cleanly nested underneath; single-account
+    /// providers show status and sign-in right in the header.
     fn render_agent_row(
         &self,
         agent: &AgentChoice,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono = look.mono.clone();
         let muted = look.muted;
-        let cmd = if agent.launch.args.is_empty() {
-            agent.launch.program.clone()
-        } else {
-            format!("{} {}", agent.launch.program, agent.launch.args.join(" "))
-        };
         let managed = !agent.offline && is_managed_provider(&agent.id);
         let probe = self.auth.get(&agent.id);
+        let unavailable =
+            !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
         let accounts = self.accounts.get(&agent.id).cloned().unwrap_or_default();
-        let (badge, color) = if agent.offline {
-            ("Offline demo".to_owned(), look.muted)
-        } else if !agent.available || probe.is_some_and(|p| p.cli.is_none()) {
-            ("Not found".to_owned(), look.faint)
-        } else if managed {
-            match accounts.len() {
-                0 => ("No Tempa account".to_owned(), look.muted),
-                1 => ("1 Tempa account".to_owned(), look.added),
-                n => (format!("{n} Tempa accounts"), look.added),
-            }
-        } else if let Some(probe) = probe {
-            let color = if matches!(probe.status, AuthStatus::SignedIn { .. }) {
-                look.added
-            } else {
-                look.muted
-            };
-            (status_label(&probe.status), color)
-        } else if self.auth_tasks.contains_key(&agent.id) {
-            ("Checking…".to_owned(), look.muted)
-        } else {
-            ("Installed".to_owned(), look.added)
-        };
-        let cli = probe.and_then(|p| p.cli.as_deref());
-        // The terminal (default) account of a managed provider is never
-        // signed in or out from Tempa.
         let target = self.default_target(&agent.id);
+        let key = target.key();
+        let is_probing = self.probing.contains(&key);
+        let is_signing_out = self.signing_out.contains(&key);
+        let status = probe.map(|p| &p.status);
+        let signed_in_accounts = accounts
+            .iter()
+            .filter(|a| {
+                is_signed_in(
+                    self.auth
+                        .get(&auth_key(&agent.id, Some(&a.id)))
+                        .map(|p| &p.status),
+                )
+            })
+            .count();
+
+        let (dot_color, badge, badge_color) = if agent.offline {
+            (look.faint, "Offline demo".to_owned(), look.muted)
+        } else if unavailable {
+            (look.faint, "Not installed".to_owned(), look.faint)
+        } else if managed {
+            if accounts.is_empty() {
+                (look.muted, "No accounts".to_owned(), look.muted)
+            } else if signed_in_accounts > 0 {
+                let label = if accounts.len() == 1 {
+                    "1 account".to_owned()
+                } else {
+                    format!("{} accounts", accounts.len())
+                };
+                (look.added, label, look.added)
+            } else {
+                (look.muted, "Sign-in required".to_owned(), look.muted)
+            }
+        } else if is_signing_out {
+            (look.muted, "Signing out…".to_owned(), look.muted)
+        } else if is_probing {
+            (look.muted, "Checking…".to_owned(), look.muted)
+        } else if let Some(probe) = probe {
+            let ready = is_signed_in(Some(&probe.status));
+            let color = if ready { look.added } else { look.muted };
+            (color, status_label(&probe.status), color)
+        } else {
+            (look.added, "Installed".to_owned(), look.added)
+        };
+
+        let cli = probe.and_then(|p| p.cli.as_deref());
         let login = cli
-            .filter(|_| !managed)
+            .filter(|_| !managed && can_show_sign_in(&agent.id, status, is_signing_out))
             .and_then(|cli| login_command(&agent.id, cli, &target.profile()));
         let can_logout = !managed
             && cli.is_some_and(|cli| logout_command(&agent.id, cli, &target.profile()).is_some());
-        let key = target.key();
         let confirming = self.confirm_signout.as_deref() == Some(key.as_str());
-        let button = |action: &str| {
-            Button::new(SharedString::from(format!("{action}-{}", agent.id)))
-                .outline()
-                .small()
-        };
+        let multi_account = !agent.offline && supports_accounts(&agent.id);
+        let can_add_now = multi_account && can_show_add_account(cli.is_some());
+        // Don't show both "+ Add account" and "Add login" on OpenCode when already signed in.
+        let show_header_login = !(multi_account && can_add_now && is_signed_in(status));
+
         let header = h_flex()
-            .px_3()
-            .py_2()
+            .px_3p5()
+            .py_3()
             .gap_3()
             .items_center()
+            .child(div().size(px(8.)).flex_none().rounded_full().bg(dot_color))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().text_sm().font_medium().child(agent.label.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .when(unavailable, |d| d.text_color(muted))
+                            .child(agent.label.clone()),
+                    )
                     .child(
                         div()
                             .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(muted)
+                            .text_color(badge_color)
                             .truncate()
-                            .child(cmd),
+                            .child(badge),
                     ),
             )
-            .child(div().text_xs().text_color(color).child(badge))
-            .when(managed && cli.is_some(), |row| {
+            .when(can_add_now && !confirming, |row| {
                 let id = agent.id.clone();
-                row.child(button("add-account").label("Add account").on_click(
-                    cx.listener(move |this, _, window, cx| this.add_account(&id, window, cx)),
-                ))
+                let is_primary = managed && accounts.is_empty();
+                row.child(
+                    Button::new(SharedString::from(format!("add-account-{}", agent.id)))
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("Add account")
+                        .when(is_primary, |b| b.primary())
+                        .when(!is_primary, |b| b.outline())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_account(&id, window, cx)
+                        })),
+                )
             })
-            .when_some(login, |row, command| {
-                let target = target.clone();
-                row.child(button("signin").label("Sign in").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.open_cli_terminal(target.clone(), command.clone(), window, cx)
-                    },
-                )))
-            })
-            .when(can_logout && !confirming, |row| {
-                let key = key.clone();
-                row.child(button("signout").label("Sign out").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.confirm_signout = Some(key.clone());
-                        cx.notify();
-                    },
-                )))
-            })
-            .when(can_logout && confirming, |row| {
+            .when_some(
+                login.filter(|_| show_header_login && !confirming),
+                |row, command| {
+                    let target = target.clone();
+                    let label = sign_in_button_label(&agent.id, status);
+                    row.child(
+                        Button::new(SharedString::from(format!("signin-{}", agent.id)))
+                            .outline()
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_cli_terminal(target.clone(), command.clone(), window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                can_show_sign_out(can_logout, status, is_probing, is_signing_out) && !confirming,
+                |row| {
+                    let key = key.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("signout-{}", agent.id)))
+                            .ghost()
+                            .small()
+                            .label("Sign out")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_signout = Some(key.clone());
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
+            .when(can_logout && confirming && !is_signing_out, |row| {
                 let target = target.clone();
                 row.child(
-                    button("signout-confirm")
+                    Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
                         .danger()
-                        .label("Confirm sign out")
+                        .small()
+                        .label("Confirm")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.sign_out(target.clone(), window, cx)
                         })),
                 )
                 .child(
-                    button("signout-cancel")
+                    Button::new(SharedString::from(format!("signout-cancel-{}", agent.id)))
+                        .ghost()
+                        .small()
                         .label("Cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_signout = None;
@@ -679,46 +952,47 @@ impl SettingsView {
                         })),
                 )
             })
-            .when(probe.is_some() && !agent.offline, |row| {
+            .when(!is_probing && !is_signing_out && !agent.offline && !unavailable, |row| {
                 let id = agent.id.clone();
                 row.child(
-                    button("check")
-                        .label("Check")
+                    Button::new(SharedString::from(format!("check-{}", agent.id)))
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("Check status")
                         .on_click(cx.listener(move |this, _, _, cx| this.probe_provider(&id, cx))),
                 )
             });
-        if !managed {
+
+        if !multi_account || accounts.is_empty() {
             return header.into_any_element();
         }
-        let active_id = agent.account.as_ref().map(|a| a.id.clone());
+        let active_id = managed
+            .then(|| agent.account.as_ref().map(|a| a.id.clone()))
+            .flatten();
+        let border = look.border;
         v_flex()
             .child(header)
             .child(
-                div().px_3().pb_1().text_xs().text_color(muted).child(
-                    "Runs on Tempa's own sign-in. Your terminal login is not used or changed.",
-                ),
+                v_flex()
+                    .bg(look.bg.opacity(0.45))
+                    .border_t_1()
+                    .border_color(border)
+                    .children(accounts.iter().enumerate().map(|(ix, account)| {
+                        let active = active_id.as_deref() == Some(account.id.as_str());
+                        div()
+                            .when(ix > 0, |d| d.border_t_1().border_color(border))
+                            .child(self.render_account_row(account, managed, active, cli, look, cx))
+                    })),
             )
-            .children(accounts.iter().map(|account| {
-                let active = active_id.as_deref() == Some(account.id.as_str());
-                self.render_account_row(account, active, cli, look, cx)
-            }))
-            .when(cli.is_some(), |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pb_2()
-                        .pl_6()
-                        .w(px(320.))
-                        .child(Input::new(&self.new_account_label).small()),
-                )
-            })
             .into_any_element()
     }
 
-    /// One Tempa account under a managed provider.
+    /// One Tempa account under a provider that supports isolated accounts.
     fn render_account_row(
         &self,
         account: &ProviderAccount,
+        managed: bool,
         active: bool,
         cli: Option<&Path>,
         look: &Look,
@@ -729,67 +1003,117 @@ impl SettingsView {
         };
         let key = target.key();
         let probe = self.auth.get(&key);
-        let (badge, color) = match probe {
-            Some(probe) if matches!(probe.status, AuthStatus::SignedIn { .. }) => {
-                (status_label(&probe.status), look.added)
+        let status = probe.map(|p| &p.status);
+        let is_probing = self.probing.contains(&key);
+        let is_signing_out = self.signing_out.contains(&key);
+        let connected_email = status.and_then(extract_email);
+        let display_name = if is_default_account_label(&account.label) {
+            connected_email
+                .clone()
+                .unwrap_or_else(|| account.label.clone())
+        } else {
+            account.label.clone()
+        };
+        let (badge, color) = if is_signing_out {
+            ("Signing out…".to_owned(), look.muted)
+        } else if is_probing {
+            ("Checking…".to_owned(), look.muted)
+        } else {
+            match probe {
+                Some(probe) if is_signed_in(Some(&probe.status)) => {
+                    // Avoid repeating the email when the account name already displays it.
+                    let text = match &probe.status {
+                        AuthStatus::SignedIn { detail: Some(d) }
+                            if !display_name.eq_ignore_ascii_case(d)
+                                && connected_email.as_deref() != Some(display_name.as_str()) =>
+                        {
+                            d.clone()
+                        }
+                        _ => "Signed in".to_owned(),
+                    };
+                    (text, look.added)
+                }
+                Some(probe) => (status_label(&probe.status), look.muted),
+                None => ("Not checked".to_owned(), look.muted),
             }
-            Some(probe) => (status_label(&probe.status), look.muted),
-            None if self.auth_tasks.contains_key(&key) => ("Checking…".to_owned(), look.muted),
-            None => ("Not checked".to_owned(), look.muted),
         };
         let confirming_signout = self.confirm_signout.as_deref() == Some(key.as_str());
         let confirming_remove = self.confirm_remove.as_deref() == Some(key.as_str());
+        let confirming_any = confirming_signout || confirming_remove;
         let can_logout = cli.is_some_and(|cli| {
             logout_command(&account.provider_id, cli, &target.profile()).is_some()
                 || account.provider_id == "antigravity"
         });
-        let button = |action: &str| {
-            Button::new(SharedString::from(format!("{action}-{key}")))
-                .outline()
-                .small()
-        };
         h_flex()
-            .pl_6()
-            .pr_3()
-            .py_1p5()
+            .pl_7()
+            .pr_3p5()
+            .py_2()
             .gap_2()
             .items_center()
+            .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_2()
                     .items_center()
-                    .child(div().text_sm().truncate().child(account.label.clone()))
-                    .when(active, |row| {
-                        row.child(div().text_xs().text_color(look.added).child("In use"))
+                    .child(div().text_sm().truncate().child(display_name))
+                    .when(managed && active, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(look.added.opacity(0.14))
+                                .text_xs()
+                                .text_color(look.added)
+                                .child("Default"),
+                        )
                     }),
             )
-            .child(div().text_xs().text_color(color).child(badge))
-            .when(!active, |row| {
+            .when(!confirming_any, |row| {
+                row.child(div().text_xs().text_color(color).child(badge))
+            })
+            .when(managed && !active && is_signed_in(status) && !confirming_any, |row| {
                 let account = account.clone();
                 row.child(
-                    button("use-account").label("Use").on_click(
-                        cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
-                    ),
+                    Button::new(SharedString::from(format!("use-account-{key}")))
+                        .ghost()
+                        .small()
+                        .label("Set default")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
+                        ),
                 )
             })
-            .when_some(cli.map(Path::to_path_buf), |row, cli| {
-                let target = target.clone();
-                row.child(
-                    button("account-signin")
-                        .label("Sign in")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sign_in(target.clone(), &cli, window, cx)
-                        })),
-                )
-            })
+            .when_some(
+                cli.filter(|_| {
+                    !confirming_any
+                        && can_show_sign_in(&account.provider_id, status, is_signing_out)
+                })
+                .map(Path::to_path_buf),
+                |row, cli| {
+                    let target = target.clone();
+                    let label = sign_in_button_label(&account.provider_id, status);
+                    row.child(
+                        Button::new(SharedString::from(format!("account-signin-{key}")))
+                            .outline()
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sign_in(target.clone(), &cli, window, cx)
+                            })),
+                    )
+                },
+            )
             .when(
-                can_logout && !confirming_signout && !confirming_remove,
+                can_show_sign_out(can_logout, status, is_probing, is_signing_out) && !confirming_any,
                 |row| {
                     let key = key.clone();
                     row.child(
-                        button("account-signout")
+                        Button::new(SharedString::from(format!("account-signout-{key}")))
+                            .ghost()
+                            .small()
                             .label("Sign out")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm_remove = None;
@@ -799,18 +1123,21 @@ impl SettingsView {
                     )
                 },
             )
-            .when(confirming_signout, |row| {
+            .when(confirming_signout && !is_signing_out, |row| {
                 let target = target.clone();
                 row.child(
-                    button("account-signout-confirm")
+                    Button::new(SharedString::from(format!("account-signout-confirm-{key}")))
                         .danger()
-                        .label("Confirm sign out")
+                        .small()
+                        .label("Sign out")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.sign_out(target.clone(), window, cx)
                         })),
                 )
                 .child(
-                    button("account-signout-cancel")
+                    Button::new(SharedString::from(format!("account-signout-cancel-{key}")))
+                        .ghost()
+                        .small()
                         .label("Cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_signout = None;
@@ -818,7 +1145,7 @@ impl SettingsView {
                         })),
                 )
             })
-            .when(!confirming_remove && !confirming_signout, |row| {
+            .when(!confirming_any && !is_signing_out, |row| {
                 let key = key.clone();
                 row.child(
                     Button::new(SharedString::from(format!("account-remove-{key}")))
@@ -833,18 +1160,21 @@ impl SettingsView {
                         })),
                 )
             })
-            .when(confirming_remove, |row| {
+            .when(confirming_remove && !is_signing_out, |row| {
                 let account = account.clone();
                 row.child(
-                    button("account-remove-confirm")
+                    Button::new(SharedString::from(format!("account-remove-confirm-{key}")))
                         .danger()
-                        .label("Sign out and remove")
+                        .small()
+                        .label(remove_confirm_label(status))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.remove_account(account.clone(), window, cx)
                         })),
                 )
                 .child(
-                    button("account-remove-cancel")
+                    Button::new(SharedString::from(format!("account-remove-cancel-{key}")))
+                        .ghost()
+                        .small()
                         .label("Cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_remove = None;
@@ -852,55 +1182,332 @@ impl SettingsView {
                         })),
                 )
             })
-            .when(probe.is_some(), |row| {
+            .when(!confirming_any && !is_probing && !is_signing_out, |row| {
                 let target = target.clone();
-                row.child(button("account-check").label("Check").on_click(
-                    cx.listener(move |this, _, _, cx| this.probe_target(target.clone(), cx)),
-                ))
+                row.child(
+                    Button::new(SharedString::from(format!("account-check-{key}")))
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("Check status")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.probe_target(target.clone(), cx)
+                        })),
+                )
             })
             .into_any_element()
     }
 
-    /// The "Available Agents" card: every agent with its sign-in and, for
-    /// managed providers, its Tempa accounts.
+    /// The "Agents" section: each installed provider in its own clean card,
+    /// with the active guided sign-in card right at the top and unavailable/demo
+    /// agents tucked into a collapsible disclosure in full Settings.
     pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
-        let agent_rows = self
-            .agents
-            .iter()
-            .map(|agent| self.render_agent_row(agent, &look, cx))
-            .collect();
-        v_flex()
-            .gap_2()
-            .child(
+        let mut active_cards = Vec::new();
+        let mut inactive_rows = Vec::new();
+        for agent in &self.agents {
+            let probe = self.auth.get(&agent.id);
+            let unavailable =
+                !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
+            let row = self.render_agent_row(agent, &look, cx);
+            if !self.sign_in_only && (agent.offline || unavailable) {
+                inactive_rows.push(row);
+            } else {
+                active_cards.push(card(&look, vec![row]));
+            }
+        }
+        let refresh = Button::new("providers-refresh")
+            .ghost()
+            .small()
+            .icon(IconName::RefreshCw)
+            .label("Refresh")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_signout = None;
+                this.confirm_remove = None;
+                this.refresh_agents();
+                this.probe_all_auth(cx);
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let inactive_count = inactive_rows.len();
+        let inactive_disclosure = (inactive_count > 0).then(|| {
+            disclosure(
+                "toggle-unavailable-agents",
+                "Not Installed & Demo",
+                Some(SharedString::from(format!("{inactive_count}"))),
+                self.show_unavailable_agents,
+                |this, _| this.show_unavailable_agents = !this.show_unavailable_agents,
+                |_cx| card(&look, inactive_rows),
+                &look,
+                cx,
+            )
+        });
+
+        let active_signin = (!self.sign_in_only)
+            .then(|| self.render_active_auth_terminal(&look, cx))
+            .flatten();
+
+        let body = v_flex()
+            .gap_3()
+            .children(active_signin)
+            .children(active_cards)
+            .children(inactive_disclosure)
+            .into_any_element();
+
+        section_with_action(&look, "Agents", Some(refresh), body)
+    }
+
+    /// Guided UI card for an active sign-in flow: opens the browser link, shows
+    /// any device code, lets the user paste a verification code / callback URL
+    /// without touching a terminal, and keeps the raw terminal hidden behind a toggle.
+    fn render_active_auth_terminal(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mono = look.mono.clone();
+        let muted = look.muted;
+        let accent = look.accent;
+        let border = look.border;
+        let show_terminal = self.show_auth_terminal;
+        self.auth_terminal.as_ref().map(|auth| {
+            let (label, command, terminal) = (&auth.label, &auth.title, &auth.view);
+            let detected_url = terminal.read(cx).detected_url();
+            let terminal_text = terminal.read(cx).copy_text();
+            let device_code = extract_device_code(&terminal_text);
+            let copy_view = terminal.clone();
+            let exit_error = auth.exit_error;
+
+            let step1 = match detected_url {
+                Some(url) => {
+                    let open_url = url.clone();
+                    let copy_url = url.clone();
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("1. Complete sign-in in your browser (opened automatically)."),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("auth-open-link")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::ExternalLink)
+                                        .label("Open Sign-in Page")
+                                        .on_click(move |_, _, cx| cx.open_url(&open_url)),
+                                )
+                                .child(
+                                    Button::new("auth-copy-link")
+                                        .outline()
+                                        .small()
+                                        .icon(IconName::Copy)
+                                        .label("Copy link")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_url.clone(),
+                                            ));
+                                            this.status = Some("Sign-in link copied.".into());
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                }
+                None => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().size(px(7.)).rounded_full().bg(accent))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Starting sign-in… Your browser will open automatically when ready."),
+                    )
+                    .into_any_element(),
+            };
+
+            let code_chip = device_code.map(|code| {
+                let copy_code = code.clone();
                 h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(look.bg)
+                    .border_1()
+                    .border_color(border)
+                    .child(div().text_xs().text_color(muted).child("One-time code:"))
                     .child(
                         div()
                             .flex_1()
                             .text_sm()
-                            .font_medium()
-                            .child("Available Agents (ACP)"),
+                            .font_semibold()
+                            .font_family(mono.clone())
+                            .child(code),
                     )
                     .child(
-                        Button::new("providers-refresh")
+                        Button::new("auth-copy-device-code")
                             .outline()
                             .small()
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_agents();
-                                this.probe_all_auth(cx);
+                            .icon(IconName::Copy)
+                            .label("Copy code")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
+                                this.status = Some("Device code copied.".into());
                                 cx.notify();
                             })),
-                    ),
-            )
-            .child(card(&look, agent_rows))
-            .into_any_element()
+                    )
+            });
+
+            let step2 = v_flex()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("2. If the browser gives you a code or redirect URL, paste it here:"),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.auth_code_input).small()))
+                        .child(
+                            Button::new("auth-submit-code")
+                                .primary()
+                                .small()
+                                .label("Submit")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_auth_code(window, cx)
+                                })),
+                        ),
+                );
+
+            v_flex()
+                .rounded(look.radius)
+                .border_1()
+                .border_color(accent.opacity(0.45))
+                .bg(look.surface)
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .px_3p5()
+                        .py_2p5()
+                        .gap_2()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(border)
+                        .child(Icon::new(IconName::KeyRound).small().text_color(accent))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_semibold()
+                                .child(format!("Sign in · {label}")),
+                        )
+                        .child(
+                            Button::new("auth-toggle-terminal")
+                                .ghost()
+                                .small()
+                                .icon(IconName::SquareTerminal)
+                                .label(if show_terminal {
+                                    "Hide terminal"
+                                } else {
+                                    "Show terminal"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_auth_terminal = !this.show_auth_terminal;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("auth-terminal-close")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .accessibility_label("Cancel sign-in")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auth_terminal = None;
+                                    this.show_auth_terminal = false;
+                                    if let Some(target) = this.auth_terminal_target.take() {
+                                        this.probe_target(target, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .p_3p5()
+                        .gap_3()
+                        .when_some(exit_error, |col, code| {
+                            col.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(look.faint)
+                                    .child(format!(
+                                        "Sign-in exited with code {code}. Inspect terminal output below or try again."
+                                    )),
+                            )
+                        })
+                        .child(step1)
+                        .children(code_chip)
+                        .child(step2),
+                )
+                .when(show_terminal, |card| {
+                    card.child(
+                        v_flex()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                h_flex()
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
+                                    .items_center()
+                                    .bg(look.bg)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_family(mono.clone())
+                                            .text_color(muted)
+                                            .child(format!("$ {command}")),
+                                    )
+                                    .child(
+                                        Button::new("auth-terminal-copy")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Copy)
+                                            .label("Copy log")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let text = copy_view.read(cx).copy_text();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text,
+                                                ));
+                                                this.status =
+                                                    Some("Copied terminal output.".into());
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(div().h(px(220.)).w_full().child(terminal.clone())),
+                    )
+                })
+                .into_any_element()
+        })
     }
 
-    /// Quick sign-in shortcuts and the terminal a sign-in or sign-out runs in.
+    /// Quick sign-in shortcuts and the terminal a sign-in or sign-out runs in (used by onboarding).
     pub(super) fn render_auth_terminal_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
-        let mono = look.mono.clone();
         let muted = look.muted;
         let quick_auth = h_flex()
             .gap_2()
@@ -915,45 +1522,11 @@ impl SettingsView {
                         this.open_shell_terminal(command.to_owned(), window, cx)
                     }))
             }));
-        let auth_panel = self.auth_terminal.as_ref().map(|auth| {
-            let (command, terminal) = (&auth.title, &auth.view);
-            v_flex()
-                .rounded(look.radius)
-                .border_1()
-                .border_color(look.border)
-                .overflow_hidden()
-                .child(
-                    h_flex()
-                        .px_3()
-                        .py_1()
-                        .gap_2()
-                        .items_center()
-                        .bg(look.surface)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .child(format!("$ {command}")),
-                        )
-                        .child(
-                            Button::new("auth-terminal-close")
-                                .ghost()
-                                .small()
-                                .label("×")
-                                .accessibility_label("Close terminal")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.auth_terminal = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(div().h(px(220.)).w_full().child(terminal.clone()))
-        });
-        section(
+        let auth_panel = self.render_active_auth_terminal(&look, cx);
+        section_with_action(
+            &look,
             "Interactive Auth Terminal",
+            None,
             v_flex()
                 .gap_2()
                 .child(quick_auth)
@@ -974,76 +1547,87 @@ impl SettingsView {
             .filter(|a| !a.offline && !self.custom_providers.iter().any(|c| c.id == a.id))
             .collect();
 
-        let override_form = v_flex()
-            .p_3()
-            .gap_2()
-            .rounded(look.radius)
-            .border_1()
-            .border_color(look.border)
-            .bg(look.surface)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("Pick a provider, then set the binary to run and any extra arguments."),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(builtin.iter().map(|agent| {
-                        let id = agent.id.clone();
-                        let selected = self.override_provider.as_deref() == Some(id.as_str());
-                        let has_override = self
-                            .settings
-                            .provider_overrides
-                            .iter()
-                            .any(|o| o.provider_id == id);
-                        let label = if has_override {
-                            format!("{} •", agent.label)
-                        } else {
-                            agent.label.clone()
-                        };
-                        Button::new(SharedString::from(format!("ovr-{id}")))
-                            .small()
-                            .label(label)
-                            .when(selected, |b| b.primary())
-                            .when(!selected, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_override_provider(&id, window, cx)
-                            }))
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.override_path)))
-                    .child(div().flex_1().child(Input::new(&self.override_args))),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
+        let override_count = self.settings.provider_overrides.len();
+        let override_badge = (override_count > 0)
+            .then(|| SharedString::from(format!("{override_count} active")));
+        let overrides_disclosure = disclosure(
+            "toggle-binary-overrides",
+            "Binary Path Overrides",
+            override_badge,
+            self.show_overrides,
+            |this, _| this.show_overrides = !this.show_overrides,
+            |cx| {
+                v_flex()
+                    .gap_2p5()
                     .child(
-                        Button::new("override-save")
-                            .primary()
-                            .small()
-                            .label("Save override")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(false, window, cx)
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Pick a provider to override its binary path or extra arguments."),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(builtin.iter().map(|agent| {
+                                let id = agent.id.clone();
+                                let selected =
+                                    self.override_provider.as_deref() == Some(id.as_str());
+                                let has_override = self
+                                    .settings
+                                    .provider_overrides
+                                    .iter()
+                                    .any(|o| o.provider_id == id);
+                                let label = if has_override {
+                                    format!("{} •", agent.label)
+                                } else {
+                                    agent.label.clone()
+                                };
+                                Button::new(SharedString::from(format!("ovr-{id}")))
+                                    .small()
+                                    .label(label)
+                                    .when(selected, |b| b.primary())
+                                    .when(!selected, |b| b.outline())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.select_override_provider(&id, window, cx)
+                                    }))
                             })),
                     )
                     .child(
-                        Button::new("override-reset")
-                            .outline()
-                            .small()
-                            .label("Reset")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(true, window, cx)
-                            })),
-                    ),
-            );
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(&self.override_path).small()))
+                            .child(div().flex_1().child(Input::new(&self.override_args).small())),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("override-save")
+                                    .primary()
+                                    .small()
+                                    .label("Save override")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_override(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("override-reset")
+                                    .outline()
+                                    .small()
+                                    .label("Reset")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_override(true, window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            },
+            &look,
+            cx,
+        );
 
-        // Registry agents are managed in the ACP Registry section.
+        // Registry agents are managed in the ACP Registry disclosure.
         let custom_rows: Vec<AnyElement> = self
             .custom_providers
             .iter()
@@ -1052,9 +1636,10 @@ impl SettingsView {
                 let id = provider.id.clone();
                 let cmd = format!("{} {}", provider.program, provider.args.join(" "));
                 h_flex()
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .gap_2()
+                    .items_center()
                     .child(
                         v_flex()
                             .flex_1()
@@ -1082,49 +1667,153 @@ impl SettingsView {
             })
             .collect();
 
-        v_flex()
-            .gap_4()
-            .child(self.render_agents_section(cx))
-            .child(self.render_registry_section(&look, cx))
-            .child(self.render_auth_terminal_section(cx))
-            .child(section(
-                "Binary Path Override",
-                override_form.into_any_element(),
-            ))
-            .when(!custom_rows.is_empty(), |this| {
-                this.child(section("Custom ACP Providers", card(&look, custom_rows)))
-            })
-            .child(section(
-                "Add Custom ACP Provider",
-                v_flex()
-                    .p_3()
+        let registry_total = self.registry.entries.len();
+        let registry_added = self
+            .registry
+            .entries
+            .iter()
+            .filter(|e| e.installed_version.is_some())
+            .count();
+        let registry_badge: Option<SharedString> = if self.registry.loading {
+            Some("Loading…".into())
+        } else if registry_total > 0 {
+            Some(format!("{registry_total} available · {registry_added} added").into())
+        } else {
+            None
+        };
+        let registry_disclosure = disclosure(
+            "toggle-acp-registry",
+            "ACP Registry",
+            registry_badge,
+            self.show_registry,
+            |this, _| this.show_registry = !this.show_registry,
+            |cx| self.render_registry_section(&look, cx),
+            &look,
+            cx,
+        );
+
+        let quick_auth_disclosure = disclosure(
+            "toggle-quick-auth",
+            "CLI Sign-in Shortcuts",
+            None,
+            self.show_quick_auth,
+            |this, _| this.show_quick_auth = !this.show_quick_auth,
+            |cx| {
+                h_flex()
                     .gap_2()
-                    .rounded(look.radius)
-                    .border_1()
-                    .border_color(look.border)
-                    .bg(look.surface)
-                    .child(
-                        h_flex()
+                    .items_center()
+                    .children(QUICK_AUTH.iter().map(|&(label, command)| {
+                        Button::new(SharedString::from(format!("quick-{label}")))
+                            .outline()
+                            .small()
+                            .icon(IconName::SquareTerminal)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_shell_terminal(command.to_owned(), window, cx)
+                            }))
+                    }))
+                    .into_any_element()
+            },
+            &look,
+            cx,
+        );
+
+        let add_custom_btn = Button::new("toggle-add-custom-provider")
+            .ghost()
+            .small()
+            .icon(if self.show_add_custom_provider {
+                IconName::Close
+            } else {
+                IconName::Plus
+            })
+            .label(if self.show_add_custom_provider {
+                "Cancel"
+            } else {
+                "Add provider"
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_add_custom_provider = !this.show_add_custom_provider;
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let custom_section = section_with_action(
+            &look,
+            "Custom ACP Providers",
+            Some(add_custom_btn),
+            v_flex()
+                .gap_2()
+                .child(if custom_rows.is_empty() {
+                    div()
+                        .px_3p5()
+                        .py_3()
+                        .rounded(look.radius)
+                        .border_1()
+                        .border_color(look.border)
+                        .bg(look.surface)
+                        .text_xs()
+                        .text_color(muted)
+                        .child("No custom providers added yet.")
+                        .into_any_element()
+                } else {
+                    card(&look, custom_rows)
+                })
+                .when(self.show_add_custom_provider, |this| {
+                    this.child(
+                        v_flex()
+                            .p_3()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.new_label)))
-                            .child(div().flex_1().child(Input::new(&self.new_program))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.new_args)))
-                            .child(div().w(px(180.)).child(Input::new(&self.new_model)))
+                            .rounded(look.radius)
+                            .border_1()
+                            .border_color(look.border)
+                            .bg(look.surface)
                             .child(
-                                Button::new("add-custom-provider")
-                                    .primary()
-                                    .label("Add")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_custom_provider(window, cx)
-                                    })),
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().child(Input::new(&self.new_label).small()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(Input::new(&self.new_program).small()),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().flex_1().child(Input::new(&self.new_args).small()))
+                                    .child(
+                                        div()
+                                            .w(px(180.))
+                                            .child(Input::new(&self.new_model).small()),
+                                    )
+                                    .child(
+                                        Button::new("add-custom-provider")
+                                            .primary()
+                                            .small()
+                                            .label("Add")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.add_custom_provider(window, cx)
+                                            })),
+                                    ),
                             ),
                     )
-                    .into_any_element(),
-            ))
+                })
+                .into_any_element(),
+        );
+
+        v_flex()
+            .gap_5()
+            .child(self.render_agents_section(cx))
+            .child(custom_section)
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(registry_disclosure)
+                    .child(overrides_disclosure)
+                    .child(quick_auth_disclosure),
+            )
             .into_any_element()
     }
 }
@@ -1188,6 +1877,117 @@ mod tests {
         assert_eq!(
             command_line(Path::new("/usr/local/bin/claude"), &args),
             "claude auth login"
+        );
+    }
+
+    #[test]
+    fn sign_out_button_requires_signed_in_and_idle_state() {
+        let signed_in = AuthStatus::SignedIn { detail: None };
+        let signed_out = AuthStatus::SignedOut;
+        let unknown = AuthStatus::Unknown {
+            reason: "err".to_owned(),
+        };
+
+        assert!(can_show_sign_out(true, Some(&signed_in), false, false));
+        assert!(!can_show_sign_out(false, Some(&signed_in), false, false));
+        assert!(!can_show_sign_out(true, Some(&signed_out), false, false));
+        assert!(!can_show_sign_out(true, Some(&unknown), false, false));
+        assert!(!can_show_sign_out(true, None, false, false));
+        assert!(!can_show_sign_out(true, Some(&signed_in), true, false));
+        assert!(!can_show_sign_out(true, Some(&signed_in), false, true));
+    }
+
+    #[test]
+    fn sign_in_button_hides_when_signed_in_except_opencode() {
+        let signed_in = AuthStatus::SignedIn { detail: None };
+        let signed_out = AuthStatus::SignedOut;
+        let unknown = AuthStatus::Unknown {
+            reason: "err".to_owned(),
+        };
+
+        assert!(can_show_sign_in("claude-code", Some(&signed_out), false));
+        assert!(can_show_sign_in("claude-code", Some(&unknown), false));
+        assert!(can_show_sign_in("claude-code", None, false));
+        assert!(!can_show_sign_in("claude-code", Some(&signed_in), false));
+        assert!(!can_show_sign_in("claude-code", Some(&signed_out), true));
+
+        assert!(can_show_sign_in("opencode", Some(&signed_in), false));
+        assert!(!can_show_sign_in("opencode", Some(&signed_in), true));
+        assert_eq!(
+            sign_in_button_label("opencode", Some(&signed_in)),
+            "Add login"
+        );
+        assert_eq!(
+            sign_in_button_label("opencode", Some(&signed_out)),
+            "Sign in"
+        );
+        assert_eq!(sign_in_button_label("codex", Some(&signed_in)), "Sign in");
+    }
+
+    #[test]
+    fn remove_confirm_label_reflects_signed_in_state() {
+        let signed_in = AuthStatus::SignedIn { detail: None };
+        let signed_out = AuthStatus::SignedOut;
+        let unknown = AuthStatus::Unknown {
+            reason: "err".to_owned(),
+        };
+
+        assert_eq!(
+            remove_confirm_label(Some(&signed_in)),
+            "Sign out and remove"
+        );
+        assert_eq!(remove_confirm_label(Some(&signed_out)), "Remove");
+        assert_eq!(remove_confirm_label(Some(&unknown)), "Remove");
+        assert_eq!(remove_confirm_label(None), "Remove");
+    }
+
+    #[test]
+    fn add_account_allowed_whenever_cli_is_available() {
+        assert!(can_show_add_account(true));
+        assert!(!can_show_add_account(false));
+    }
+
+    #[test]
+    fn extract_email_parses_plain_and_annotated_details() {
+        assert_eq!(
+            extract_email(&AuthStatus::SignedIn {
+                detail: Some("a@b.c".into())
+            }),
+            Some("a@b.c".to_owned())
+        );
+        assert_eq!(
+            extract_email(&AuthStatus::SignedIn {
+                detail: Some("me@x.dev (Google OAuth)".into())
+            }),
+            Some("me@x.dev".to_owned())
+        );
+        assert_eq!(
+            extract_email(&AuthStatus::SignedIn {
+                detail: Some("2 credentials".into())
+            }),
+            None
+        );
+        assert_eq!(extract_email(&AuthStatus::SignedOut), None);
+    }
+
+    #[test]
+    fn default_account_label_matches_placeholder_only() {
+        assert!(is_default_account_label("Account 1"));
+        assert!(is_default_account_label("Account 12"));
+        assert!(!is_default_account_label("Work"));
+        assert!(!is_default_account_label("me@x.dev"));
+        assert!(!is_default_account_label("Account "));
+    }
+
+    #[test]
+    fn extract_device_code_finds_oauth_codes() {
+        assert_eq!(
+            extract_device_code("Enter one-time code ABCD-1234 in your browser."),
+            Some("ABCD-1234".to_owned())
+        );
+        assert_eq!(
+            extract_device_code("No code here, only 2026-1217 or plain-text."),
+            None
         );
     }
 }

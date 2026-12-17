@@ -10,6 +10,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
@@ -86,6 +87,31 @@ enum Status {
 /// killed by a signal.
 pub struct TerminalExited(pub Option<i32>);
 
+/// A cell coordinate within the visible terminal grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GridPoint {
+    row: usize,
+    col: usize,
+}
+
+/// An inclusive-to-exclusive text selection between two grid points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    anchor: GridPoint,
+    head: GridPoint,
+}
+
+impl Selection {
+    /// Returns the endpoints ordered from top-left to bottom-right.
+    fn ordered(&self) -> (GridPoint, GridPoint) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+}
+
 /// A GPUI view of an embedded terminal session.
 pub struct TerminalView {
     cwd: PathBuf,
@@ -113,6 +139,19 @@ pub struct TerminalView {
     /// The grid size last measured while painting, so a frame that changes
     /// nothing schedules no work.
     measured_grid: Rc<Cell<Option<(u16, u16)>>>,
+    /// Top-left window coordinate of the character grid, captured during prepaint.
+    grid_origin: Rc<Cell<Point<Pixels>>>,
+    /// Active text selection in grid coordinates, if any.
+    selection: Option<Selection>,
+    /// Whether a mouse drag selection is currently in progress.
+    selecting: bool,
+    /// When enabled (Interactive Auth Terminal), automatically opens newly
+    /// printed sign-in URLs in the system browser after output settles.
+    auto_open_urls: bool,
+    /// Last URL auto-opened for the current process, to avoid opening it twice.
+    last_auto_opened_url: Option<String>,
+    /// Debounce task waiting for a streamed URL to finish printing.
+    _url_open_task: Task<()>,
     focus_handle: FocusHandle,
     /// Dropping the task stops listening, which ends it with the view or on
     /// restart.
@@ -224,9 +263,21 @@ impl TerminalView {
             scroll_remainder: px(0.),
             grid: None,
             measured_grid: Rc::default(),
+            grid_origin: Rc::default(),
+            selection: None,
+            selecting: false,
+            auto_open_urls: false,
+            last_auto_opened_url: None,
+            _url_open_task: Task::ready(()),
             focus_handle: cx.focus_handle(),
             _events: Task::ready(()),
         }
+    }
+
+    /// Enables or disables automatically opening newly printed sign-in URLs
+    /// in the system browser (used by the Interactive Auth Terminal).
+    pub fn set_auto_open_urls(&mut self, enabled: bool) {
+        self.auto_open_urls = enabled;
     }
 
     /// The tab name given at creation, if any.
@@ -278,6 +329,24 @@ impl TerminalView {
             .unwrap_or_default()
     }
 
+    /// Returns the active selection with soft-wrapped lines unwrapped, or the
+    /// visible screen text when nothing is selected.
+    pub fn copy_text(&self) -> String {
+        if let Some(sel) = self.selection {
+            let selected = extract_selection(&self.screen.rows, sel);
+            if !selected.is_empty() {
+                return selected;
+            }
+        }
+        visible_text(&self.screen.rows)
+    }
+
+    /// Returns the last valid `http://` or `https://` URL on the visible
+    /// screen, joining soft-wrapped lines before matching.
+    pub fn detected_url(&self) -> Option<String> {
+        detect_last_url(&self.screen.rows)
+    }
+
     /// Whether the child process is still running.
     pub fn is_alive(&self) -> bool {
         matches!(self.status, Status::Running)
@@ -308,6 +377,7 @@ impl TerminalView {
 
     /// Spawns the session and the task that listens to its events.
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.clear_selection();
         // Dropping the previous session kills its child and ends its task.
         self.terminal = None;
         self._events = Task::ready(());
@@ -316,6 +386,8 @@ impl TerminalView {
         self.title = None;
         self.scroll_offset = 0;
         self.scroll_remainder = px(0.);
+        self.last_auto_opened_url = None;
+        self._url_open_task = Task::ready(());
 
         let mut config = TerminalConfig {
             cwd: self.cwd.clone(),
@@ -358,7 +430,12 @@ impl TerminalView {
 
     fn handle_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalEvent::Wakeup => self.refresh(),
+            TerminalEvent::Wakeup => {
+                self.refresh();
+                if self.auto_open_urls {
+                    self.maybe_schedule_auto_open_url(cx);
+                }
+            }
             TerminalEvent::Title(title) => {
                 self.title = (!title.is_empty()).then(|| title.into());
             }
@@ -370,6 +447,38 @@ impl TerminalView {
             }
         }
         cx.notify();
+    }
+
+    /// Debounces auto-opening a detected sign-in URL so long wrapped URLs
+    /// finish streaming before the browser opens.
+    fn maybe_schedule_auto_open_url(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.detected_url() else {
+            return;
+        };
+        if self.last_auto_opened_url.as_deref() == Some(url.as_str()) {
+            return;
+        }
+        if !should_auto_open_url(&visible_text(&self.screen.rows), &url) {
+            return;
+        }
+        self._url_open_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(final_url) = this.detected_url() else {
+                    return;
+                };
+                if this.last_auto_opened_url.as_deref() == Some(final_url.as_str()) {
+                    return;
+                }
+                if !should_auto_open_url(&visible_text(&this.screen.rows), &final_url) {
+                    return;
+                }
+                this.last_auto_opened_url = Some(final_url.clone());
+                cx.open_url(&final_url);
+            });
+        });
     }
 
     /// Copies the screen from the terminal. Calling the backend's `snapshot`
@@ -400,6 +509,7 @@ impl TerminalView {
         if self.grid == Some((rows, cols)) {
             return;
         }
+        self.clear_selection();
         self.grid = Some((rows, cols));
         if let Some(terminal) = &self.terminal {
             if let Err(err) = terminal.resize(rows, cols) {
@@ -456,11 +566,97 @@ impl TerminalView {
             return;
         };
         if let Some(bytes) = key_bytes(keystroke, terminal.app_cursor_mode()) {
+            self.clear_selection();
             self.scroll_to_bottom();
             self.write_bytes(&bytes);
             cx.notify();
             cx.stop_propagation();
         }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+    }
+
+    fn grid_point(&self, pos: Point<Pixels>, window: &Window, cx: &App) -> Option<GridPoint> {
+        let last_row = self.screen.rows.len().checked_sub(1)?;
+        let metrics = CellMetrics::measure(window, cx);
+        let origin = self.grid_origin.get();
+        let rel_x = (pos.x - origin.x).max(px(0.));
+        let rel_y = (pos.y - origin.y).max(px(0.));
+        let row = ((rel_y / metrics.height).floor() as usize).min(last_row);
+        let col = ((rel_x / metrics.width).floor() as usize).min(usize::from(self.screen.cols));
+        Some(GridPoint { row, col })
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let Some(pt) = self.grid_point(event.position, window, cx) else {
+            return;
+        };
+
+        #[cfg(target_os = "macos")]
+        let open_modifier = event.modifiers.platform;
+        #[cfg(not(target_os = "macos"))]
+        let open_modifier = event.modifiers.control;
+
+        if open_modifier && let Some(url) = url_at(&self.screen.rows, pt) {
+            cx.open_url(&url);
+            self.clear_selection();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if event.click_count == 2 {
+            self.selection = select_token_at(&self.screen.rows, pt);
+            self.selecting = false;
+        } else if event.click_count >= 3 {
+            self.selection = select_logical_line(&self.screen.rows, pt.row);
+            self.selecting = false;
+        } else {
+            self.selection = Some(Selection {
+                anchor: pt,
+                head: pt,
+            });
+            self.selecting = true;
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selecting {
+            return;
+        }
+        let Some(pt) = self.grid_point(event.position, window, cx) else {
+            return;
+        };
+        if let Some(sel) = &mut self.selection {
+            sel.head = pt;
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        self.selecting = false;
+        if self.selection.is_some_and(|sel| sel.anchor == sel.head) {
+            self.selection = None;
+        }
+        cx.notify();
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,6 +671,7 @@ impl TerminalView {
             if offset == self.scroll_offset {
                 self.scroll_remainder = px(0.);
             } else {
+                self.clear_selection();
                 self.scroll_offset = offset;
                 self.refresh();
                 cx.notify();
@@ -484,7 +681,7 @@ impl TerminalView {
     }
 
     fn copy_screen(&mut self, _: &CopyScreen, _: &mut Window, cx: &mut Context<Self>) {
-        let text = visible_text(&self.screen.rows);
+        let text = self.copy_text();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -497,6 +694,7 @@ impl TerminalView {
         if !matches!(self.status, Status::Running) {
             return;
         }
+        self.clear_selection();
         self.scroll_to_bottom();
         if let Some(terminal) = &self.terminal {
             if let Err(err) = terminal.paste(&text) {
@@ -560,17 +758,269 @@ fn key_bytes(keystroke: &Keystroke, app_cursor_mode: bool) -> Option<Vec<u8>> {
     encode_key(&keystroke.key, modifiers, app_cursor_mode)
 }
 
-/// The text of the given rows without trailing spaces or empty lines.
+/// The text of the given rows without trailing spaces or empty lines,
+/// joining soft-wrapped rows without inserting newlines.
 fn visible_text(rows: &[Row]) -> String {
-    let lines: Vec<String> = rows
+    let end = rows
         .iter()
-        .map(|row| row.text().trim_end().to_string())
-        .collect();
-    let end = lines
-        .iter()
-        .rposition(|line| !line.is_empty())
+        .rposition(|row| {
+            let text = row.text();
+            if row.wrapped {
+                !text.is_empty()
+            } else {
+                !text.trim_end().is_empty()
+            }
+        })
         .map_or(0, |last| last + 1);
-    lines[..end].join("\n")
+    if end == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (idx, row) in rows[..end].iter().enumerate() {
+        let text = row.text();
+        out.push_str(if row.wrapped { &text } else { text.trim_end() });
+        if idx + 1 < end && !row.wrapped {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Extracts the selected characters across `rows`, joining soft-wrapped rows
+/// without inserting newlines and trimming trailing spaces on non-wrapped rows.
+fn extract_selection(rows: &[Row], sel: Selection) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let (start, end) = sel.ordered();
+    if start == end || start.row >= rows.len() {
+        return String::new();
+    }
+    let last_row = end.row.min(rows.len() - 1);
+    let mut out = String::new();
+    for (r, row) in rows.iter().enumerate().take(last_row + 1).skip(start.row) {
+        let row_text = row.text();
+        let char_len = row_text.chars().count();
+        let s0 = if r == start.row {
+            start.col.min(char_len)
+        } else {
+            0
+        };
+        let s1 = if r == end.row {
+            end.col.min(char_len)
+        } else {
+            char_len
+        };
+        let slice = if s0 < s1 {
+            let (_, rest) = split_chars(&row_text, s0);
+            let (mid, _) = split_chars(rest, s1 - s0);
+            if row.wrapped { mid } else { mid.trim_end() }
+        } else {
+            ""
+        };
+        out.push_str(slice);
+        if r < last_row && !row.wrapped {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Returns `(first_row, last_row, text)` for the logical unwrapped line
+/// containing `row_idx`.
+fn logical_line(rows: &[Row], row_idx: usize) -> (usize, usize, String) {
+    let mut first = row_idx;
+    while first > 0 && rows[first - 1].wrapped {
+        first -= 1;
+    }
+    let mut last = row_idx;
+    while last + 1 < rows.len() && rows[last].wrapped {
+        last += 1;
+    }
+    let mut text = String::new();
+    for row in &rows[first..=last] {
+        text.push_str(&row.text());
+    }
+    (first, last, text)
+}
+
+fn grid_to_char_idx(rows: &[Row], first: usize, pt: GridPoint) -> Option<usize> {
+    let row_len = rows.get(pt.row)?.text().chars().count();
+    if pt.col >= row_len {
+        return None;
+    }
+    let offset: usize = rows[first..pt.row]
+        .iter()
+        .map(|row| row.text().chars().count())
+        .sum();
+    Some(offset + pt.col)
+}
+
+fn char_idx_to_grid(
+    rows: &[Row],
+    first: usize,
+    last: usize,
+    mut char_idx: usize,
+    inclusive_end: bool,
+) -> GridPoint {
+    for (r, row) in rows.iter().enumerate().take(last + 1).skip(first) {
+        let len = row.text().chars().count();
+        if char_idx < len
+            || (inclusive_end && char_idx == len && (char_idx > 0 || r == first))
+            || r == last
+        {
+            return GridPoint {
+                row: r,
+                col: char_idx.min(len),
+            };
+        }
+        char_idx -= len;
+    }
+    GridPoint { row: last, col: 0 }
+}
+
+/// Finds all `http://` and `https://` URLs in `line`, returning
+/// `(char_start, char_end, url)` with trailing punctuation stripped.
+fn find_urls(line: &str) -> Vec<(usize, usize, &str)> {
+    const TRAILING_PUNCT: &[char] = &['.', ',', ';', ':', ')', '\'', '"', ']', '>'];
+    let mut urls = Vec::new();
+    let mut search_from = 0;
+    while search_from < line.len() {
+        let rest = &line[search_from..];
+        let next = [rest.find("https://"), rest.find("http://")]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(rel_start) = next else {
+            break;
+        };
+        let byte_start = search_from + rel_start;
+        let scheme_len = if line[byte_start..].starts_with("https://") {
+            "https://".len()
+        } else {
+            "http://".len()
+        };
+        let after = &line[byte_start..];
+        let raw_len = after
+            .find(|c: char| c.is_whitespace() || c.is_control())
+            .unwrap_or(after.len());
+        let raw = &after[..raw_len];
+        let trimmed = raw.trim_end_matches(TRAILING_PUNCT);
+        if trimmed.len() > scheme_len {
+            let char_start = line[..byte_start].chars().count();
+            let char_end = char_start + trimmed.chars().count();
+            urls.push((char_start, char_end, trimmed));
+        }
+        search_from = byte_start + raw_len.max(scheme_len);
+    }
+    urls
+}
+
+fn detect_last_url(rows: &[Row]) -> Option<String> {
+    let mut idx = 0;
+    let mut last = None;
+    while idx < rows.len() {
+        let (_, end, text) = logical_line(rows, idx);
+        for (_, _, url) in find_urls(&text) {
+            last = Some(url.to_string());
+        }
+        idx = end + 1;
+    }
+    last
+}
+
+/// Whether `url` printed in an auth terminal should be opened automatically in
+/// the system browser. Skips local callback URLs and CLIs that already report
+/// having opened the browser themselves.
+fn should_auto_open_url(screen_text: &str, url: &str) -> bool {
+    let lower_url = url.to_ascii_lowercase();
+    let after_scheme = lower_url
+        .strip_prefix("https://")
+        .or_else(|| lower_url.strip_prefix("http://"))
+        .unwrap_or("");
+    let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let is_local = host == "localhost"
+        || host.starts_with("localhost:")
+        || host == "127.0.0.1"
+        || host.starts_with("127.0.0.1:")
+        || host == "[::1]"
+        || host.starts_with("[::1]:");
+    if is_local || host.is_empty() {
+        return false;
+    }
+    let lower_screen = screen_text.to_ascii_lowercase();
+    const CLI_ALREADY_OPENED: [&str; 5] = [
+        "if the browser didn't open",
+        "if your browser didn't open",
+        "if it doesn't open",
+        "opening in your browser",
+        "opened in your browser",
+    ];
+    !CLI_ALREADY_OPENED
+        .iter()
+        .any(|phrase| lower_screen.contains(phrase))
+}
+
+/// Returns the `http://` or `https://` URL covering `pt` on its logical
+/// unwrapped line, if any.
+fn url_at(rows: &[Row], pt: GridPoint) -> Option<String> {
+    if pt.row >= rows.len() {
+        return None;
+    }
+    let (first, _, text) = logical_line(rows, pt.row);
+    let cursor_char = grid_to_char_idx(rows, first, pt)?;
+    find_urls(&text)
+        .into_iter()
+        .find(|(start, end, _)| (*start..*end).contains(&cursor_char))
+        .map(|(_, _, url)| url.to_string())
+}
+
+fn select_token_at(rows: &[Row], pt: GridPoint) -> Option<Selection> {
+    if pt.row >= rows.len() {
+        return None;
+    }
+    let (first, last, text) = logical_line(rows, pt.row);
+    let cursor_char = grid_to_char_idx(rows, first, pt)?;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.get(cursor_char).is_none_or(|c| c.is_whitespace()) {
+        return None;
+    }
+    let mut start = cursor_char;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = cursor_char + 1;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    Some(Selection {
+        anchor: char_idx_to_grid(rows, first, last, start, false),
+        head: char_idx_to_grid(rows, first, last, end, true),
+    })
+}
+
+fn select_logical_line(rows: &[Row], row_idx: usize) -> Option<Selection> {
+    if row_idx >= rows.len() {
+        return None;
+    }
+    let (first, last, _) = logical_line(rows, row_idx);
+    let last_len = rows[last].text().trim_end_matches(' ').chars().count();
+    let anchor = GridPoint { row: first, col: 0 };
+    let head = GridPoint {
+        row: last,
+        col: last_len,
+    };
+    (anchor < head).then_some(Selection { anchor, head })
+}
+
+fn row_selected_cols(sel: Option<(GridPoint, GridPoint)>, row: usize) -> Option<(usize, usize)> {
+    let (start, end) = sel?;
+    if row < start.row || row > end.row || start == end {
+        return None;
+    }
+    let s0 = if row == start.row { start.col } else { 0 };
+    let s1 = if row == end.row { end.col } else { usize::MAX };
+    (s0 < s1).then_some((s0, s1))
 }
 
 /// Font and cell size of the terminal grid.
@@ -680,6 +1130,7 @@ impl Colors {
         len: usize,
         style: &StyledRun,
         cursor: bool,
+        selection_bg: Option<Hsla>,
         metrics: &CellMetrics,
     ) -> TextRun {
         let mut fg = self.resolve(style.fg);
@@ -694,8 +1145,13 @@ impl Colors {
         if cursor {
             color = self.background;
             bg = Some(self.foreground);
-        } else if style.dim {
-            color = color.opacity(DIM_OPACITY);
+        } else {
+            if style.dim {
+                color = color.opacity(DIM_OPACITY);
+            }
+            if let Some(sel_bg) = selection_bg {
+                bg = Some(sel_bg);
+            }
         }
         TextRun {
             len,
@@ -738,34 +1194,58 @@ fn split_chars(text: &str, chars: usize) -> (&str, &str) {
 }
 
 /// Builds the text and runs of one row, drawing the block cursor at column
-/// `cursor`. Columns are counted in characters.
+/// `cursor` and highlighting `selected_cols` (inclusive start, exclusive end).
+/// Columns are counted in characters.
 fn row_text(
     row: &Row,
     cursor: Option<usize>,
+    selected_cols: Option<(usize, usize)>,
+    selection_bg: Hsla,
     colors: &Colors,
     metrics: &CellMetrics,
 ) -> (String, Vec<TextRun>) {
     let mut text = String::new();
     let mut runs = Vec::new();
-    let mut push = |segment: &str, style: &StyledRun, cursor: bool| {
+    let mut push = |segment: &str, style: &StyledRun, is_cursor: bool, sel_bg: Option<Hsla>| {
         if !segment.is_empty() {
             text.push_str(segment);
-            runs.push(colors.text_run(segment.len(), style, cursor, metrics));
+            runs.push(colors.text_run(segment.len(), style, is_cursor, sel_bg, metrics));
         }
     };
 
     let mut col = 0;
     for run in &row.runs {
         let width = run.text.chars().count();
-        match cursor {
-            Some(at) if (col..col + width).contains(&at) => {
-                let (before, rest) = split_chars(&run.text, at - col);
-                let (under, after) = split_chars(rest, 1);
-                push(before, run, false);
-                push(under, run, true);
-                push(after, run, false);
+        let mut splits = vec![0, width];
+        if let Some(at) = cursor {
+            for edge in [at, at + 1] {
+                if edge > col && edge < col + width {
+                    splits.push(edge - col);
+                }
             }
-            _ => push(&run.text, run, false),
+        }
+        if let Some((s0, s1)) = selected_cols {
+            for edge in [s0, s1] {
+                if edge > col && edge < col + width {
+                    splits.push(edge - col);
+                }
+            }
+        }
+        splits.sort_unstable();
+        splits.dedup();
+
+        let mut remaining = run.text.as_str();
+        let mut prev = 0;
+        for next in splits.into_iter().skip(1) {
+            let (segment, rest) = split_chars(remaining, next - prev);
+            remaining = rest;
+            let abs_start = col + prev;
+            let abs_end = col + next;
+            let is_cursor = cursor == Some(abs_start);
+            let is_selected = !is_cursor
+                && selected_cols.is_some_and(|(s0, s1)| abs_start >= s0 && abs_end <= s1);
+            push(segment, run, is_cursor, is_selected.then_some(selection_bg));
+            prev = next;
         }
         col += width;
     }
@@ -774,8 +1254,8 @@ fn row_text(
     {
         // The cursor is past the end of the trimmed row.
         let plain = StyledRun::default();
-        push(&" ".repeat(at - col), &plain, false);
-        push(" ", &plain, true);
+        push(&" ".repeat(at - col), &plain, false, None);
+        push(" ", &plain, true, None);
     }
     (text, runs)
 }
@@ -788,6 +1268,8 @@ impl Render for TerminalView {
         let focused = self.focus_handle.is_focused(window);
         let running = matches!(self.status, Status::Running);
         let cursor = self.screen.cursor.filter(|_| running);
+        let ordered_selection = self.selection.map(|sel| sel.ordered());
+        let selection_bg = cx.theme().accent.opacity(0.32);
 
         let rows: Vec<Div> = self
             .screen
@@ -798,12 +1280,20 @@ impl Render for TerminalView {
                 let cursor_col = cursor
                     .filter(|&(cursor_row, _)| focused && usize::from(cursor_row) == index)
                     .map(|(_, col)| usize::from(col));
+                let selected_cols = row_selected_cols(ordered_selection, index);
                 let line = div()
                     .w_full()
                     .h(metrics.height)
                     .flex_none()
                     .overflow_hidden();
-                let (text, runs) = row_text(row, cursor_col, &colors, &metrics);
+                let (text, runs) = row_text(
+                    row,
+                    cursor_col,
+                    selected_cols,
+                    selection_bg,
+                    &colors,
+                    &metrics,
+                );
                 if text.is_empty() {
                     line
                 } else {
@@ -815,10 +1305,12 @@ impl Render for TerminalView {
         // Reports the measured size back to the view after the frame, so the
         // terminal is resized only when the grid changes.
         let measured_grid = self.measured_grid.clone();
+        let grid_origin = self.grid_origin.clone();
         let view = cx.weak_entity();
         let cell = metrics.clone();
         let measure = canvas(
             move |bounds, _, cx| {
+                grid_origin.set(bounds.origin);
                 let Some(grid) = cell.grid_for(bounds.size) else {
                     return;
                 };
@@ -871,6 +1363,10 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                 this.send_key("tab", KeyModifiers::default(), cx);
             }))
@@ -919,8 +1415,9 @@ mod tests {
     // Explicit imports: the Kit glob also brings in a `test` macro that would
     // shadow Rust's `#[test]`.
     use super::{
-        CellMetrics, Keystroke, Modifiers, Row, StyledRun, font, key_bytes, px, size, split_chars,
-        visible_text,
+        CellMetrics, GridPoint, Keystroke, Modifiers, Row, Selection, StyledRun, detect_last_url,
+        extract_selection, font, key_bytes, px, select_logical_line, select_token_at,
+        should_auto_open_url, size, split_chars, url_at, visible_text,
     };
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
@@ -1017,6 +1514,7 @@ mod tests {
                 text: text.to_string(),
                 ..StyledRun::default()
             }],
+            wrapped: false,
         };
         let rows = [row("one  "), Row::default(), row("three"), Row::default()];
         assert_eq!(visible_text(&rows), "one\n\nthree");
@@ -1041,5 +1539,143 @@ mod tests {
         assert_eq!(metrics.grid_for(size(px(70.), px(48.))), Some((3, 10)));
         assert_eq!(metrics.grid_for(size(px(76.), px(55.))), Some((3, 10)));
         assert_eq!(metrics.grid_for(size(px(0.), px(0.))), None);
+    }
+
+    fn make_row(text: &str, wrapped: bool) -> Row {
+        Row {
+            runs: vec![StyledRun {
+                text: text.to_string(),
+                ..StyledRun::default()
+            }],
+            wrapped,
+        }
+    }
+
+    #[test]
+    fn extract_selection_single_and_multi_line() {
+        let rows = [
+            make_row("hello world  ", false),
+            make_row("second line", false),
+            make_row("third", false),
+        ];
+
+        // Single-line forward and reversed.
+        let sel = Selection {
+            anchor: GridPoint { row: 0, col: 6 },
+            head: GridPoint { row: 0, col: 11 },
+        };
+        assert_eq!(extract_selection(&rows, sel), "world");
+        let rev = Selection {
+            anchor: sel.head,
+            head: sel.anchor,
+        };
+        assert_eq!(extract_selection(&rows, rev), "world");
+
+        // Multi-line across non-wrapped rows trims trailing spaces and joins with '\n'.
+        let multi = Selection {
+            anchor: GridPoint { row: 0, col: 6 },
+            head: GridPoint { row: 2, col: 3 },
+        };
+        assert_eq!(extract_selection(&rows, multi), "world\nsecond line\nthi");
+
+        // Empty selection returns empty string.
+        let empty = Selection {
+            anchor: GridPoint { row: 1, col: 2 },
+            head: GridPoint { row: 1, col: 2 },
+        };
+        assert_eq!(extract_selection(&rows, empty), "");
+    }
+
+    #[test]
+    fn extract_selection_unwraps_soft_wrapped_lines() {
+        let rows = [
+            make_row("Open https://accounts.example.com/o/oauth2/", true),
+            make_row("v2/auth?client_id=abc&redirect_uri=http://lo", true),
+            make_row("calhost:8080/cb&scope=openid in browser", false),
+        ];
+        let sel = Selection {
+            anchor: GridPoint { row: 0, col: 5 },
+            head: GridPoint { row: 2, col: 28 },
+        };
+        assert_eq!(
+            extract_selection(&rows, sel),
+            "https://accounts.example.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http://localhost:8080/cb&scope=openid"
+        );
+    }
+
+    #[test]
+    fn detected_url_handles_wrapped_urls_and_strips_trailing_punctuation() {
+        let rows = [
+            make_row("First: http://old.example.com.", false),
+            make_row("Visit (https://accounts.example.com/o/oauth2/", true),
+            make_row("v2/auth?client_id=abc&state=xyz).", false),
+        ];
+        assert_eq!(
+            detect_last_url(&rows).as_deref(),
+            Some("https://accounts.example.com/o/oauth2/v2/auth?client_id=abc&state=xyz")
+        );
+
+        let no_urls = [make_row("nothing to see here", false)];
+        assert_eq!(detect_last_url(&no_urls), None);
+    }
+
+    #[test]
+    fn url_at_matches_middle_row_of_wrapped_url() {
+        let rows = [
+            make_row("Visit https://accounts.example.com/o/oauth2/", true),
+            make_row("v2/auth?client_id=abc&redirect_uri=http://lo", true),
+            make_row("calhost:8080/cb&scope=openid.", false),
+        ];
+        let expected = "https://accounts.example.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http://localhost:8080/cb&scope=openid";
+
+        // Hit on row 1 (middle wrapped row) returns the full unwrapped URL.
+        assert_eq!(
+            url_at(&rows, GridPoint { row: 1, col: 10 }).as_deref(),
+            Some(expected)
+        );
+        // Hit on "Visit" before the URL returns None.
+        assert_eq!(url_at(&rows, GridPoint { row: 0, col: 2 }), None);
+        // Hit on the trailing '.' after the URL returns None.
+        assert_eq!(url_at(&rows, GridPoint { row: 2, col: 28 }), None);
+    }
+
+    #[test]
+    fn token_and_line_selection_span_wrapped_rows() {
+        let rows = [
+            make_row("Open https://accounts.example.com/o/oauth2/", true),
+            make_row("v2/auth?state=123 now", false),
+        ];
+        let token = select_token_at(&rows, GridPoint { row: 1, col: 4 }).expect("token");
+        assert_eq!(
+            extract_selection(&rows, token),
+            "https://accounts.example.com/o/oauth2/v2/auth?state=123"
+        );
+
+        let line = select_logical_line(&rows, 1).expect("line");
+        assert_eq!(
+            extract_selection(&rows, line),
+            "Open https://accounts.example.com/o/oauth2/v2/auth?state=123 now"
+        );
+    }
+
+    #[test]
+    fn should_auto_open_url_skips_localhost_and_cli_opened_browser() {
+        let google_url = "https://accounts.google.com/o/oauth2/auth?client_id=123";
+        assert!(should_auto_open_url(
+            "Open this link in a browser to log in with Google:\nhttps://accounts.google.com/o/oauth2/auth?client_id=123",
+            google_url
+        ));
+        assert!(!should_auto_open_url(
+            "If the browser didn't open, visit https://claude.ai/oauth",
+            "https://claude.ai/oauth"
+        ));
+        assert!(!should_auto_open_url(
+            "Listening on http://localhost:8080/callback",
+            "http://localhost:8080/callback"
+        ));
+        assert!(!should_auto_open_url(
+            "Listening on http://127.0.0.1:4321/cb",
+            "http://127.0.0.1:4321/cb"
+        ));
     }
 }

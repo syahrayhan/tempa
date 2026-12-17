@@ -339,11 +339,15 @@ impl SettingsView {
                 this.registry.sign_in.insert(exit_id.clone(), state);
                 cx.notify();
             });
-            window.focus(&view.read(cx).focus_handle(), cx);
+            let observed = cx.observe(&view, |_, _, cx| cx.notify());
+            self.show_auth_terminal = false;
             self.auth_terminal = Some(super::AuthTerminal {
+                label: method.name.clone().into(),
                 title: title.into(),
                 view,
                 _exited: Some(exited),
+                _observed: observed,
+                exit_error: None,
             });
             let note = if dropped.is_empty() {
                 format!("Finish {} in the terminal below.", method.name)

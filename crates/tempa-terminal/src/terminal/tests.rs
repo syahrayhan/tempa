@@ -90,7 +90,8 @@ fn sgr_colours_and_bold_become_runs() {
             runs: vec![
                 run("red", TermColor::Indexed(1), true),
                 run(" plain", TermColor::Default, false)
-            ]
+            ],
+            wrapped: false,
         }
     );
 }

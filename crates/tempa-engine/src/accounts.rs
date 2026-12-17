@@ -26,9 +26,27 @@ const ACCOUNTS_DIR: &str = "accounts";
 /// Providers whose agents only run on Tempa's own accounts.
 pub const MANAGED_PROVIDERS: [&str; 2] = ["claude-code", "antigravity"];
 
+/// Providers that support isolated Tempa accounts (either exclusively, for
+/// [`MANAGED_PROVIDERS`], or alongside the user's terminal login).
+pub const MULTI_ACCOUNT_PROVIDERS: [&str; 8] = [
+    "claude-code",
+    "antigravity",
+    "codex",
+    "opencode",
+    "kiro",
+    "gemini",
+    "cursor",
+    "pi",
+];
+
 /// Whether `provider` runs on Tempa's own accounts instead of the terminal's.
 pub fn is_managed_provider(provider: &str) -> bool {
     MANAGED_PROVIDERS.contains(&provider)
+}
+
+/// Whether `provider` supports isolated Tempa accounts.
+pub fn supports_accounts(provider: &str) -> bool {
+    MULTI_ACCOUNT_PROVIDERS.contains(&provider)
 }
 
 /// One Tempa account of a provider.
@@ -99,19 +117,19 @@ fn is_safe_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn ensure_managed(provider: &str) -> Result<()> {
-    if is_managed_provider(provider) {
+fn ensure_supports_accounts(provider: &str) -> Result<()> {
+    if supports_accounts(provider) {
         Ok(())
     } else {
         Err(Error::Invalid(format!(
-            "{provider} does not use Tempa accounts"
+            "{provider} does not support Tempa accounts"
         )))
     }
 }
 
 /// Config home of `account` under `data_dir`.
 pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Option<PathBuf> {
-    (is_managed_provider(&account.provider_id) && is_safe_id(&account.id)).then(|| {
+    (supports_accounts(&account.provider_id) && is_safe_id(&account.id)).then(|| {
         data_dir
             .join(ACCOUNTS_DIR)
             .join(&account.provider_id)
@@ -128,7 +146,7 @@ impl Engine {
             Ok(mut book) => {
                 // Never hand out a path built from a tampered entry.
                 book.accounts
-                    .retain(|a| is_managed_provider(&a.provider_id) && is_safe_id(&a.id));
+                    .retain(|a| supports_accounts(&a.provider_id) && is_safe_id(&a.id));
                 Ok(book)
             }
             Err(e) => {
@@ -178,7 +196,7 @@ impl Engine {
     /// An empty `label` becomes `Account N`. The first account of a provider
     /// becomes its active one. The account still has to sign in.
     pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
-        ensure_managed(provider)?;
+        ensure_supports_accounts(provider)?;
         let mut book = self.account_book()?;
         let (id, n) = book.next_id(provider);
         let label = match label.trim() {
@@ -273,8 +291,12 @@ mod tests {
         assert!(is_managed_provider("claude-code"));
         assert!(is_managed_provider("antigravity"));
         assert!(!is_managed_provider("codex"));
+        assert!(supports_accounts("codex"));
+        assert!(supports_accounts("opencode"));
+        assert!(!supports_accounts("fx"));
         let (_d, engine) = engine();
-        assert!(engine.add_provider_account("codex", "").is_err());
+        assert!(engine.add_provider_account("fx", "").is_err());
+        assert!(engine.add_provider_account("codex", "Work").is_ok());
     }
 
     #[test]
@@ -385,10 +407,10 @@ mod tests {
     #[test]
     fn tampered_ids_never_become_paths() {
         let (_d, engine) = engine();
-        let raw = r#"{"accounts":[{"id":"../../etc","provider_id":"claude-code","label":"x"},{"id":"ok","provider_id":"codex","label":"y"}],"active":[{"provider_id":"claude-code","account_id":"../../etc"}]}"#;
+        let raw = r#"{"accounts":[{"id":"../../etc","provider_id":"claude-code","label":"x"},{"id":"ok","provider_id":"fx","label":"y"}],"active":[{"provider_id":"claude-code","account_id":"../../etc"}]}"#;
         engine.inner.store.set_setting(ACCOUNTS_KEY, raw).unwrap();
         assert!(engine.provider_accounts("claude-code").unwrap().is_empty());
-        assert!(engine.provider_accounts("codex").unwrap().is_empty());
+        assert!(engine.provider_accounts("fx").unwrap().is_empty());
         assert!(
             engine
                 .active_provider_account("claude-code")
@@ -496,5 +518,57 @@ mod tests {
                 .as_deref(),
             Some("{oops")
         );
+    }
+
+    #[test]
+    fn workspace_agents_expand_all_accounts_across_providers() {
+        let (_d, engine) = engine();
+        let a1 = engine.add_provider_account("antigravity", "Work").unwrap();
+        let a2 = engine
+            .add_provider_account("antigravity", "Personal")
+            .unwrap();
+        engine
+            .set_active_provider_account("antigravity", &a2.id)
+            .unwrap();
+
+        let c1 = engine
+            .add_provider_account("claude-code", "Team A")
+            .unwrap();
+        let c2 = engine
+            .add_provider_account("claude-code", "Team B")
+            .unwrap();
+
+        let o1 = engine.add_provider_account("opencode", "Side").unwrap();
+
+        let ws = engine.workspace_agents();
+        let agy: Vec<&crate::AgentChoice> =
+            ws.iter().filter(|c| c.provider == "antigravity").collect();
+        assert_eq!(agy.len(), 2);
+        // Active (default) account is listed first.
+        assert_eq!(agy[0].id, format!("antigravity@{}", a2.id));
+        assert_eq!(agy[0].label, "Antigravity (Personal)");
+        assert_eq!(agy[1].id, format!("antigravity@{}", a1.id));
+        assert_eq!(agy[1].label, "Antigravity (Work)");
+        assert_ne!(env_of(agy[0], "GEMINI_HOME"), env_of(agy[1], "GEMINI_HOME"));
+
+        let claude: Vec<&crate::AgentChoice> =
+            ws.iter().filter(|c| c.provider == "claude-code").collect();
+        assert_eq!(claude.len(), 2);
+        assert_eq!(claude[0].id, format!("claude-code@{}", c1.id));
+        assert_eq!(claude[1].id, format!("claude-code@{}", c2.id));
+        assert_ne!(
+            env_of(claude[0], "CLAUDE_CONFIG_DIR"),
+            env_of(claude[1], "CLAUDE_CONFIG_DIR")
+        );
+
+        // Non-managed provider keeps default terminal choice AND adds isolated account choice.
+        let opencode: Vec<&crate::AgentChoice> =
+            ws.iter().filter(|c| c.provider == "opencode").collect();
+        assert_eq!(opencode.len(), 2);
+        assert_eq!(opencode[0].id, "opencode");
+        assert!(opencode[0].account.is_none());
+        assert_eq!(opencode[1].id, format!("opencode@{}", o1.id));
+        assert_eq!(opencode[1].label, "OpenCode (Side)");
+        assert!(env_of(opencode[1], "XDG_CONFIG_HOME").is_some());
     }
 }

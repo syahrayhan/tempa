@@ -465,7 +465,14 @@ impl Workspace {
             {
                 let _ = live.connection.set_mode(session_id, mode);
             }
-            for (id, value) in &live.options {
+            // Only options this agent reported: a preset id it doesn't know
+            // (OpenCode has no `agent` or `variant`) is refused with an error.
+            let known = |id: &str| {
+                live.session_config
+                    .as_ref()
+                    .is_some_and(|config| config.config_options.iter().any(|o| o.id == id))
+            };
+            for (id, value) in live.options.iter().filter(|(id, _)| known(id)) {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
         }
@@ -477,6 +484,7 @@ impl Workspace {
             finished = recorder.is_finished();
         }
         let mut notice = None;
+        let mut remembered = None;
         match &event {
             AgentEvent::SessionStarted { session_id } => {
                 let images = std::mem::take(&mut live.pending_images);
@@ -512,6 +520,7 @@ impl Workspace {
                     let _ = live.connection.set_mode(session_id, mode);
                 }
                 live.session_config = Some(config.clone());
+                remembered = Some((live.thread_id.clone(), config.clone()));
             }
             AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
                 if let Some(config) = &mut live.session_config {
@@ -605,6 +614,15 @@ impl Workspace {
         if matches!(event, AgentEvent::Exited { .. }) {
             self.live.remove(key);
         }
+        if let Some((thread_id, config)) = remembered
+            && let Some(provider) = self
+                .agents
+                .iter()
+                .find(|choice| live_key(&thread_id, choice) == key)
+                .map(|choice| choice.provider.clone())
+        {
+            self.remember_config(&provider, &config);
+        }
         if let Some(notice) = notice {
             self.notice = Some(notice.into());
         }
@@ -688,9 +706,7 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
-        let engine = self.engine.clone();
-        cx.background_spawn(async move { engine.notify_desktop("Tempa", &body) })
-            .detach();
+        crate::notify_desktop(cx, &self.engine, "Tempa", &body, self.settings.notification_sound);
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.
@@ -766,11 +782,92 @@ impl Workspace {
         self.live.get(&live_key(&open.thread.id, choice))
     }
 
-    /// The model the next turn runs on.
+    /// The model the next turn runs on, as shown in the composer.
     pub(super) fn active_model(&self) -> Option<String> {
-        self.selected_model
-            .clone()
-            .or_else(|| self.agents.get(self.agent_ix).map(|c| c.model.clone()))
+        resolve_active_model(
+            self.selected_model.as_ref(),
+            self.agents.get(self.agent_ix),
+            self.composer_config(),
+        )
+    }
+
+    /// The config the composer shows: the chat's live agent's, else the last
+    /// one this provider reported anywhere.
+    pub(super) fn composer_config(&self) -> Option<&SessionConfig> {
+        self.active_live()
+            .and_then(|live| live.session_config.as_ref())
+            .or_else(|| {
+                let choice = self.agents.get(self.agent_ix)?;
+                self.known_configs.get(&choice.provider)
+            })
+    }
+
+    /// Remembers `config` as `provider`'s latest, in memory and in the store.
+    pub(super) fn remember_config(&mut self, provider: &str, config: &SessionConfig) {
+        if self.known_configs.get(provider) == Some(config) {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(config)
+            && let Err(error) = self
+                .engine
+                .store()
+                .set_setting(&model_cache_key(provider), &json)
+        {
+            log::warn!("saving {provider} model list: {error}");
+        }
+        self.known_configs
+            .insert(provider.to_owned(), config.clone());
+    }
+
+    /// Makes sure the picked agent's model list is known before its first
+    /// turn: from the store, else by asking the agent once in the background.
+    /// Only agents whose preset has no models of its own are asked.
+    pub(super) fn ensure_model_list(&mut self, cx: &mut Context<Self>) {
+        // Every saved list loads up front, so a chat that opens on another
+        // agent finds its models too.
+        let providers: Vec<String> = self.agents.iter().map(|a| a.provider.clone()).collect();
+        for provider in providers {
+            if !self.known_configs.contains_key(&provider)
+                && let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(&provider))
+                && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
+            {
+                self.known_configs.insert(provider, config);
+            }
+        }
+        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+            return;
+        };
+        let provider = choice.provider.clone();
+        if self.known_configs.contains_key(&provider) || self.probing_models.contains(&provider) {
+            return;
+        }
+        if let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(&provider))
+            && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
+        {
+            self.known_configs.insert(provider, config);
+            cx.notify();
+            return;
+        }
+        let preset_has_models = choice.models.iter().any(|m| m.id != "default");
+        if preset_has_models || !choice.available || choice.needs_account {
+            return;
+        }
+        self.probing_models.insert(provider.clone());
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let config = cx
+                .background_spawn(async move { probe_session_config(&engine, &choice) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.probing_models.remove(&provider);
+                match config {
+                    Some(config) => this.remember_config(&provider, &config),
+                    None => log::warn!("{provider} reported no model list"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Models to offer: what the live agent reports, then the preset's list.
@@ -781,16 +878,16 @@ impl Workspace {
                 out.push((id.to_string(), label.to_string()));
             }
         };
-        if let Some(config) = self
-            .active_live()
-            .and_then(|live| live.session_config.as_ref())
-        {
+        if let Some(config) = self.composer_config() {
             for model in &config.available_models {
                 push(&model.id, &model.name);
             }
             for option in config.config_options.iter().filter(|o| is_model_option(o)) {
                 for choice in &option.options {
                     push(&choice.value, &choice.name);
+                }
+                if !option.current_value.is_empty() {
+                    push(&option.current_value, &option.current_value);
                 }
             }
         }
@@ -806,9 +903,7 @@ impl Workspace {
     /// Effort / thinking style options for the picked provider.
     pub(super) fn option_specs(&self) -> Vec<OptionSpec> {
         let mut out: Vec<OptionSpec> = Vec::new();
-        let live = self
-            .active_live()
-            .and_then(|live| live.session_config.as_ref());
+        let live = self.composer_config();
         for option in live
             .into_iter()
             .flat_map(|config| config.config_options.iter())
@@ -829,7 +924,10 @@ impl Workspace {
                     .collect(),
             });
         }
-        if let Some(choice) = self.agents.get(self.agent_ix) {
+        // The preset's options only stand in until the agent reports its own:
+        // their ids differ from the agent's (OpenCode: `variant` vs its
+        // thinking option), so mixing both shows the same choice twice.
+        if let Some(choice) = self.agents.get(self.agent_ix).filter(|_| live.is_none()) {
             for option in &choice.options {
                 if out.iter().any(|spec| spec.id == option.id)
                     || !is_tuning_option(&option.id, None)
@@ -861,6 +959,7 @@ impl Workspace {
             self.agent_ix = ix;
             self.selected_model = None;
             self.selected_options.clear();
+            self.ensure_model_list(cx);
         }
         cx.notify();
     }
@@ -1170,7 +1269,38 @@ impl Workspace {
 /// provider's account never reuses a connection signed in to the previous one.
 pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice) -> String {
     match &choice.account {
-        Some(account) => format!("{thread_id}:{}@{}", choice.id, account.id),
+        Some(account) => format!("{thread_id}:{}@{}", choice.provider, account.id),
         None => format!("{thread_id}:{}", choice.id),
     }
+}
+
+/// Store key for the model list `provider` last reported.
+fn model_cache_key(provider: &str) -> String {
+    format!("model_cache:{provider}")
+}
+
+/// Starts `choice` in a scratch folder, opens a session, and returns the
+/// models and options it reports, then stops it. `None` after 30 seconds.
+/// Blocks, so call it off the UI thread.
+fn probe_session_config(engine: &Engine, choice: &AgentChoice) -> Option<SessionConfig> {
+    let dir = std::env::temp_dir();
+    let (connection, events) = engine.connect(choice, &dir).ok()?;
+    let found = connection.new_session(dir).ok().and_then(|()| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            match events.try_recv() {
+                Ok(AgentEvent::SessionConfig { config, .. }) => return Some(config),
+                // The session is up and no config came first: there is none.
+                Ok(AgentEvent::SessionStarted { .. }) => return None,
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(async_channel::TryRecvError::Closed) => return None,
+            }
+        }
+        None
+    });
+    connection.shutdown();
+    found
 }

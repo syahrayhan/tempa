@@ -47,6 +47,8 @@ pub struct StyledRun {
 pub struct Row {
     /// Styled runs from left to right. Empty for a blank row.
     pub runs: Vec<StyledRun>,
+    /// Whether this row soft-wrapped onto the next row.
+    pub wrapped: bool,
 }
 
 impl Row {
@@ -203,6 +205,7 @@ fn build_row(row: &alacritty_terminal::grid::Row<Cell>, cols: usize) -> Row {
     }
     Row {
         runs: runs.into_iter().map(|(_, run)| run).collect(),
+        wrapped: cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
     }
 }
 
