@@ -19,19 +19,19 @@ impl Workspace {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
-        if self.settings.show_slash_menu {
-            // A workflow the user named wins over a built-in of the same name.
-            if let Some((workflow, args)) =
-                tempa_engine::match_workflow(&self.settings.workflows, &text)
-            {
-                let prompt = workflow.expand(&args);
-                self.run_workflow_here(prompt, window, cx);
-                return;
-            }
-            if let Some((command, args)) = slash_parse(&text) {
-                self.run_slash(command, &args, window, cx);
-                return;
-            }
+        // Commands work whether or not the menu is shown: the setting only
+        // hides the list of suggestions.
+        // A workflow the user named wins over a built-in of the same name.
+        if let Some((workflow, args)) =
+            tempa_engine::match_workflow(&self.settings.workflows, &text)
+        {
+            let prompt = workflow.expand(&args);
+            self.run_workflow_here(prompt, window, cx);
+            return;
+        }
+        if let Some((command, args)) = slash_parse(&text) {
+            self.run_slash(command, &args, window, cx);
+            return;
         }
         self.send(window, cx);
     }
@@ -1070,8 +1070,21 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         match command {
-            SlashCommand::Plan => self.set_interaction_mode(InteractionMode::Plan, cx),
-            SlashCommand::Default => self.set_interaction_mode(InteractionMode::Default, cx),
+            SlashCommand::Plan | SlashCommand::Default => {
+                let mode = if command == SlashCommand::Plan {
+                    InteractionMode::Plan
+                } else {
+                    InteractionMode::Default
+                };
+                self.set_interaction_mode(mode, cx);
+                // `/plan fix the login bug` switches, then sends the rest.
+                if !args.trim().is_empty() && self.open.is_some() {
+                    let message = args.trim().to_string();
+                    self.composer
+                        .update(cx, |state, cx| state.set_value(message, window, cx));
+                    self.send(window, cx);
+                }
+            }
             SlashCommand::Review => self.open_review(window, cx),
             SlashCommand::Goal => self.start_goal(args, window, cx),
             SlashCommand::Spec => self.run_spec(args, window, cx),

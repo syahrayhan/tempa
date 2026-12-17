@@ -506,8 +506,8 @@ impl SlashCommand {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            SlashCommand::Plan => "Switch to Plan mode",
-            SlashCommand::Default => "Switch to Default mode",
+            SlashCommand::Plan => "Switch to Plan mode, and send any text after it",
+            SlashCommand::Default => "Switch to Default mode, and send any text after it",
             SlashCommand::Review => "Open Diff Review",
             SlashCommand::Memory => "Open project memory",
             SlashCommand::Remember => "Remember a note for all agents in this project",
@@ -551,6 +551,8 @@ impl SlashCommand {
         matches!(
             self,
             SlashCommand::Model
+                | SlashCommand::Plan
+                | SlashCommand::Default
                 | SlashCommand::Agent
                 | SlashCommand::Remember
                 | SlashCommand::Compare
@@ -1695,6 +1697,14 @@ mod tests {
         assert_eq!(
             slash_parse("/btw"),
             Some((SlashCommand::Btw, String::new()))
+        );
+        assert_eq!(
+            slash_parse("/plan  fix the login bug "),
+            Some((SlashCommand::Plan, "fix the login bug".to_string()))
+        );
+        assert_eq!(
+            slash_parse("/default"),
+            Some((SlashCommand::Default, String::new()))
         );
         assert_eq!(slash_parse("/nope"), None);
         assert_eq!(slash_parse("hello /model"), None);
