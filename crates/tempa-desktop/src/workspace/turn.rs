@@ -985,6 +985,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keeps the agent and model the user just picked as the defaults for new
+    /// chats, so the pick survives a restart.
+    pub(super) fn remember_pick(&mut self) {
+        let Some(agent) = self.agents.get(self.agent_ix) else {
+            return;
+        };
+        let mut settings = self.engine.settings().unwrap_or_default();
+        settings.default_provider_id = Some(agent.id.clone());
+        settings.default_model_id = self.selected_model.clone();
+        self.settings.default_provider_id = settings.default_provider_id.clone();
+        self.settings.default_model_id = settings.default_model_id.clone();
+        if let Err(error) = self.engine.save_settings(&settings) {
+            self.fail("Couldn't save the setting", error);
+        }
+    }
+
     pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected_model = Some(id.clone());
         let result = self.active_live().and_then(|live| {
@@ -1224,6 +1240,7 @@ impl Workspace {
             );
         } else if let Some(id) = pick_by_name(&choices, query) {
             self.select_model(id, cx);
+            self.remember_pick();
         } else {
             self.notice =
                 Some(format!("No model matches \"{query}\". Type /model to list them.").into());
@@ -1251,6 +1268,7 @@ impl Workspace {
             && let Some(ix) = self.agents.iter().position(|agent| agent.id == id)
         {
             self.select_agent(ix, cx);
+            self.remember_pick();
         } else {
             self.notice =
                 Some(format!("No agent matches \"{query}\". Type /agent to list them.").into());
