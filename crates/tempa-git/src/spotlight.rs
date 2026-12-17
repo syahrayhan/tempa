@@ -25,6 +25,11 @@ pub struct SpotlightRecord {
     pub patched: usize,
     /// Untracked files copied into the checkout, relative to its root.
     pub copied: Vec<String>,
+    /// A fingerprint of each copied file as copied, in the order of
+    /// `copied` (see [`file_fingerprint`]). Turning the spotlight off keeps a
+    /// file whose fingerprint changed, because someone edited it. Empty for
+    /// records saved before fingerprints existed.
+    pub copied_fingerprints: Vec<String>,
 }
 
 impl SpotlightRecord {
@@ -32,6 +37,18 @@ impl SpotlightRecord {
     pub fn files(&self) -> usize {
         self.patched + self.copied.len()
     }
+}
+
+/// A fingerprint of the file at `path` (64-bit FNV-1a of its bytes and
+/// length), or `None` when it can't be read.
+pub fn file_fingerprint(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in &bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(format!("{hash:016x}-{}", bytes.len()))
 }
 
 /// Lines of `git status --porcelain` for `dir`, untracked files included.
@@ -111,6 +128,7 @@ pub fn spotlight_on(worktree: &Path, checkout: &Path) -> Result<SpotlightRecord>
         .run()?
         .stdout;
     let mut copied = Vec::new();
+    let mut fingerprints = Vec::new();
     for name in untracked.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let Some(rel) = safe_relative(name) else {
             continue;
@@ -132,7 +150,10 @@ pub fn spotlight_on(worktree: &Path, checkout: &Path) -> Result<SpotlightRecord>
             continue;
         }
         match fs::copy(&source, &dest) {
-            Ok(_) => copied.push(rel.to_string_lossy().replace('\\', "/")),
+            Ok(_) => {
+                copied.push(rel.to_string_lossy().replace('\\', "/"));
+                fingerprints.push(file_fingerprint(&dest).unwrap_or_default());
+            }
             Err(error) => log::warn!("could not copy {}: {error}", rel.display()),
         }
     }
@@ -141,15 +162,19 @@ pub fn spotlight_on(worktree: &Path, checkout: &Path) -> Result<SpotlightRecord>
         patch,
         patched,
         copied,
+        copied_fingerprints: fingerprints,
     })
 }
 
 /// Takes a spotlight back out of the checkout at `checkout`.
 ///
+/// A copied file that was edited in the project folder since is kept, and
+/// its name is returned, so ending a spotlight never throws away work.
+///
 /// # Errors
 /// When the reverse patch no longer applies, for example because a spotlit
 /// file was edited in the project folder. Nothing is removed then.
-pub fn spotlight_off(checkout: &Path, record: &SpotlightRecord) -> Result<()> {
+pub fn spotlight_off(checkout: &Path, record: &SpotlightRecord) -> Result<Vec<String>> {
     let to = Repo::discover(checkout)?.root().to_path_buf();
     if !record.patch.is_empty() {
         Git::new(&to, ["apply", "-R", "--binary", "--whitespace=nowarn", "-"])
@@ -157,11 +182,19 @@ pub fn spotlight_off(checkout: &Path, record: &SpotlightRecord) -> Result<()> {
             .timeout(LONG_TIMEOUT)
             .run()?;
     }
-    for name in &record.copied {
+    let mut kept = Vec::new();
+    for (ix, name) in record.copied.iter().enumerate() {
         let Some(rel) = safe_relative(name.as_bytes()) else {
             continue;
         };
         let path = to.join(&rel);
+        if let Some(expected) = record.copied_fingerprints.get(ix).filter(|f| !f.is_empty())
+            && let Some(now) = file_fingerprint(&path)
+            && &now != expected
+        {
+            kept.push(name.clone());
+            continue;
+        }
         if let Err(error) = fs::remove_file(&path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -177,5 +210,5 @@ pub fn spotlight_off(checkout: &Path, record: &SpotlightRecord) -> Result<()> {
             dir = parent.parent();
         }
     }
-    Ok(())
+    Ok(kept)
 }

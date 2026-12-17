@@ -29,6 +29,8 @@ struct Stored {
     base: String,
     patched: usize,
     copied: Vec<String>,
+    #[serde(default)]
+    copied_fingerprints: Vec<String>,
 }
 
 fn key(project_id: &ProjectId) -> String {
@@ -90,6 +92,7 @@ impl Engine {
             base: record.base.clone(),
             patched: record.patched,
             copied: record.copied.clone(),
+            copied_fingerprints: record.copied_fingerprints.clone(),
         };
         let raw = serde_json::to_string(&stored).map_err(|e| Error::Invalid(e.to_string()))?;
         self.inner.store.set_setting(&key(&project.id), &raw)?;
@@ -117,12 +120,20 @@ impl Engine {
             patch,
             patched: stored.patched,
             copied: stored.copied,
+            copied_fingerprints: stored.copied_fingerprints,
         };
-        tempa_git::spotlight_off(Path::new(&project.root_path), &record).map_err(|error| {
+        let kept = tempa_git::spotlight_off(Path::new(&project.root_path), &record).map_err(|error| {
             Error::Invalid(format!(
                 "couldn't take the spotlight out of the project folder, probably because a spotlit file was edited there: {error}"
             ))
         })?;
+        if !kept.is_empty() {
+            log::info!(
+                "kept {} spotlit file(s) edited in the project folder: {}",
+                kept.len(),
+                kept.join(", ")
+            );
+        }
         self.inner.store.set_setting(&key(project_id), "")?;
         let _ = std::fs::remove_file(&patch_path);
         Ok(())

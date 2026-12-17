@@ -26,9 +26,32 @@ const ERROR_SIGNS: &[&str] = &[
     "resource_exhausted",
     "resource exhausted",
     "too many requests",
-    "429",
-    "overloaded",
+    "429 too many",
+    "status 429",
+    "status: 429",
+    "status code 429",
+    "code 429",
+    "code: 429",
+    "http 429",
+    "error 429",
+    "error: 429",
+    "(429)",
+    "\"429\"",
+    "overloaded_error",
+    "is overloaded",
+    "overloaded error",
+    "overloaded, please",
+    "error: overloaded",
 ];
+
+/// Whole error texts that mean "wait", too short to carry a phrase above.
+fn bare_limit_error(lower: &str) -> bool {
+    let trimmed = lower.trim().trim_end_matches(['.', '!']);
+    trimmed == "overloaded"
+        || trimmed.starts_with("429 ")
+        || trimmed.starts_with("429:")
+        || trimmed == "429"
+}
 
 /// Stricter words for a short assistant message, which may otherwise just
 /// be talking about rate limiting in the user's code.
@@ -54,7 +77,7 @@ pub fn limit_hit(text: &str, is_error: bool, now: TimestampMs) -> Option<LimitHi
     if !is_error && text.chars().count() > NOTICE_MAX_CHARS {
         return None;
     }
-    if !signs.iter().any(|sign| lower.contains(sign)) {
+    if !signs.iter().any(|sign| lower.contains(sign)) && !(is_error && bare_limit_error(&lower)) {
         return None;
     }
     Some(LimitHit {
@@ -159,6 +182,25 @@ mod tests {
             assert!(limit_hit(text, true, NOW).is_some(), "{text}");
         }
         assert!(limit_hit("permission denied writing src/a.rs", true, NOW).is_none());
+    }
+
+    #[test]
+    fn a_429_or_overloaded_elsewhere_in_an_error_is_not_a_limit() {
+        for text in [
+            "SyntaxError: unexpected token at line 429",
+            "tool call 4291 failed: file not found",
+            "cannot pick between overloaded methods",
+        ] {
+            assert!(limit_hit(text, true, NOW).is_none(), "{text}");
+        }
+        for text in [
+            "API Error: 429 {\"type\":\"error\"}",
+            "request failed with status code 429",
+            "API Error: Overloaded.",
+            "{\"type\":\"overloaded_error\"}",
+        ] {
+            assert!(limit_hit(text, true, NOW).is_some(), "{text}");
+        }
     }
 
     #[test]

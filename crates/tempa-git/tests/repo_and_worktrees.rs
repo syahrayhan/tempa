@@ -349,7 +349,11 @@ fn spotlight_shows_a_worktree_in_the_checkout_and_takes_it_back_out() {
     assert_eq!(t.read("README.md"), "spotlit\n");
     assert_eq!(t.read("new/deep/file.txt"), "fresh\n");
 
-    tempa_git::spotlight_off(&t.root, &record).unwrap();
+    assert!(
+        tempa_git::spotlight_off(&t.root, &record)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(t.read("src/lib.rs"), "fn a() {}\n");
     assert_eq!(t.read("README.md"), readme);
     assert!(!t.exists("new"));
@@ -359,6 +363,26 @@ fn spotlight_shows_a_worktree_in_the_checkout_and_takes_it_back_out() {
         std::fs::read_to_string(wt.path.join("README.md")).unwrap(),
         "spotlit\n"
     );
+}
+
+#[test]
+fn ending_a_spotlight_keeps_a_copied_file_edited_in_the_checkout() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let wt = repo
+        .create_worktree(&parent.path().join("wt"), "spot", None)
+        .unwrap();
+    std::fs::write(wt.path.join("notes.txt"), "from the agent\n").unwrap();
+    std::fs::write(wt.path.join("other.txt"), "untouched\n").unwrap();
+    let record = tempa_git::spotlight_on(&wt.path, &t.root).unwrap();
+    assert_eq!(record.copied_fingerprints.len(), 2);
+
+    std::fs::write(t.root.join("notes.txt"), "from the agent\nand my edit\n").unwrap();
+    let kept = tempa_git::spotlight_off(&t.root, &record).unwrap();
+    assert_eq!(kept, vec!["notes.txt".to_owned()]);
+    assert_eq!(t.read("notes.txt"), "from the agent\nand my edit\n");
+    assert!(!t.exists("other.txt"));
 }
 
 #[test]
