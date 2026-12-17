@@ -642,6 +642,14 @@ impl Workspace {
         }
 
         let mut approval_changed = false;
+        if let Some(split) = &mut self.split
+            && split.thread.id == thread_id
+        {
+            for change in &changes {
+                upsert(&mut split.items, change.item.clone());
+            }
+            split.scroll_to_bottom();
+        }
         if let Some(open) = &mut self.open
             && open.thread.id == thread_id
         {
@@ -667,6 +675,13 @@ impl Workspace {
         }
         if finished {
             self.reload_open_thread();
+            if self
+                .split
+                .as_ref()
+                .is_some_and(|split| split.thread.id == thread_id)
+            {
+                self.reload_split();
+            }
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {
