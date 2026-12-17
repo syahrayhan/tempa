@@ -1714,7 +1714,7 @@ impl ReviewView {
                     Button::new("review-edit")
                         .ghost()
                         .small()
-                        .icon(IconName::Pencil)
+                        .icon(gpui_kit::assets::IconName::Pencil)
                         .label(if unsaved { "Edit (unsaved)" } else { "Edit" })
                         .disabled(busy)
                         .tooltip("Edit this file here, with its changes marked")
