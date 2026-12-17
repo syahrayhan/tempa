@@ -36,6 +36,7 @@ fn fts_query(input: &str) -> Option<String> {
 
 impl Store {
     /// Full-text search over every thread's items, best match first (bm25).
+    /// Items of rolled-back runs are left out, as they are from the thread.
     /// Punctuation in `query` is treated as plain text and never causes a
     /// syntax error; a query with no searchable term returns no hits.
     pub fn search_items(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -49,6 +50,7 @@ impl Store {
                  JOIN items i ON i.seq = items_fts.rowid
                  LEFT JOIN runs r ON r.id = i.run_id
                  WHERE items_fts MATCH ?1
+                   AND (r.status IS NULL OR r.status != 'rolled_back')
                  ORDER BY bm25(items_fts), i.seq
                  LIMIT ?2"
             ))?;

@@ -1194,6 +1194,37 @@ fn search_items_ranks_by_relevance_and_returns_snippets() {
 }
 
 #[test]
+fn search_leaves_out_rolled_back_runs() {
+    let store = store();
+    let project = project(&store);
+    let thread = thread_in(&store, &project, "t", 1);
+    let session = session_in(&store, &thread, "claude", "opus", 1);
+    let kept = run_in(&store, &thread, &session, RunStatus::Completed);
+    let gone = run_in(&store, &thread, &session, RunStatus::RolledBack);
+    store
+        .insert_item(&item_in_run(
+            &thread,
+            &kept,
+            ItemKind::UserMessage,
+            "zebra kept",
+            10,
+        ))
+        .unwrap();
+    store
+        .insert_item(&item_in_run(
+            &thread,
+            &gone,
+            ItemKind::UserMessage,
+            "zebra rewound",
+            11,
+        ))
+        .unwrap();
+    let hits = store.search_items("zebra", 10).unwrap();
+    let texts: Vec<&str> = hits.iter().map(|h| h.item.text.as_str()).collect();
+    assert_eq!(texts, ["zebra kept"]);
+}
+
+#[test]
 fn search_survives_punctuation_quotes_and_fts_operators() {
     let store = store();
     let project = project(&store);

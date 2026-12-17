@@ -46,7 +46,10 @@ impl Engine {
         let Some(path) = thread.worktree_path.as_deref() else {
             return Ok(MergedCleanup::NoWorktree);
         };
-        if thread.status == ThreadStatus::Running {
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        ) {
             return Ok(MergedCleanup::Busy);
         }
         if !Path::new(path).exists() {

@@ -80,7 +80,45 @@ impl Engine {
     /// (see [`TurnRecorder`]). A session without a native session also gets
     /// the context preamble (rules, repository map, memories) in front of the
     /// prompt.
+    ///
+    /// When it fails part way, the run it started is marked failed and the
+    /// thread goes back to its earlier state, so the chat is not left
+    /// "running" with nothing behind it.
     pub fn begin_turn(
+        &self,
+        thread_id: &ThreadId,
+        choice: &AgentChoice,
+        user_text: &str,
+        native_alive: bool,
+    ) -> Result<TurnPlan> {
+        let before = self.thread_of(thread_id)?.status;
+        let since = now_ms();
+        self.begin_turn_inner(thread_id, choice, user_text, native_alive)
+            .inspect_err(|_| self.undo_failed_begin(thread_id, before, since))
+    }
+
+    /// Settles what a failed [`Engine::begin_turn`] left behind.
+    fn undo_failed_begin(&self, thread_id: &ThreadId, before: ThreadStatus, since: i64) {
+        let store = &self.inner.store;
+        if let Ok(runs) = store.list_runs(thread_id) {
+            for run in runs {
+                if run.status == RunStatus::Running && run.started_at >= since {
+                    let _ = store.finish_run(&run.id, RunStatus::Failed, now_ms());
+                }
+            }
+        }
+        if let Ok(mut thread) = self.thread_of(thread_id)
+            && thread.status == ThreadStatus::Running
+        {
+            thread.status = match before {
+                ThreadStatus::Running | ThreadStatus::NeedsApproval => ThreadStatus::Idle,
+                other => other,
+            };
+            let _ = store.update_thread(&thread);
+        }
+    }
+
+    fn begin_turn_inner(
         &self,
         thread_id: &ThreadId,
         choice: &AgentChoice,
