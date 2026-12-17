@@ -37,6 +37,7 @@ mod compare;
 mod demo;
 mod engine;
 mod error;
+pub mod file_log;
 mod fork;
 mod import;
 mod limits;
