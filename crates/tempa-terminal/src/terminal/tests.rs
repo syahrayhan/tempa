@@ -7,7 +7,9 @@ use async_channel::Receiver;
 use super::*;
 use crate::screen::{Row, StyledRun, TermColor, ansi_palette};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+// Generous, because a loaded CI runner can take seconds to start a shell; a
+// passing test never waits this long.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn sh_config(script: &str) -> TerminalConfig {
     TerminalConfig {
