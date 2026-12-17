@@ -217,7 +217,7 @@ fn run_with_input(
                 #[cfg(unix)]
                 {
                     let _ = Command::new("kill")
-                        .args(["-9", &format!("-{pid}")])
+                        .args(["-9", "--", &format!("-{pid}")])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
