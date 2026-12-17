@@ -65,9 +65,8 @@ impl Engine {
         let dir = path
             .canonicalize()
             .map_err(|e| Error::io(format!("opening {}", path.display()), e))?;
-        let repo = tempa_git::Repo::discover(&dir).map_err(|_| {
-            Error::Invalid(format!("{} is not a git repository", dir.display()))
-        })?;
+        let repo = tempa_git::Repo::discover(&dir)
+            .map_err(|_| Error::Invalid(format!("{} is not a git repository", dir.display())))?;
         let root = repo.root().to_path_buf();
         let own = tempa_git::Repo::discover(&project.root_path)
             .map(|repo| repo.root().to_path_buf())

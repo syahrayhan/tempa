@@ -34,7 +34,10 @@ fn linking_is_kept_and_deduplicated() {
     let fx = Fixture::new();
     assert!(fx.engine.linked_repos(&fx.project.id).unwrap().is_empty());
     let api = other_repo(&fx, "api");
-    let linked = fx.engine.link_repo(&fx.project.id, &api.join("src")).unwrap();
+    let linked = fx
+        .engine
+        .link_repo(&fx.project.id, &api.join("src"))
+        .unwrap();
     assert_eq!(linked.name, "api");
     assert_eq!(
         Path::new(&linked.root_path),
@@ -42,17 +45,28 @@ fn linking_is_kept_and_deduplicated() {
     );
     // Linking it again, or the project's own repository, adds nothing.
     assert_eq!(fx.engine.link_repo(&fx.project.id, &api).unwrap(), linked);
-    assert!(fx.engine.link_repo(&fx.project.id, &fx.project_dir).is_err());
+    assert!(
+        fx.engine
+            .link_repo(&fx.project.id, &fx.project_dir)
+            .is_err()
+    );
     let plain = fx.project_dir.parent().unwrap().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     assert!(fx.engine.link_repo(&fx.project.id, &plain).is_err());
-    assert_eq!(fx.engine.linked_repos(&fx.project.id).unwrap(), vec![linked.clone()]);
+    assert_eq!(
+        fx.engine.linked_repos(&fx.project.id).unwrap(),
+        vec![linked.clone()]
+    );
 
     fx.engine
         .unlink_repo(&fx.project.id, &linked.root_path)
         .unwrap();
     assert!(fx.engine.linked_repos(&fx.project.id).unwrap().is_empty());
-    assert!(fx.engine.unlink_repo(&fx.project.id, &linked.root_path).is_err());
+    assert!(
+        fx.engine
+            .unlink_repo(&fx.project.id, &linked.root_path)
+            .is_err()
+    );
 }
 
 #[test]
