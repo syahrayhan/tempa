@@ -106,7 +106,7 @@ pub use settings::{
     AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
-    normalize_trigger, workflows_matching,
+    merge_settings, normalize_trigger, workflows_matching,
 };
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use spec::{

@@ -369,6 +369,9 @@ pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
     settings: AppSettings,
+    /// The settings as last loaded or saved here, to tell which fields this
+    /// view changed from those another part of the app saved meanwhile.
+    saved_settings: AppSettings,
     custom_providers: Vec<CustomProviderConfig>,
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
@@ -557,6 +560,7 @@ impl SettingsView {
         let mut view = Self {
             engine,
             tab: SettingsTab::General,
+            saved_settings: settings.clone(),
             settings,
             custom_providers,
             agents: Vec::new(),
@@ -687,8 +691,15 @@ impl SettingsView {
 
     /// Persists `self.settings` and tells the workspace.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        // The chat saves some settings too (modes, theme, model): keep what it
+        // saved since this view loaded, and change only what was edited here.
+        if let Ok(current) = self.engine.settings() {
+            self.settings =
+                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &current);
+        }
         match self.engine.save_settings(&self.settings) {
             Ok(()) => {
+                self.saved_settings = self.settings.clone();
                 self.notice = None;
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),

@@ -378,6 +378,31 @@ pub struct CustomThemeColors {
     pub foreground: String,
 }
 
+/// Settings to save when `ours` was edited from `base` while something else
+/// may have saved `current` meanwhile: each field changed in `ours` wins, and
+/// every other field keeps its value in `current`, so two places that save
+/// settings don't undo each other's changes.
+pub fn merge_settings(
+    base: &AppSettings,
+    ours: &AppSettings,
+    current: &AppSettings,
+) -> AppSettings {
+    let (Ok(serde_json::Value::Object(base_map)), Ok(serde_json::Value::Object(our_map))) =
+        (serde_json::to_value(base), serde_json::to_value(ours))
+    else {
+        return ours.clone();
+    };
+    let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(current) else {
+        return ours.clone();
+    };
+    for (key, value) in our_map {
+        if base_map.get(&key) != Some(&value) {
+            merged.insert(key, value);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| current.clone())
+}
+
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
 /// falls back to its default, so older saved JSON still loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -792,6 +817,29 @@ fn toggle(list: &mut Vec<String>, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merging_keeps_changes_saved_elsewhere() {
+        let base = AppSettings::default();
+        let mut ours = base.clone();
+        ours.font_size = base.font_size + 2;
+        let mut current = base.clone();
+        current.interaction_mode = InteractionMode::Plan;
+        current.default_model_id = Some("sonnet".into());
+        let merged = merge_settings(&base, &ours, &current);
+        assert_eq!(merged.font_size, ours.font_size);
+        assert_eq!(merged.interaction_mode, InteractionMode::Plan);
+        assert_eq!(merged.default_model_id.as_deref(), Some("sonnet"));
+
+        // Our own change to a field wins over the other one.
+        current.font_size = base.font_size + 5;
+        assert_eq!(
+            merge_settings(&base, &ours, &current).font_size,
+            ours.font_size
+        );
+        // Nothing changed here: the saved settings come back as they are.
+        assert_eq!(merge_settings(&base, &base, &current), current);
+    }
 
     fn args(command: &std::process::Command) -> Vec<String> {
         command

@@ -2410,6 +2410,7 @@ impl Workspace {
                                     this.toggle_favorite_model(cx);
                                 } else {
                                     this.select_model(value.clone(), cx);
+                                    this.remember_pick();
                                 }
                             }))
                     })
@@ -2685,6 +2686,7 @@ impl Workspace {
                 |this, value, cx| {
                     if let Ok(ix) = value.parse() {
                         this.select_agent(ix, cx);
+                        this.remember_pick();
                     }
                 },
             ))
