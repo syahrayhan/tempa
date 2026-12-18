@@ -192,6 +192,59 @@ pub fn push_branch(dir: &Path) -> Result<String> {
     Ok(out.text())
 }
 
+/// How many commits `HEAD` has that its upstream branch lacks; `None` when the branch has no
+/// upstream yet (or `HEAD` is detached), so it has never been pushed.
+pub fn commits_ahead_of_upstream(dir: &Path) -> Result<Option<u32>> {
+    let dir = absolute(dir)?;
+    let upstream = Git::new(
+        &dir,
+        [
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    )
+    .allow_exit(128)
+    .run()?;
+    if upstream.code != 0 || upstream.text().is_empty() {
+        return Ok(None);
+    }
+    let count = Git::new(&dir, ["rev-list", "--count", "@{upstream}..HEAD"])
+        .run()?
+        .text();
+    count
+        .parse()
+        .map(Some)
+        .map_err(|_| Error::Parse(format!("bad rev-list count: {count:?}")))
+}
+
+/// Subjects of the commits on `HEAD` since it left `base`, oldest first, at most `limit`.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when `base` is empty or starts with `-`.
+pub fn commit_subjects_since(dir: &Path, base: &str, limit: usize) -> Result<Vec<String>> {
+    if base.is_empty() || base.starts_with('-') {
+        return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));
+    }
+    let dir = absolute(dir)?;
+    let merge_base = Git::new(&dir, ["merge-base", "HEAD", base]).run()?.text();
+    let log = Git::new(&dir, ["log", "--reverse", "--format=%s"])
+        .arg(format!("{merge_base}..HEAD"))
+        .run()?
+        .text();
+    let mut subjects: Vec<String> = log
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    if subjects.len() > limit {
+        subjects.drain(..subjects.len() - limit);
+    }
+    Ok(subjects)
+}
+
 /// Fetches `origin` and prunes remote-tracking branches that no longer exist there.
 pub fn fetch_origin(dir: &Path) -> Result<()> {
     let dir = absolute(dir)?;

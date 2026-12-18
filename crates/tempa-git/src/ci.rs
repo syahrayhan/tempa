@@ -20,6 +20,11 @@ pub struct CiStatus {
     pub head_sha: String,
     /// Its checks, as `gh pr checks` reports them.
     pub checks: Vec<PrCheck>,
+    /// GitHub's `mergeable`: `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (still being worked out).
+    pub mergeable: String,
+    /// GitHub's `reviewDecision`: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty
+    /// when the repository asks for no review.
+    pub review_decision: String,
 }
 
 /// What the checks of a pull request add up to.
@@ -84,7 +89,7 @@ pub fn ci_status(dir: &Path) -> Result<Option<CiStatus>> {
         "pr",
         "view",
         "--json",
-        "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
+        "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergeable,reviewDecision",
     ]
     .iter()
     .map(|a| a.to_string())
@@ -103,12 +108,29 @@ pub fn ci_status(dir: &Path) -> Result<Option<CiStatus>> {
         return Err(cli_failed("gh", "pr view", &out));
     }
     let (pr, head_sha) = parse_github_pr_with_head(&out.stdout)?;
+    let (mergeable, review_decision) = parse_merge_facts(&out.stdout)?;
     let checks = pr_checks(&dir)?;
     Ok(Some(CiStatus {
         pr,
         head_sha,
         checks,
+        mergeable,
+        review_decision,
     }))
+}
+
+/// `mergeable` and `reviewDecision` of `gh pr view --json ...` output, upper-cased; a missing
+/// or `null` field reads as empty.
+pub fn parse_merge_facts(json: &str) -> Result<(String, String)> {
+    let value = parse_json(json)?;
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    };
+    Ok((text("mergeable"), text("reviewDecision")))
 }
 
 /// Parses `gh pr view --json ...,headRefOid` into the PR and its head SHA.
@@ -326,5 +348,19 @@ mod tests {
         .unwrap();
         assert_eq!((pr.number, head.as_str()), (5, "abc123"));
         assert!(parse_github_pr_with_head(r#"{"number":5}"#).is_err());
+    }
+
+    #[test]
+    fn merge_facts() {
+        assert_eq!(
+            parse_merge_facts(r#"{"mergeable":"conflicting","reviewDecision":"APPROVED"}"#)
+                .unwrap(),
+            ("CONFLICTING".to_string(), "APPROVED".to_string())
+        );
+        assert_eq!(
+            parse_merge_facts(r#"{"reviewDecision":null}"#).unwrap(),
+            (String::new(), String::new())
+        );
+        assert!(parse_merge_facts("nope").is_err());
     }
 }

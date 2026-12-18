@@ -1,7 +1,8 @@
 mod common;
 
 use tempa_git::{
-    Error, commit_staged, discard_file, fetch_origin, push_branch, stage_file, unstage_file,
+    Error, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,
+    fetch_origin, push_branch, stage_file, unstage_file,
 };
 
 #[test]
@@ -171,4 +172,47 @@ fn push_without_origin_fails_and_fetch_without_origin_fails() {
     let t = repo!(committed);
     assert!(push_branch(&t.root).is_err());
     assert!(fetch_origin(&t.root).is_err());
+}
+
+#[test]
+fn commits_ahead_counts_unpushed_work() {
+    let t = repo!(committed);
+    let (_keep, _bare) = with_bare_origin(&t);
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    // Never pushed: no upstream yet.
+    assert_eq!(commits_ahead_of_upstream(&t.root).unwrap(), None);
+    push_branch(&t.root).unwrap();
+    assert_eq!(commits_ahead_of_upstream(&t.root).unwrap(), Some(0));
+    t.write("a.txt", "a\n");
+    t.commit_all("one");
+    t.write("b.txt", "b\n");
+    t.commit_all("two");
+    assert_eq!(commits_ahead_of_upstream(&t.root).unwrap(), Some(2));
+    push_branch(&t.root).unwrap();
+    assert_eq!(commits_ahead_of_upstream(&t.root).unwrap(), Some(0));
+}
+
+#[test]
+fn commit_subjects_since_the_base() {
+    let t = repo!(committed);
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    assert!(
+        commit_subjects_since(&t.root, "main", 10)
+            .unwrap()
+            .is_empty()
+    );
+    for subject in ["one", "two", "three"] {
+        t.write(&format!("{subject}.txt"), "x\n");
+        t.commit_all(subject);
+    }
+    assert_eq!(
+        commit_subjects_since(&t.root, "main", 10).unwrap(),
+        ["one", "two", "three"]
+    );
+    // The newest are kept when there are more than asked for.
+    assert_eq!(
+        commit_subjects_since(&t.root, "main", 2).unwrap(),
+        ["two", "three"]
+    );
+    assert!(commit_subjects_since(&t.root, "-x", 2).is_err());
 }

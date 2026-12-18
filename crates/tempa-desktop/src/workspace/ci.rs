@@ -78,7 +78,7 @@ impl Workspace {
     }
 
     /// Whether a turn is running or being planned on `thread_id`.
-    fn thread_busy(&self, thread_id: &ThreadId) -> bool {
+    pub(super) fn thread_busy(&self, thread_id: &ThreadId) -> bool {
         self.preparing.contains(thread_id)
             || self
                 .live
@@ -144,7 +144,7 @@ impl Workspace {
 
     /// The agent a session of `hint` ran on, with its model; otherwise the
     /// agent picked in the composer.
-    fn agent_for(&self, hint: SessionHint) -> Option<(AgentChoice, Option<String>)> {
+    pub(super) fn agent_for(&self, hint: SessionHint) -> Option<(AgentChoice, Option<String>)> {
         let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
         if let Some((provider, model)) = hint
             && let Some(agent) = self
@@ -292,7 +292,7 @@ impl Workspace {
 }
 
 /// Provider and model of the thread's active session, if it has one.
-fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint {
+pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint {
     let thread = engine.store().get_thread(thread_id).ok()??;
     let session = engine
         .store()

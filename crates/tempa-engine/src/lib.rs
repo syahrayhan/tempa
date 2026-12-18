@@ -6,7 +6,8 @@
 //! middle of a thread ([`tempa_handoff`]), records what the agent does into
 //! the thread history ([`TurnRecorder`]), forks threads and merges them back,
 //! runs best-of-N comparisons of several agents on one task, watches the CI
-//! of a thread's pull request (auto-fix) and starts threads from issues,
+//! of a thread's pull request (auto-fix), ships a branch from push to merge
+//! (Ship it) and starts threads from issues,
 //! keeps code-anchored memory ([`tempa_memory`]) and exposes change review
 //! (changes, diffs, checkpoints).
 //!
@@ -55,6 +56,7 @@ mod rewind;
 mod schedule;
 mod settings;
 mod sha256;
+mod ship;
 mod side_chat;
 mod spec;
 mod spotlight;
@@ -109,6 +111,7 @@ pub use settings::{
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     merge_settings, normalize_trigger, workflows_matching,
 };
+pub use ship::{MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use spec::{
     SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,
