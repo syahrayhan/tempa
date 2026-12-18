@@ -62,10 +62,12 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let auto_fix = self.auto_fix_state();
+        let auto_send = self.auto_send_state();
         let ship = self.ship_status();
         let view = cx.new(|cx| {
             let mut view = PrView::new(workdir, window, cx);
             view.set_auto_fix(auto_fix, cx);
+            view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
             view
         });
@@ -79,6 +81,8 @@ impl Workspace {
                     }
                     PrViewEvent::SetAutoFix(enabled) => this.set_auto_fix(*enabled, cx),
                     PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
+                    PrViewEvent::SetAutoSendReview(enabled) => this.set_auto_send(*enabled, cx),
+                    PrViewEvent::SendReview => this.send_review_now(window, cx),
                     PrViewEvent::Ship(true) => this.confirm_ship(window, cx),
                     PrViewEvent::Ship(false) => this.stop_shipping(cx),
                     PrViewEvent::StartFromIssue(issue) => {

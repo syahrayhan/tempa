@@ -1,8 +1,10 @@
 //! Ship it: one action that takes a worktree chat from "the agent is done"
 //! to "merged". Tempa commits what the agent left, pushes the branch, opens a
 //! pull request, sends failing CI back to the agent (at most
-//! [`MAX_SHIP_FIXES`] times), marks a draft ready, and squash-merges once the
-//! checks pass and no review blocks it. GitHub only, through `gh`.
+//! [`MAX_SHIP_FIXES`] times) and new review comments from the repository's
+//! team (at most [`MAX_FEEDBACK_ROUNDS`] times), marks a draft ready, and
+//! squash-merges once the checks pass and no review blocks it. GitHub only,
+//! through `gh`.
 //!
 //! The engine decides and does the git and `gh` work; the UI calls
 //! [`Engine::ship_step`] on an idle chat every few seconds, starts a turn for
@@ -20,6 +22,9 @@ use crate::error::{Error, Result};
 
 /// How many CI fixes go to the agent before shipping stops and asks the user.
 pub const MAX_SHIP_FIXES: u32 = 3;
+
+/// How many rounds of review comments go to the agent before shipping stops.
+pub const MAX_FEEDBACK_ROUNDS: u32 = 5;
 
 /// How long after a push "no checks reported" still means "checks haven't
 /// started yet" rather than "this repository has no CI".
@@ -44,6 +49,9 @@ struct ShipRecord {
     /// Signature of the CI round the last fix was for.
     #[serde(default)]
     last_fix: Option<String>,
+    /// Rounds of review comments sent since shipping started.
+    #[serde(default)]
+    feedback_rounds: u32,
     /// When Tempa last pushed the branch.
     #[serde(default)]
     pushed_at: TimestampMs,
@@ -79,6 +87,13 @@ pub enum ShipStep {
         signature: String,
         prompt: String,
     },
+    /// Send this review feedback to the chat's agent, then call
+    /// [`Engine::record_ship_feedback_sent`] with the ids.
+    Feedback {
+        pr_number: u64,
+        ids: Vec<String>,
+        prompt: String,
+    },
     /// The pull request merged; shipping is over.
     Merged { pr_number: u64, url: String },
     /// Shipping stopped and needs the user; the text says why.
@@ -94,10 +109,12 @@ struct PrFacts {
     review_decision: String,
     verdict: CiVerdict,
     head_sha: String,
+    /// Whether the team left review feedback the agent hasn't seen.
+    new_feedback: bool,
 }
 
 impl PrFacts {
-    fn of(status: &CiStatus) -> Self {
+    fn of(status: &CiStatus, new_feedback: bool) -> Self {
         Self {
             state: status.pr.state.clone(),
             is_draft: status.pr.is_draft,
@@ -105,6 +122,7 @@ impl PrFacts {
             review_decision: status.review_decision.clone(),
             verdict: tempa_git::ci_verdict(&status.checks),
             head_sha: status.head_sha.clone(),
+            new_feedback,
         }
     }
 }
@@ -120,6 +138,7 @@ enum Decision {
         signature: String,
         failed: Vec<PrCheck>,
     },
+    Feedback,
     Merge,
 }
 
@@ -148,10 +167,6 @@ fn decide(record: &ShipRecord, facts: &PrFacts, number: u64, now: TimestampMs) -
         ));
     }
     match &facts.verdict {
-        CiVerdict::Pending => return Decision::Wait("Waiting for checks to finish.".to_owned()),
-        CiVerdict::NoChecks if now.saturating_sub(record.pushed_at) < CHECKS_GRACE_MS => {
-            return Decision::Wait("Waiting for checks to start.".to_owned());
-        }
         CiVerdict::Failing(failed) => {
             let signature = failure_signature(&facts.head_sha, failed);
             if record.last_fix.as_deref() == Some(signature.as_str()) {
@@ -171,12 +186,30 @@ fn decide(record: &ShipRecord, facts: &PrFacts, number: u64, now: TimestampMs) -
                 failed: failed.clone(),
             };
         }
-        CiVerdict::NoChecks | CiVerdict::Passing => {}
+        CiVerdict::Pending | CiVerdict::NoChecks | CiVerdict::Passing => {}
+    }
+    if facts.new_feedback {
+        if record.feedback_rounds >= MAX_FEEDBACK_ROUNDS {
+            return Decision::Stop(format!(
+                "Reviewers are still commenting after {MAX_FEEDBACK_ROUNDS} rounds. Look at PR #{number}."
+            ));
+        }
+        return Decision::Feedback;
+    }
+    match &facts.verdict {
+        CiVerdict::Pending => return Decision::Wait("Waiting for checks to finish.".to_owned()),
+        CiVerdict::NoChecks if now.saturating_sub(record.pushed_at) < CHECKS_GRACE_MS => {
+            return Decision::Wait("Waiting for checks to start.".to_owned());
+        }
+        _ => {}
     }
     if facts.mergeable == "UNKNOWN" {
         return Decision::Wait("Waiting for GitHub to check that the PR can merge.".to_owned());
     }
     match facts.review_decision.as_str() {
+        "CHANGES_REQUESTED" if record.feedback_rounds > 0 => Decision::Wait(format!(
+            "The agent worked on the requested changes. PR #{number} is waiting for the reviewer."
+        )),
         "CHANGES_REQUESTED" => {
             Decision::Stop(format!("A reviewer asked for changes on PR #{number}."))
         }
@@ -289,6 +322,15 @@ impl Engine {
         self.save_ship_record(thread_id, &record)
     }
 
+    /// Remembers that review feedback `ids` went to the agent.
+    pub fn record_ship_feedback_sent(&self, thread_id: &ThreadId, ids: &[String]) -> Result<()> {
+        self.record_feedback_sent(thread_id, ids)?;
+        let mut record = self.ship_record(thread_id)?;
+        record.feedback_rounds = record.feedback_rounds.saturating_add(1);
+        record.note = "The agent is working on the review comments.".to_owned();
+        self.save_ship_record(thread_id, &record)
+    }
+
     /// Takes the next step of shipping `thread_id`. Blocking (runs `git` and
     /// `gh`); call it off the UI thread, and only while no turn runs on the
     /// chat, so Tempa never commits half of the agent's work.
@@ -312,7 +354,7 @@ impl Engine {
                 record.note = why.clone();
             }
             ShipStep::Progress(note) | ShipStep::Waiting(note) => record.note = note.clone(),
-            ShipStep::Fix { .. } | ShipStep::Off => {}
+            ShipStep::Fix { .. } | ShipStep::Feedback { .. } | ShipStep::Off => {}
         }
         self.save_ship_record(thread_id, &record)?;
         Ok(step)
@@ -380,7 +422,14 @@ impl Engine {
                 capitalize(&done.join(" and "))
             )));
         }
-        match decide(record, &PrFacts::of(&status), number, now_ms()) {
+        let feedback = if status.pr.state == "OPEN" {
+            let items = tempa_git::pr_feedback(&dir, number)?;
+            self.unsent_feedback(thread_id, &status.pr, &items, true)?
+        } else {
+            None
+        };
+        let facts = PrFacts::of(&status, feedback.is_some());
+        match decide(record, &facts, number, now_ms()) {
             Decision::Merged => Ok(ShipStep::Merged {
                 pr_number: number,
                 url: status.pr.url,
@@ -403,6 +452,14 @@ impl Engine {
                     prompt: fix.prompt,
                 })
             }
+            Decision::Feedback => match feedback {
+                Some(batch) => Ok(ShipStep::Feedback {
+                    pr_number: number,
+                    ids: batch.ids,
+                    prompt: batch.prompt,
+                }),
+                None => Ok(ShipStep::Waiting("Looking at review comments.".to_owned())),
+            },
             Decision::Merge => match tempa_git::merge_pr(&dir, number) {
                 Ok(_) => Ok(ShipStep::Merged {
                     pr_number: number,
@@ -480,6 +537,7 @@ mod tests {
             review_decision: String::new(),
             verdict,
             head_sha: "abc".into(),
+            new_feedback: false,
         }
     }
 
@@ -615,6 +673,40 @@ mod tests {
             Decision::Stop(why) => assert!(why.contains("3 fixes"), "{why}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn review_feedback_goes_to_the_agent_before_merging() {
+        let mut record = active();
+        let commented = PrFacts {
+            new_feedback: true,
+            ..facts(CiVerdict::Pending)
+        };
+        assert_eq!(decide(&record, &commented, 7, 10_000), Decision::Feedback);
+        // Failing checks come first.
+        let both = PrFacts {
+            new_feedback: true,
+            ..facts(failing("test"))
+        };
+        assert!(matches!(
+            decide(&record, &both, 7, 10_000),
+            Decision::Fix { .. }
+        ));
+        // After the agent worked on requested changes, Tempa waits for the reviewer.
+        let changes = PrFacts {
+            review_decision: "CHANGES_REQUESTED".into(),
+            ..facts(CiVerdict::Passing)
+        };
+        record.feedback_rounds = 1;
+        assert!(matches!(
+            decide(&record, &changes, 7, 10_000),
+            Decision::Wait(_)
+        ));
+        record.feedback_rounds = MAX_FEEDBACK_ROUNDS;
+        assert!(matches!(
+            decide(&record, &commented, 7, 10_000),
+            Decision::Stop(_)
+        ));
     }
 
     #[test]

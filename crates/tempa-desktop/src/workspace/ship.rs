@@ -1,6 +1,7 @@
 //! Ship it: takes a worktree chat from "done" to "merged". Tempa commits
 //! and pushes, opens the pull request, sends failing checks back to the
-//! chat's agent and squash-merges once they pass (see
+//! chat's agent, and review comments from the repository's team, and
+//! squash-merges once they pass (see
 //! [`tempa_engine::ShipStep`]). Started from `/ship` or the pull request
 //! panel; `/ship stop` ends it.
 
@@ -77,8 +78,9 @@ impl Workspace {
                 .title("Ship this chat?")
                 .description(
                     "Tempa commits what the agent left, pushes the branch and opens a pull \
-                     request. Failing checks go back to the agent, at most 3 times. When the \
-                     checks pass and no review blocks it, Tempa squash-merges the pull request.",
+                     request. Failing checks go back to the agent, at most 3 times, and so do \
+                     review comments from the repository's team. When the checks pass and no \
+                     review blocks it, Tempa squash-merges the pull request.",
                 )
                 .confirm()
                 .ok_text("Ship it")
@@ -177,6 +179,24 @@ impl Workspace {
                     self.notice = Some(
                         format!(
                             "Checks failed on PR #{pr_number}. Sent the failing log to \
+                             \u{201c}{title}\u{201d}."
+                        )
+                        .into(),
+                    );
+                }
+            }
+            ShipStep::Feedback {
+                pr_number,
+                ids,
+                prompt,
+            } => {
+                if self.send_ship_fix(thread_id, prompt, hint, window, cx) {
+                    if let Err(error) = self.engine.record_ship_feedback_sent(thread_id, &ids) {
+                        log::warn!("couldn't record the review comments for {thread_id}: {error}");
+                    }
+                    self.notice = Some(
+                        format!(
+                            "New review comments on PR #{pr_number}. Sent them to \
                              \u{201c}{title}\u{201d}."
                         )
                         .into(),

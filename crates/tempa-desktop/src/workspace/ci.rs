@@ -1,8 +1,9 @@
 //! PR watch: sends failing CI logs to the thread that owns the branch
-//! (opt-in auto-fix, or "Fix with agent" by hand), and starts threads from
-//! issues picked in the pull request panel.
+//! (opt-in auto-fix, or "Fix with agent" by hand), and new review comments
+//! with auto-send on, and starts threads from issues picked in the pull
+//! request panel.
 
-use tempa_engine::{CiFix, CiWatch, PowerProfile};
+use tempa_engine::{CiFix, CiWatch, FeedbackBatch, PowerProfile};
 use tempa_git::IssueInfo;
 
 use super::*;
@@ -11,7 +12,7 @@ use super::*;
 const CI_WATCH_SECS: u64 = 120;
 
 /// The provider and model of a thread's active session.
-type SessionHint = Option<(String, String)>;
+pub(super) type SessionHint = Option<(String, String)>;
 
 impl Workspace {
     /// Starts the background loop that watches the CI of every thread with
@@ -33,24 +34,41 @@ impl Workspace {
                 let engine = engine.clone();
                 let found = cx
                     .background_spawn(async move {
-                        let mut found: Vec<(ThreadId, CiFix, SessionHint)> = Vec::new();
+                        let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
                         for thread_id in candidates {
                             match engine.watch_ci(&thread_id) {
                                 Ok(CiWatch::Fix(fix)) => {
                                     let hint = session_hint(&engine, &thread_id);
-                                    found.push((thread_id, fix, hint));
+                                    found.push((thread_id, Found::Fix(fix), hint));
+                                    // Failing checks first; the comments wait a round.
+                                    continue;
                                 }
                                 Ok(_) => {}
                                 // Offline, `gh` signed out: try again next round.
                                 Err(error) => log::debug!("CI watch of {thread_id}: {error}"),
+                            }
+                            match engine.watch_review(&thread_id) {
+                                Ok(Some(batch)) => {
+                                    let hint = session_hint(&engine, &thread_id);
+                                    found.push((thread_id, Found::Review(batch), hint));
+                                }
+                                Ok(None) => {}
+                                Err(error) => log::debug!("review watch of {thread_id}: {error}"),
                             }
                         }
                         found
                     })
                     .await;
                 let delivered = this.update_in(cx, |this, window, cx| {
-                    for (thread_id, fix, hint) in found {
-                        this.deliver_ci_fix(&thread_id, fix, hint, window, cx);
+                    for (thread_id, found, hint) in found {
+                        match found {
+                            Found::Fix(fix) => {
+                                this.deliver_ci_fix(&thread_id, fix, hint, window, cx)
+                            }
+                            Found::Review(batch) => {
+                                this.deliver_review(&thread_id, batch, hint, window, cx)
+                            }
+                        }
                     }
                     cx.notify();
                 });
@@ -289,6 +307,12 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// What a round of the PR watch found for one thread.
+enum Found {
+    Fix(CiFix),
+    Review(FeedbackBatch),
 }
 
 /// Provider and model of the thread's active session, if it has one.

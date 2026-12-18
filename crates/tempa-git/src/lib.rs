@@ -19,6 +19,7 @@ mod checkpoint;
 mod ci;
 mod commit;
 mod error;
+mod feedback;
 mod git;
 mod issues;
 mod patch;
@@ -48,6 +49,7 @@ pub use commit::{
     fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
+pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
 pub use git::is_git_available;
 pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
