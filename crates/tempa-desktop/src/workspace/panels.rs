@@ -83,6 +83,7 @@ impl Workspace {
                     PrViewEvent::FixChecks => this.fix_checks_now(window, cx),
                     PrViewEvent::SetAutoSendReview(enabled) => this.set_auto_send(*enabled, cx),
                     PrViewEvent::SendReview => this.send_review_now(window, cx),
+                    PrViewEvent::UpdateBranch => this.update_from_base(window, cx),
                     PrViewEvent::Ship(true) => this.confirm_ship(window, cx),
                     PrViewEvent::Ship(false) => this.stop_shipping(cx),
                     PrViewEvent::StartFromIssue(issue) => {

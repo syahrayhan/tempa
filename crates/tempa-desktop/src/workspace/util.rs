@@ -444,10 +444,11 @@ pub(super) enum SlashCommand {
     Btw,
     Multitask,
     Ship,
+    Update,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 26] = [
+    pub(super) const ALL: [SlashCommand; 27] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -474,6 +475,7 @@ impl SlashCommand {
         SlashCommand::Btw,
         SlashCommand::Multitask,
         SlashCommand::Ship,
+        SlashCommand::Update,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -504,6 +506,7 @@ impl SlashCommand {
             SlashCommand::Btw => "/btw",
             SlashCommand::Multitask => "/multitask",
             SlashCommand::Ship => "/ship",
+            SlashCommand::Update => "/update",
         }
     }
 
@@ -548,6 +551,9 @@ impl SlashCommand {
             }
             SlashCommand::Ship => {
                 "Push, open a PR, fix failing checks and merge: /ship, or /ship stop"
+            }
+            SlashCommand::Update => {
+                "Merge the base branch into this chat's branch; the agent resolves conflicts"
             }
         }
     }

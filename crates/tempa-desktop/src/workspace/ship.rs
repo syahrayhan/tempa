@@ -79,8 +79,9 @@ impl Workspace {
                 .description(
                     "Tempa commits what the agent left, pushes the branch and opens a pull \
                      request. Failing checks go back to the agent, at most 3 times, and so do \
-                     review comments from the repository's team. When the checks pass and no \
-                     review blocks it, Tempa squash-merges the pull request.",
+                     review comments from the repository's team and merge conflicts with the \
+                     base branch. When the checks pass and no review blocks it, Tempa \
+                     squash-merges the pull request.",
                 )
                 .confirm()
                 .ok_text("Ship it")
@@ -198,6 +199,20 @@ impl Workspace {
                         format!(
                             "New review comments on PR #{pr_number}. Sent them to \
                              \u{201c}{title}\u{201d}."
+                        )
+                        .into(),
+                    );
+                }
+            }
+            ShipStep::Conflicts { pr_number, prompt } => {
+                if self.send_ship_fix(thread_id, prompt, hint, window, cx) {
+                    if let Err(error) = self.engine.record_ship_conflicts_sent(thread_id) {
+                        log::warn!("couldn't record the ship conflicts for {thread_id}: {error}");
+                    }
+                    self.notice = Some(
+                        format!(
+                            "PR #{pr_number} conflicts with its base branch. Sent the conflicts \
+                             to \u{201c}{title}\u{201d}."
                         )
                         .into(),
                     );

@@ -452,6 +452,7 @@ mod browser;
 mod checks;
 mod ci;
 mod compare;
+mod conflicts;
 mod cross_review;
 mod git;
 mod import;
