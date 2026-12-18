@@ -36,6 +36,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 - **Custom Providers & Binary Overrides**: Add any custom ACP binary/args or override paths directly in **Settings → Providers**, with an embedded **Interactive Auth Terminal** for CLI login.
 - **Portable Context Handoff** (`tempa-handoff`): Switch providers or models mid-conversation with budgeted, lossless history handoff—no summarization drift.
 - **Subagent Delegation & Forking**: Fork any thread, delegate parallel subagent tasks (`/delegate`), track child thread status from the parent, and merge work back cleanly.
+- **Continue After a Restart**: A turn cut off because Tempa closed gets a **Continue** card (or `/continue`) that hands the same agent its original request to finish, and **Continue interrupted turns** does it by itself at launch.
 - **Agents Managing Chats**: With **Let agents start and message chats** on, Tempa's MCP server lets an agent start chats in its own project (each in its own worktree by default), send them work, check on them and wait for their replies (`create_chat`, `send_message`, `chat_status`, `wait_for_chat`). The open app runs each queued message once the chat is idle.
 - **Runtime & Interaction Modes**: Choose between `Approval`, `Auto-edits` (strictly scoped to verified file edits), `Auto`, and `Full access`, paired with `Default` or `Plan` interaction modes.
 

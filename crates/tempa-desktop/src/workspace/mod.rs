@@ -398,6 +398,9 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
+    /// Chats whose last turn Tempa's closing cut off, until it is continued
+    /// or dismissed.
+    interrupted: HashMap<ThreadId, tempa_engine::InterruptedTurn>,
     /// Projects whose unapproved scripts card was put off for this session.
     scripts_put_off: HashSet<ProjectId>,
     /// New worktree threads whose setup script waits for the user to allow it.
@@ -457,6 +460,7 @@ mod conflicts;
 mod cross_review;
 mod git;
 mod import;
+mod interrupted;
 mod markers;
 mod mentions;
 mod merged;
@@ -753,6 +757,7 @@ impl Workspace {
             mention_files: None,
             mention_loading: None,
             resumes: HashMap::new(),
+            interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
             setup_waiting: HashSet::new(),
             importer: None,
@@ -789,6 +794,7 @@ impl Workspace {
         if !this.settings.onboarding_completed && this.projects.is_empty() {
             this.open_onboarding(window, cx);
         }
+        this.start_interrupted(window, cx);
         this.start_ci_watch(window, cx);
         this.start_agent_requests(window, cx);
         this.start_ship_watch(window, cx);

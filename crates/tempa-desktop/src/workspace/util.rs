@@ -445,10 +445,11 @@ pub(super) enum SlashCommand {
     Multitask,
     Ship,
     Update,
+    Continue,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 27] = [
+    pub(super) const ALL: [SlashCommand; 28] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -476,6 +477,7 @@ impl SlashCommand {
         SlashCommand::Multitask,
         SlashCommand::Ship,
         SlashCommand::Update,
+        SlashCommand::Continue,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -507,6 +509,7 @@ impl SlashCommand {
             SlashCommand::Multitask => "/multitask",
             SlashCommand::Ship => "/ship",
             SlashCommand::Update => "/update",
+            SlashCommand::Continue => "/continue",
         }
     }
 
@@ -554,6 +557,9 @@ impl SlashCommand {
             }
             SlashCommand::Update => {
                 "Merge the base branch into this chat's branch; the agent resolves conflicts"
+            }
+            SlashCommand::Continue => {
+                "Continue the turn that stopped when Tempa closed, with the same agent"
             }
         }
     }

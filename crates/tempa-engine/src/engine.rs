@@ -123,7 +123,8 @@ impl Engine {
     ///
     /// No agent process survives a restart, so a run recorded as running can
     /// never finish. Each one is marked interrupted and its thread returns to
-    /// idle. Returns how many threads were settled.
+    /// idle, and the latest one is remembered so it can be continued (see
+    /// [`Engine::interrupted_turns`]). Returns how many threads were settled.
     ///
     /// Call this only when no turn is live, which is why [`Engine::open`]
     /// does it once at startup.
@@ -139,11 +140,39 @@ impl Engine {
                     continue;
                 }
                 let now = now_ms();
+                let mut latest: Option<crate::InterruptedTurn> = None;
                 for run in store.list_runs(&thread.id)? {
                     if run.status == RunStatus::Running {
                         store.finish_run(&run.id, RunStatus::Interrupted, now)?;
+                        let items = store.list_items(&thread.id)?;
+                        let request = items
+                            .iter()
+                            .find(|item| {
+                                item.run_id.as_ref() == Some(&run.id)
+                                    && item.kind == tempa_core::ItemKind::UserMessage
+                            })
+                            .map(|item| item.text.clone())
+                            .unwrap_or_default();
+                        let (provider, model) = store
+                            .get_session(&run.session_id)?
+                            .map(|session| (session.provider, session.model))
+                            .unwrap_or_default();
+                        if latest
+                            .as_ref()
+                            .is_none_or(|turn| turn.interrupted_at <= run.started_at)
+                        {
+                            latest = Some(crate::InterruptedTurn {
+                                thread_id: thread.id.clone(),
+                                run_id: run.id.clone(),
+                                request,
+                                provider,
+                                model,
+                                // When the run began, to pick the latest; set below.
+                                interrupted_at: run.started_at,
+                            });
+                        }
                         // Items the dead run left streaming can never complete.
-                        for item in store.list_items(&thread.id)? {
+                        for item in items {
                             if item.run_id.as_ref() == Some(&run.id)
                                 && item.status == ItemStatus::InProgress
                             {
@@ -169,6 +198,10 @@ impl Engine {
                             created_at: now,
                         })?;
                     }
+                }
+                if let Some(mut turn) = latest {
+                    turn.interrupted_at = now;
+                    self.remember_interrupted_turn(&turn)?;
                 }
                 thread.status = ThreadStatus::Idle;
                 thread.updated_at = now;

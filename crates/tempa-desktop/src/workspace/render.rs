@@ -3104,6 +3104,10 @@ impl Workspace {
             out.push(resume);
         }
 
+        if let Some(interrupted) = self.render_interrupted(open, cx) {
+            out.push(interrupted);
+        }
+
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }

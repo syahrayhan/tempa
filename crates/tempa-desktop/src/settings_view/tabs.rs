@@ -391,6 +391,12 @@ impl SettingsView {
             |s, v| s.resume_after_limit = v,
             cx,
         );
+        let continue_interrupted = self.toggle(
+            "continue-interrupted-turns",
+            s.continue_interrupted_turns,
+            |s, v| s.continue_interrupted_turns = v,
+            cx,
+        );
         let share_chats = self.toggle(
             "share-chats-with-agents",
             s.share_chats_with_agents,
@@ -513,6 +519,15 @@ impl SettingsView {
                             "Continue after usage limit",
                             Some("Resume automatically when a rate limit resets".into()),
                             resume,
+                        ),
+                        setting_row(
+                            &look,
+                            "Continue interrupted turns",
+                            Some(
+                                "At launch, carry on turns that stopped because Tempa closed"
+                                    .into(),
+                            ),
+                            continue_interrupted,
                         ),
                         setting_row(
                             &look,
