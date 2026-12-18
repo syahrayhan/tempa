@@ -466,6 +466,7 @@ mod queue;
 mod render;
 mod repos;
 mod resume;
+mod review;
 mod rewind;
 mod scripts;
 mod ship;

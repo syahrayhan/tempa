@@ -27,7 +27,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_git::{IssueInfo, PrCheck, PrHost, PullRequestInfo, check_failed};
+use tempa_git::{
+    FeedbackItem, FeedbackKind, IssueInfo, PrCheck, PrHost, PullRequestInfo, check_failed,
+};
 
 use crate::theme::{self, Palette};
 
@@ -52,6 +54,10 @@ pub enum PrViewEvent {
     StartFromIssue(IssueInfo),
     /// The user asked to start (`true`) or stop (`false`) shipping the thread's branch.
     Ship(bool),
+    /// The user turned auto-send of review comments on or off.
+    SetAutoSendReview(bool),
+    /// The user asked to send the PR's review comments to the thread's agent now.
+    SendReview,
 }
 
 /// What the left pane lists.
@@ -114,6 +120,7 @@ struct Overview {
     host: PrHost,
     current: Result<Option<PullRequestInfo>, String>,
     checks: Result<Vec<PrCheck>, String>,
+    feedback: Result<Vec<FeedbackItem>, String>,
 }
 
 /// A panel that lists, inspects, checks out and creates pull requests.
@@ -128,6 +135,9 @@ pub struct PrView {
     current_error: Option<SharedString>,
     checks: Vec<PrCheck>,
     checks_error: Option<SharedString>,
+    /// Unresolved review comments on the current branch's PR (GitHub only).
+    feedback: Vec<FeedbackItem>,
+    feedback_error: Option<SharedString>,
     detail_loading: bool,
     /// PR chosen in the list; `None` shows the current branch's PR.
     selected: Option<u64>,
@@ -154,6 +164,8 @@ pub struct PrView {
     issues_revision: u64,
     /// Auto-fix state of the thread's PR; `None` hides the switch (no worktree of its own).
     auto_fix: Option<bool>,
+    /// Auto-send state of review comments; `None` hides the switch.
+    auto_send: Option<bool>,
     /// Ship it state of the thread: `(shipping, note)`; `None` hides the button.
     ship: Option<(bool, SharedString)>,
     /// Bumped by every load; older answers are dropped.
@@ -189,6 +201,8 @@ impl PrView {
             current_error: None,
             checks: Vec::new(),
             checks_error: None,
+            feedback: Vec::new(),
+            feedback_error: None,
             detail_loading: false,
             selected: None,
             checking_out: None,
@@ -208,6 +222,7 @@ impl PrView {
             issues_loaded: false,
             issues_revision: 0,
             auto_fix: None,
+            auto_send: None,
             ship: None,
             revision: 0,
             action_revision: 0,
@@ -230,6 +245,8 @@ impl PrView {
         self.current_error = None;
         self.checks.clear();
         self.checks_error = None;
+        self.feedback.clear();
+        self.feedback_error = None;
         self.selected = None;
         self.checking_out = None;
         self.merging = None;
@@ -266,6 +283,12 @@ impl PrView {
     }
 
     /// Shows the auto-fix switch with `state`, or hides it with `None`.
+    /// Shows the auto-send switch of review comments; `None` hides it.
+    pub fn set_auto_send(&mut self, state: Option<bool>, cx: &mut Context<Self>) {
+        self.auto_send = state;
+        cx.notify();
+    }
+
     pub fn set_auto_fix(&mut self, state: Option<bool>, cx: &mut Context<Self>) {
         self.auto_fix = state;
         cx.notify();
@@ -357,10 +380,18 @@ impl PrView {
                         Ok(Some(_)) => tempa_git::pr_checks(&detail_dir).map_err(|e| e.to_string()),
                         _ => Ok(Vec::new()),
                     };
+                    let feedback = match &current {
+                        Ok(Some(pr)) if host == PrHost::GitHub && pr.state == "OPEN" => {
+                            tempa_git::pr_feedback(&detail_dir, pr.number)
+                                .map_err(|e| e.to_string())
+                        }
+                        _ => Ok(Vec::new()),
+                    };
                     Overview {
                         host,
                         current,
                         checks,
+                        feedback,
                     }
                 })
                 .await;
@@ -388,6 +419,16 @@ impl PrView {
                     Err(error) => {
                         this.checks.clear();
                         this.checks_error = Some(error.into());
+                    }
+                }
+                match overview.feedback {
+                    Ok(feedback) => {
+                        this.feedback = feedback;
+                        this.feedback_error = None;
+                    }
+                    Err(error) => {
+                        this.feedback.clear();
+                        this.feedback_error = Some(error.into());
                     }
                 }
                 cx.notify();
@@ -1162,6 +1203,84 @@ impl PrView {
                     ),
             )
             .child(self.render_checks(is_current, &palette, cx))
+            .when(is_current && pr.state == "OPEN", |this| {
+                this.child(self.render_feedback(&palette, cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_feedback(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: SharedString| div().text_sm().text_color(muted).child(text);
+        let github = self.host == Some(PrHost::GitHub);
+        let body: AnyElement = if !github {
+            note("Review comments are available for GitHub only.".into()).into_any_element()
+        } else if self.detail_loading {
+            h_flex()
+                .gap_2()
+                .child(Spinner::new())
+                .child(note("Loading review comments\u{2026}".into()))
+                .into_any_element()
+        } else if let Some(error) = self.feedback_error.clone() {
+            div()
+                .text_sm()
+                .text_color(palette.removed)
+                .child(error)
+                .into_any_element()
+        } else if self.feedback.is_empty() {
+            note("No open review comments.".into()).into_any_element()
+        } else {
+            v_flex()
+                .gap_2()
+                .children(
+                    self.feedback
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, item)| feedback_row(ix, item, palette, cx)),
+                )
+                .into_any_element()
+        };
+        let can_send = github && !self.detail_loading && !self.feedback.is_empty();
+        let auto_send = self.auto_send.filter(|_| github);
+        v_flex()
+            .gap_3()
+            .pt_4()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().font_medium().child("Review Comments"))
+                    .child(div().flex_1())
+                    .when(can_send, |this| {
+                        this.child(
+                            Button::new("pr-send-review")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::Sparkles)
+                                .label("Send to agent")
+                                .tooltip("Send the comments not sent yet to this thread's agent")
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::SendReview)),
+                                ),
+                        )
+                    })
+                    .when_some(auto_send, |this, on| {
+                        this.child(Switch::new("pr-autosend").checked(on).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.auto_send = Some(*checked);
+                                cx.emit(PrViewEvent::SetAutoSendReview(*checked));
+                                cx.notify();
+                            },
+                        )))
+                        .child(div().text_sm().child("Auto-send"))
+                    }),
+            )
+            .when(auto_send == Some(true), |this| {
+                this.child(note(AUTO_SEND_NOTE.into()))
+            })
+            .child(body)
             .into_any_element()
     }
 
@@ -1291,6 +1410,85 @@ impl Render for PrView {
 const AUTO_FIX_NOTE: &str = "Auto-fix is on: when every check has finished and one failed, \
      Tempa sends the failing log to this thread once per push, at most 3 times in a row.";
 
+/// What the review comments section says while auto-send is on.
+const AUTO_SEND_NOTE: &str = "Auto-send is on: new comments from the repository's team go to \
+     this thread's agent while the app is open. Comments from other people wait for Send to agent.";
+
+/// How much of a comment the panel shows.
+const FEEDBACK_PREVIEW_CHARS: usize = 400;
+
+/// What kind of feedback `item` is, for its row.
+fn feedback_label(item: &FeedbackItem) -> String {
+    match &item.kind {
+        FeedbackKind::Inline { .. } => item.location(),
+        FeedbackKind::Review { state } if state == "CHANGES_REQUESTED" => {
+            "Changes requested".to_owned()
+        }
+        FeedbackKind::Review { .. } => "Review".to_owned(),
+        FeedbackKind::Comment => "Comment".to_owned(),
+    }
+}
+
+/// `text` cut to `max` characters, with an ellipsis when cut.
+fn preview(text: &str, max: usize) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}\u{2026}", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn feedback_row(ix: usize, item: &FeedbackItem, palette: &Palette, cx: &mut App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let url = item.url.clone();
+    v_flex()
+        .id(("pr-feedback", ix))
+        .gap_1()
+        .px_3()
+        .py_2()
+        .rounded(px(6.))
+        .bg(palette.inset)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .child(div().font_medium().child(item.author.clone()))
+                .when(!item.trusted, |this| {
+                    this.child(badge(
+                        "Outside the team",
+                        palette.warning,
+                        palette.warning_surface,
+                    ))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(muted)
+                        .child(feedback_label(item)),
+                )
+                .when(!url.is_empty(), |this| {
+                    this.child(
+                        Button::new(("pr-feedback-open", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ExternalLink)
+                            .tooltip("Open on GitHub")
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_sm()
+                .child(preview(&item.body, FEEDBACK_PREVIEW_CHARS)),
+        )
+        .into_any_element()
+}
+
 /// A small rounded label.
 fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
     div()
@@ -1370,5 +1568,31 @@ mod tests {
         assert!(!host_supported(PrHost::Bitbucket));
         assert!(empty_list_hint(Some(PrHost::Forgejo)).contains("only supported"));
         assert!(empty_list_hint(Some(PrHost::GitHub)).contains("`gh`"));
+    }
+
+    #[test]
+    fn feedback_rows_name_where_the_comment_is() {
+        let item = |kind| FeedbackItem {
+            id: "1".into(),
+            kind,
+            author: "ana".into(),
+            is_bot: false,
+            trusted: true,
+            body: "Rename this.".into(),
+            url: String::new(),
+            created_at: String::new(),
+        };
+        let inline = item(FeedbackKind::Inline {
+            path: "src/lib.rs".into(),
+            line: Some(12),
+        });
+        assert_eq!(feedback_label(&inline), "src/lib.rs:12");
+        let review = item(FeedbackKind::Review {
+            state: "CHANGES_REQUESTED".into(),
+        });
+        assert_eq!(feedback_label(&review), "Changes requested");
+        assert_eq!(feedback_label(&item(FeedbackKind::Comment)), "Comment");
+        assert_eq!(preview("  short  ", 10), "short");
+        assert_eq!(preview("abcdef", 3), "abc\u{2026}");
     }
 }
