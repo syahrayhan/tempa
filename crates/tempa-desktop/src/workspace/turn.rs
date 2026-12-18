@@ -1168,6 +1168,7 @@ impl Workspace {
             SlashCommand::Agent => self.slash_agent(args, cx),
             SlashCommand::Btw => self.slash_btw(args, window, cx),
             SlashCommand::Multitask => self.slash_multitask(args, window, cx),
+            SlashCommand::Ship => self.slash_ship(args, window, cx),
         }
         cx.notify();
     }

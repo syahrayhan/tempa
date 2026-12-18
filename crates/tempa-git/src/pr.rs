@@ -475,6 +475,29 @@ pub fn merge_pr(dir: &Path, number: u64) -> Result<String> {
     )
 }
 
+/// Marks draft pull request / merge request `number` as ready for review.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails.
+pub fn mark_pr_ready(dir: &Path, number: u64) -> Result<String> {
+    let n = number.to_string();
+    run_pr_action(
+        dir,
+        ["pr", "ready", &n].map(String::from),
+        ["mr", "update", &n, "--ready"].map(String::from),
+    )
+}
+
+/// The PR / MR number at the end of a web URL such as `https://github.com/o/r/pull/12` or
+/// `https://gitlab.com/o/r/-/merge_requests/7`.
+pub fn pr_number_from_url(url: &str) -> Option<u64> {
+    let path = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let (rest, last) = path.rsplit_once('/')?;
+    (rest.ends_with("/pull") || rest.ends_with("/merge_requests"))
+        .then(|| last.parse().ok())
+        .flatten()
+}
+
 /// Runs `gh_args` or `glab_args` depending on the `origin` host and returns the CLI's output.
 fn run_pr_action<const N: usize, const M: usize>(
     dir: &Path,
@@ -614,6 +637,20 @@ mod tests {
         assert!(parse_github_pr_checks("[]").unwrap().is_empty());
         assert!(parse_github_pr_checks(r#"[{"state":"x"}]"#).is_err());
         assert!(parse_github_pr_checks("nope").is_err());
+    }
+
+    #[test]
+    fn numbers_from_urls() {
+        assert_eq!(
+            pr_number_from_url("https://github.com/o/r/pull/12"),
+            Some(12)
+        );
+        assert_eq!(
+            pr_number_from_url("https://gitlab.com/o/r/-/merge_requests/7/"),
+            Some(7)
+        );
+        assert_eq!(pr_number_from_url("https://github.com/o/r/issues/3"), None);
+        assert_eq!(pr_number_from_url("nope"), None);
     }
 
     #[test]

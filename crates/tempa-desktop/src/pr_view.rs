@@ -50,6 +50,8 @@ pub enum PrViewEvent {
     FixChecks,
     /// The user asked for a new thread that works on this issue.
     StartFromIssue(IssueInfo),
+    /// The user asked to start (`true`) or stop (`false`) shipping the thread's branch.
+    Ship(bool),
 }
 
 /// What the left pane lists.
@@ -152,6 +154,8 @@ pub struct PrView {
     issues_revision: u64,
     /// Auto-fix state of the thread's PR; `None` hides the switch (no worktree of its own).
     auto_fix: Option<bool>,
+    /// Ship it state of the thread: `(shipping, note)`; `None` hides the button.
+    ship: Option<(bool, SharedString)>,
     /// Bumped by every load; older answers are dropped.
     revision: u64,
     /// Bumped by every worktree switch; answers of actions for an old worktree are dropped.
@@ -204,6 +208,7 @@ impl PrView {
             issues_loaded: false,
             issues_revision: 0,
             auto_fix: None,
+            ship: None,
             revision: 0,
             action_revision: 0,
             _list_task: Task::ready(()),
@@ -252,6 +257,12 @@ impl PrView {
         if self.tab == ListTab::Issues {
             self.load_issues(cx);
         }
+    }
+
+    /// Shows the Ship it button and the shipping note, or hides them with `None`.
+    pub fn set_ship(&mut self, state: Option<(bool, SharedString)>, cx: &mut Context<Self>) {
+        self.ship = state;
+        cx.notify();
     }
 
     /// Shows the auto-fix switch with `state`, or hides it with `None`.
@@ -611,6 +622,28 @@ impl PrView {
                     .tooltip("Reload pull requests, checks and issues")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
+            .when_some(self.ship.clone(), |this, (shipping, _)| {
+                this.child(if shipping {
+                    Button::new("pr-ship")
+                        .outline()
+                        .small()
+                        .icon(IconName::CircleX)
+                        .label("Stop shipping")
+                        .tooltip("Stop pushing, fixing and merging this chat's branch")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::Ship(false))))
+                } else {
+                    Button::new("pr-ship")
+                        .primary()
+                        .small()
+                        .icon(IconName::Rocket)
+                        .label("Ship it")
+                        .tooltip(
+                            "Push, open a pull request, fix failing checks with the agent, \
+                             then squash-merge",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::Ship(true))))
+                })
+            })
             .child(
                 Button::new("pr-new")
                     .outline()
@@ -645,6 +678,32 @@ impl PrView {
                 .child(text)
                 .into_any_element()
         })
+    }
+
+    fn render_ship_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (shipping, note) = self.ship.clone()?;
+        if note.is_empty() {
+            return None;
+        }
+        let palette = theme::palette(cx);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .text_xs()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_color(palette.text_secondary)
+                .when(shipping, |this| this.child(Spinner::new().xsmall()))
+                .child(if shipping {
+                    format!("Shipping: {note}")
+                } else {
+                    format!("Last ship: {note}")
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1207,6 +1266,7 @@ impl Render for PrView {
             .text_color(cx.theme().foreground)
             .child(self.render_header(cx))
             .children(self.render_status(cx))
+            .children(self.render_ship_note(cx))
             .when(self.form_open, |this| this.child(self.render_form(cx)))
             .child(
                 div().flex_1().min_h_0().child(

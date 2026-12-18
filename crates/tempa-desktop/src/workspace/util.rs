@@ -443,10 +443,11 @@ pub(super) enum SlashCommand {
     Tour,
     Btw,
     Multitask,
+    Ship,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 25] = [
+    pub(super) const ALL: [SlashCommand; 26] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -472,6 +473,7 @@ impl SlashCommand {
         SlashCommand::Tour,
         SlashCommand::Btw,
         SlashCommand::Multitask,
+        SlashCommand::Ship,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -501,6 +503,7 @@ impl SlashCommand {
             SlashCommand::Tour => "/tour",
             SlashCommand::Btw => "/btw",
             SlashCommand::Multitask => "/multitask",
+            SlashCommand::Ship => "/ship",
         }
     }
 
@@ -543,6 +546,9 @@ impl SlashCommand {
             SlashCommand::Multitask => {
                 "Split a task into parts that subagents build in parallel: /multitask <task>"
             }
+            SlashCommand::Ship => {
+                "Push, open a PR, fix failing checks and merge: /ship, or /ship stop"
+            }
         }
     }
 
@@ -563,6 +569,7 @@ impl SlashCommand {
                 | SlashCommand::Tour
                 | SlashCommand::Btw
                 | SlashCommand::Multitask
+                | SlashCommand::Ship
         )
     }
 }

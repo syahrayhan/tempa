@@ -41,10 +41,11 @@ pub use checkpoint::{
 };
 pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
-    failed_check_logs, parse_github_pr_with_head, tail_log,
+    failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
 pub use commit::{
-    commit_all, commit_staged, discard_file, fetch_origin, push_branch, stage_file, unstage_file,
+    commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,
+    fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use git::is_git_available;
@@ -52,8 +53,9 @@ pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_git
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
-    list_open_prs, merge_pr, parse_github_pr, parse_github_pr_checks, parse_github_pr_list,
-    parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
+    list_open_prs, mark_pr_ready, merge_pr, parse_github_pr, parse_github_pr_checks,
+    parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
+    pr_number_from_url,
 };
 pub use repo::{Repo, Worktree};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};

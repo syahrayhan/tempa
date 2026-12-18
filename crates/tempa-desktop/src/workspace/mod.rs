@@ -468,6 +468,7 @@ mod repos;
 mod resume;
 mod rewind;
 mod scripts;
+mod ship;
 mod side_chat;
 mod spec;
 mod split;
@@ -786,6 +787,7 @@ impl Workspace {
             this.open_onboarding(window, cx);
         }
         this.start_ci_watch(window, cx);
+        this.start_ship_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.ensure_model_list(cx);

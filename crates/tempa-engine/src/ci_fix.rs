@@ -101,7 +101,7 @@ enum Decision {
 }
 
 /// One CI round: the head commit plus the failing check names, sorted.
-fn failure_signature(head_sha: &str, failed: &[PrCheck]) -> String {
+pub(crate) fn failure_signature(head_sha: &str, failed: &[PrCheck]) -> String {
     let mut names: Vec<&str> = failed.iter().map(|c| c.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -214,7 +214,8 @@ impl Engine {
     /// [`Engine::record_ci_fix_sent`].
     pub fn watch_ci(&self, thread_id: &ThreadId) -> Result<CiWatch> {
         let mut record = self.autofix_record(thread_id)?;
-        if !record.enabled {
+        // Ship it sends its own fixes while it runs.
+        if !record.enabled || self.shipping(thread_id)? {
             return Ok(CiWatch::Off);
         }
         let thread = self.thread_of(thread_id)?;
@@ -300,7 +301,7 @@ impl Engine {
     }
 }
 
-fn build_fix(
+pub(crate) fn build_fix(
     dir: &std::path::Path,
     status: &tempa_git::CiStatus,
     failed: &[PrCheck],
