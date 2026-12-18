@@ -93,8 +93,14 @@ impl Engine {
     ) -> Result<TurnPlan> {
         let before = self.thread_of(thread_id)?.status;
         let since = now_ms();
-        self.begin_turn_inner(thread_id, choice, user_text, native_alive)
-            .inspect_err(|_| self.undo_failed_begin(thread_id, before, since))
+        let plan = self
+            .begin_turn_inner(thread_id, choice, user_text, native_alive)
+            .inspect_err(|_| self.undo_failed_begin(thread_id, before, since))?;
+        // A new turn supersedes the one Tempa's closing cut off.
+        if let Err(error) = self.forget_interrupted_turn(thread_id) {
+            log::warn!("couldn't forget the interrupted turn of {thread_id}: {error}");
+        }
+        Ok(plan)
     }
 
     /// Settles what a failed [`Engine::begin_turn`] left behind.

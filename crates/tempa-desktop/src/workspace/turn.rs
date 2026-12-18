@@ -236,14 +236,18 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks)) => this.turn_started(
-                        key,
-                        plan,
-                        connection,
-                        workdir,
-                        (model, options, blocks),
-                        cx,
-                    ),
+                    Ok((plan, connection, blocks)) => {
+                        // The engine forgot any cut-off turn when this one began.
+                        this.interrupted.remove(&thread_id);
+                        this.turn_started(
+                            key,
+                            plan,
+                            connection,
+                            workdir,
+                            (model, options, blocks),
+                            cx,
+                        )
+                    }
                     Err(error) => {
                         this.fail("Couldn't start the turn", error);
                         this.reload_open_thread();
@@ -1170,6 +1174,7 @@ impl Workspace {
             SlashCommand::Multitask => self.slash_multitask(args, window, cx),
             SlashCommand::Ship => self.slash_ship(args, window, cx),
             SlashCommand::Update => self.update_from_base(window, cx),
+            SlashCommand::Continue => self.slash_continue(window, cx),
         }
         cx.notify();
     }

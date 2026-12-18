@@ -429,6 +429,9 @@ pub struct AppSettings {
     /// Send "continue" by itself once a usage or rate limit that stopped a
     /// turn has reset (while Tempa is open).
     pub resume_after_limit: bool,
+    /// Continue, at launch, the turns that were cut off because Tempa closed
+    /// mid-run. Off: the chat offers a Continue button instead.
+    pub continue_interrupted_turns: bool,
     // Models
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
@@ -494,6 +497,7 @@ impl Default for AppSettings {
             queue_follow_ups: true,
             check_after_turn: true,
             resume_after_limit: true,
+            continue_interrupted_turns: false,
             default_provider_id: None,
             default_model_id: None,
             favorite_models: Vec::new(),
