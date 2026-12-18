@@ -35,6 +35,7 @@ mod accounts;
 mod check;
 mod ci_fix;
 mod compare;
+mod conflicts;
 mod demo;
 mod engine;
 mod error;
@@ -76,6 +77,7 @@ pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
 };
+pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
@@ -113,7 +115,7 @@ pub use settings::{
     SendShortcut, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, match_workflow,
     merge_settings, normalize_trigger, workflows_matching,
 };
-pub use ship::{MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
+pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use spec::{
     SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,

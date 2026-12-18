@@ -26,6 +26,7 @@ mod patch;
 mod pr;
 mod repo;
 mod spotlight;
+mod sync;
 
 pub use branch::{
     BranchInfo, checkout_branch, create_branch, is_protected_branch, list_branches,
@@ -61,3 +62,7 @@ pub use pr::{
 };
 pub use repo::{Repo, Worktree};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
+pub use sync::{
+    BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
+    merge_in_progress,
+};

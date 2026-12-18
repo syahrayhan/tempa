@@ -58,6 +58,8 @@ pub enum PrViewEvent {
     SetAutoSendReview(bool),
     /// The user asked to send the PR's review comments to the thread's agent now.
     SendReview,
+    /// The user asked to merge the base branch into the thread's branch.
+    UpdateBranch,
 }
 
 /// What the left pane lists.
@@ -1161,6 +1163,26 @@ impl PrView {
                             .icon(IconName::ExternalLink)
                             .label("Open in Browser")
                             .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .when(
+                        is_current && pr.state == "OPEN" && self.ship.is_some(),
+                        |this| {
+                            this.child(
+                            Button::new("pr-update")
+                                .outline()
+                                .small()
+                                .icon(IconName::GitBranch)
+                                .label("Update branch")
+                                .disabled(busy)
+                                .tooltip(
+                                    "Merge the base branch into this branch; the agent resolves \
+                                     conflicts",
+                                )
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::UpdateBranch)),
+                                ),
+                        )
+                        },
                     )
                     .when(pr.state == "OPEN", |this| {
                         this.child(

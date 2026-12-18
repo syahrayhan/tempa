@@ -2,7 +2,9 @@
 //! to "merged". Tempa commits what the agent left, pushes the branch, opens a
 //! pull request, sends failing CI back to the agent (at most
 //! [`MAX_SHIP_FIXES`] times) and new review comments from the repository's
-//! team (at most [`MAX_FEEDBACK_ROUNDS`] times), marks a draft ready, and
+//! team (at most [`MAX_FEEDBACK_ROUNDS`] times), merges the base branch in
+//! and sends its conflicts to the agent when the pull request conflicts (at
+//! most [`MAX_CONFLICT_ROUNDS`] times), marks a draft ready, and
 //! squash-merges once the checks pass and no review blocks it. GitHub only,
 //! through `gh`.
 //!
@@ -17,6 +19,7 @@ use tempa_core::{ThreadId, TimestampMs, now_ms};
 use tempa_git::{CiStatus, CiVerdict, PrCheck, PrHost};
 
 use crate::ci_fix::{build_fix, failure_signature};
+use crate::conflicts::{BaseUpdate, merge_base};
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
 
@@ -25,6 +28,9 @@ pub const MAX_SHIP_FIXES: u32 = 3;
 
 /// How many rounds of review comments go to the agent before shipping stops.
 pub const MAX_FEEDBACK_ROUNDS: u32 = 5;
+
+/// How many times merge conflicts go to the agent before shipping stops.
+pub const MAX_CONFLICT_ROUNDS: u32 = 3;
 
 /// How long after a push "no checks reported" still means "checks haven't
 /// started yet" rather than "this repository has no CI".
@@ -52,6 +58,9 @@ struct ShipRecord {
     /// Rounds of review comments sent since shipping started.
     #[serde(default)]
     feedback_rounds: u32,
+    /// Times merge conflicts went to the agent since shipping started.
+    #[serde(default)]
+    conflict_rounds: u32,
     /// When Tempa last pushed the branch.
     #[serde(default)]
     pushed_at: TimestampMs,
@@ -94,6 +103,9 @@ pub enum ShipStep {
         ids: Vec<String>,
         prompt: String,
     },
+    /// Merging the base branch in conflicted: send this to the chat's agent,
+    /// then call [`Engine::record_ship_conflicts_sent`].
+    Conflicts { pr_number: u64, prompt: String },
     /// The pull request merged; shipping is over.
     Merged { pr_number: u64, url: String },
     /// Shipping stopped and needs the user; the text says why.
@@ -139,6 +151,8 @@ enum Decision {
         failed: Vec<PrCheck>,
     },
     Feedback,
+    /// Merge the base branch in; conflicts go to the agent.
+    Conflicts,
     Merge,
 }
 
@@ -162,9 +176,13 @@ fn decide(record: &ShipRecord, facts: &PrFacts, number: u64, now: TimestampMs) -
         return Decision::MarkReady;
     }
     if facts.mergeable == "CONFLICTING" {
-        return Decision::Stop(format!(
-            "PR #{number} has merge conflicts with its base branch. Resolve them, then ship again."
-        ));
+        if record.conflict_rounds >= MAX_CONFLICT_ROUNDS {
+            return Decision::Stop(format!(
+                "PR #{number} still conflicts with its base branch after {MAX_CONFLICT_ROUNDS} \
+                 tries. Resolve the conflicts, then ship again."
+            ));
+        }
+        return Decision::Conflicts;
     }
     match &facts.verdict {
         CiVerdict::Failing(failed) => {
@@ -322,6 +340,14 @@ impl Engine {
         self.save_ship_record(thread_id, &record)
     }
 
+    /// Remembers that merge conflicts went to the agent.
+    pub fn record_ship_conflicts_sent(&self, thread_id: &ThreadId) -> Result<()> {
+        let mut record = self.ship_record(thread_id)?;
+        record.conflict_rounds = record.conflict_rounds.saturating_add(1);
+        record.note = "The agent is resolving merge conflicts with the base branch.".to_owned();
+        self.save_ship_record(thread_id, &record)
+    }
+
     /// Remembers that review feedback `ids` went to the agent.
     pub fn record_ship_feedback_sent(&self, thread_id: &ThreadId, ids: &[String]) -> Result<()> {
         self.record_feedback_sent(thread_id, ids)?;
@@ -354,7 +380,10 @@ impl Engine {
                 record.note = why.clone();
             }
             ShipStep::Progress(note) | ShipStep::Waiting(note) => record.note = note.clone(),
-            ShipStep::Fix { .. } | ShipStep::Feedback { .. } | ShipStep::Off => {}
+            ShipStep::Fix { .. }
+            | ShipStep::Feedback { .. }
+            | ShipStep::Conflicts { .. }
+            | ShipStep::Off => {}
         }
         self.save_ship_record(thread_id, &record)?;
         Ok(step)
@@ -389,6 +418,23 @@ impl Engine {
         }
 
         let mut done = Vec::new();
+        if tempa_git::merge_in_progress(&dir)? {
+            // The agent was given conflicts; finish the merge it resolved.
+            match tempa_git::finish_merge(&dir) {
+                Ok(_) => done.push("finished merging the base branch".to_owned()),
+                Err(tempa_git::Error::InvalidInput(why)) => {
+                    return Ok(ShipStep::Stopped(format!(
+                        "The merge with the base branch isn't resolved: {why}. Resolve it, \
+                         then ship again."
+                    )));
+                }
+                Err(error) => {
+                    return Ok(ShipStep::Stopped(format!(
+                        "Couldn't finish the merge: {error}"
+                    )));
+                }
+            }
+        }
         if !tempa_git::status(&dir)?.is_empty() {
             let message = commit_message(thread.title.trim(), record.pr_number.is_some());
             match tempa_git::commit_all(&dir, &message) {
@@ -460,6 +506,33 @@ impl Engine {
                 }),
                 None => Ok(ShipStep::Waiting("Looking at review comments.".to_owned())),
             },
+            Decision::Conflicts => {
+                let base = status.pr.base_branch.clone();
+                match merge_base(&dir, &base, &branch) {
+                    Ok(BaseUpdate::Conflicts { prompt, .. }) => Ok(ShipStep::Conflicts {
+                        pr_number: number,
+                        prompt,
+                    }),
+                    Ok(BaseUpdate::Merged { .. }) => match tempa_git::push_branch(&dir) {
+                        Ok(_) => {
+                            record.pushed_at = now_ms();
+                            Ok(ShipStep::Progress(format!(
+                                "Merged {base} into {branch} without conflicts and pushed. \
+                                 Waiting for checks."
+                            )))
+                        }
+                        Err(error) => Ok(ShipStep::Stopped(format!(
+                            "Couldn't push {branch}: {error}"
+                        ))),
+                    },
+                    Ok(BaseUpdate::UpToDate { .. }) => Ok(ShipStep::Waiting(format!(
+                        "{branch} already has {base}; waiting for GitHub to see it."
+                    ))),
+                    Err(error) => Ok(ShipStep::Stopped(format!(
+                        "Couldn't merge {base} into {branch}: {error}"
+                    ))),
+                }
+            }
             Decision::Merge => match tempa_git::merge_pr(&dir, number) {
                 Ok(_) => Ok(ShipStep::Merged {
                     pr_number: number,
@@ -625,8 +698,8 @@ mod tests {
     }
 
     #[test]
-    fn drafts_are_readied_and_conflicts_stop() {
-        let record = active();
+    fn drafts_are_readied_and_conflicts_go_to_the_agent() {
+        let mut record = active();
         let draft = PrFacts {
             is_draft: true,
             ..facts(CiVerdict::Passing)
@@ -636,6 +709,11 @@ mod tests {
             mergeable: "CONFLICTING".into(),
             ..facts(CiVerdict::Pending)
         };
+        assert_eq!(
+            decide(&record, &conflicting, 7, 10_000),
+            Decision::Conflicts
+        );
+        record.conflict_rounds = MAX_CONFLICT_ROUNDS;
         match decide(&record, &conflicting, 7, 10_000) {
             Decision::Stop(why) => assert!(why.contains("conflicts"), "{why}"),
             other => panic!("{other:?}"),
