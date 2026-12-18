@@ -464,6 +464,10 @@ pub struct AppSettings {
     /// Tempa chats in every project. Off unless the user turns it on, since
     /// an agent in one project could then read chats from another.
     pub share_chats_with_agents: bool,
+    /// Let agents start Tempa chats in their own project, message them and
+    /// wait for their replies through Tempa's MCP server. Off unless the user
+    /// turns it on, since each such message starts an agent turn.
+    pub agents_manage_chats: bool,
     pub workflows: Vec<WorkflowConfig>,
     pub linear_workspace: String,
     pub jira_site: String,
@@ -512,6 +516,7 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
+            agents_manage_chats: false,
             workflows: Vec::new(),
             linear_workspace: String::new(),
             jira_site: String::new(),
@@ -639,8 +644,7 @@ impl Engine {
                 env: m.env.clone(),
             })
             .chain(
-                settings
-                    .share_chats_with_agents
+                (settings.share_chats_with_agents || settings.agents_manage_chats)
                     .then(|| self.builtin_mcp())
                     .flatten(),
             )
@@ -1233,6 +1237,10 @@ mod tests {
         s.share_chats_with_agents = false;
         engine.save_settings(&s).unwrap();
         assert_eq!(engine.enabled_mcp_specs().len(), 1);
+        // Letting agents manage chats needs the server too.
+        s.agents_manage_chats = true;
+        engine.save_settings(&s).unwrap();
+        assert_eq!(engine.enabled_mcp_specs().len(), 2);
     }
 
     #[test]

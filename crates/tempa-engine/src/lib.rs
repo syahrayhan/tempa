@@ -32,6 +32,7 @@
 //!    [`TurnRecorder::pending_permission`].
 
 mod accounts;
+mod agent_requests;
 mod check;
 mod ci_fix;
 mod compare;
@@ -71,6 +72,7 @@ pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, is_managed_provider,
     supports_accounts,
 };
+pub use agent_requests::{AgentRequest, ChatProgress};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{

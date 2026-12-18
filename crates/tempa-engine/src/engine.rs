@@ -191,7 +191,8 @@ impl Engine {
 
     /// Sets how agents start Tempa's own MCP server (see
     /// [`crate::serve_mcp`]); `None` when the host app can't run it. Agents
-    /// get it while the `share_chats_with_agents` setting is on.
+    /// get it while the `share_chats_with_agents` or `agents_manage_chats`
+    /// setting is on.
     pub fn set_builtin_mcp(&self, spec: Option<tempa_acp::McpServerSpec>) {
         *self
             .inner

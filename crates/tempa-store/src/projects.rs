@@ -77,6 +77,28 @@ impl Store {
         })
     }
 
+    /// Every `(key, value)` whose key starts with `prefix`, ordered by key.
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+            )?;
+            let rows = statement
+                .query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<std::result::Result<Vec<(String, String)>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Removes `key`. Returns whether it existed, so two processes that race
+    /// to take the same key can tell which one got it.
+    pub fn delete_setting(&self, key: &str) -> Result<bool> {
+        self.with_conn(|conn| {
+            let changed = conn.execute("DELETE FROM kv WHERE key = ?1", [key])?;
+            Ok(changed > 0)
+        })
+    }
+
     /// Stores `value` under `key`, replacing any previous value.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.with_conn(|conn| {

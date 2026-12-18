@@ -1,18 +1,25 @@
 //! Tempa's own MCP server, handed to every agent session when
-//! `share_chats_with_agents` is on: agents can search and read the user's
-//! earlier Tempa chats, in any project and with any agent.
+//! `share_chats_with_agents` or `agents_manage_chats` is on.
 //!
-//! It speaks MCP over stdio (one JSON-RPC message per line) and only reads.
-//! The desktop app runs it as `<tempa executable> mcp-server`; see
-//! [`Engine::set_builtin_mcp`].
+//! With `share_chats_with_agents`, agents can search and read the user's
+//! earlier Tempa chats, in any project and with any agent. With
+//! `agents_manage_chats`, they can start chats in their own project, send
+//! chats there a message, and check on them or wait for their reply: the
+//! server queues the turn (see [`Engine::request_turn`]) and the app runs it.
+//!
+//! It speaks MCP over stdio (one JSON-RPC message per line). The desktop app
+//! runs it as `<tempa executable> mcp-server`; see [`Engine::set_builtin_mcp`].
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempa_core::{ItemKind, Project, ThreadId};
 
+use crate::agent_requests::ChatProgress;
 use crate::engine::Engine;
+use crate::threads::Isolation;
 
 /// The name agents see the server under.
 pub const MCP_SERVER_NAME: &str = "tempa";
@@ -24,6 +31,39 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 /// Characters of chat text one `read_chat` call returns.
 const READ_PAGE: usize = 20_000;
+/// Characters of a reply `chat_status` and `wait_for_chat` return.
+const REPLY_CHARS: usize = 8_000;
+/// Messages agents may have waiting for the app at once.
+const MAX_QUEUED: usize = 20;
+/// Default and longest wait of `wait_for_chat`, in seconds.
+const WAIT_DEFAULT_SECS: u64 = 120;
+const WAIT_MAX_SECS: u64 = 600;
+/// How often `wait_for_chat` looks.
+const WAIT_POLL: Duration = Duration::from_secs(2);
+
+/// Which tools the user's settings allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Access {
+    /// Search and read chats in every project.
+    read: bool,
+    /// Start and message chats in the agent's own project.
+    manage: bool,
+}
+
+impl Access {
+    fn of(engine: &Engine) -> Self {
+        match engine.settings() {
+            Ok(settings) => Self {
+                read: settings.share_chats_with_agents,
+                manage: settings.agents_manage_chats,
+            },
+            Err(_) => Self {
+                read: false,
+                manage: false,
+            },
+        }
+    }
+}
 
 /// Serves MCP on `input`/`output` until `input` ends. `cwd` is the directory
 /// the agent started the server in; it decides which project `list_chats`
@@ -76,11 +116,13 @@ fn handle(engine: &Engine, cwd: &Path, message: &Value) -> Option<Value> {
                 "serverInfo": {"name": MCP_SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Search and read the user's earlier Tempa chats, including \
                     chats with other coding agents and in other projects. Use it when the user \
-                    refers to earlier work or a decision you don't see in this conversation.",
+                    refers to earlier work or a decision you don't see in this conversation. \
+                    When the user allows it, you can also start Tempa chats in this project, \
+                    send them messages and wait for their replies, to hand off or split work.",
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools()}),
+        "tools/list" => json!({"tools": tools(Access::of(engine))}),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -99,8 +141,93 @@ fn handle(engine: &Engine, cwd: &Path, message: &Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-fn tools() -> Value {
-    json!([
+fn tools(access: Access) -> Value {
+    let mut tools = Vec::new();
+    if access.read {
+        tools.extend(read_tools());
+    } else if access.manage {
+        tools.push(list_chats_tool());
+    }
+    if access.manage {
+        tools.extend(manage_tools());
+    }
+    Value::Array(tools)
+}
+
+fn list_chats_tool() -> Value {
+    json!({
+        "name": "list_chats",
+        "description": "The most recent Tempa chats of the project this agent works in (or of every project when it isn't one), with their ids.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most chats, default 15."}
+            }
+        },
+        "annotations": {"readOnlyHint": true}
+    })
+}
+
+fn manage_tools() -> Vec<Value> {
+    let agent = json!({"type": "string", "description": "Optional agent to run it with, such as claude, codex or gemini. Default: the agent the chat used last, else the one picked in Tempa."});
+    vec![
+        json!({
+            "name": "create_chat",
+            "description": "Starts a new Tempa chat in this project and sends it a first message. By default it gets a worktree and branch of its own. The Tempa app runs the turn while it is open; follow up with wait_for_chat or chat_status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short title of the chat."},
+                    "message": {"type": "string", "description": "The first message: the whole task, since the new chat sees nothing of this one."},
+                    "agent": agent,
+                    "worktree": {"type": "boolean", "description": "Give the chat its own worktree and branch (default true); false shares the project checkout."}
+                },
+                "required": ["title", "message"]
+            }
+        }),
+        json!({
+            "name": "send_message",
+            "description": "Sends a message to a Tempa chat in this project. When its agent is busy the message waits for the current turn to end.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "chat_id": {"type": "string", "description": "An id from create_chat or list_chats."},
+                    "message": {"type": "string"},
+                    "agent": agent
+                },
+                "required": ["chat_id", "message"]
+            }
+        }),
+        json!({
+            "name": "chat_status",
+            "description": "Where a Tempa chat in this project stands since the latest message sent to it: queued, working, waiting for the user's approval, or done with its final reply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "chat_id": {"type": "string"}
+                },
+                "required": ["chat_id"]
+            },
+            "annotations": {"readOnlyHint": true}
+        }),
+        json!({
+            "name": "wait_for_chat",
+            "description": "Waits until a Tempa chat in this project finishes the turn for the latest message sent to it, or needs the user's approval, and returns its final reply. Gives up after timeout_secs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "chat_id": {"type": "string"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": WAIT_MAX_SECS, "description": "Longest wait, default 120."}
+                },
+                "required": ["chat_id"]
+            },
+            "annotations": {"readOnlyHint": true}
+        }),
+    ]
+}
+
+fn read_tools() -> Vec<Value> {
+    let Value::Array(tools) = json!([
         {
             "name": "search_chats",
             "description": "Full-text search over every Tempa chat message (all projects, all agents). Returns matching excerpts with the chat id to pass to read_chat.",
@@ -138,10 +265,32 @@ fn tools() -> Value {
             },
             "annotations": {"readOnlyHint": true}
         }
-    ])
+    ]) else {
+        unreachable!("a JSON array literal")
+    };
+    tools
 }
 
 fn call_tool(engine: &Engine, cwd: &Path, name: &str, args: &Value) -> Result<String, String> {
+    let access = Access::of(engine);
+    let allowed = match name {
+        "search_chats" | "read_chat" => access.read,
+        "list_chats" => access.read || access.manage,
+        "create_chat" | "send_message" | "chat_status" | "wait_for_chat" => access.manage,
+        _ => true,
+    };
+    if !allowed {
+        return Err(format!(
+            "{name} is turned off in Tempa's settings. Ask the user to turn it on."
+        ));
+    }
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
     let limit = |default: u64, max: u64| {
         args.get("limit")
             .and_then(Value::as_u64)
@@ -160,7 +309,42 @@ fn call_tool(engine: &Engine, cwd: &Path, name: &str, args: &Value) -> Result<St
             }
             search_chats(engine, query, limit(8, 20))
         }
-        "list_chats" => list_chats(engine, cwd, limit(15, 50)),
+        "list_chats" => list_chats(engine, cwd, limit(15, 50), access.read),
+        "create_chat" => {
+            let worktree = args
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            create_chat(
+                engine,
+                cwd,
+                &text("title"),
+                &text("message"),
+                Some(text("agent")).filter(|a| !a.is_empty()),
+                worktree,
+            )
+        }
+        "send_message" => send_message(
+            engine,
+            cwd,
+            &text("chat_id"),
+            &text("message"),
+            Some(text("agent")).filter(|a| !a.is_empty()),
+        ),
+        "chat_status" => {
+            let id = own_chat(engine, cwd, &text("chat_id"))?;
+            let progress = engine.chat_progress(&id).map_err(|e| e.to_string())?;
+            Ok(describe_progress(&id, &progress))
+        }
+        "wait_for_chat" => {
+            let id = own_chat(engine, cwd, &text("chat_id"))?;
+            let secs = args
+                .get("timeout_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(WAIT_DEFAULT_SECS)
+                .clamp(1, WAIT_MAX_SECS);
+            wait_for_chat(engine, &id, Duration::from_secs(secs))
+        }
         "read_chat" => {
             let id = args
                 .get("chat_id")
@@ -202,12 +386,18 @@ fn search_chats(engine: &Engine, query: &str, limit: usize) -> Result<String, St
     Ok(out)
 }
 
-fn list_chats(engine: &Engine, cwd: &Path, limit: usize) -> Result<String, String> {
+fn list_chats(
+    engine: &Engine,
+    cwd: &Path,
+    limit: usize,
+    every_project: bool,
+) -> Result<String, String> {
     let projects = engine.projects().map_err(|e| e.to_string())?;
     let here = project_for(engine, &projects, cwd);
     let scope: Vec<&Project> = match &here {
         Some(project) => vec![project],
-        None => projects.iter().collect(),
+        None if every_project => projects.iter().collect(),
+        None => return Err(NOT_IN_A_PROJECT.into()),
     };
     let mut chats = Vec::new();
     for project in scope {
@@ -290,6 +480,170 @@ fn read_chat(engine: &Engine, id: &ThreadId, offset: usize) -> Result<String, St
     Ok(page)
 }
 
+const NOT_IN_A_PROJECT: &str =
+    "This agent doesn't work in a Tempa project, so it can't list, start or message chats.";
+
+/// The Tempa project the agent works in.
+fn own_project(engine: &Engine, cwd: &Path) -> Result<Project, String> {
+    let projects = engine.projects().map_err(|e| e.to_string())?;
+    project_for(engine, &projects, cwd).ok_or_else(|| NOT_IN_A_PROJECT.to_owned())
+}
+
+/// `id` as a chat of the agent's own project.
+fn own_chat(engine: &Engine, cwd: &Path, id: &str) -> Result<ThreadId, String> {
+    if id.is_empty() {
+        return Err("chat_id is required".into());
+    }
+    let project = own_project(engine, cwd)?;
+    let id = ThreadId::from(id.to_owned());
+    match engine.thread_view(&id) {
+        Ok(view) if view.project.id == project.id => Ok(id),
+        _ => Err(format!(
+            "No Tempa chat in {} has the id {id}.",
+            project.name
+        )),
+    }
+}
+
+fn check_queue(engine: &Engine) -> Result<(), String> {
+    let queued = engine
+        .pending_agent_requests()
+        .map_err(|e| e.to_string())?
+        .len();
+    if queued >= MAX_QUEUED {
+        return Err(format!(
+            "{queued} messages already wait for the Tempa app to start them. Wait for those \
+             first (the app runs them while it is open)."
+        ));
+    }
+    Ok(())
+}
+
+fn create_chat(
+    engine: &Engine,
+    cwd: &Path,
+    title: &str,
+    message: &str,
+    agent: Option<String>,
+    worktree: bool,
+) -> Result<String, String> {
+    if title.is_empty() || message.is_empty() {
+        return Err("title and message are required".into());
+    }
+    check_queue(engine)?;
+    let project = own_project(engine, cwd)?;
+    let isolation = if worktree {
+        Isolation::Worktree
+    } else {
+        Isolation::ProjectRoot
+    };
+    let thread = engine
+        .create_thread(&project.id, title, isolation)
+        .map_err(|e| format!("Couldn't start the chat: {e}"))?;
+    engine
+        .request_turn(&thread.id, message, agent.as_deref())
+        .map_err(|e| e.to_string())?;
+    let place = match &thread.branch {
+        Some(branch) if thread.worktree_path.is_some() => format!(" on its own branch {branch}"),
+        _ => " in the project checkout".to_owned(),
+    };
+    Ok(format!(
+        "Started the chat \"{}\"{place}, chat_id={}. The Tempa app sends it the message while \
+         it is open. Call wait_for_chat with this chat_id for its reply.",
+        thread.title, thread.id
+    ))
+}
+
+fn send_message(
+    engine: &Engine,
+    cwd: &Path,
+    id: &str,
+    message: &str,
+    agent: Option<String>,
+) -> Result<String, String> {
+    let id = own_chat(engine, cwd, id)?;
+    if message.is_empty() {
+        return Err("message is required".into());
+    }
+    check_queue(engine)?;
+    let thread = engine.thread_view(&id).map_err(|e| e.to_string())?.thread;
+    // A chat messaging itself would start turn after turn.
+    let its_dir = engine.workdir(&thread).ok().map(|dir| canonical(&dir));
+    if its_dir.as_deref() == Some(canonical(cwd).as_path())
+        && matches!(
+            thread.status,
+            tempa_core::ThreadStatus::Running | tempa_core::ThreadStatus::NeedsApproval
+        )
+    {
+        return Err("That is this chat; it can't send itself a message.".into());
+    }
+    engine
+        .request_turn(&id, message, agent.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Queued the message for \"{}\" (chat_id={id}). The Tempa app sends it once the chat is \
+         idle. Call wait_for_chat for the reply.",
+        thread.title
+    ))
+}
+
+fn describe_progress(id: &ThreadId, progress: &ChatProgress) -> String {
+    match progress {
+        ChatProgress::Queued => format!(
+            "chat_id={id}: the message waits for the Tempa app to start it (the app runs it \
+             while it is open)."
+        ),
+        ChatProgress::Working => format!("chat_id={id}: the agent is working."),
+        ChatProgress::NeedsApproval => {
+            format!("chat_id={id}: the agent waits for the user to allow something in Tempa.")
+        }
+        ChatProgress::Done { reply, failed } => {
+            let mut out = if *failed {
+                format!("chat_id={id}: the turn ended without finishing (failed or stopped).")
+            } else {
+                format!("chat_id={id}: done.")
+            };
+            match reply {
+                Some(reply) => {
+                    let chars: Vec<char> = reply.trim().chars().collect();
+                    let shown: String = chars.iter().take(REPLY_CHARS).collect();
+                    out.push_str("\n\nFinal reply:\n");
+                    out.push_str(&shown);
+                    if chars.len() > REPLY_CHARS {
+                        out.push_str(&format!(
+                            "\n(cut; read_chat with chat_id={id} has all of it)"
+                        ));
+                    }
+                }
+                None => out.push_str(" It wrote no reply."),
+            }
+            out
+        }
+    }
+}
+
+fn wait_for_chat(engine: &Engine, id: &ThreadId, timeout: Duration) -> Result<String, String> {
+    let start = Instant::now();
+    loop {
+        let progress = engine.chat_progress(id).map_err(|e| e.to_string())?;
+        let settled = matches!(
+            progress,
+            ChatProgress::Done { .. } | ChatProgress::NeedsApproval
+        );
+        if settled || start.elapsed() >= timeout {
+            let mut text = describe_progress(id, &progress);
+            if !settled {
+                text.push_str(&format!(
+                    "\n(stopped waiting after {}s; call wait_for_chat again to keep waiting)",
+                    timeout.as_secs()
+                ));
+            }
+            return Ok(text);
+        }
+        std::thread::sleep(WAIT_POLL.min(timeout.saturating_sub(start.elapsed())));
+    }
+}
+
 fn speaker(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::UserMessage => "User",
@@ -314,10 +668,32 @@ mod tests {
             .collect()
     }
 
+    fn allow(engine: &Engine, read: bool, manage: bool) {
+        let mut settings = engine.settings().unwrap();
+        settings.share_chats_with_agents = read;
+        settings.agents_manage_chats = manage;
+        engine.save_settings(&settings).unwrap();
+    }
+
+    fn tool_names(engine: &Engine, cwd: &Path) -> Vec<String> {
+        let replies = call(
+            engine,
+            cwd,
+            &[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+        );
+        replies[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[test]
     fn handshake_and_tool_list() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, true, false);
         let replies = call(
             &engine,
             tmp.path(),
@@ -343,9 +719,59 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_decide_which_tools_agents_get() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, false, false);
+        assert!(tool_names(&engine, tmp.path()).is_empty());
+        let manage = [
+            "list_chats",
+            "create_chat",
+            "send_message",
+            "chat_status",
+            "wait_for_chat",
+        ];
+        allow(&engine, false, true);
+        assert_eq!(tool_names(&engine, tmp.path()), manage);
+        allow(&engine, true, true);
+        assert_eq!(
+            tool_names(&engine, tmp.path()),
+            [
+                "search_chats",
+                "list_chats",
+                "read_chat",
+                "create_chat",
+                "send_message",
+                "chat_status",
+                "wait_for_chat"
+            ]
+        );
+
+        // A tool the settings turned off answers with an error, even to an
+        // agent that listed it earlier.
+        allow(&engine, false, false);
+        let replies = call(
+            &engine,
+            tmp.path(),
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                       "params":{"name":"search_chats","arguments":{"query":"x"}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                       "params":{"name":"create_chat","arguments":{"title":"t","message":"m"}}}),
+            ],
+        );
+        for reply in &replies {
+            assert_eq!(reply["result"]["isError"], true);
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("turned off"), "{text}");
+        }
+    }
+
+    #[test]
     fn search_list_and_read_a_chat() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, true, false);
         let project = engine
             .create_demo_project(&tmp.path().join("demo"))
             .unwrap();
@@ -413,6 +839,7 @@ mod tests {
     fn errors_come_back_as_tool_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, true, false);
         let replies = call(
             &engine,
             tmp.path(),
