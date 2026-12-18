@@ -397,6 +397,12 @@ impl SettingsView {
             |s, v| s.share_chats_with_agents = v,
             cx,
         );
+        let manage_chats = self.toggle(
+            "agents-manage-chats",
+            s.agents_manage_chats,
+            |s, v| s.agents_manage_chats = v,
+            cx,
+        );
 
         let desktop = h_flex()
             .gap_2()
@@ -515,6 +521,16 @@ impl SettingsView {
                                 "Expose Tempa's MCP server so agents can search past chats".into(),
                             ),
                             share_chats,
+                        ),
+                        setting_row(
+                            &look,
+                            "Let agents start and message chats",
+                            Some(
+                                "Agents can open chats in their project, hand them work and \
+                                 wait for the reply"
+                                    .into(),
+                            ),
+                            manage_chats,
                         ),
                     ],
                 ),

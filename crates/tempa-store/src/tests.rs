@@ -277,6 +277,27 @@ fn settings_round_trip() {
     );
 }
 
+#[test]
+fn settings_by_prefix_and_delete() {
+    let store = store();
+    store.set_setting("queue:b", "2").unwrap();
+    store.set_setting("queue:a", "1").unwrap();
+    store.set_setting("queued", "x").unwrap();
+    store.set_setting("other", "y").unwrap();
+    assert_eq!(
+        store.settings_with_prefix("queue:").unwrap(),
+        [
+            ("queue:a".to_owned(), "1".to_owned()),
+            ("queue:b".to_owned(), "2".to_owned())
+        ]
+    );
+    // `%` and `_` are plain characters, not patterns.
+    assert!(store.settings_with_prefix("q%").unwrap().is_empty());
+    assert!(store.delete_setting("queue:a").unwrap());
+    assert!(!store.delete_setting("queue:a").unwrap());
+    assert_eq!(store.settings_with_prefix("queue:").unwrap().len(), 1);
+}
+
 // ---- threads -----------------------------------------------------------------
 
 #[test]

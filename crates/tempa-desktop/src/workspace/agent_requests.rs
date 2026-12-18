@@ -1,0 +1,180 @@
+//! Turns that agents ask for through Tempa's MCP server: a chat they started
+//! with a first message, or a message to a chat in their project. The server
+//! queues them (see [`tempa_engine::Engine::request_turn`]); this loop starts
+//! each one once its chat is idle, with the agent the asking agent named, or
+//! the one the chat used last, or the one picked in the composer.
+
+use tempa_engine::AgentRequest;
+
+use super::ci::{SessionHint, session_hint};
+use super::*;
+
+/// How often the queue is read.
+const AGENT_REQUEST_SECS: u64 = 3;
+
+impl Workspace {
+    /// Starts the loop that runs the turns agents ask for. It runs while the
+    /// window lives, and only does anything while the user lets agents
+    /// manage chats.
+    pub(super) fn start_agent_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(AGENT_REQUEST_SECS))
+                    .await;
+                let Ok(enabled) = this.update(cx, |this, _| this.settings.agents_manage_chats)
+                else {
+                    break;
+                };
+                if !enabled {
+                    continue;
+                }
+                let engine = engine.clone();
+                let requests = cx
+                    .background_spawn(async move {
+                        let requests = engine.pending_agent_requests().unwrap_or_else(|error| {
+                            log::warn!("couldn't read the agents' requests: {error}");
+                            Vec::new()
+                        });
+                        requests
+                            .into_iter()
+                            .map(|request| {
+                                let hint = session_hint(&engine, &request.thread_id);
+                                (request, hint)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                if requests.is_empty() {
+                    continue;
+                }
+                let ran = this.update_in(cx, |this, window, cx| {
+                    this.run_agent_requests(requests, window, cx);
+                    cx.notify();
+                });
+                if ran.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Starts the oldest request of each idle chat; the rest wait a round.
+    fn run_agent_requests(
+        &mut self,
+        requests: Vec<(AgentRequest, SessionHint)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A chat an agent just started isn't in the sidebar yet.
+        let known = |this: &Self, id: &ThreadId| {
+            this.projects
+                .iter()
+                .flat_map(|entry| entry.threads.iter())
+                .any(|thread| thread.id == *id)
+        };
+        if requests.iter().any(|(r, _)| !known(self, &r.thread_id)) {
+            self.reload_projects();
+        }
+        let mut started: HashSet<ThreadId> = HashSet::new();
+        for (request, hint) in requests {
+            let id = request.thread_id.clone();
+            // One turn per chat at a time, in the order they were asked.
+            if started.contains(&id) || self.thread_busy(&id) {
+                started.insert(id);
+                continue;
+            }
+            started.insert(id.clone());
+            self.run_agent_request(request, hint, window, cx);
+        }
+    }
+
+    fn run_agent_request(
+        &mut self,
+        request: AgentRequest,
+        hint: SessionHint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = request.thread_id.clone();
+        let Some(thread) = self
+            .projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .find(|thread| thread.id == id)
+            .cloned()
+        else {
+            // Deleted or archived since: nothing to run it in.
+            log::warn!("dropping an agent's message for the missing chat {id}");
+            let _ = self.engine.claim_agent_request(&request);
+            return;
+        };
+        let Ok(workdir) = self.engine.workdir(&thread) else {
+            return;
+        };
+        let named = request
+            .agent
+            .as_deref()
+            .and_then(|name| self.agent_named(name))
+            .map(|agent| Some((agent.provider.clone(), String::new())));
+        let Some((choice, model)) = self.agent_for(named.unwrap_or(hint)) else {
+            self.notice = Some(
+                format!(
+                    "An agent asked to message \u{201c}{}\u{201d}, but no agent is available. \
+                     Pick one in the composer.",
+                    thread.title
+                )
+                .into(),
+            );
+            return;
+        };
+        match self.engine.claim_agent_request(&request) {
+            Ok(true) => {}
+            // Another window took it.
+            Ok(false) => return,
+            Err(error) => {
+                log::warn!("couldn't take the agent's request for {id}: {error}");
+                return;
+            }
+        }
+        let target = TurnTarget {
+            thread_id: id.clone(),
+            workdir,
+            model,
+            options: Vec::new(),
+        };
+        if !self.launch_turn(target, choice, request.text.clone(), Vec::new(), window, cx) {
+            if let Err(error) = self.engine.requeue_agent_request(&request) {
+                log::warn!("couldn't put back the agent's request for {id}: {error}");
+            }
+            return;
+        }
+        self.notify_thread(&id, "got a message from another agent", cx);
+        self.notice = Some(
+            format!(
+                "An agent sent \u{201c}{}\u{201d} a message; it is working on it.",
+                thread.title
+            )
+            .into(),
+        );
+    }
+
+    /// The usable agent an asking agent named, by provider or label: "claude"
+    /// finds Claude Code.
+    fn agent_named(&self, name: &str) -> Option<&AgentChoice> {
+        let name = name.trim().to_lowercase();
+        let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
+        let mut agents = self.agents.iter().filter(usable);
+        agents
+            .clone()
+            .find(|agent| agent.provider.eq_ignore_ascii_case(&name))
+            .or_else(|| {
+                agents.find(|agent| {
+                    agent.provider.to_lowercase().starts_with(&name)
+                        || agent.label.to_lowercase().contains(&name)
+                })
+            })
+    }
+}
