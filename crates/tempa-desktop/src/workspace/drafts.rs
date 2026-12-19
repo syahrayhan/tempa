@@ -190,7 +190,7 @@ mod tests {
         })
         .unwrap();
         assert!(cx.did_prompt_for_paths());
-        let selected = project_dir.path().join("first.txt");
+        let selected = project_dir.path().canonicalize().unwrap().join("first.txt");
         cx.simulate_path_prompt_response(|_| Some(vec![selected.clone(), selected]));
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
