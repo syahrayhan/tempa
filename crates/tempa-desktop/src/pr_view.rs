@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -535,7 +534,7 @@ impl PrView {
             return;
         }
         let owner = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             alert
                 .title(format!("Merge PR #{number}?"))

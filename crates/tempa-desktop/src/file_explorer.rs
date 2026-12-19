@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -463,7 +463,7 @@ impl FileExplorerView {
         };
         let root = self.root.clone();
         let owner = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let rel = rel.clone();
             let root = root.clone();

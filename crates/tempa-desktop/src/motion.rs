@@ -7,12 +7,13 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, Hsla, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled,
-    Transformation, Window, canvas,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, ElementId, Hsla,
+    InteractiveElement, Interactivity, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StyleRefinement, Styled, Transformation, Window, canvas,
     component::{
-        Disableable, Icon, Selectable, Sizable, Size,
+        Disableable, Icon, Selectable, Sizable, Size, WindowExt as _,
         button::{Button as KitButton, ButtonVariant, ButtonVariants},
+        dialog::{AlertDialog, DialogEntrance, DialogId},
         menu::DropdownMenu,
     },
     div, fill, point, px, size,
@@ -27,11 +28,39 @@ fn ease_out(t: f32) -> f32 {
 
 const SURFACE_TIME: Duration = Duration::from_millis(150);
 
+/// A mounted suggestion or preview can use GPUI's one-shot renderer. Its
+/// stable, themed drawing and geometry remain owned by the original element.
+pub(crate) trait FadeIn: Styled + IntoElement + Sized + 'static {
+    fn reveal(self, id: impl Into<ElementId>) -> AnyElement {
+        self.with_animation(
+            id,
+            Animation::new(SURFACE_TIME).with_easing(ease_out),
+            |surface, t| surface.opacity(0.80 + 0.20 * t),
+        )
+        .into_any_element()
+    }
+}
+
+impl<E: Styled + IntoElement + Sized + 'static> FadeIn for E {}
+
+/// Use the existing alert host, including its enter/exit and Reduce Motion
+/// policy. A stationary fade keeps confirm/cancel targets from moving.
+pub(crate) fn alert(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
+) -> DialogId {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
+        build(alert.entrance(DialogEntrance::Fade), window, cx)
+    })
+}
+
 /// Observe the live UI target. Only a paint-only remnant can outlive it:
 /// no splitter resize, delayed input, or completion callback.
 pub(crate) struct Surface<Key> {
     target: Option<Option<Key>>,
     started: Option<Instant>,
+    phase: Phase,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -40,6 +69,7 @@ impl<Key> Default for Surface<Key> {
         Self {
             target: None,
             started: None,
+            phase: Phase::Idle,
             bounds: Rc::new(Cell::new(None)),
         }
     }
@@ -52,13 +82,14 @@ enum Phase {
     Exit(f32),
 }
 
-impl<Key: Copy + Eq> Surface<Key> {
+impl<Key: Eq> Surface<Key> {
     fn update(&mut self, target: Option<Key>, now: Instant, reduced: bool) -> Phase {
-        if let Some(previous) = self.target
-            && previous != target
+        if let Some(previous) = &self.target
+            && previous != &target
         {
             self.started = Some(now);
         }
+        let present = target.is_some();
         self.target = Some(target);
         if reduced {
             self.started = None;
@@ -72,7 +103,7 @@ impl<Key: Copy + Eq> Surface<Key> {
             return Phase::Idle;
         }
         let t = ease_out(elapsed.as_secs_f32() / SURFACE_TIME.as_secs_f32());
-        if target.is_some() {
+        if present {
             Phase::Enter(t)
         } else {
             Phase::Exit(1. - t)
@@ -81,6 +112,10 @@ impl<Key: Copy + Eq> Surface<Key> {
 
     pub(crate) fn frame(&mut self, target: Option<Key>, window: &Window, cx: &App) -> SurfaceFrame {
         self.frame_if(target, true, window, cx)
+    }
+
+    pub(crate) fn opacity(&self) -> f32 {
+        self.phase.opacity()
     }
 
     pub(crate) fn frame_if(
@@ -95,11 +130,16 @@ impl<Key: Copy + Eq> Surface<Key> {
             cx.background_executor().now(),
             !animate || cx.reduce_motion(),
         );
+        self.phase = phase;
         if phase != Phase::Idle {
             window.request_animation_frame();
         }
+        self.current_frame()
+    }
+
+    pub(crate) fn current_frame(&self) -> SurfaceFrame {
         SurfaceFrame {
-            phase,
+            phase: self.phase,
             bounds: self.bounds.clone(),
         }
     }
@@ -109,6 +149,7 @@ pub(crate) enum Edge {
     Left,
     Right,
     Top,
+    Bottom,
 }
 
 pub(crate) struct SurfaceFrame {
@@ -116,13 +157,19 @@ pub(crate) struct SurfaceFrame {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-impl SurfaceFrame {
-    pub(crate) fn opacity(&self) -> f32 {
-        if let Phase::Enter(t) = self.phase {
+impl Phase {
+    fn opacity(self) -> f32 {
+        if let Phase::Enter(t) = self {
             0.80 + 0.20 * t
         } else {
             1.
         }
+    }
+}
+
+impl SurfaceFrame {
+    pub(crate) fn opacity(&self) -> f32 {
+        self.phase.opacity()
     }
 
     pub(crate) fn capture(&self) -> impl IntoElement + use<> {
@@ -159,6 +206,10 @@ impl SurfaceFrame {
                 size(thickness, last.size.height),
             ),
             Edge::Top => Bounds::new(last.origin, size(last.size.width, thickness)),
+            Edge::Bottom => Bounds::new(
+                point(last.left(), last.bottom() - thickness),
+                size(last.size.width, thickness),
+            ),
         };
         Some(
             canvas(
@@ -457,6 +508,34 @@ mod tests {
         assert_eq!(
             panel.update(None, interrupted + SURFACE_TIME, false),
             Phase::Idle
+        );
+    }
+
+    #[test]
+    fn status_replays_only_when_its_identity_changes() {
+        let start = Instant::now();
+        let mut notice = Surface::default();
+        assert_eq!(notice.update(None, start, false), Phase::Idle);
+        let first = String::from("Needs approval");
+        assert_eq!(
+            notice.update(Some(first.clone()), start, false),
+            Phase::Enter(0.)
+        );
+        let halfway = start + SURFACE_TIME / 2;
+        assert!(
+            matches!(notice.update(Some(first.clone()), halfway, false), Phase::Enter(t) if t > 0.)
+        );
+        assert_eq!(
+            notice.update(Some(first), start + SURFACE_TIME, false),
+            Phase::Idle
+        );
+        assert_eq!(
+            notice.update(
+                Some(String::from("New request")),
+                start + SURFACE_TIME,
+                false
+            ),
+            Phase::Enter(0.)
         );
     }
 
