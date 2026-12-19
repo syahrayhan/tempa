@@ -4,6 +4,7 @@ use super::*;
 // GPUI's public scrollbar maximum excludes the list's layout padding.
 pub(super) const PAD_TOP: gpui_kit::Rems = gpui_kit::rems(1.5);
 pub(super) const PAD_BOTTOM: gpui_kit::Rems = gpui_kit::rems(1.);
+pub(super) const ROW_HINT: Pixels = px(72.);
 const TRAVEL_TIME: Duration = Duration::from_millis(280);
 
 /// The prompt is a history item, not a list row: folding a trace can change
@@ -102,6 +103,7 @@ impl Workspace {
 
     fn scroll_frame(&self, target: &Destination, part: f32, padding: Pixels) -> bool {
         let list = &self.transcript_scroll;
+        let origin = list.logical_scroll_top();
         let start = list.scroll_px_offset_for_scrollbar();
         let bottom = list.max_offset_for_scrollbar().y + padding;
         let end_y = match target {
@@ -125,16 +127,41 @@ impl Workspace {
                 // the logical anchor and read its pixel coordinate in this same
                 // update (no intervening layout/paint). On the last frame leave
                 // that exact anchor in place, including for never-measured rows.
+                let origin_h = list.bounds_for_item(origin.item_ix).map(|b| b.size.height);
                 list.scroll_to(at);
                 if part >= 1. {
+                    return true;
+                }
+                let target_y = list.scroll_px_offset_for_scrollbar().y;
+                // A width change clears GPUI's off-screen height hints. Never
+                // traverse a cold stretch as if hundreds of rows were 0px.
+                let gap = at.item_ix.abs_diff(origin.item_ix);
+                if gap > 1 && (target_y - start.y).abs() < ROW_HINT * gap as f32 {
+                    let origin_h = origin_h.unwrap_or(ROW_HINT).max(px(1.));
+                    let from = origin.item_ix as f64
+                        + f64::from((origin.offset_in_item / origin_h).clamp(0., 1.));
+                    let pos = from + (at.item_ix as f64 - from) * f64::from(part);
+                    let ix = pos.floor() as usize;
+                    // Read the chosen row's actual height from the virtual tree
+                    // if known. Otherwise GPUI measures just this new viewport.
+                    let top = |i| {
+                        list.scroll_to(gpui_kit::ListOffset {
+                            item_ix: i,
+                            offset_in_item: px(0.),
+                        });
+                        -list.scroll_px_offset_for_scrollbar().y
+                    };
+                    let h = top(ix + 1) - top(ix);
+                    list.scroll_to(gpui_kit::ListOffset {
+                        item_ix: ix,
+                        offset_in_item: if h > px(0.) { h } else { ROW_HINT } * pos.fract() as f32,
+                    });
                     return true;
                 }
                 // GPUI re-engages tail following within 1px of the end.
                 // Approach a trailing prompt without letting incoming text
                 // steal the journey; the final logical anchor clamps naturally.
-                list.scroll_px_offset_for_scrollbar()
-                    .y
-                    .max(-(bottom - px(2.)).max(px(0.)))
+                target_y.max(-(bottom - px(2.)).max(px(0.)))
             }
         };
         list.set_offset_from_scrollbar(gpui_kit::point(
@@ -220,9 +247,9 @@ mod tests {
             }};
         }
         let list = frame!(w, app, view.read(app).transcript_scroll.clone());
-        let position = || -f32::from(list.scroll_px_offset_for_scrollbar().y);
+        let position = || list.logical_scroll_top().item_ix;
         let bottom = position();
-        assert!(bottom > 1000.);
+        assert!(bottom > 80);
         frame!(w, app, w.click(markers[0].clone(), app));
         assert_eq!(position(), bottom, "no jump on mouse-up");
 
@@ -236,7 +263,7 @@ mod tests {
         }
         advance!(48);
         let halfway = position();
-        assert!(halfway > 0. && halfway < bottom);
+        assert!(halfway > 0 && halfway < bottom - 15);
 
         // No stale completion from the first click, even after its deadline.
         frame!(w, app, w.click(markers[36].clone(), app));

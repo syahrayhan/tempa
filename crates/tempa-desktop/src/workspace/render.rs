@@ -4,6 +4,7 @@ mod composer_controls;
 
 use super::*;
 use composer_controls::{Controls, Primary};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The widest a user's message bubble grows, as a share of the chat column.
@@ -3699,6 +3700,7 @@ impl Workspace {
                 .pb(scroll::PAD_BOTTOM);
                 div()
                     .id("transcript")
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_h_0()

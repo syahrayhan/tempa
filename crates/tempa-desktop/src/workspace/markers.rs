@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{Anchor, ClickEvent, ScrollEvent, anchored, deferred, point};
 
 use super::util::without_attachment_line;
@@ -296,6 +297,7 @@ impl Workspace {
             rail = rail.child(
                 div()
                     .id(SharedString::from(format!("marker-{}", item.id)))
+                    .test_support()
                     .h(px(row_h))
                     .w_full()
                     .flex()
