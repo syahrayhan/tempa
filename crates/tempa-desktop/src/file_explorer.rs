@@ -8,7 +8,6 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{ButtonVariant, ButtonVariants as _},
@@ -602,7 +601,6 @@ impl FileExplorerView {
 
     fn render_row(
         &self,
-        ix: usize,
         entry: Entry,
         depth: usize,
         filtering: bool,
@@ -631,50 +629,55 @@ impl FileExplorerView {
         };
         let rel = entry.rel.clone();
         let is_dir = entry.is_dir;
-        h_flex()
-            .id(("file-row", ix))
-            .test_support()
-            .items_center()
-            .gap_2()
-            .h(theme::layout::row_h_compact())
-            .pl(px(8. + 14. * depth as f32))
-            .pr_2p5()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .when(selected, |this| this.bg(cx.theme().list_active))
-            .hover(|this| this.bg(cx.theme().list_hover))
-            .child(div().w(px(12.)).flex_none().when(is_dir, |this| {
-                this.child(
-                    Icon::new(if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .xsmall()
-                    .text_color(palette.text_faint),
-                )
-            }))
-            .child(Icon::new(icon).small().flex_none().text_color(palette.file))
-            .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
-            .when_some(badge, |this, (letter, color)| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(color)
-                        .child(letter),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if is_dir {
-                    this.toggle_dir(&rel);
+        crate::motion::Row::new(
+            h_flex(),
+            SharedString::from(format!("file-row-{rel}")),
+            if selected {
+                cx.theme().list_active
+            } else {
+                cx.theme().list_hover.opacity(0.)
+            },
+            cx.theme().list_hover,
+        )
+        .items_center()
+        .gap_2()
+        .h(theme::layout::row_h_compact())
+        .pl(px(8. + 14. * depth as f32))
+        .pr_2p5()
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .child(div().w(px(12.)).flex_none().when(is_dir, |this| {
+            this.child(
+                Icon::new(if open {
+                    IconName::ChevronDown
                 } else {
-                    this.select_file(&rel, window, cx);
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(palette.text_faint),
+            )
+        }))
+        .child(Icon::new(icon).small().flex_none().text_color(palette.file))
+        .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
+        .when_some(badge, |this, (letter, color)| {
+            this.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(color)
+                    .child(letter),
+            )
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if is_dir {
+                this.toggle_dir(&rel);
+            } else {
+                this.select_file(&rel, window, cx);
+            }
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     fn render_preview(
@@ -887,8 +890,7 @@ impl Render for FileExplorerView {
         let empty = rows.is_empty();
         let rows: Vec<AnyElement> = rows
             .into_iter()
-            .enumerate()
-            .map(|(ix, (entry, depth))| self.render_row(ix, entry, depth, filtering, palette, cx))
+            .map(|(entry, depth)| self.render_row(entry, depth, filtering, palette, cx))
             .collect();
         let preview = match (&self.selected, &self.preview) {
             (Some(rel), Some(preview)) => Some(self.render_preview(rel, preview, palette, cx)),
@@ -1330,7 +1332,7 @@ mod tests {
             }};
         }
         step!(w, app, {
-            w.click(("file-row", 0usize), app);
+            w.click("file-row-a.txt", app);
         });
         step!(w, app, {
             w.click("file-edit", app);
@@ -1351,7 +1353,7 @@ mod tests {
         });
         assert!(!b.path().join("wrong.txt").exists());
         step!(w, app, {
-            w.click(("file-row", 0usize), app);
+            w.click("file-row-a.txt", app);
         });
         step!(w, app, {
             w.click("file-edit", app);
@@ -1365,7 +1367,7 @@ mod tests {
         assert_eq!(std::fs::read(b.path().join("a.txt")).unwrap(), b"saved B");
         assert_eq!(std::fs::read(a.path().join("a.txt")).unwrap(), b"");
         step!(w, app, {
-            w.click(("file-row", 1usize), app);
+            w.click("file-row-b.bin", app);
         });
         step!(w, app, {
             assert!(w.try_find("file-edit").is_none());
@@ -1373,7 +1375,7 @@ mod tests {
             view.update(app, |files, cx| files.set_root(a.path().into(), vec![], cx));
         });
         step!(w, app, {
-            w.click(("file-row", 0usize), app);
+            w.click("file-row-a.txt", app);
         });
         step!(w, app, {
             // Returning to a dirty file restores the existing editor, not a fresh read.

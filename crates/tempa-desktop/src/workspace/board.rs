@@ -2,7 +2,7 @@
 //! Acknowledging a failed run clears its alert, not the failure.
 
 use super::*;
-use gpui_kit::base::TestSupportExt as _;
+use crate::motion::Row;
 
 /// A column of the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,30 +132,31 @@ impl Workspace {
             let items = in_column.into_iter().map(|card| {
                 let id = card.thread_id.clone();
                 let selected = open_id.as_ref() == Some(&card.thread_id);
-                v_flex()
-                    .id(SharedString::from(format!("board-{}", card.thread_id)))
-                    .test_support()
-                    .p_3()
-                    .gap_1()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(if selected { palette.accent } else { border })
-                    .bg(palette.surface)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.inset))
-                    .child(div().text_sm().truncate().child(card.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .truncate()
-                            .child(card.detail.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.panel = Panel::Chat;
-                        this.open_thread(&id, window, cx);
-                        cx.notify();
-                    }))
+                Row::new(
+                    v_flex(),
+                    SharedString::from(format!("board-{}", card.thread_id)),
+                    palette.surface,
+                    palette.inset,
+                )
+                .p_3()
+                .gap_1()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(if selected { palette.accent } else { border })
+                .cursor_pointer()
+                .child(div().text_sm().truncate().child(card.title.clone()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(card.detail.clone()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.panel = Panel::Chat;
+                    this.open_thread(&id, window, cx);
+                    cx.notify();
+                }))
             });
             v_flex()
                 .flex_1()
