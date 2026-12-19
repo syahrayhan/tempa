@@ -1,116 +1,106 @@
-/* The walkthrough is a local illustration. No agent or service is contacted. */
 (() => {
   "use strict";
-  const byId = (id) => document.getElementById(id);
-  const tabs = Array.from(byId("step-nav").querySelectorAll("a"));
-  const scenes = Array.from(document.querySelectorAll(".scene"));
-  const actions = Array.from(document.querySelectorAll("[data-action]"));
-  const bench = byId("bench");
-  const finder = byId("finder");
-  const query = byId("query");
-  const results = Array.from(finder.querySelectorAll("[data-go]"));
-  const stepNames = ["Handoff", "Worktree", "Review", "Memory"];
-  const keywords = ["agent switch provider conversation context Claude Codex", "branch checkout Git parallel", "diff patch inline comment code line", "symbol project note stale change"];
-  const states = [
-    ["Pass to Codex", "Switch back to Claude Code", "Active agent: Claude Code", "Active agent: Codex · using the handed-off conversation"],
-    ["Create worktree", "Reset worktree", "Main checkout unchanged", "Worktree created · main checkout unchanged"],
-    ["Send inline comment", "Reset comment", "Comment draft", "Comment sent to the agent with its file and line"],
-    ["Simulate code change", "Restore original code", "Linked to saveDraft", "Implementation changed · check the linked project note"]
-  ];
-  function select(index, focus) {
-    tabs.forEach((tab, i) => {
-      const chosen = i === index;
-      tab.setAttribute("aria-selected", String(chosen));
-      tab.tabIndex = chosen ? 0 : -1;
-      scenes[i].hidden = !chosen;
-    });
-    if (focus) tabs[index].focus();
+  const id = (name) => document.getElementById(name);
+  const all = (selector) => Array.from(document.querySelectorAll(selector));
+  const proof = id("workflow");
+  const tabs = all(".steps a");
+  const scenes = all(".capture");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const play = id("replay");
+  let current = 0;
+  let timer = null;
+  let playing = false;
+  function stop(resetLabel = true) {
+    clearTimeout(timer);
+    timer = null;
+    playing = false;
+    if (resetLabel) {
+      id("replay-label").textContent = "Play walkthrough";
+      play.firstElementChild.textContent = "▶";
+    }
   }
-  byId("step-nav").setAttribute("role", "tablist");
+  function select(i, focus) {
+    current = i;
+    proof.style.setProperty("--route-index", String(i));
+    tabs.forEach((tab, n) => {
+      let active = n === i;
+      scenes[n].hidden = !active;
+      scenes[n].classList.remove("reveal");
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    });
+    scenes[i].classList.add("reveal");
+    if (focus) tabs[i].focus();
+  }
+  function readFragment() {
+    const i = scenes.findIndex((s) => location.hash === "#" + s.id);
+    if (i >= 0) select(i, false);
+    return i;
+  }
+  function nextFrame() {
+    timer = setTimeout(() => {
+      if (!playing) return;
+      if (current === scenes.length - 1) { stop(); return; }
+      select(current + 1, false);
+      nextFrame();
+    }, 4600);
+  }
+  play.addEventListener("click", () => {
+    if (playing) { stop(); return; }
+    if (reduced.matches) return;
+    select(0, false);
+    playing = true;
+    id("replay-label").textContent = "Pause walkthrough";
+    play.firstElementChild.textContent = "Ⅱ";
+    nextFrame();
+  });
+  function respectMotion() {
+    play.hidden = reduced.matches;
+    if (reduced.matches) stop();
+  }
+  respectMotion();
+  reduced.addEventListener("change", respectMotion);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+  id("step-list").setAttribute("role", "tablist");
   tabs.forEach((tab, i) => {
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-controls", scenes[i].id);
     scenes[i].setAttribute("role", "tabpanel");
     scenes[i].setAttribute("aria-labelledby", tab.id);
     scenes[i].tabIndex = 0;
-    tab.addEventListener("click", (event) => { event.preventDefault(); select(i, false); });
+    tab.addEventListener("click", (event) => { event.preventDefault(); stop(); select(i, false); });
     tab.addEventListener("keydown", (event) => {
-      const destinations = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 };
-      if (Object.hasOwn(destinations, event.key)) {
-        event.preventDefault();
-        select(destinations[event.key], true);
-      }
-      if (event.key === " ") { event.preventDefault(); select(i, false); }
+      const keys = { ArrowLeft:(i+tabs.length-1)%tabs.length, ArrowRight:(i+1)%tabs.length, Home:0, End:tabs.length-1 };
+      if (Object.hasOwn(keys, event.key)) { event.preventDefault(); stop(); select(keys[event.key], true); }
+      else if (event.key === " ") { event.preventDefault(); stop(); select(i, false); }
     });
   });
-  function readFragment() {
-    const index = scenes.findIndex((scene) => "#" + scene.id === window.location.hash);
-    if (index >= 0) select(index, false);
-    return index;
-  }
   if (readFragment() < 0) select(0, false);
-  window.addEventListener("hashchange", readFragment);
-  actions.forEach((button, i) => {
-    let changed = false;
-    button.addEventListener("click", () => {
-      changed = !changed;
-      button.firstChild.nodeValue = states[i][changed ? 1 : 0] + " ";
-      byId("output-" + i).textContent = states[i][changed ? 3 : 2];
-      if (i === 0) byId("handoff-state").textContent = changed ? "Received the task brief and history" : "Ready to take the thread";
-      if (i === 1) byId("tree-state").textContent = changed ? "Checked out in a separate directory" : "Proposed thread worktree";
-      if (i === 3) byId("memory-state").textContent = changed ? "Needs review" : "Current";
-    });
-  });
-  byId("theme").addEventListener("change", (event) => { bench.dataset.theme = event.target.value; });
-  function filter() {
-    const term = query.value.trim().toLowerCase();
-    results.forEach((button, i) => {
-      button.hidden = !(stepNames[i] + " " + keywords[i] + " " + button.textContent).toLowerCase().includes(term);
-    });
-    byId("no-matches").hidden = results.some((button) => !button.hidden);
+  window.addEventListener("hashchange", () => { stop(); readFragment(); });
+  if (typeof IntersectionObserver === "function") {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) proof.classList.add("in-view");
+      else if (playing) stop();
+    }, { threshold: .18 });
+    observer.observe(proof);
   }
-  function openFinder() {
-    query.value = "";
-    filter();
-    finder.showModal();
-    query.focus();
-  }
-  if (typeof finder.showModal === "function") {
-    byId("palette-trigger").addEventListener("click", openFinder);
-    document.addEventListener("keydown", (event) => {
-      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.key !== "/" || finder.open || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
-      event.preventDefault();
-      openFinder();
-    });
-    byId("close-finder").addEventListener("click", () => finder.close());
-    query.addEventListener("input", filter);
-    query.addEventListener("keydown", (event) => {
-      const first = results.find((button) => !button.hidden);
-      if (first && (event.key === "ArrowDown" || event.key === "Enter")) {
-        event.preventDefault();
-        if (event.key === "Enter") first.click();
-        else first.focus();
-      }
-    });
-    results.forEach((button, i) => button.addEventListener("click", () => {
-      finder.close();
-      select(i, true);
-    }));
-  } else {
-    byId("palette-trigger").hidden = true;
-  }
-  byId("copy").addEventListener("click", async () => {
-    const code = byId("commands");
+  const filters = all(".filters button");
+  const tools = all(".repo-list li");
+  filters.forEach((button) => button.addEventListener("click", () => {
+    filters.forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+    tools.forEach((card) => { card.hidden = button.dataset.filter !== "all" && button.dataset.filter !== card.dataset.kind; });
+    id("filter-status").textContent = tools.filter((card) => !card.hidden).length + " connections shown.";
+  }));
+  id("copy").addEventListener("click", async () => {
+    const text = id("commands");
     try {
-      await navigator.clipboard.writeText(code.textContent);
-      byId("copy-state").textContent = "Commands copied to clipboard.";
+      await navigator.clipboard.writeText(text.textContent);
+      id("copy-state").textContent = "Commands copied.";
     } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
+      const range = document.createRange();range.selectNodeContents(text);
       const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      byId("copy-state").textContent = "Commands selected. Use your device’s Copy action.";
+      selection.removeAllRanges();selection.addRange(range);
+      id("copy-state").textContent = "Commands selected. Use your device’s Copy action.";
     }
   });
   document.documentElement.classList.add("js");
