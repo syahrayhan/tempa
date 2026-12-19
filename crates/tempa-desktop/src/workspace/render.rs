@@ -1986,7 +1986,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
-        let Some((view, _)) = self.palette.as_ref() else {
+        let Some((view, _, _)) = self.palette.as_ref() else {
             return frame.palette_exit(scrim);
         };
         Some(
@@ -4557,7 +4557,10 @@ mod motion_tests {
                 )
                 .unwrap();
         }
-        cx.update(gpui_kit::init);
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
         let mut ws = None;
         let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
             let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
@@ -4588,8 +4591,19 @@ mod motion_tests {
             window.click("split-close", app);
             assert!(window.try_find("split-close").is_none());
 
-            window.click("open-palette", app);
+            let previous = ws.read(app).focus_handle.clone();
+            previous.focus(window, app);
+            let open_palette = if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            };
+            window.press(open_palette, app);
             assert!(window.try_find("palette-overlay").is_some());
+            assert!(
+                !previous.is_focused(window),
+                "palette focuses its search field"
+            );
             window.press("escape", app);
         })
         .unwrap();
@@ -4599,6 +4613,10 @@ mod motion_tests {
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.try_find("palette-overlay").is_none());
+            assert!(
+                ws.read(app).focus_handle.is_focused(window),
+                "Escape restores the focus before opening"
+            );
             window.click("open-settings", app);
             assert!(
                 ws.read(app).panel == Panel::Settings,

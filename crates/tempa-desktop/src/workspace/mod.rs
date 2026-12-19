@@ -81,7 +81,7 @@ gpui_kit::actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "Tempa";
+pub(crate) const KEY_CONTEXT: &str = "Tempa";
 const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
@@ -104,6 +104,7 @@ const QUIT_CONFIRM: Duration = Duration::from_secs(2);
 
 /// Registers the window's keyboard shortcuts. Call once at startup.
 pub fn init(cx: &mut App) {
+    crate::command_palette::init(cx);
     #[cfg(target_os = "macos")]
     let keys = [
         "cmd-j",
@@ -332,7 +333,11 @@ pub struct Workspace {
     marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
-    palette: Option<(Entity<CommandPaletteView>, Subscription)>,
+    palette: Option<(
+        Entity<CommandPaletteView>,
+        Subscription,
+        Option<gpui_kit::WeakFocusHandle>,
+    )>,
     /// Focus target of the workspace root, so its key bindings keep working
     /// when the focused element (such as the palette's input) goes away.
     focus_handle: gpui_kit::FocusHandle,
