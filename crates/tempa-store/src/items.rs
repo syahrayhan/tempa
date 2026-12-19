@@ -138,6 +138,44 @@ impl Store {
         })
     }
 
+    /// Bounded, completed conversation text only. No details, tool output,
+    /// reasoning, approvals or rolled-back history.
+    pub fn recent_reference_messages(
+        &self,
+        thread_id: &ThreadId,
+        max_messages: i64,
+        max_chars: i64,
+    ) -> Result<Vec<(ItemKind, String, bool)>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT i.kind, substr(i.text, 1, ?2), length(i.text) > ?2
+                 FROM {ITEM_FROM}
+                 WHERE i.thread_id = ?1 AND i.kind IN ('user_message', 'assistant_message')
+                   AND i.status = 'completed'
+                   AND (r.status IS NULL OR r.status NOT IN ('running', 'rolled_back'))
+                   AND length(trim(i.text)) > 0
+                 ORDER BY i.created_at DESC, i.seq DESC LIMIT ?3"
+            ))?;
+            let rows = stmt.query_map(
+                params![
+                    thread_id.as_str(),
+                    max_chars.clamp(0, 2_000),
+                    max_messages.clamp(0, 20)
+                ],
+                |row| {
+                    Ok((
+                        parse_enum(0, &row.get::<_, String>(0)?, ItemKind::parse)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                    ))
+                },
+            )?;
+            let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            messages.reverse();
+            Ok(messages)
+        })
+    }
+
     /// Flips the bookmark on an item and returns whether it is now
     /// bookmarked. `at` is the creation time of a new bookmark. Fails with
     /// `NotFound` if the item does not exist.

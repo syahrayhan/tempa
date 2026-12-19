@@ -1398,6 +1398,7 @@ impl Workspace {
         let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
         let (snooze_owner, snooze_id) = (owner.clone(), thread_id.clone());
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
+        let copy_id = thread_id.to_string();
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
@@ -1424,6 +1425,11 @@ impl Workspace {
                 let _ = rename_owner.update(cx, |this, cx| {
                     this.start_rename(rename_id.clone(), window, cx)
                 });
+            }),
+        )
+        .item(
+            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
             }),
         )
         .item(
@@ -2919,6 +2925,9 @@ impl Workspace {
                     }),
                 ))
             })
+            .when_some(self.render_chat_references(cx), |this, panel| {
+                this.child(panel)
+            })
             .child(Textarea::new(&self.composer).appearance(false).on_paste({
                 let workspace = cx.entity().downgrade();
                 move |item, _, cx| {
@@ -2936,7 +2945,11 @@ impl Workspace {
                         }
                     }
                     if images.is_empty() && paths.is_empty() {
-                        return false;
+                        return item.text().is_some_and(|text| {
+                            workspace
+                                .update(cx, |this, cx| this.paste_chat_reference(&text, cx))
+                                .unwrap_or(false)
+                        });
                     }
                     workspace
                         .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
