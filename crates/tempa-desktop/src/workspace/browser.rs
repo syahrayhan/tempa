@@ -48,6 +48,19 @@ impl Workspace {
                         }
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::InsertElementContext {
+                        thread,
+                        origin,
+                        text,
+                    } => {
+                        if this.right_dock == Some(RightDockTab::Browser)
+                            && this.element_preview_scope(cx).as_ref()
+                                == Some(&(thread.clone(), origin.clone()))
+                        {
+                            this.append_to_composer(text, window, cx);
+                        }
+                    }
                     BrowserEvent::Home => {
                         let dir = this.terminal_dir();
                         this.browser_urls.remove(&dir);
@@ -90,6 +103,14 @@ impl Workspace {
             .or_else(|| tempa_engine::default_preview_url(&scripts.env))
     }
 
+    #[cfg(target_os = "macos")]
+    fn element_preview_scope(&self, cx: &App) -> Option<(ThreadId, String)> {
+        let thread = self.open.as_ref()?.thread.id.clone();
+        let address = self.browser_auto_url(cx)?;
+        let origin = crate::browser_view::element_context::origin(&address)?;
+        Some((thread, origin))
+    }
+
     /// Points the pane at the open worktree's page: the one the user chose
     /// there, else its own app.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
@@ -99,6 +120,11 @@ impl Workspace {
         let Some((view, _)) = &self.browser else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        {
+            let scope = self.element_preview_scope(cx);
+            view.update(cx, |view, cx| view.set_element_scope(scope, cx));
+        }
         let dir = self.terminal_dir();
         let target = self
             .browser_urls
@@ -164,5 +190,97 @@ impl Workspace {
             cx.notify();
         }
         self.sync_browser(cx);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, base::Root, size};
+
+    #[gpui_kit::test]
+    fn element_context_inserts_only_into_the_reviewed_thread_without_sending(
+        cx: &mut TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let [first, second] = ["First thread", "Second thread"].map(|name| {
+            engine
+                .create_thread(&project.id, name, Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        });
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache:{}", agent.provider),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let workspace = workspace.unwrap();
+        let origin = "http://127.0.0.1:43821";
+        let text = "Local preview element. CSS selector: `:root:nth-child(1)`";
+        let event = |thread: &ThreadId, origin: &str| BrowserEvent::InsertElementContext {
+            thread: thread.clone(),
+            origin: origin.into(),
+            text: text.into(),
+        };
+        cx.update_window(frame.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_thread(&first, window, cx);
+                let dir = workspace.terminal_dir();
+                workspace.browser_run_urls.insert(dir, origin.into());
+                workspace.show_browser(window, cx);
+                workspace.composer.update(cx, |state, cx| {
+                    state.set_value("Existing text", window, cx);
+                });
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                browser.update(cx, |_, cx| cx.emit(event(&first, "http://127.0.0.1:43822")));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert_eq!(view.current_draft(cx).text, "Existing text");
+            let browser = view.browser.as_ref().unwrap().0.clone();
+            browser.update(cx, |_, cx| cx.emit(event(&first, origin)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                assert_eq!(
+                    workspace.current_draft(cx).text,
+                    format!("Existing text\n\n{text}")
+                );
+                assert!(workspace.live.is_empty());
+                assert!(workspace.preparing.is_empty());
+                assert!(workspace.open.as_ref().unwrap().items.is_empty());
+                workspace.open_thread(&second, window, cx);
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                browser.update(cx, |_, cx| cx.emit(event(&first, origin)));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert!(view.current_draft(cx).is_empty());
+            assert!(view.live.is_empty());
+        })
+        .unwrap();
     }
 }
