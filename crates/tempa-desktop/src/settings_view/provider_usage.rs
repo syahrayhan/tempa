@@ -335,6 +335,12 @@ mod tests {
         let a = engine.add_provider_account("codex", "Work").unwrap();
         let b = engine.add_provider_account("codex", "Personal").unwrap();
         let before = engine.active_provider_account("codex").unwrap();
+        let a_key = format!("codex/{}", a.id);
+        let b_key = format!("codex/{}", b.id);
+        let a_open = gpui_kit::SharedString::from(format!("usage-open-{a_key}"));
+        let b_open = gpui_kit::SharedString::from(format!("usage-open-{b_key}"));
+        let a_details = gpui_kit::SharedString::from(format!("usage-details-{a_key}"));
+        let b_details = gpui_kit::SharedString::from(format!("usage-details-{b_key}"));
         // Intentionally nonexistent: a click can never start an installed vendor CLI.
         let fixture_cli = data.path().join("synthetic-no-cli");
         let mut view = None;
@@ -377,21 +383,21 @@ mod tests {
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.try_find("usage-open-codex").is_none());
-            window.click("usage-open-codex/account1", app);
+            window.click(a_open.clone(), app);
             window.render_frame(app);
-            assert!(window.try_find("usage-details-codex/account1").is_some());
-            assert!(window.try_find("usage-details-codex/account2").is_none());
-            window.click("usage-open-codex/account2", app);
+            assert!(window.try_find(a_details.clone()).is_some());
+            assert!(window.try_find(b_details.clone()).is_none());
+            window.click(b_open.clone(), app);
             window.render_frame(app);
-            assert!(window.try_find("usage-details-codex/account1").is_none());
-            assert!(window.try_find("usage-details-codex/account2").is_some());
+            assert!(window.try_find(a_details.clone()).is_none());
+            assert!(window.try_find(b_details.clone()).is_some());
             view.update(app, |settings, cx| {
-                settings.auth.get_mut("codex/account2").unwrap().status = AuthStatus::SignedOut;
+                settings.auth.get_mut(&b_key).unwrap().status = AuthStatus::SignedOut;
                 cx.notify();
             });
             window.render_frame(app);
-            assert!(window.try_find("usage-details-codex/account2").is_none());
-            assert!(window.try_find("usage-open-codex/account2").is_none());
+            assert!(window.try_find(b_details.clone()).is_none());
+            assert!(window.try_find(b_open.clone()).is_none());
             assert_eq!(engine.active_provider_account("codex").unwrap(), before);
         })
         .unwrap();
