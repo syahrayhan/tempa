@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod navigation;
 mod providers;
 mod registry;
 mod tabs;
@@ -18,7 +19,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputState, TextareaState},
+    input::{Input, InputEvent, InputState, TextareaState},
     switch::Switch,
     v_flex,
 };
@@ -33,6 +34,9 @@ use tempa_core::{Project, ProjectId};
 use tempa_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
+
+use navigation::Group;
+type Sections = Vec<(Group, AnyElement)>;
 
 use crate::terminal_view::TerminalView;
 use crate::theme;
@@ -82,12 +86,20 @@ impl SettingsTab {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::General => "Chat behavior, agent defaults, and notifications",
-            Self::Appearance => "Theme, typography, and layout",
-            Self::Providers => "AI agents, accounts, and registry",
-            Self::Workspace => "Threads, worktrees, Git, and permission rules",
-            Self::Integrations => "MCP servers, workflows, and issue trackers",
-            Self::About => "App info, storage, and diagnostics",
+            Self::General => "Composer, agent defaults, and notifications. Changes save as you go.",
+            Self::Appearance => {
+                "Preview themes and sizing immediately. Use Apply to save custom colors."
+            }
+            Self::Providers => {
+                "Connect an agent, manage accounts, or find a provider in the ACP Registry."
+            }
+            Self::Workspace => {
+                "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
+            }
+            Self::Integrations => {
+                "Add tools and workflows, or link the issue trackers used by your team."
+            }
+            Self::About => "View your version, copy diagnostics, or manage local storage.",
         }
     }
 
@@ -114,7 +126,6 @@ struct Look {
     fg: Hsla,
     muted: Hsla,
     accent: Hsla,
-    hover: Hsla,
     active: Hsla,
     radius: Pixels,
     mono: SharedString,
@@ -134,7 +145,6 @@ impl Look {
             fg: theme.foreground,
             muted: theme.muted_foreground,
             accent: palette.accent,
-            hover: theme.list_hover,
             active: theme.list_active,
             radius: theme.radius_lg,
             mono: theme.mono_font_family.clone(),
@@ -200,7 +210,6 @@ fn disclosure(
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let border = look.border;
-    let hover = look.hover;
     let muted = look.muted;
     let chevron = if open {
         IconName::ChevronDown
@@ -219,35 +228,58 @@ fn disclosure(
         .bg(look.surface)
         .overflow_hidden()
         .child(
-            h_flex()
-                .id(id)
+            Button::new(id)
+                .ghost()
+                .w_full()
+                .h_auto()
                 .px_4()
                 .py_3()
-                .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
+                .accessibility_label(title)
+                .aria_expanded(open)
                 .on_click(toggle_listener)
-                .child(Icon::new(chevron).xsmall().text_color(muted))
-                .child(div().flex_1().text_sm().font_medium().child(title))
-                .when_some(badge, |row, badge| {
-                    row.child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(look.bg)
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .text_color(muted)
-                            .child(badge),
-                    )
-                }),
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(chevron).xsmall().text_color(muted))
+                        .child(div().flex_1().text_sm().font_medium().child(title))
+                        .when_some(badge, |row, badge| {
+                            row.child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(look.bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(badge),
+                            )
+                        }),
+                ),
         )
         .when_some(content, |card, content| {
             card.child(div().border_t_1().border_color(border).p_4().child(content))
         })
+        .into_any_element()
+}
+
+/// A label that stays visible after typing; wrapping parents can flow fields to another line.
+fn labeled_field(look: &Look, label: &'static str, input: &Entity<InputState>) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_w(px(140.))
+        .gap_1()
+        .child(div().text_xs().text_color(look.muted).child(label))
+        .child(
+            Input::new(input)
+                .aria_label(label)
+                .px_3()
+                .h(theme::layout::input_h()),
+        )
         .into_any_element()
 }
 
@@ -262,12 +294,14 @@ fn setting_row(
     h_flex()
         .px_4()
         .py_3()
-        .gap_4()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
         .items_center()
         .child(
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(140.))
                 .gap_0p5()
                 .child(div().text_sm().child(title))
                 .when_some(desc, |this, desc| {
@@ -368,6 +402,9 @@ struct AuthTerminal {
 pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
+    search: Entity<InputState>,
+    _search_changed: Subscription,
+    focused_group: Option<Group>,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -473,6 +510,20 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = engine.settings().unwrap_or_default();
+        let search = new_input(window, cx, "Find a setting…", "");
+        let search_changed = cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if let Some(group) = Group::search(&read_text(&this.search, cx)).first() {
+                        this.open_group(*group, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        );
         let projects = engine.projects().unwrap_or_default();
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
@@ -560,6 +611,9 @@ impl SettingsView {
         let mut view = Self {
             engine,
             tab: SettingsTab::General,
+            search,
+            _search_changed: search_changed,
+            focused_group: None,
             saved_settings: settings.clone(),
             settings,
             custom_providers,
@@ -668,7 +722,26 @@ impl SettingsView {
             .collect();
     }
 
-    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    fn open_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(group.tab(), window, cx);
+        self.focused_group = Some(group);
+        match group {
+            Group::Colors => self.show_custom_colors = true,
+            Group::Titles => self.show_title_instructions = true,
+            Group::Rules => self.show_permission_rules = true,
+            Group::Registry => self.show_registry = true,
+            Group::Overrides => self.show_overrides = true,
+            Group::Login => self.show_quick_auth = true,
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.read(cx).value().is_empty() {
+            clear_input(&self.search.clone(), window, cx);
+        }
+        self.focused_group = None;
         self.tab = tab;
         self.status = None;
         self.confirm_signout = None;
@@ -691,25 +764,33 @@ impl SettingsView {
 
     /// Persists `self.settings` and tells the workspace.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.try_save_settings(cx);
+    }
+
+    fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
         if let Ok(current) = self.engine.settings() {
             self.settings =
                 tempa_engine::merge_settings(&self.saved_settings, &self.settings, &current);
         }
-        match self.engine.save_settings(&self.settings) {
+        let saved = match self.engine.save_settings(&self.settings) {
             Ok(()) => {
                 self.saved_settings = self.settings.clone();
                 self.notice = None;
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
                 )));
+                true
             }
             Err(error) => {
+                self.status = None;
                 self.notice = Some(format!("Couldn't save settings: {error}").into());
+                false
             }
-        }
+        };
         cx.notify();
+        saved
     }
 
     /// Edits the settings, then persists them.
@@ -740,35 +821,15 @@ impl SettingsView {
             .flex_wrap()
             .children(options.iter().enumerate().map(|(ix, &(label, value))| {
                 let selected = value == current;
-                let fg = look.fg;
-                let muted = look.muted;
-                let surface = look.surface;
-                let border = look.border;
-                let hover = look.hover;
-                div()
-                    .id(SharedString::from(format!("{id}-{ix}")))
-                    .px_2p5()
-                    .py_1()
-                    .rounded(px(5.))
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(surface)
-                            .border_1()
-                            .border_color(border)
-                            .text_color(fg)
-                            .font_medium()
-                    })
-                    .when(!selected, |d| {
-                        d.border_1()
-                            .border_color(gpui_kit::transparent_black())
-                            .text_color(muted)
-                            .hover(move |s| s.text_color(fg).bg(hover))
-                    })
+                Button::new(SharedString::from(format!("{id}-{ix}")))
+                    .small()
+                    .ghost()
+                    .label(label)
+                    .toggled(selected)
+                    .when(selected, |b| b.bg(look.active).text_color(look.fg))
                     .on_click(
                         cx.listener(move |this, _, window, cx| apply(this, value, window, cx)),
                     )
-                    .child(label)
             }))
             .into_any_element()
     }
@@ -776,11 +837,13 @@ impl SettingsView {
     fn toggle(
         &self,
         id: &'static str,
+        label: &'static str,
         on: bool,
         apply: fn(&mut AppSettings, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         Switch::new(id)
+            .accessibility_label(label)
             .checked(on)
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
@@ -861,10 +924,78 @@ impl SettingsView {
         }
         banners
     }
+    fn render_matches(&self, query: &str, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let results = Group::search(query);
+        if results.is_empty() {
+            return v_flex()
+                .gap_2()
+                .child(div().font_medium().child("No matching settings"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(look.muted)
+                        .child("Try a feature name like “notifications”, “worktree”, or “MCP”."),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("settings-clear-search")
+                            .outline()
+                            .small()
+                            .label("Clear search")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                clear_input(&this.search.clone(), window, cx);
+                            })),
+                    ),
+                )
+                .into_any_element();
+        }
+        let mut groups = v_flex().gap_5();
+        for tab in SettingsTab::ALL {
+            let rows: Vec<_> = results
+                .iter()
+                .copied()
+                .filter(|g| g.tab() == tab)
+                .map(|group| {
+                    Button::new(SharedString::from(format!("find-{}", group.title())))
+                        .ghost()
+                        .w_full()
+                        .h_auto()
+                        .p_3()
+                        .accessibility_label(group.title())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_group(group, window, cx)
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(Icon::new(tab.icon()).small().text_color(look.muted))
+                                .child(div().flex_1().text_sm().child(group.title()))
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .xsmall()
+                                        .text_color(look.muted),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            if !rows.is_empty() {
+                groups = groups.child(section_with_action(
+                    look,
+                    tab.label(),
+                    None,
+                    card(look, rows),
+                ));
+            }
+        }
+        groups.into_any_element()
+    }
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let banners = self.render_banners(cx);
         if self.sign_in_only {
             return v_flex()
@@ -875,117 +1006,137 @@ impl Render for SettingsView {
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
         }
-        let body = match self.tab {
-            SettingsTab::General => self.render_general_tab(cx),
-            SettingsTab::Appearance => self.render_appearance_tab(cx),
-            SettingsTab::Providers => self.render_providers_tab(cx),
-            SettingsTab::Workspace => self.render_workspace_tab(cx),
-            SettingsTab::Integrations => self.render_integrations_tab(cx),
-            SettingsTab::About => self.render_about_tab(cx),
-        };
-
         let look = Look::new(cx);
-        let tab_radius = cx.theme().radius;
-        let rail = v_flex()
-            .w(theme::layout::settings_rail_w())
-            .h_full()
+        let query = read_text(&self.search, cx);
+        let searching = !query.is_empty();
+        let body = if searching {
+            self.render_matches(&query, &look, cx)
+        } else {
+            let sections = match self.tab {
+                SettingsTab::General => self.render_general_tab(cx),
+                SettingsTab::Appearance => self.render_appearance_tab(cx),
+                SettingsTab::Providers => self.render_providers_tab(cx),
+                SettingsTab::Workspace => self.render_workspace_tab(cx),
+                SettingsTab::Integrations => self.render_integrations_tab(cx),
+                SettingsTab::About => self.render_about_tab(cx),
+            };
+            v_flex()
+                .gap_5()
+                .children(
+                    sections
+                        .into_iter()
+                        .filter(|(group, _)| {
+                            self.focused_group.is_none_or(|focused| focused == *group)
+                        })
+                        .map(|(_, body)| body),
+                )
+                .into_any_element()
+        };
+        // With the project's sidebar still open, a second fixed-width rail leaves
+        // little room for a form at the application's 820px minimum width.
+        let compact = window.viewport_size().width < px(1024.);
+        let search = Input::new(&self.search)
+            .small()
+            .cleanable(true)
+            .aria_label("Find a setting")
+            .prefix(Icon::new(IconName::Search).xsmall());
+        let mut heading = h_flex()
+            .gap_1p5()
+            .items_center()
+            .child(
+                Button::new("settings-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("Back to chat")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+            )
+            .child(div().text_sm().font_semibold().child("Settings"));
+        let mut rail = v_flex()
             .flex_none()
             .bg(look.sidebar)
-            .p_3()
             .gap_1p5()
-            .border_r_1()
-            .border_color(look.border)
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .pb_3()
-                    .px_1()
-                    .items_center()
-                    .child(
-                        Button::new("settings-back")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back to chat")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+            .border_color(look.border);
+        if compact {
+            heading = heading.child(div().flex_1().min_w_0().pl_2().child(search));
+            rail = rail.w_full().p_2().border_b_1().child(heading);
+        } else {
+            rail = rail
+                .w(theme::layout::settings_rail_w())
+                .h_full()
+                .p_3()
+                .border_r_1()
+                .child(heading.pb_3().px_1())
+                .child(search);
+        }
+        let nav = if compact {
+            h_flex().flex_wrap().gap_1()
+        } else {
+            v_flex().flex_1().pt_2().gap_1()
+        };
+        let rail = rail
+            .child(nav.children(SettingsTab::ALL.iter().map(|&tab| {
+                let selected = !searching && self.tab == tab;
+                Button::new(SharedString::from(format!("tab-{}", tab.label())))
+                    .ghost()
+                    .accessibility_label(tab.label())
+                    .toggled(selected)
+                    .when(selected, |b| b.bg(look.active))
+                    .when(compact, |b| b.small().label(tab.label()))
+                    .when(!compact, |b| {
+                        b.w_full().h_auto().px_3().py_2().child(
+                            h_flex()
+                                .w_full()
+                                .gap_2p5()
+                                .items_center()
+                                .child(Icon::new(tab.icon()).small().text_color(if selected {
+                                    look.accent
+                                } else {
+                                    look.muted
+                                }))
+                                .child(div().text_sm().child(tab.label())),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)),
                     )
-                    .child(div().text_sm().font_semibold().child("Settings")),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap_0p5()
-                    .children(SettingsTab::ALL.iter().map(|&tab| {
-                        let selected = self.tab == tab;
-                        let fg = look.fg;
-                        let muted = look.muted;
-                        let accent = look.accent;
-                        let hover = look.hover;
-                        let active = look.active;
-                        h_flex()
-                            .id(SharedString::from(format!("tab-{}", tab.label())))
-                            .px_3()
-                            .py_2()
-                            .gap_2p5()
-                            .items_center()
-                            .rounded(tab_radius)
-                            .cursor_pointer()
-                            .when(selected, |row| row.bg(active).text_color(fg).font_medium())
-                            .when(!selected, |row| {
-                                row.text_color(muted)
-                                    .hover(move |s| s.bg(hover).text_color(fg))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
-                            .child(Icon::new(tab.icon()).small().text_color(if selected {
-                                accent
-                            } else {
-                                muted
-                            }))
-                            .child(div().text_sm().child(tab.label()))
-                    })),
-            )
-            .child(
-                div()
-                    .px_2p5()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(look.faint)
-                    .child(format!("Tempa v{}", env!("CARGO_PKG_VERSION"))),
-            );
-
-        h_flex()
+            })))
+            .when(!compact, |col| {
+                col.child(
+                    div()
+                        .px_2p5()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(look.faint)
+                        .child(format!("Tempa v{}", env!("CARGO_PKG_VERSION"))),
+                )
+            });
+        let shell = if compact { v_flex() } else { h_flex() };
+        shell
             .size_full()
             .min_h_0()
             .child(rail)
             .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(theme::layout::page_max_w())
-                            .mx_auto()
-                            .px_6()
-                            .py_6()
-                            .gap_6()
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(div().text_lg().font_semibold().child(self.tab.label()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(look.muted)
-                                            .child(self.tab.subtitle()),
-                                    ),
-                            )
-                            .children(banners)
-                            .child(body),
-                    ),
+                v_flex().flex_1().min_w_0().min_h_0().when(compact, |d| d.w_full()).when(!compact, |d| d.h_full())
+                // Notices stay visible even when an invalid form is far down the page.
+                .when(!banners.is_empty(), |col| col.child(v_flex().gap_1().px_4().pt_2().children(banners)))
+                .child(div()
+                    .id(SharedString::from(format!("settings-scroll-{}",
+                        if searching { "search" } else { self.focused_group.map_or(self.tab.label(), Group::title) })))
+                    .flex_1().min_h_0().w_full().overflow_y_scroll()
+                    .child(v_flex().w_full().max_w(theme::layout::page_max_w()).mx_auto().px_6().py_6().gap_5()
+                        .child(v_flex().gap_1()
+                            .when(!searching && self.focused_group.is_some(), |header| {
+                                let tab = self.tab;
+                                header.child(h_flex().child(Button::new("settings-all-sections").ghost().small()
+                                    .icon(IconName::ArrowLeft).label(format!("All {} settings", tab.label()))
+                                    .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))))
+                            })
+                            .child(div().text_lg().font_semibold().child(if searching { "Search settings" } else { self.tab.label() }))
+                            .child(div().text_xs().text_color(look.muted).child(if searching {
+                                "Choose a section below. Enter opens the first match."
+                            } else { self.tab.subtitle() })))
+                        .child(body))),
             )
             .into_any_element()
     }

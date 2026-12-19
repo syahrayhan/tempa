@@ -10,9 +10,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
+    px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -21,8 +21,9 @@ use tempa_engine::{
 };
 
 use super::{
-    Look, SettingsEvent, SettingsView, card, clear_input, disclosure, format_bytes, normalize_hex,
-    parse_env_pairs, read_text, section_with_action, setting_row, slugify,
+    Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, disclosure,
+    format_bytes, labeled_field, normalize_hex, parse_env_pairs, read_text, section_with_action,
+    setting_row, slugify,
 };
 use crate::theme::{self, ThemePreset};
 
@@ -120,6 +121,7 @@ impl SettingsView {
             .collect();
         let env = parse_env_pairs(&read_text(&self.new_mcp_env, cx));
         let id = format!("mcp-{}", slugify(&name));
+        let previous = self.settings.mcp_servers.clone();
         self.settings.mcp_servers.retain(|m| m.id != id);
         self.settings.mcp_servers.push(McpServerConfig {
             id,
@@ -129,6 +131,10 @@ impl SettingsView {
             env,
             enabled: true,
         });
+        if !self.try_save_settings(cx) {
+            self.settings.mcp_servers = previous;
+            return;
+        }
         for input in [
             self.mcp_name.clone(),
             self.mcp_command.clone(),
@@ -138,7 +144,7 @@ impl SettingsView {
             clear_input(&input, window, cx);
         }
         self.show_add_mcp = false;
-        self.save_settings(cx);
+        cx.notify();
     }
 
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,6 +173,7 @@ impl SettingsView {
         };
         let project_id = schedule.and(self.current_project.clone());
         let id = format!("wf-{}", slugify(&name));
+        let previous = self.settings.workflows.clone();
         self.settings.workflows.retain(|w| w.id != id);
         self.settings.workflows.push(WorkflowConfig {
             id,
@@ -177,6 +184,10 @@ impl SettingsView {
             schedule,
             project_id,
         });
+        if !self.try_save_settings(cx) {
+            self.settings.workflows = previous;
+            return;
+        }
         for input in [
             self.wf_name.clone(),
             self.wf_trigger.clone(),
@@ -186,7 +197,7 @@ impl SettingsView {
             clear_input(&input, window, cx);
         }
         self.show_add_workflow = false;
-        self.save_settings(cx);
+        cx.notify();
     }
 
     /// The second line of a workflow row: trigger, schedule (with its
@@ -214,6 +225,9 @@ impl SettingsView {
 
     pub(super) fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        self.stats_error = None;
+        self.stats = None;
+        cx.notify();
         self._stats_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { engine.storage_stats() })
@@ -321,7 +335,7 @@ impl SettingsView {
         )
     }
 
-    pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let s = &self.settings;
 
@@ -329,7 +343,14 @@ impl SettingsView {
             "send",
             &[
                 ("Enter", SendShortcut::Enter),
-                ("Cmd+Enter", SendShortcut::CmdEnter),
+                (
+                    if cfg!(target_os = "macos") {
+                        "Cmd+Enter"
+                    } else {
+                        "Ctrl+Enter"
+                    },
+                    SendShortcut::CmdEnter,
+                ),
             ],
             s.send_shortcut,
             |this, v, _, cx| this.set(cx, |s| s.send_shortcut = v),
@@ -348,12 +369,14 @@ impl SettingsView {
         );
         let slash = self.toggle(
             "slash-menu",
+            "Show slash menu",
             s.show_slash_menu,
             |s, v| s.show_slash_menu = v,
             cx,
         );
         let queue = self.toggle(
             "queue",
+            "Queue follow-ups",
             s.queue_follow_ups,
             |s, v| s.queue_follow_ups = v,
             cx,
@@ -381,30 +404,35 @@ impl SettingsView {
         );
         let check = self.toggle(
             "check-after-turn",
+            "Check after each turn",
             s.check_after_turn,
             |s, v| s.check_after_turn = v,
             cx,
         );
         let resume = self.toggle(
             "resume-after-limit",
+            "Continue after usage limit",
             s.resume_after_limit,
             |s, v| s.resume_after_limit = v,
             cx,
         );
         let continue_interrupted = self.toggle(
             "continue-interrupted-turns",
+            "Continue interrupted turns",
             s.continue_interrupted_turns,
             |s, v| s.continue_interrupted_turns = v,
             cx,
         );
         let share_chats = self.toggle(
             "share-chats-with-agents",
+            "Share chat history with agents",
             s.share_chats_with_agents,
             |s, v| s.share_chats_with_agents = v,
             cx,
         );
         let manage_chats = self.toggle(
             "agents-manage-chats",
+            "Let agents start and message chats",
             s.agents_manage_chats,
             |s, v| s.agents_manage_chats = v,
             cx,
@@ -436,12 +464,14 @@ impl SettingsView {
             )
             .child(self.toggle(
                 "notify-desktop",
+                "Desktop notifications",
                 s.desktop_notifications,
                 |s, v| s.desktop_notifications = v,
                 cx,
             ));
         let sound = self.toggle(
             "notify-sound",
+            "Notification sound",
             s.notification_sound,
             |s, v| s.notification_sound = v,
             cx,
@@ -468,17 +498,15 @@ impl SettingsView {
             cx,
         );
 
-        v_flex()
-            .gap_6()
-            .child(section_with_action(
+        let section_composer = section_with_action(
                 &look,
-                "Composer & Chat",
+                Group::Composer.title(),
                 None,
                 card(
                     &look,
                     vec![
-                        setting_row(&look, "Send shortcut", None, send),
-                        setting_row(&look, "Response streaming", None, streaming),
+                        setting_row(&look, "Send shortcut", Some("Choose how to submit a message from the composer.".into()), send),
+                        setting_row(&look, "Response streaming", Some("Show replies as they arrive, one paragraph at a time, or only when complete.".into()), streaming),
                         setting_row(
                             &look,
                             "Show / slash menu",
@@ -493,103 +521,127 @@ impl SettingsView {
                         ),
                     ],
                 ),
-            ))
-            .child(section_with_action(
+            );
+        let section_agents = section_with_action(
+            &look,
+            Group::Agents.title(),
+            None,
+            card(
                 &look,
-                "Agent Defaults",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(
-                            &look,
-                            "Runtime mode",
-                            Some(s.runtime_mode.description().into()),
-                            runtime,
-                        ),
-                        setting_row(&look, "Interaction mode", None, interaction),
-                        setting_row(
-                            &look,
-                            "Check after each turn",
-                            Some("Run the \"check\" script from tempa.json after edits".into()),
-                            check,
-                        ),
-                        setting_row(
-                            &look,
-                            "Continue after usage limit",
-                            Some("Resume automatically when a rate limit resets".into()),
-                            resume,
-                        ),
-                        setting_row(
-                            &look,
-                            "Continue interrupted turns",
-                            Some(
-                                "At launch, carry on turns that stopped because Tempa closed"
-                                    .into(),
-                            ),
-                            continue_interrupted,
-                        ),
-                        setting_row(
-                            &look,
-                            "Share chat history with agents",
-                            Some(
-                                "Expose Tempa's MCP server so agents can search past chats".into(),
-                            ),
-                            share_chats,
-                        ),
-                        setting_row(
-                            &look,
-                            "Let agents start and message chats",
-                            Some(
-                                "Agents can open chats in their project, hand them work and \
+                vec![
+                    setting_row(
+                        &look,
+                        "Runtime mode",
+                        Some(s.runtime_mode.description().into()),
+                        runtime,
+                    ),
+                    setting_row(&look, "Interaction mode", None, interaction),
+                    setting_row(
+                        &look,
+                        "Check after each turn",
+                        Some("Run the \"check\" script from tempa.json after edits".into()),
+                        check,
+                    ),
+                    setting_row(
+                        &look,
+                        "Continue after usage limit",
+                        Some("Resume automatically when a rate limit resets".into()),
+                        resume,
+                    ),
+                    setting_row(
+                        &look,
+                        "Continue interrupted turns",
+                        Some("At launch, carry on turns that stopped because Tempa closed".into()),
+                        continue_interrupted,
+                    ),
+                    setting_row(
+                        &look,
+                        "Share chat history with agents",
+                        Some("Expose Tempa's MCP server so agents can search past chats".into()),
+                        share_chats,
+                    ),
+                    setting_row(
+                        &look,
+                        "Let agents start and message chats",
+                        Some(
+                            "Agents can open chats in their project, hand them work and \
                                  wait for the reply"
-                                    .into(),
-                            ),
-                            manage_chats,
+                                .into(),
                         ),
-                    ],
-                ),
-            ))
-            .child(section_with_action(
+                        manage_chats,
+                    ),
+                ],
+            ),
+        );
+        let section_system = section_with_action(
+            &look,
+            Group::System.title(),
+            None,
+            card(
                 &look,
-                "Notifications & System",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(
-                            &look,
-                            "Desktop notifications",
-                            Some("Notify when a turn finishes or needs approval".into()),
-                            desktop,
+                vec![
+                    setting_row(
+                        &look,
+                        "Desktop notifications",
+                        Some("Notify when a turn finishes or needs approval".into()),
+                        desktop,
+                    ),
+                    setting_row(&look, "Notification sound", None, sound),
+                    setting_row(&look, "Power profile", None, power),
+                    setting_row(
+                        &look,
+                        "Quit shortcut",
+                        Some(
+                            "Quit on the first press or require a second press to confirm.".into(),
                         ),
-                        setting_row(&look, "Notification sound", None, sound),
-                        setting_row(&look, "Power profile", None, power),
-                        setting_row(&look, "Quit shortcut", None, quit),
-                    ],
-                ),
-            ))
-            .into_any_element()
+                        quit,
+                    ),
+                ],
+            ),
+        );
+        vec![
+            (Group::Composer, section_composer),
+            (Group::Agents, section_agents),
+            (Group::System, section_system),
+        ]
     }
 
-    pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let active_preset = ThemePreset::from_id(&self.settings.theme_preset);
         let dark = cx.theme().is_dark();
 
+        // A fixed-mode preset cannot display the other palette. Name the fallback in
+        // the control itself before changing the user's preset.
+        let options = if active_preset == ThemePreset::TempaNeutral {
+            [("Light", false), ("Dark", true)]
+        } else if active_preset.default_mode().is_dark() {
+            [("Light (Neutral)", false), ("Dark", true)]
+        } else {
+            [("Light", false), ("Dark (Neutral)", true)]
+        };
         let mode_control = self.segmented(
             "color-mode",
-            &[("Light", false), ("Dark", true)],
+            &options,
             dark,
             |this, is_dark, window, cx| {
                 this.settings.dark_mode = is_dark;
-                let preset = ThemePreset::from_id(&this.settings.theme_preset);
+                let current = ThemePreset::from_id(&this.settings.theme_preset);
+                let preset = if current != ThemePreset::TempaNeutral
+                    && current.default_mode().is_dark() != is_dark
+                {
+                    ThemePreset::TempaNeutral
+                } else {
+                    current
+                };
+                this.settings.theme_preset = preset.id().to_owned();
                 let mode = if is_dark {
                     ThemeMode::Dark
                 } else {
                     ThemeMode::Light
                 };
                 theme::apply_preset(preset, mode, Some(window), cx);
+                theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
                 this.save_settings(cx);
             },
             cx,
@@ -604,27 +656,25 @@ impl SettingsView {
                 let (bg_c, surf_c, acc_c) = preset.preview_swatches();
                 let border = if selected { look.accent } else { look.border };
                 let tile_bg = if selected { look.active } else { look.bg };
-                let hover = look.hover;
                 let fg = look.fg;
                 let muted = look.muted;
                 let accent = look.accent;
-                h_flex()
-                    .id(SharedString::from(format!("preset-{}", preset.id())))
+                Button::new(SharedString::from(format!("preset-{}", preset.id())))
+                    .outline()
+                    .accessibility_label(preset.label())
+                    .toggled(selected)
+                    .h_auto()
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
                     .border_color(border)
                     .bg(tile_bg)
-                    .cursor_pointer()
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings.theme_preset = preset.id().to_owned();
                         let mode = preset.default_mode();
                         this.settings.dark_mode = mode.is_dark();
                         theme::apply_preset(preset, mode, Some(window), cx);
+                        theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
                         this.save_settings(cx);
                     }))
                     .child(
@@ -715,7 +765,12 @@ impl SettingsView {
                 .min_w_0()
                 .gap_1()
                 .child(div().text_xs().text_color(look.muted).child(label))
-                .child(Input::new(input).px_3().h(theme::layout::input_h()))
+                .child(
+                    Input::new(input)
+                        .aria_label(label)
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                )
         };
         let custom_colors_disclosure = disclosure(
             "toggle-custom-colors",
@@ -774,39 +829,48 @@ impl SettingsView {
             cx,
         );
 
-        v_flex()
-            .gap_6()
-            .child(section_with_action(
+        let section_theme = section_with_action(
+            &look,
+            Group::Theme.title(),
+            None,
+            card(
                 &look,
-                "Theme",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(&look, "Appearance", None, mode_control),
-                        preset_grid,
-                    ],
-                ),
-            ))
-            .child(section_with_action(
+                vec![
+                    setting_row(
+                        &look,
+                        "Color mode",
+                        Some(
+                            "Tempa Neutral supports both modes. Other presets use their own light or dark palette."
+                                .into(),
+                        ),
+                        mode_control,
+                    ),
+                    preset_grid,
+                ],
+            ),
+        );
+        let section_type = section_with_action(
+            &look,
+            Group::Type.title(),
+            None,
+            card(
                 &look,
-                "Typography & Layout",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(&look, "Interface font size", None, ui_size),
-                        setting_row(&look, "Mono font size", None, mono_size),
-                        setting_row(&look, "Chat column width", None, chat_width),
-                        setting_row(&look, "Default diff layout", None, diff),
-                    ],
-                ),
-            ))
-            .child(custom_colors_disclosure)
-            .into_any_element()
+                vec![
+                    setting_row(&look, "Interface font size (px)", None, ui_size),
+                    setting_row(&look, "Monospace font size (px)", None, mono_size),
+                    setting_row(&look, "Chat column width (px)", None, chat_width),
+                    setting_row(&look, "Default diff layout", None, diff),
+                ],
+            ),
+        );
+        vec![
+            (Group::Theme, section_theme),
+            (Group::Type, section_type),
+            (Group::Colors, custom_colors_disclosure),
+        ]
     }
 
-    pub(super) fn render_workspace_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_workspace_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let s = &self.settings;
 
@@ -819,24 +883,28 @@ impl SettingsView {
         );
         let from_remote = self.toggle(
             "from-remote",
+            "Start worktrees from remote",
             s.start_worktree_from_remote,
             |s, v| s.start_worktree_from_remote = v,
             cx,
         );
         let archive_merged = self.toggle(
             "archive-merged",
+            "Archive chats when a pull request merges",
             s.archive_merged_chats,
             |s, v| s.archive_merged_chats = v,
             cx,
         );
         let confirm_archive = self.toggle(
             "confirm-archive",
+            "Confirm before archiving",
             s.confirm_archive,
             |s, v| s.confirm_archive = v,
             cx,
         );
         let confirm_delete = self.toggle(
             "confirm-delete",
+            "Confirm before deleting",
             s.confirm_delete,
             |s, v| s.confirm_delete = v,
             cx,
@@ -872,24 +940,27 @@ impl SettingsView {
         );
         let open_pr = self.toggle(
             "open-pr",
+            "Open pull requests in browser",
             s.open_pr_in_browser,
             |s, v| s.open_pr_in_browser = v,
             cx,
         );
-        let cli_badges = h_flex()
-            .gap_3()
-            .children(self.clis.iter().map(|&(tool, available)| {
-                let color = if available { look.added } else { look.faint };
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(div().text_xs().font_family(look.mono.clone()).child(tool))
-                    .child(div().text_xs().text_color(color).child(if available {
-                        "Installed"
-                    } else {
-                        "Missing"
-                    }))
-            }));
+        let cli_badges =
+            h_flex()
+                .flex_wrap()
+                .gap_3()
+                .children(self.clis.iter().map(|&(tool, available)| {
+                    let color = if available { look.added } else { look.faint };
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_xs().font_family(look.mono.clone()).child(tool))
+                        .child(div().text_xs().text_color(color).child(if available {
+                            "Installed"
+                        } else {
+                            "Missing"
+                        }))
+                }));
 
         let title_badge = (!s.custom_title_instructions.trim().is_empty())
             .then(|| SharedString::from("Configured"));
@@ -939,16 +1010,14 @@ impl SettingsView {
             cx,
         );
 
-        v_flex()
-            .gap_6()
-            .child(section_with_action(
+        let section_threads = section_with_action(
                 &look,
-                "Threads & Worktrees",
+                Group::Threads.title(),
                 None,
                 card(
                     &look,
                     vec![
-                        setting_row(&look, "New thread isolation", None, isolation),
+                        setting_row(&look, "Where new threads work", Some("A worktree uses a separate checkout. Project root uses the files in your open folder.".into()), isolation),
                         setting_row(
                             &look,
                             "Start worktrees from remote",
@@ -968,54 +1037,54 @@ impl SettingsView {
                         setting_row(&look, "Confirm before deleting", None, confirm_delete),
                     ],
                 ),
-            ))
-            .child(section_with_action(
+            );
+        let section_sidebar = section_with_action(
+            &look,
+            Group::Sidebar.title(),
+            None,
+            card(
                 &look,
-                "Sidebar",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(&look, "Sidebar density", None, density),
-                        setting_row(&look, "Project order", None, order),
-                    ],
-                ),
-            ))
-            .child(section_with_action(
+                vec![
+                    setting_row(&look, "Sidebar density", None, density),
+                    setting_row(&look, "Project order", None, order),
+                ],
+            ),
+        );
+        let section_git = section_with_action(
+            &look,
+            Group::Git.title(),
+            None,
+            card(
                 &look,
-                "Git & Pull Requests",
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(
-                            &look,
-                            "Auto-fetch interval",
-                            Some("Run git fetch in the background".into()),
-                            fetch,
-                        ),
-                        setting_row(
-                            &look,
-                            "Open PRs in browser",
-                            Some("Open a pull request right after creating it".into()),
-                            open_pr,
-                        ),
-                        setting_row(
-                            &look,
-                            "CLI tools",
-                            Some("git for repos; gh and glab for PRs/MRs".into()),
-                            cli_badges,
-                        ),
-                    ],
-                ),
-            ))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(title_disclosure)
-                    .child(rules_disclosure),
-            )
-            .into_any_element()
+                vec![
+                    setting_row(
+                        &look,
+                        "Auto-fetch interval",
+                        Some("Run git fetch in the background".into()),
+                        fetch,
+                    ),
+                    setting_row(
+                        &look,
+                        "Open PRs in browser",
+                        Some("Open a pull request right after creating it".into()),
+                        open_pr,
+                    ),
+                    setting_row(
+                        &look,
+                        "CLI tools",
+                        Some("git for repos; gh and glab for PRs/MRs".into()),
+                        cli_badges,
+                    ),
+                ],
+            ),
+        );
+        vec![
+            (Group::Threads, section_threads),
+            (Group::Sidebar, section_sidebar),
+            (Group::Git, section_git),
+            (Group::Titles, title_disclosure),
+            (Group::Rules, rules_disclosure),
+        ]
     }
 
     fn render_permission_rules(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -1058,7 +1127,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn render_integrations_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_integrations_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let muted = look.muted;
 
@@ -1103,6 +1172,7 @@ impl SettingsView {
                     )
                     .child(
                         Switch::new(SharedString::from(format!("mcp-on-{id}")))
+                            .accessibility_label(format!("Enable {}", server.name))
                             .checked(server.enabled)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 let on = *checked;
@@ -1117,6 +1187,7 @@ impl SettingsView {
                     )
                     .child(
                         Button::new(SharedString::from(format!("mcp-rm-{id}")))
+                            .accessibility_label(format!("Remove {}", server.name))
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
@@ -1167,6 +1238,7 @@ impl SettingsView {
                     )
                     .child(
                         Switch::new(SharedString::from(format!("wf-on-{id}")))
+                            .accessibility_label(format!("Enable {}", workflow.name))
                             .checked(workflow.enabled)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 let on = *checked;
@@ -1181,6 +1253,7 @@ impl SettingsView {
                     )
                     .child(
                         Button::new(SharedString::from(format!("wf-rm-{id}")))
+                            .accessibility_label(format!("Remove {}", workflow.name))
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
@@ -1266,53 +1339,36 @@ impl SettingsView {
             }))
             .into_any_element();
 
-        v_flex()
-            .gap_6()
-            .child(section_with_action(
+        let section_mcp = section_with_action(
                 &look,
-                "MCP Servers",
+                Group::Mcp.title(),
                 Some(mcp_add_btn),
                 v_flex()
                     .gap_2()
                     .child(if mcp_rows.is_empty() {
-                        empty_row("No MCP servers configured yet.")
+                        empty_row("No MCP servers yet. Add a server to make its tools available to compatible agents.")
                     } else {
                         card(&look, mcp_rows)
                     })
                     .when(self.show_add_mcp, |this| {
                         this.child(form_box(vec![
-                            h_flex()
+                            div().text_xs().text_color(muted).child("Enter a name and command. A matching server name replaces the existing configuration.").into_any_element(),
+                            h_flex().flex_wrap().items_end()
                                 .gap_2p5()
                                 .child(
-                                    div().w(px(160.)).child(
-                                        Input::new(&self.mcp_name)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Server name", &self.mcp_name),
                                 )
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.mcp_command)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Command", &self.mcp_command),
                                 )
                                 .into_any_element(),
-                            h_flex()
+                            h_flex().flex_wrap().items_end()
                                 .gap_2p5()
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.mcp_args)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Arguments (optional)", &self.mcp_args),
                                 )
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.new_mcp_env)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Environment variables (optional)", &self.new_mcp_env),
                                 )
                                 .into_any_element(),
                             h_flex()
@@ -1330,48 +1386,35 @@ impl SettingsView {
                         ]))
                     })
                     .into_any_element(),
-            ))
-            .child(section_with_action(
+            );
+        let section_workflows = section_with_action(
                 &look,
-                "Workflows",
+                Group::Workflows.title(),
                 Some(wf_add_btn),
                 v_flex()
                     .gap_2()
                     .child(if workflow_rows.is_empty() {
-                        empty_row("No workflows configured yet.")
+                        empty_row("No workflows yet. Add a prompt to run with a slash command, on a schedule, or both.")
                     } else {
                         card(&look, workflow_rows)
                     })
                     .when(self.show_add_workflow, |this| {
                         this.child(form_box(vec![
-                            h_flex()
+                            div().text_xs().text_color(muted).child("Enter a name and prompt, then set a slash command, a schedule, or both. A matching name replaces the existing workflow.").into_any_element(),
+                            h_flex().flex_wrap().items_end()
                                 .gap_2p5()
-                                .child(div().w(px(150.)).child(
-                                    Input::new(&self.wf_name).px_3().h(theme::layout::input_h()),
-                                ))
+                                .child(labeled_field(&look, "Workflow name", &self.wf_name))
                                 .child(
-                                    div().w(px(150.)).child(
-                                        Input::new(&self.wf_trigger)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Slash command", &self.wf_trigger),
                                 )
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.wf_schedule)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Schedule", &self.wf_schedule),
                                 )
                                 .into_any_element(),
-                            h_flex()
+                            h_flex().flex_wrap().items_end()
                                 .gap_2p5()
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.wf_prompt)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
+                                    labeled_field(&look, "Prompt", &self.wf_prompt),
                                 )
                                 .child(
                                     Button::new("wf-add")
@@ -1386,73 +1429,72 @@ impl SettingsView {
                         ]))
                     })
                     .into_any_element(),
-            ))
-            .child(section_with_action(
-                &look,
-                "Issue Trackers",
-                None,
-                form_box(vec![
-                    h_flex()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.linear).px_3().h(theme::layout::input_h())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.jira).px_3().h(theme::layout::input_h())),
-                        )
-                        .into_any_element(),
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Button::new("trackers-save")
-                                .primary()
+            );
+        let section_trackers = section_with_action(
+            &look,
+            Group::Trackers.title(),
+            None,
+            form_box(vec![
+                h_flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_2p5()
+                    .child(labeled_field(&look, "Linear workspace", &self.linear))
+                    .child(labeled_field(&look, "Jira site", &self.jira))
+                    .into_any_element(),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("trackers-save")
+                            .primary()
+                            .small()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let linear = read_text(&this.linear, cx);
+                                let jira = read_text(&this.jira, cx);
+                                this.set(cx, |s| {
+                                    s.linear_workspace = linear;
+                                    s.jira_site = jira;
+                                });
+                            })),
+                    )
+                    .when_some(linear_url, |row, url| {
+                        row.child(
+                            Button::new("open-linear")
+                                .outline()
                                 .small()
-                                .label("Save")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let linear = read_text(&this.linear, cx);
-                                    let jira = read_text(&this.jira, cx);
-                                    this.set(cx, |s| {
-                                        s.linear_workspace = linear;
-                                        s.jira_site = jira;
-                                    });
-                                })),
+                                .icon(IconName::ExternalLink)
+                                .label("Linear")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
-                        .when_some(linear_url, |row, url| {
-                            row.child(
-                                Button::new("open-linear")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Linear")
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
-                            )
-                        })
-                        .when_some(jira_url, |row, url| {
-                            row.child(
-                                Button::new("open-jira")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Jira")
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
-                            )
-                        })
-                        .into_any_element(),
-                ]),
-            ))
-            .into_any_element()
+                    })
+                    .when_some(jira_url, |row, url| {
+                        row.child(
+                            Button::new("open-jira")
+                                .outline()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .label("Jira")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
+                    .into_any_element(),
+            ]),
+        );
+        vec![
+            (Group::Mcp, section_mcp),
+            (Group::Workflows, section_workflows),
+            (Group::Trackers, section_trackers),
+        ]
     }
 
-    pub(super) fn render_about_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_about_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let muted = look.muted;
 
         let about = h_flex()
+            .flex_wrap()
             .p_5()
             .gap_4()
             .items_center()
@@ -1480,7 +1522,7 @@ impl SettingsView {
                             .outline()
                             .small()
                             .icon(IconName::Rocket)
-                            .label("Setup Wizard")
+                            .label("Open setup wizard")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let _ = this.engine.reset_onboarding();
                                 cx.emit(SettingsEvent::OpenOnboarding);
@@ -1491,7 +1533,7 @@ impl SettingsView {
                             .outline()
                             .small()
                             .icon(IconName::Copy)
-                            .label("Diagnostics")
+                            .label("Copy diagnostics")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     this.diagnostics_text(),
@@ -1537,6 +1579,7 @@ impl SettingsView {
         };
 
         let maintenance = h_flex()
+            .flex_wrap()
             .gap_2()
             .child(
                 Button::new("prune-worktrees")
@@ -1559,19 +1602,19 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, _, cx| this.prune_screenshots(cx))),
             );
 
-        v_flex()
-            .gap_6()
-            .child(about)
-            .child(section_with_action(
+        let section_storage = section_with_action(
                 &look,
-                "Storage",
-                None,
+                Group::Storage.title(),
+                Some(Button::new("refresh-storage").ghost().small().icon(IconName::RefreshCw)
+                    .label(if self.stats_error.is_some() { "Retry" } else { "Refresh" })
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_stats(cx))).into_any_element()),
                 v_flex()
                     .gap_2p5()
                     .child(card(&look, stat_rows))
+                    .child(div().text_xs().text_color(muted).child("Pruning keeps active or modified worktrees. Clearing removes device screenshots from Tempa’s data folder."))
                     .child(maintenance)
                     .into_any_element(),
-            ))
-            .into_any_element()
+            );
+        vec![(Group::About, about), (Group::Storage, section_storage)]
     }
 }
