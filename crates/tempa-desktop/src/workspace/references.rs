@@ -356,7 +356,7 @@ mod tests {
                 .store()
                 .set_setting(
                     &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
-                    "{}",
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
                 )
                 .unwrap();
         }
