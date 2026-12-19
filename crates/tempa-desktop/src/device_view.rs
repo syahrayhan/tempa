@@ -3,7 +3,7 @@
 //! owner decides what to do with `AttachScreenshot` and `Close`.
 //!
 //! Every external command (`xcrun`, `adb`, `emulator`, `open`) runs on a background
-//! thread. A missing tool only empties its own half of the list.
+//! thread. Discovery reports each source independently; one failure does not hide other targets.
 
 use crate::motion::Button;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::ButtonVariants as _, h_flex, spinner::Spinner, v_flex,
@@ -53,6 +54,28 @@ pub struct DetectedDevice {
 }
 
 impl DetectedDevice {
+    fn key(&self) -> (DevicePlatform, String) {
+        (self.platform, self.id.clone())
+    }
+
+    fn capture_hint(&self) -> Option<&'static str> {
+        match (self.platform, self.state.as_str()) {
+            _ if self.is_online() => None,
+            (DevicePlatform::Android, "unauthorized") => {
+                Some("Unlock this Android device, approve USB debugging, then refresh.")
+            }
+            (DevicePlatform::Android, _) => {
+                Some("Reconnect the device or start its emulator, then refresh.")
+            }
+            (DevicePlatform::IosSimulator, "Shutdown") => {
+                Some("Open this simulator, wait for it to boot, then refresh.")
+            }
+            (DevicePlatform::IosSimulator, _) => {
+                Some("Wait until the simulator is booted, then refresh.")
+            }
+        }
+    }
+
     fn is_online(&self) -> bool {
         match self.platform {
             DevicePlatform::IosSimulator => self.state == "Booted",
@@ -64,15 +87,31 @@ impl DetectedDevice {
 struct Shot {
     path: PathBuf,
     image: Arc<Image>,
-    device_name: String,
+    source: DetectedDevice,
+}
+
+#[derive(Default)]
+enum SourceState {
+    #[default]
+    Checking,
+    Ready,
+    Failed(String),
+    Unsupported,
+}
+
+#[derive(Default)]
+struct Discovery {
+    devices: Vec<DetectedDevice>,
+    simctl: SourceState,
+    adb: SourceState,
 }
 
 pub struct DeviceView {
     screenshot_dir: PathBuf,
-    devices: Vec<DetectedDevice>,
+    discovery: Discovery,
     /// Android Virtual Devices from `emulator -list-avds`, bootable on demand.
     avds: Vec<String>,
-    selected: Option<String>,
+    selected: Option<(DevicePlatform, String)>,
     loading: bool,
     /// Label of the running device action, if any.
     busy: Option<&'static str>,
@@ -87,9 +126,15 @@ impl EventEmitter<DeviceEvent> for DeviceView {}
 
 impl DeviceView {
     pub fn new(screenshot_dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+        let mut this = Self::empty(screenshot_dir);
+        this.refresh(cx);
+        this
+    }
+
+    fn empty(screenshot_dir: PathBuf) -> Self {
+        Self {
             screenshot_dir,
-            devices: Vec::new(),
+            discovery: Discovery::default(),
             avds: Vec::new(),
             selected: None,
             loading: false,
@@ -98,9 +143,7 @@ impl DeviceView {
             shot: None,
             _refresh_task: Task::ready(()),
             _action_task: Task::ready(()),
-        };
-        this.refresh(cx);
-        this
+        }
     }
 
     /// Re-detect devices without blocking the UI.
@@ -108,28 +151,42 @@ impl DeviceView {
         self.loading = true;
         cx.notify();
         self._refresh_task = cx.spawn(async move |this, cx| {
-            let (devices, avds) = cx
+            let (discovery, avds) = cx
                 .background_spawn(async { (detect_devices(), detect_avds()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.avds = avds;
-                let keep = this
-                    .selected
-                    .as_ref()
-                    .is_some_and(|id| devices.iter().any(|d| &d.id == id));
-                if !keep {
-                    this.selected = devices.first().map(|d| d.id.clone());
+                this.discovery = discovery;
+                if this.selected_device().is_none() {
+                    this.selected = this.discovery.devices.first().map(DetectedDevice::key);
                 }
-                this.devices = devices;
                 cx.notify();
             });
         });
     }
 
     fn selected_device(&self) -> Option<&DetectedDevice> {
-        let id = self.selected.as_ref()?;
-        self.devices.iter().find(|d| &d.id == id)
+        let (platform, id) = self.selected.as_ref()?;
+        self.discovery
+            .devices
+            .iter()
+            .find(|d| d.platform == *platform && &d.id == id)
+    }
+
+    fn selected_shot(&self) -> Option<&Shot> {
+        let device = self.selected_device()?;
+        self.shot
+            .as_ref()
+            .filter(|shot| shot.source.platform == device.platform && shot.source.id == device.id)
+    }
+
+    fn can_capture(&self) -> bool {
+        !self.loading
+            && self.busy.is_none()
+            && self
+                .selected_device()
+                .is_some_and(DetectedDevice::is_online)
     }
 
     fn boot_selected(&mut self, cx: &mut Context<Self>) {
@@ -225,7 +282,7 @@ impl DeviceView {
         let Some(device) = self.selected_device().cloned() else {
             return;
         };
-        if self.busy.is_some() {
+        if !self.can_capture() {
             return;
         }
         self.busy = Some("Capturing screenshot");
@@ -233,7 +290,7 @@ impl DeviceView {
         cx.notify();
         let dir = self.screenshot_dir.clone();
         self._action_task = cx.spawn(async move |this, cx| {
-            let name = device.name.clone();
+            let source = device.clone();
             let result = cx
                 .background_spawn(async move { capture_screenshot(&device, &dir) })
                 .await;
@@ -241,12 +298,18 @@ impl DeviceView {
                 this.busy = None;
                 match result {
                     Ok((path, bytes)) => {
+                        this.status = Some((
+                            format!(
+                                "Captured {} · {} ({})",
+                                source.name, source.runtime, source.id
+                            ),
+                            false,
+                        ));
                         this.shot = Some(Shot {
                             path,
                             image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
-                            device_name: name,
+                            source,
                         });
-                        this.status = Some(("Screenshot captured".into(), false));
                     }
                     Err(e) => this.status = Some((e, true)),
                 }
@@ -256,15 +319,17 @@ impl DeviceView {
     }
 
     fn attach(&mut self, cx: &mut Context<Self>) {
-        if let Some(shot) = &self.shot {
+        if self.busy.is_none()
+            && let Some(shot) = self.selected_shot()
+        {
             cx.emit(DeviceEvent::AttachScreenshot(shot.path.clone()));
         }
     }
 
     fn render_row(&self, ix: usize, device: &DetectedDevice, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let selected = self.selected.as_deref() == Some(device.id.as_str());
-        let id = device.id.clone();
+        let key = device.key();
+        let selected = self.selected.as_ref() == Some(&key);
         let dot = if device.is_online() {
             palette.added
         } else {
@@ -276,6 +341,7 @@ impl DeviceView {
         };
         h_flex()
             .id(("device-row", ix))
+            .test_support()
             .items_center()
             .gap_2p5()
             .px_3()
@@ -285,7 +351,8 @@ impl DeviceView {
             .when(selected, |this| this.bg(cx.theme().list_active))
             .hover(|this| this.bg(cx.theme().list_hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id.clone());
+                this.selected = Some(key.clone());
+                this.status = None;
                 cx.notify();
             }))
             .child(
@@ -315,9 +382,77 @@ impl DeviceView {
             .into_any_element()
     }
 
+    fn render_source(&self, platform: DevicePlatform, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let (label, state, empty, setup) = match platform {
+            DevicePlatform::IosSimulator => (
+                "iOS · simctl",
+                &self.discovery.simctl,
+                "No simulators. Add one in Xcode’s Devices and Simulators, then refresh.",
+                "In Xcode → Settings → Locations, select Command Line Tools, then refresh.",
+            ),
+            DevicePlatform::Android => (
+                "Android · adb",
+                &self.discovery.adb,
+                "No targets. Connect a USB-debugging device or boot an emulator, then refresh.",
+                "Check Platform-Tools in Android Studio’s SDK Manager. For a nonstandard SDK, relaunch Tempa with ANDROID_HOME set.",
+            ),
+        };
+        let empty_source = !self
+            .discovery
+            .devices
+            .iter()
+            .any(|d| d.platform == platform);
+        let (readiness, hint) = match state {
+            SourceState::Checking => ("Checking…", None),
+            SourceState::Ready => ("Ready", empty_source.then_some(empty)),
+            SourceState::Failed(_) => ("Unavailable", Some(setup)),
+            SourceState::Unsupported => (
+                "Not supported",
+                Some("iOS simulator discovery requires macOS."),
+            ),
+        };
+        v_flex()
+            .pt_2()
+            .gap_1()
+            .child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .font_medium()
+                    .child(format!("{label} · {readiness}")),
+            )
+            .when_some(hint, |this, hint| {
+                this.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(hint),
+                )
+            })
+            .when_some(
+                match state {
+                    SourceState::Failed(reason) => Some(reason.as_str()),
+                    _ => None,
+                },
+                |this, reason| {
+                    this.child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(palette.text_faint)
+                            .child(reason.to_string()),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let rows: Vec<AnyElement> = self
+        let rows: Vec<_> = self
+            .discovery
             .devices
             .iter()
             .enumerate()
@@ -370,7 +505,8 @@ impl DeviceView {
             })
             .collect();
         let has_avds = !avd_rows.is_empty();
-        let empty = rows.is_empty() && !has_avds && !self.loading;
+        let ios = self.render_source(DevicePlatform::IosSimulator, cx);
+        let android = self.render_source(DevicePlatform::Android, cx);
         v_flex()
             .id("device-list")
             .w(theme::layout::inspector_list_w())
@@ -383,6 +519,18 @@ impl DeviceView {
             .overflow_y_scroll()
             .border_r_1()
             .border_color(cx.theme().border)
+            .child(ios)
+            .child(android)
+            .when(!rows.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(palette.text_faint)
+                        .child("Detected targets"),
+                )
+            })
             .children(rows)
             .when(has_avds, |this| {
                 this.child(
@@ -395,26 +543,6 @@ impl DeviceView {
                 )
                 .children(avd_rows)
             })
-            .when(self.loading && self.devices.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .p_2()
-                        .text_sm()
-                        .text_color(palette.text_faint)
-                        .child(Spinner::new().small())
-                        .child("Looking for devices"),
-                )
-            })
-            .when(empty, |this| {
-                this.child(
-                    div()
-                        .p_2()
-                        .text_sm()
-                        .text_color(palette.text_faint)
-                        .child("No devices found. Boot a simulator or connect an Android device."),
-                )
-            })
             .into_any_element()
     }
 
@@ -422,21 +550,27 @@ impl DeviceView {
         let palette = theme::palette(cx);
         let device = self.selected_device();
         let is_ios = device.is_some_and(|d| d.platform == DevicePlatform::IosSimulator);
-        let ready = device.is_some() && self.busy.is_none();
+        let shot = self.selected_shot();
         let title = device.map_or_else(|| "No device selected".to_string(), |d| d.name.clone());
         let preview: AnyElement =
-            match &self.shot {
+            match shot {
                 Some(shot) => v_flex()
                     .size_full()
                     .min_h_0()
                     .gap_1()
                     .child(div().text_xs().text_color(palette.text_faint).child(
                         SharedString::from(format!(
-                            "{} - {}",
-                            shot.device_name,
-                            shot.path.display()
+                            "Last capture: {} · {} ({})",
+                            shot.source.name, shot.source.runtime, shot.source.id
                         )),
                     ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(palette.text_faint)
+                            .child(shot.path.display().to_string()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -460,7 +594,13 @@ impl DeviceView {
                     .justify_center()
                     .text_sm()
                     .text_color(palette.text_faint)
-                    .child("Take a screenshot to preview it here")
+                    .child(if device.is_none() {
+                        "Select a target to preview its screenshots."
+                    } else if device.is_some_and(DetectedDevice::is_online) {
+                        "No screenshot for this target. Choose Screenshot to capture one."
+                    } else {
+                        "No screenshot for this target."
+                    })
                     .into_any_element(),
             };
         v_flex()
@@ -489,7 +629,7 @@ impl DeviceView {
                                 .small()
                                 .icon(IconName::Play)
                                 .label("Open Simulator")
-                                .disabled(!ready)
+                                .disabled(self.busy.is_some() || self.loading)
                                 .on_click(cx.listener(|this, _, _, cx| this.boot_selected(cx))),
                         )
                     })
@@ -499,7 +639,7 @@ impl DeviceView {
                             .primary()
                             .icon(IconName::Camera)
                             .label("Screenshot")
-                            .disabled(!ready)
+                            .disabled(!self.can_capture())
                             .on_click(cx.listener(|this, _, _, cx| this.take_screenshot(cx))),
                     )
                     .child(
@@ -507,7 +647,7 @@ impl DeviceView {
                             .small()
                             .icon(IconName::Paperclip)
                             .label("Attach to Chat")
-                            .disabled(self.shot.is_none())
+                            .disabled(shot.is_none() || self.busy.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
                     ),
             )
@@ -535,6 +675,17 @@ impl DeviceView {
                             )
                         })
                     }),
+            )
+            .when_some(
+                device.and_then(DetectedDevice::capture_hint),
+                |this, hint| {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.text_secondary)
+                            .child(hint),
+                    )
+                },
             )
             .child(preview)
             .into_any_element()
@@ -569,6 +720,8 @@ impl Render for DeviceView {
                             .small()
                             .icon(IconName::RefreshCw)
                             .tooltip("Refresh devices")
+                            .accessibility_label("Refresh devices")
+                            .loading(self.loading)
                             .disabled(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
@@ -578,6 +731,7 @@ impl Render for DeviceView {
                             .small()
                             .icon(IconName::Close)
                             .tooltip("Close")
+                            .accessibility_label("Close Devices")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DeviceEvent::Close))),
                     ),
             )
@@ -600,8 +754,12 @@ fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
         Ok(out.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        Err(format!("{program} {}: {}", args.join(" "), line.trim()))
+        let reason = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map_or_else(|| out.status.to_string(), str::to_owned);
+        Err(format!("{program} {}: {reason}", args.join(" ")))
     }
 }
 
@@ -691,22 +849,41 @@ fn clear_screenshot_files(dir: &Path) -> Result<usize, String> {
     Ok(removed)
 }
 
-fn detect_devices() -> Vec<DetectedDevice> {
-    let mut devices = Vec::new();
-    if cfg!(target_os = "macos")
-        && let Ok(out) = run(
+fn detect_devices() -> Discovery {
+    let simctl = cfg!(target_os = "macos").then(|| {
+        run(
             "xcrun",
             &["simctl", "list", "devices", "available", "--json"],
         )
-    {
-        devices.extend(parse_simctl_devices_json(&String::from_utf8_lossy(&out)));
+        .and_then(|out| read_simctl_devices(&String::from_utf8_lossy(&out)))
+    });
+    let adb = run(&adb_program(), &["devices", "-l"])
+        .map(|out| parse_adb_devices_output(&String::from_utf8_lossy(&out)));
+    Discovery::from_results(simctl, adb)
+}
+
+impl Discovery {
+    fn from_results(
+        simctl: Option<Result<Vec<DetectedDevice>, String>>,
+        adb: Result<Vec<DetectedDevice>, String>,
+    ) -> Self {
+        let mut devices: Vec<DetectedDevice> = Vec::new();
+        let mut collect = |result| match result {
+            Ok(mut targets) => {
+                devices.append(&mut targets);
+                SourceState::Ready
+            }
+            Err(reason) => SourceState::Failed(reason),
+        };
+        let simctl = simctl.map_or(SourceState::Unsupported, &mut collect);
+        let adb = collect(adb);
+        devices.sort_by_key(|d| !d.is_online());
+        Self {
+            devices,
+            simctl,
+            adb,
+        }
     }
-    if let Ok(out) = run(&adb_program(), &["devices", "-l"]) {
-        devices.extend(parse_adb_devices_output(&String::from_utf8_lossy(&out)));
-    }
-    // Stable: online devices first, order inside each group is kept.
-    devices.sort_by_key(|d| !d.is_online());
-    devices
 }
 
 fn boot_simulator(device: &DetectedDevice) -> Result<(), String> {
@@ -788,12 +965,16 @@ fn runtime_label(key: &str) -> String {
 /// Parse `xcrun simctl list devices available --json`. Booted devices come
 /// first, then by name. Bad JSON gives an empty list.
 pub fn parse_simctl_devices_json(json: &str) -> Vec<DetectedDevice> {
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    let Some(runtimes) = root.get("devices").and_then(|d| d.as_object()) else {
-        return Vec::new();
-    };
+    read_simctl_devices(json).unwrap_or_default()
+}
+
+fn read_simctl_devices(json: &str) -> Result<Vec<DetectedDevice>, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("Invalid simctl output: {e}"))?;
+    let runtimes = root
+        .get("devices")
+        .and_then(|d| d.as_object())
+        .ok_or("Invalid simctl output: missing device list")?;
     let mut out = Vec::new();
     for (key, list) in runtimes {
         let runtime = runtime_label(key);
@@ -820,7 +1001,7 @@ pub fn parse_simctl_devices_json(json: &str) -> Vec<DetectedDevice> {
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.runtime.cmp(&b.runtime))
     });
-    out
+    Ok(out)
 }
 
 /// Parse `emulator -list-avds`: one name per line. Log lines such as `INFO | ...` contain
@@ -939,6 +1120,112 @@ mod tests {
     fn adb_empty_output_is_empty() {
         assert!(parse_adb_devices_output("List of devices attached\n\n").is_empty());
         assert!(parse_adb_devices_output("").is_empty());
+    }
+
+    #[test]
+    fn discovery_reports_each_tool_independently() {
+        let bad = read_simctl_devices("not json");
+        let ready_empty = read_simctl_devices(r#"{"devices":{}}"#);
+        let targets = parse_adb_devices_output("synthetic-1 device model:Fixture");
+        let one = Discovery::from_results(Some(bad), Ok(targets));
+        assert!(matches!(one.simctl, SourceState::Failed(_)));
+        assert!(matches!(one.adb, SourceState::Ready));
+        assert_eq!(one.devices.len(), 1);
+        let other = Discovery::from_results(Some(ready_empty), Err("adb missing".into()));
+        assert!(matches!(other.simctl, SourceState::Ready));
+        assert!(matches!(other.adb, SourceState::Failed(_)));
+        assert!(other.devices.is_empty());
+        let none = Discovery::from_results(None, Ok(vec![]));
+        assert!(matches!(none.simctl, SourceState::Unsupported));
+        assert!(matches!(none.adb, SourceState::Ready));
+    }
+
+    #[gpui_kit::test]
+    fn capture_and_attach_follow_the_selected_target(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use std::{cell::RefCell, rc::Rc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let attached = Rc::new(RefCell::new(Vec::new()));
+        let path = dir.path().join("fixture.png");
+        let mut panel = None;
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1120.), px(740.)), |w, cx| {
+            // Deliberately duplicate the name AND serial across platforms.
+            // No subprocess, attached device, or simulator is used in this fixture.
+            let mut view = DeviceView::empty(dir.path().into());
+            let a = DetectedDevice {
+                id: "synthetic-A".into(),
+                name: "Fixture".into(),
+                platform: DevicePlatform::IosSimulator,
+                state: "Shutdown".into(),
+                runtime: "iOS".into(),
+            };
+            let b = DetectedDevice {
+                platform: DevicePlatform::Android,
+                state: "device".into(),
+                runtime: "Android".into(),
+                ..a.clone()
+            };
+            let c = DetectedDevice {
+                state: "unauthorized".into(),
+                id: "synthetic-C".into(),
+                ..b.clone()
+            };
+            let d = DetectedDevice {
+                state: "offline".into(),
+                id: "synthetic-D".into(),
+                ..b.clone()
+            };
+            view.selected = Some(b.key());
+            view.discovery = Discovery::from_results(Some(Ok(vec![a])), Ok(vec![b.clone(), c, d]));
+            view.shot = Some(Shot {
+                path: path.clone(),
+                source: b,
+                image: Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    include_bytes!("../assets/logo.png").to_vec(),
+                )),
+            });
+            let entity = cx.new(|_| view);
+            let captured = attached.clone();
+            cx.subscribe(&entity, move |_, _, event, _| {
+                if let DeviceEvent::AttachScreenshot(path) = event {
+                    captured.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+            panel = Some(entity.clone());
+            Root::new(entity, w, cx)
+        });
+        let panel = panel.unwrap();
+        cx.update_window(frame.into(), |_, w, app| {
+            w.render_frame(app);
+            assert_ne!(w.find("device-shot").disabled(), Some(true));
+            assert_ne!(w.find("device-attach").disabled(), Some(true));
+            w.click("device-attach", app);
+            for index in [1usize, 2, 3] {
+                w.click(("device-row", index), app);
+                assert_eq!(w.find("device-shot").disabled(), Some(true));
+                assert_eq!(w.find("device-attach").disabled(), Some(true));
+                assert!(panel.read(app).selected_shot().is_none());
+                assert!(
+                    panel
+                        .read(app)
+                        .selected_device()
+                        .unwrap()
+                        .capture_hint()
+                        .is_some()
+                );
+                w.click("device-attach", app);
+            }
+            w.click(("device-row", 0usize), app);
+            assert_eq!(panel.read(app).selected_shot().unwrap().path, path);
+            w.click("device-attach", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(attached.borrow().as_slice(), [path.clone(), path]);
     }
 
     #[test]
