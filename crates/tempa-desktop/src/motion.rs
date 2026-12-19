@@ -260,7 +260,9 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Context, Render, TestAppContext, div, px, test::TestWindowExt as _};
+    use gpui_kit::{
+        AppContext as _, Context, Render, TestAppContext, div, px, test::TestWindowExt as _,
+    };
 
     #[test]
     fn pulse_rises_releases_and_retargets_from_the_current_scale() {
