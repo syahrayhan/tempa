@@ -239,6 +239,9 @@ impl Mock {
 
     fn capabilities(&self) -> Value {
         let mut caps = json!({"loadSession": self.can_load, "promptCapabilities": {"image": true}});
+        if std::env::var_os("TEMPA_MOCK_QUOTA").is_some() {
+            caps["quota"] = json!({});
+        }
         if self.can_resume {
             caps["sessionCapabilities"] = json!({"resume": {}, "list": {}});
         } else if self.can_load {
@@ -404,6 +407,23 @@ impl Mock {
             "session/load" if self.can_load => self.handle_restore(&id, &params, true),
             "session/list" if self.can_resume || self.can_load => {
                 self.handle_list(&id, &params);
+            }
+            "quota/status" if params == json!({}) => {
+                match std::env::var("TEMPA_MOCK_QUOTA").as_deref() {
+                    Ok("auth") => respond_error(&id, AUTH_REQUIRED, "private provider detail"),
+                    Ok("timeout") => {}
+                    Ok("push") => {
+                        send(
+                            &json!({"jsonrpc":"2.0", "method":"quota/status_update", "params":{"pools":[]}}),
+                        );
+                        respond(&id, json!({"pools":[{"poolId":"previous","meters":[]}]}));
+                    }
+                    Ok(pool) => respond(
+                        &id,
+                        json!({"pools":[{"poolId":pool,"meters":[{"meterId":"day","usedPercent":11.5}]}]}),
+                    ),
+                    Err(_) => respond_error(&id, -32601, "not advertised"),
+                }
             }
             "session/prompt" => self.handle_prompt(&id, &params),
             "session/set_model" => self.handle_set_model(&id, &params),

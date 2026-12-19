@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::account_quota::{AccountQuotaError, AccountQuotaSnapshot};
 use crate::error::{AcpError, Result};
 use crate::event::{AgentEvent, AuthMethod, McpServerSpec, PermissionDecision, PromptBlock};
 use crate::fsops::{self, FsError};
@@ -125,6 +126,7 @@ enum Pending {
     Authenticate {
         method_id: String,
     },
+    AccountQuota(mpsc::Sender<std::result::Result<AccountQuotaSnapshot, AccountQuotaError>>),
     ListSessions(mpsc::Sender<std::result::Result<Value, String>>),
 }
 
@@ -140,6 +142,7 @@ impl Pending {
             Pending::SetConfigOption { .. } => "session/set_config_option",
             Pending::Authenticate { .. } => "authenticate",
             Pending::ListSessions(_) => "session/list",
+            Pending::AccountQuota(_) => "quota/status",
         }
     }
 }
@@ -156,6 +159,11 @@ struct State {
     permissions: HashMap<String, PendingPermission>,
     session_roots: HashMap<String, PathBuf>,
     next_permission: u64,
+    // Connection-local only. An auth boundary also invalidates in-flight responses.
+    quota_epoch: u64,
+    quota_enabled: bool,
+    quota_updates: u64,
+    quota: Option<AccountQuotaSnapshot>,
     auth_methods: Vec<AuthMethod>,
     /// Sessions whose `session/load` history replay is being dropped.
     replaying: HashSet<String>,
@@ -173,6 +181,8 @@ struct Core {
     can_load_session: AtomicBool,
     can_resume_session: AtomicBool,
     can_list_sessions: AtomicBool,
+    advertises_quota: AtomicBool,
+    quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
     closing: AtomicBool,
     exited: AtomicBool,
@@ -320,6 +330,7 @@ impl Core {
         if self.closing.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.clear_account_quota();
         self.outgoing.close();
         let core = Arc::clone(self);
         let spawned = thread::Builder::new()
@@ -339,6 +350,13 @@ impl Core {
         if spawned.is_err() {
             let _ = lock(&self.child).kill();
         }
+    }
+
+    fn clear_account_quota(&self) {
+        let mut state = lock(&self.state);
+        state.quota_epoch = state.quota_epoch.wrapping_add(1);
+        state.quota_enabled = false;
+        state.quota = None;
     }
 
     fn session_root(&self, session_id: &str) -> PathBuf {
@@ -377,6 +395,18 @@ impl Core {
     }
 
     fn handle_notification(&self, method: &str, params: Option<&Value>) {
+        if method == "auth/status_update" {
+            self.clear_account_quota();
+            return;
+        }
+        if method == "quota/status_update" {
+            let mut state = lock(&self.state);
+            if state.quota_enabled && self.advertises_quota.load(Ordering::SeqCst) {
+                state.quota_updates = state.quota_updates.wrapping_add(1);
+                state.quota = params.and_then(|p| AccountQuotaSnapshot::parse(p).ok());
+            }
+            return;
+        }
         if method == "session/update" {
             if self.is_replayed_history(params) {
                 return;
@@ -509,6 +539,14 @@ impl Core {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown error");
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            if let Pending::AccountQuota(done) = pending {
+                let _ = done.send(Err(if code == AUTH_REQUIRED_CODE {
+                    AccountQuotaError::SignInRequired
+                } else {
+                    AccountQuotaError::Unavailable
+                }));
+                return; // No sign-in prompt or raw provider errors from a quota read.
+            }
             if code == AUTH_REQUIRED_CODE
                 && !matches!(
                     pending,
@@ -525,6 +563,9 @@ impl Core {
         match pending {
             Pending::Initialize(done) => {
                 let _ = done.send(self.finish_initialize(&result));
+            }
+            Pending::AccountQuota(done) => {
+                let _ = done.send(AccountQuotaSnapshot::parse(&result));
             }
             Pending::ListSessions(done) => {
                 let _ = done.send(Ok(result));
@@ -585,6 +626,7 @@ impl Core {
                 }
             }
             Pending::Authenticate { method_id } => {
+                self.clear_account_quota();
                 self.emit(AgentEvent::Authenticated { method_id });
             }
             Pending::Prompt { session_id } => {
@@ -654,6 +696,12 @@ impl Core {
                 init.protocol_version
             ));
         }
+        self.advertises_quota.store(
+            result
+                .pointer("/agentCapabilities/quota")
+                .is_some_and(Value::is_object),
+            Ordering::SeqCst,
+        );
         self.can_load_session
             .store(init.can_load_session(), Ordering::SeqCst);
         self.can_resume_session
@@ -677,6 +725,7 @@ impl Core {
     /// Called by the reader once stdout is closed: fail what is pending, reap
     /// the child and announce the exit.
     fn finish(&self, stderr_done: &mpsc::Receiver<()>) {
+        self.clear_account_quota();
         self.outgoing.close();
         let pending: Vec<Pending> = {
             let mut state = lock(&self.state);
@@ -808,6 +857,8 @@ impl AgentConnection {
             can_load_session: AtomicBool::new(false),
             can_resume_session: AtomicBool::new(false),
             can_list_sessions: AtomicBool::new(false),
+            advertises_quota: AtomicBool::new(false),
+            quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -878,6 +929,7 @@ impl AgentConnection {
     /// Success arrives as [`AgentEvent::Authenticated`], failure as
     /// [`AgentEvent::Error`].
     pub fn authenticate(&self, method_id: &str) -> Result<()> {
+        self.core.clear_account_quota();
         self.core.send_request(
             "authenticate",
             json!({"methodId": method_id}),
@@ -885,6 +937,87 @@ impl AgentConnection {
                 method_id: method_id.to_owned(),
             },
         )
+    }
+
+    /// Whether this already-connected ACP v1 agent advertised `quota: {}`.
+    pub fn can_read_account_quota(&self) -> bool {
+        self.core.advertises_quota.load(Ordering::SeqCst)
+            && !self.core.outgoing.is_closed()
+            && !self.core.closing.load(Ordering::SeqCst)
+    }
+
+    /// Previously reported allowance from this exact connection; never persisted or shared.
+    pub fn cached_account_quota(&self) -> Option<AccountQuotaSnapshot> {
+        self.can_read_account_quota()
+            .then(|| lock(&self.core.state).quota.clone())
+            .flatten()
+    }
+
+    /// Forget the reading, cancel its validity, and ignore pushes until another explicit read.
+    /// Call when the user disconnects, removes, or switches the bound profile.
+    pub fn forget_account_quota(&self) {
+        self.core.clear_account_quota();
+    }
+
+    /// Fetch only on the user's request and the trusted, profile-bound live connection.
+    /// No model turn, new session, subprocess, authentication, or polling. Call off the UI thread.
+    pub fn read_account_quota(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<AccountQuotaSnapshot, AccountQuotaError> {
+        use AccountQuotaError as E;
+        if self.core.outgoing.is_closed() || self.core.closing.load(Ordering::SeqCst) {
+            return Err(E::Disconnected);
+        }
+        if !self.can_read_account_quota() {
+            return Err(E::Unsupported);
+        }
+        let _guard = self.core.quota_read_gate.try_lock().map_err(|_| E::Busy)?;
+        let (epoch, updates) = {
+            let mut state = lock(&self.core.state);
+            if state
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::Authenticate { .. }))
+            {
+                return Err(E::Busy);
+            }
+            state.quota_enabled = true;
+            (state.quota_epoch, state.quota_updates)
+        };
+        let (tx, rx) = mpsc::channel();
+        let id = self
+            .core
+            .send_request_id("quota/status", json!({}), Pending::AccountQuota(tx))
+            .map_err(|_| E::Disconnected)?;
+        let response = match rx.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(E::Disconnected),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock(&self.core.state).pending.remove(&id);
+                Err(E::TimedOut)
+            }
+        };
+        let mut state = lock(&self.core.state);
+        if state.quota_epoch != epoch
+            || self.core.outgoing.is_closed()
+            || self.core.closing.load(Ordering::SeqCst)
+        {
+            return Err(E::Disconnected);
+        }
+        match response {
+            Ok(snapshot) => {
+                if updates == state.quota_updates {
+                    state.quota = Some(snapshot);
+                }
+                state.quota.clone().ok_or(E::Unavailable)
+            }
+            Err(e) => {
+                state.quota = None;
+                state.quota_enabled = false;
+                Err(e)
+            }
+        }
     }
 
     /// Whether the agent advertised `agentCapabilities.promptCapabilities.image`.
