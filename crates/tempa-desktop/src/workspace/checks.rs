@@ -134,6 +134,10 @@ impl Workspace {
     pub(super) fn run_check_again(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
+        if matches!(self.checks.get(&thread_id), Some(CheckView::Running)) || open.running.is_some()
+        {
+            return;
+        }
         self.checks.insert(thread_id.clone(), CheckView::Running);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -211,6 +215,31 @@ impl Workspace {
         self.send(window, cx);
     }
 
+    fn open_check_problem(
+        &mut self,
+        owner: &ThreadId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref().filter(|o| &o.thread.id == owner) else {
+            return;
+        };
+        let Some(CheckView::Done(result)) = self.checks.get(owner) else {
+            return;
+        };
+        if result.workdir != open.workdir {
+            return;
+        }
+        let Some(problem) = result.problems.get(index).cloned() else {
+            return;
+        };
+        self.open_dock_tab(RightDockTab::Files, window, cx);
+        if let Some((explorer, _)) = &self.file_explorer {
+            explorer.update(cx, |files, cx| files.open_problem(&problem, window, cx));
+        }
+    }
+
     /// The check and goal card above the composer.
     pub(super) fn render_check(
         &self,
@@ -221,7 +250,22 @@ impl Workspace {
         let goal = self.goals.get(thread_id);
         let check = self.checks.get(thread_id);
         if goal.is_none() && check.is_none() {
-            return None;
+            let scripts = open.scripts.as_ref()?;
+            if !scripts.trusted || scripts.check.is_none() || open.running.is_some() {
+                return None;
+            }
+            return Some(
+                h_flex()
+                    .child(
+                        Button::new("check-start")
+                            .ghost()
+                            .xsmall()
+                            .label("Run check")
+                            .tooltip("Run this worktree's configured check")
+                            .on_click(cx.listener(|this, _, _, cx| this.run_check_again(cx))),
+                    )
+                    .into_any_element(),
+            );
         }
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
@@ -344,6 +388,53 @@ impl Workspace {
                                     })),
                             ),
                     )
+                    .when(
+                        !outcome.problems.is_empty() && outcome.workdir == open.workdir,
+                        |this| {
+                            this.child(
+                                div()
+                                    .font_medium()
+                                    .child(format!("Problems ({})", outcome.problems.len())),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("check-problems")
+                                    .max_h(px(116.))
+                                    .overflow_y_scroll()
+                                    .children(outcome.problems.iter().enumerate().map(
+                                        |(ix, problem)| {
+                                            let thread = thread_id.clone();
+                                            let path = format!(
+                                                "{}:{}:{}",
+                                                problem.path, problem.line, problem.column
+                                            );
+                                            let label = format!(
+                                                "{} · {path} · {}",
+                                                problem.severity.label(),
+                                                problem.message
+                                            );
+                                            let hint = format!("{label} ({})", problem.code);
+                                            Button::new(("check-problem", ix))
+                                                .ghost()
+                                                .xsmall()
+                                                .w_full()
+                                                .justify_start()
+                                                .flex_none()
+                                                .accessibility_label(hint.clone())
+                                                .tooltip(hint)
+                                                .child(div().min_w_0().truncate().child(label))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_check_problem(
+                                                            &thread, ix, window, cx,
+                                                        )
+                                                    },
+                                                ))
+                                        },
+                                    )),
+                            )
+                        },
+                    )
                     .when(failed, |this| {
                         this.child(
                             div()
@@ -362,6 +453,93 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fixture's actual analyzer can replace the CI shell stand-in on a machine
+    /// with the Dart SDK. Both variants enter through the same on-screen controls.
+    #[gpui_kit::test]
+    fn check_problem_opens_the_reported_position_and_clears_on_rerun(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+        const SOURCE: &str = include_str!("../../../../examples/flutter-check/lib/main.dart");
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("lib")).unwrap();
+        let file = root.path().join("lib/main.dart");
+        std::fs::write(&file, SOURCE).unwrap();
+        std::fs::write(
+            root.path().join("pubspec.yaml"),
+            include_str!("../../../../examples/flutter-check/pubspec.yaml"),
+        )
+        .unwrap();
+        let config = if std::env::var_os("TEMPA_TEST_REAL_DART").is_some() {
+            include_str!("../../../../examples/flutter-check/tempa.json").into()
+        } else {
+            let script = "if grep -Fq 'print(missingName)' lib/main.dart; then echo 'ERROR|COMPILE_TIME_ERROR|UNDEFINED_IDENTIFIER|lib/main.dart|2|9|11|Undefined name.'; exit 3; fi";
+            serde_json::json!({"scripts":{"check":script}}).to_string()
+        };
+        std::fs::write(root.path().join("tempa.json"), config).unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(root.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Check fixture", Isolation::ProjectRoot)
+            .unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache:{}", agent.provider),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(1350.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(engine, data.path().into(), w, cx));
+            ws.update(cx, |ws, _| ws.settings.desktop_notifications = false);
+            view = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        macro_rules! frame {
+            ($w:ident,$app:ident,$body:expr) => {{
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, $w, $app| {
+                    $w.render_frame($app);
+                    $body
+                })
+                .unwrap()
+            }};
+        }
+        frame!(w, app, {
+            assert!(
+                w.try_find("check-start").is_none(),
+                "must ask for script trust first"
+            );
+            w.click("scripts-allow", app);
+        });
+        frame!(w, app, w.click("check-start", app));
+        frame!(w, app, w.click(("check-problem", 0usize), app));
+        frame!(w, app, {
+            assert!(w.try_find("file-edit-save").is_some());
+            w.input("null); //", app);
+        });
+        frame!(w, app, w.click("file-edit-save", app));
+        frame!(w, app, {
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                SOURCE.replace("print(missingName)", "print(null); //missingName)")
+            );
+            w.click("check-again", app);
+        });
+        frame!(w, app, {
+            assert!(w.try_find(("check-problem", 0usize)).is_none());
+            assert!(
+                matches!(view.read(app).checks.get(&thread.id), Some(CheckView::Done(outcome)) if outcome.passed)
+            );
+        });
+    }
 
     #[test]
     fn goal_steps_until_the_rounds_run_out() {

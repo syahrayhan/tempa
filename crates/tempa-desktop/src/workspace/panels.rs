@@ -677,6 +677,7 @@ impl Workspace {
             self.close_palette(window, cx);
             return;
         }
+        let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
         let project_id = self.open.as_ref().map(|open| open.project.id.clone());
         let view =
             cx.new(|cx| CommandPaletteView::new(self.engine.clone(), project_id, window, cx));
@@ -686,11 +687,18 @@ impl Workspace {
             |this, _, event: &PaletteEvent, window, cx| {
                 // The palette floats over the current page; only a command that
                 // navigates leaves that page.
-                if !matches!(event, PaletteEvent::Close | PaletteEvent::ToggleAppearance) {
+                if matches!(
+                    event,
+                    PaletteEvent::Close
+                        | PaletteEvent::ToggleAppearance
+                        | PaletteEvent::ToggleSidebar
+                ) {
+                    this.close_palette(window, cx);
+                } else {
+                    this.palette = None;
                     this.panel = Panel::Chat;
+                    this.focus_content(window, cx);
                 }
-                // Hand focus back first; a command that opens a view may take it.
-                this.close_palette(window, cx);
                 match event {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
@@ -699,6 +707,7 @@ impl Workspace {
                     PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
+                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_devices(window, cx),
@@ -716,15 +725,22 @@ impl Workspace {
                 cx.notify();
             },
         );
-        self.palette = Some((view, subscription));
+        self.palette = Some((view, subscription, previous_focus));
         cx.notify();
     }
 
-    /// Drops the palette and moves focus to the composer when the chat shows,
-    /// else to the workspace root, so shortcuts such as ⌘K keep working.
+    /// Restore the previous control when dismissing without navigation.
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.focus_content(window, cx);
+        let previous_focus = self
+            .palette
+            .take()
+            .and_then(|(_, _, focus)| focus)
+            .and_then(|focus| focus.upgrade());
+        if let Some(focus) = previous_focus.filter(|focus| focus.is_rendered(window)) {
+            focus.focus(window, cx);
+        } else {
+            self.focus_content(window, cx);
+        }
         cx.notify();
     }
 

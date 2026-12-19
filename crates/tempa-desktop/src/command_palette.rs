@@ -7,20 +7,38 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
+    kbd::Kbd,
     list::ListItem,
+    live_region::LiveRegion,
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, NoAction,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use tempa_core::{Memory, ProjectId, ThreadId};
 use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
-use crate::workspace::ToggleSidebar;
+use crate::workspace::{
+    KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance, ToggleBrowser, ToggleFileExplorer,
+    ToggleSidebar, ToggleTerminal,
+};
+
+const PALETTE_CONTEXT: &str = "TempaCommandPalette";
+
+pub(crate) fn init(cx: &mut App) {
+    // These keys belong to the palette's single-line input while it's open.
+    // Mask the normal Input actions in this scope so the raw handlers can see
+    // key repeats and key releases. Editing shortcuts keep their usual bindings.
+    cx.bind_keys(
+        ["up", "down", "enter", "escape", "tab", "shift-tab"]
+            .into_iter()
+            .map(|key| KeyBinding::new(key, NoAction, Some("TempaCommandPalette > Input"))),
+    );
+}
 
 /// Actions emitted when the user picks an entry in [`CommandPaletteView`].
 #[derive(Clone, Debug)]
@@ -32,6 +50,7 @@ pub enum PaletteEvent {
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
+    ToggleSidebar,
     OpenReview,
     OpenPrs,
     OpenDevices,
@@ -42,6 +61,21 @@ pub enum PaletteEvent {
     ToggleAppearance,
     OpenOnboarding,
     RunWorkflow(String),
+}
+
+impl PaletteEvent {
+    fn shortcut_action(&self) -> Option<&dyn Action> {
+        match self {
+            Self::NewChat => Some(&NewChat),
+            Self::ToggleFileExplorer => Some(&ToggleFileExplorer),
+            Self::ToggleTerminal => Some(&ToggleTerminal),
+            Self::ToggleBrowser => Some(&ToggleBrowser),
+            Self::ToggleSidebar => Some(&ToggleSidebar),
+            Self::OpenSettings => Some(&OpenSettings),
+            Self::ToggleAppearance => Some(&ToggleAppearance),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +89,6 @@ struct ThreadSummary {
 enum PaletteEntry {
     Command {
         label: &'static str,
-        shortcut: &'static str,
         icon: IconName,
         event: PaletteEvent,
     },
@@ -77,8 +110,38 @@ enum PaletteEntry {
         label: String,
         url: String,
     },
-    /// Dispatches the workspace `ToggleSidebar` action (`⌘\`).
-    ToggleSidebar,
+}
+
+impl PaletteEntry {
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Command { label, .. } => (*label).into(),
+            Self::Thread(thread) => format!("{}, {}", thread.title, thread.project_name).into(),
+            Self::Workflow { name, .. } => format!("Workflow: {name}").into(),
+            Self::SearchHit { snippet, .. } => format!("Message: {snippet}").into(),
+            Self::MemoryHit { text } => format!("Memory: {text}").into(),
+            Self::Link { label, .. } => label.clone().into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SearchState {
+    #[default]
+    Ready,
+    Loading,
+    Failed,
+}
+
+impl SearchState {
+    fn message(self, has_results: bool) -> &'static str {
+        match self {
+            Self::Loading => "Searching messages and memories…",
+            Self::Failed => "Couldn't search all messages and memories. Try again.",
+            Self::Ready if !has_results => "No matches. Try a different search.",
+            Self::Ready => "",
+        }
+    }
 }
 
 /// `https://linear.app/<workspace>`; `None` when the workspace is blank.
@@ -105,6 +168,11 @@ pub struct CommandPaletteView {
     project_id: Option<ProjectId>,
     query: Entity<InputState>,
     threads: Vec<ThreadSummary>,
+    search_state: SearchState,
+    selected: usize,
+    scroll: ScrollHandle,
+    enter_armed: bool,
+    activated: bool,
     hits: Vec<SearchHit>,
     memory_hits: Vec<Memory>,
     /// Bumped by every search; older answers are dropped.
@@ -138,6 +206,11 @@ impl CommandPaletteView {
             project_id,
             query,
             threads: Vec::new(),
+            search_state: SearchState::default(),
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            enter_armed: false,
+            activated: false,
             hits: Vec::new(),
             memory_hits: Vec::new(),
             search_revision: 0,
@@ -168,124 +241,165 @@ impl CommandPaletteView {
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.search_revision += 1;
+        self.selected = 0;
+        self.scroll.set_offset(Default::default());
+        self.enter_armed = false;
+        // Stale full-text results must not be visible or actionable while
+        // newer results are loading. Local commands and threads stay usable.
+        self.hits.clear();
+        self.memory_hits.clear();
         let revision = self.search_revision;
         let text = self.query.read(cx).value().trim().to_string();
-        if text.len() < 2 {
-            self.hits.clear();
-            self.memory_hits.clear();
+        if text.chars().take(2).count() < 2 {
+            self.search_state = SearchState::Ready;
             self._search_task = Task::ready(());
             cx.notify();
             return;
         }
+        self.search_state = SearchState::Loading;
         let engine = self.engine.clone();
         let project_id = self.project_id.clone();
         self._search_task = cx.spawn(async move |this, cx| {
             let (hits, memories) = cx
                 .background_spawn(async move {
-                    let hits = engine.search(&text, 12).unwrap_or_default();
-                    let memories = engine
-                        .search_memories(&text, project_id.as_ref(), 8)
-                        .unwrap_or_default();
-                    (hits, memories)
+                    (
+                        engine.search(&text, 12),
+                        engine.search_memories(&text, project_id.as_ref(), 8),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.search_revision != revision {
                     return;
                 }
-                this.hits = hits;
-                this.memory_hits = memories;
+                this.search_state = if hits.is_ok() && memories.is_ok() {
+                    SearchState::Ready
+                } else {
+                    SearchState::Failed
+                };
+                this.hits = hits.unwrap_or_default();
+                this.memory_hits = memories.unwrap_or_default();
                 cx.notify();
             });
         });
         cx.notify();
     }
 
+    fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.enter_armed = false;
+        let count = self.entries(cx).len();
+        if count == 0 {
+            return;
+        }
+        self.selected = if down {
+            (self.selected + 1) % count
+        } else {
+            self.selected.checked_sub(1).unwrap_or(count - 1)
+        };
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
+    }
+
+    fn activate(&mut self, entry: PaletteEntry, cx: &mut Context<Self>) {
+        if self.activated {
+            return;
+        }
+        let event = match entry {
+            PaletteEntry::Command { event, .. } => event,
+            PaletteEntry::Thread(thread) => PaletteEvent::OpenThread(thread.id),
+            PaletteEntry::Workflow { id, .. } => PaletteEvent::RunWorkflow(id),
+            PaletteEntry::SearchHit { thread_id, .. } => PaletteEvent::OpenThread(thread_id),
+            PaletteEntry::MemoryHit { .. } => PaletteEvent::OpenMemory,
+            PaletteEntry::Link { url, .. } => {
+                cx.open_url(&url);
+                PaletteEvent::Close
+            }
+        };
+        self.finish(event, cx);
+    }
+
+    fn finish(&mut self, event: PaletteEvent, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.activated, true) {
+            cx.emit(event);
+        }
+    }
+
     fn builtin_commands() -> Vec<PaletteEntry> {
         vec![
             PaletteEntry::Command {
                 label: "New chat",
-                shortcut: "⌘N",
                 icon: IconName::Plus,
                 event: PaletteEvent::NewChat,
             },
             PaletteEntry::Command {
                 label: "Open project folder…",
-                shortcut: "",
                 icon: IconName::FolderOpen,
                 event: PaletteEvent::OpenFolder,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",
-                shortcut: "⌘B",
                 icon: IconName::Folder,
                 event: PaletteEvent::ToggleFileExplorer,
             },
             PaletteEntry::Command {
                 label: "Toggle Terminal",
-                shortcut: "⌘J",
                 icon: IconName::SquareTerminal,
                 event: PaletteEvent::ToggleTerminal,
             },
             PaletteEntry::Command {
                 label: "Toggle Browser",
-                shortcut: "⌘⇧B",
                 icon: IconName::Globe,
                 event: PaletteEvent::ToggleBrowser,
             },
             PaletteEntry::Command {
                 label: "Open Diff Review",
-                shortcut: "",
                 icon: IconName::GitCompare,
                 event: PaletteEvent::OpenReview,
             },
             PaletteEntry::Command {
                 label: "Open Pull Requests",
-                shortcut: "",
                 icon: IconName::GitPullRequest,
                 event: PaletteEvent::OpenPrs,
             },
             PaletteEntry::Command {
                 label: "Open Device Panel (iOS / Android)",
-                shortcut: "",
                 icon: IconName::Monitor,
                 event: PaletteEvent::OpenDevices,
             },
             PaletteEntry::Command {
                 label: "Open Rich File Preview",
-                shortcut: "",
                 icon: IconName::Eye,
                 event: PaletteEvent::OpenPreview,
             },
             PaletteEntry::Command {
                 label: "Delegate Subagent Thread",
-                shortcut: "",
                 icon: IconName::Bot,
                 event: PaletteEvent::DelegateSubagent,
             },
             PaletteEntry::Command {
                 label: "Open Project Memory",
-                shortcut: "",
                 icon: IconName::Database,
                 event: PaletteEvent::OpenMemory,
             },
             PaletteEntry::Command {
                 label: "Open Settings",
-                shortcut: "⌘,",
                 icon: IconName::Settings,
                 event: PaletteEvent::OpenSettings,
             },
             PaletteEntry::Command {
                 label: "Run Onboarding Setup Wizard",
-                shortcut: "",
                 icon: IconName::Rocket,
                 event: PaletteEvent::OpenOnboarding,
             },
             PaletteEntry::Command {
                 label: "Toggle Light / Dark Mode",
-                shortcut: "⌘⇧L",
                 icon: IconName::Sun,
                 event: PaletteEvent::ToggleAppearance,
+            },
+            PaletteEntry::Command {
+                label: "Toggle Sidebar",
+                icon: IconName::PanelLeft,
+                event: PaletteEvent::ToggleSidebar,
             },
         ]
     }
@@ -300,10 +414,6 @@ impl CommandPaletteView {
             {
                 items.push(cmd);
             }
-        }
-
-        if q.is_empty() || "toggle sidebar".contains(&q) {
-            items.push(PaletteEntry::ToggleSidebar);
         }
 
         let settings = self.engine.settings().unwrap_or_default();
@@ -364,18 +474,143 @@ impl CommandPaletteView {
 }
 
 impl Render for CommandPaletteView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = theme::palette(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
+        let status = self.search_state.message(!entries.is_empty());
+        let selected = self.selected;
+        let revision = self.search_revision;
+        let announcement = entries
+            .get(selected)
+            .map(|entry| format!("{}, {} of {}", entry.label(), selected + 1, entries.len()))
+            .unwrap_or_default();
+
+        let rows = entries.into_iter().enumerate().map(|(index, entry)| {
+            let label = entry.label();
+            let (icon, title, detail, shortcut) = match &entry {
+                PaletteEntry::Command { label, icon, event } => (
+                    *icon,
+                    (*label).into(),
+                    None,
+                    event.shortcut_action().and_then(|action| {
+                        Kbd::binding_for_action(action, Some(KEY_CONTEXT), window)
+                            .map(|kbd| kbd.appearance(false))
+                    }),
+                ),
+                PaletteEntry::Thread(thread) => (
+                    IconName::MessageSquare,
+                    thread.title.clone(),
+                    Some(thread.project_name.clone()),
+                    None,
+                ),
+                PaletteEntry::Workflow { name, .. } => {
+                    (IconName::Play, format!("Workflow: {name}"), None, None)
+                }
+                PaletteEntry::SearchHit { snippet, kind, .. } => (
+                    IconName::Search,
+                    snippet.clone(),
+                    Some((*kind).into()),
+                    None,
+                ),
+                PaletteEntry::MemoryHit { text } => (
+                    IconName::Database,
+                    text.clone(),
+                    Some("memory".into()),
+                    None,
+                ),
+                PaletteEntry::Link { label, .. } => {
+                    (IconName::ExternalLink, label.clone(), None, None)
+                }
+            };
+
+            ListItem::new(("palette-row", index))
+                .h(theme::layout::palette_row_h())
+                .px_3()
+                .rounded(cx.theme().radius)
+                .selected(index == selected)
+                .role(Role::ListBoxOption)
+                .aria_selected(index == selected)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.search_revision == revision {
+                        this.activate(entry.clone(), cx);
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2p5()
+                        .child(Icon::new(icon).small())
+                        .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+                        .when_some(detail, |row, detail| {
+                            row.child(
+                                div()
+                                    .max_w_40()
+                                    .truncate()
+                                    .text_xs()
+                                    .when(index != selected, |text| {
+                                        text.text_color(cx.theme().muted_foreground)
+                                    })
+                                    .child(detail),
+                            )
+                        })
+                        .children(shortcut),
+                )
+        });
 
         v_flex()
+            .id("command-palette")
+            .relative()
             .size_full()
             .min_h_0()
-            // Capture phase: the focused query input would otherwise swallow Escape.
-            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+            .role(Role::Dialog)
+            .aria_label("Command palette")
+            .aria_description(
+                "Type to search. Use Up and Down to select, Enter to open, or Escape to close.",
+            )
+            .key_context(PALETTE_CONTEXT)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.query.read(cx).is_composing() {
+                    return;
+                }
+                let modifiers = event.keystroke.modifiers;
+                if event.keystroke.key == "tab"
+                    && !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function
+                {
+                    // The search field is the only tab stop in this dialog.
                     cx.stop_propagation();
-                    cx.emit(PaletteEvent::Close);
+                    return;
+                }
+                if modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "up" => this.move_selection(false, cx),
+                    "down" => this.move_selection(true, cx),
+                    "enter" => {
+                        // Activate on key-up so holding Enter can't repeat the
+                        // command or send the draft in the newly focused composer.
+                        if !event.is_held {
+                            this.enter_armed = !this.entries(cx).is_empty();
+                        }
+                    }
+                    "escape" => this.finish(PaletteEvent::Close, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "enter"
+                    && std::mem::take(&mut this.enter_armed)
+                    && !event.keystroke.modifiers.modified()
+                    && !this.query.read(cx).is_composing()
+                {
+                    if let Some(entry) = this.entries(cx).into_iter().nth(this.selected) {
+                        this.activate(entry, cx);
+                    }
+                    cx.stop_propagation();
                 }
             }))
             .child(
@@ -387,226 +622,61 @@ impl Render for CommandPaletteView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        Input::new(&self.query).appearance(false).prefix(
-                            Icon::new(IconName::Search)
-                                .small()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
+                        Input::new(&self.query)
+                            .id("palette-search")
+                            .accessibility_id("palette-search")
+                            .aria_label("Search commands, threads, messages, and memories")
+                            .appearance(false)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
                     ),
             )
             .child(
-                div()
+                v_flex()
                     .id("palette-results")
+                    .role(Role::ListBox)
+                    .aria_label("Search results")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .p_2()
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .children(entries.into_iter().enumerate().map(|(ix, entry)| {
-                                match entry {
-                                    PaletteEntry::Command {
-                                        label,
-                                        shortcut,
-                                        icon,
-                                        event,
-                                    } => ListItem::new(SharedString::from(format!("pal-cmd-{ix}")))
-                                        .h(theme::layout::palette_row_h())
-                                        .px_3()
-                                        .rounded(cx.theme().radius)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(event.clone());
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2p5()
-                                                .child(Icon::new(icon).small())
-                                                .child(div().flex_1().text_sm().child(label))
-                                                .when(!shortcut.is_empty(), |this| {
-                                                    this.child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(cx.theme().muted_foreground)
-                                                            .child(shortcut),
-                                                    )
-                                                }),
-                                        ),
-                                    PaletteEntry::Thread(thread) => {
-                                        let tid = thread.id.clone();
-                                        ListItem::new(SharedString::from(format!(
-                                            "pal-thread-{ix}"
-                                        )))
-                                        .h(theme::layout::palette_row_h())
-                                        .px_3()
-                                        .rounded(cx.theme().radius)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(PaletteEvent::OpenThread(tid.clone()));
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2p5()
-                                                .child(
-                                                    Icon::new(IconName::MessageSquare)
-                                                        .small()
-                                                        .text_color(cx.theme().muted_foreground),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .child(thread.title),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(thread.project_name),
-                                                ),
-                                        )
-                                    }
-                                    PaletteEntry::Workflow { id, name } => {
-                                        ListItem::new(SharedString::from(format!("pal-wf-{ix}")))
-                                            .h(theme::layout::palette_row_h())
-                                            .px_3()
-                                            .rounded(cx.theme().radius)
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(PaletteEvent::RunWorkflow(id.clone()));
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .gap_2p5()
-                                                    .child(Icon::new(IconName::Play).small())
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_sm()
-                                                            .child(format!("Workflow: {name}")),
-                                                    ),
-                                            )
-                                    }
-                                    PaletteEntry::ToggleSidebar => ListItem::new(
-                                        SharedString::from(format!("pal-sidebar-{ix}")),
-                                    )
-                                    .h(theme::layout::palette_row_h())
-                                    .px_3()
-                                    .rounded(cx.theme().radius)
-                                    .on_click(cx.listener(|_, _, window, cx| {
-                                        cx.emit(PaletteEvent::Close);
-                                        window.dispatch_action(Box::new(ToggleSidebar), cx);
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .gap_2p5()
-                                            .child(Icon::new(IconName::PanelLeft).small())
-                                            .child(div().flex_1().text_sm().child("Toggle Sidebar"))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("⌘\\"),
-                                            ),
-                                    ),
-                                    PaletteEntry::Link { label, url } => {
-                                        ListItem::new(SharedString::from(format!("pal-link-{ix}")))
-                                            .h(theme::layout::palette_row_h())
-                                            .px_3()
-                                            .rounded(cx.theme().radius)
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.open_url(&url);
-                                                cx.emit(PaletteEvent::Close);
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .gap_2p5()
-                                                    .child(
-                                                        Icon::new(IconName::ExternalLink).small(),
-                                                    )
-                                                    .child(div().flex_1().text_sm().child(label)),
-                                            )
-                                    }
-                                    PaletteEntry::MemoryHit { text } => {
-                                        ListItem::new(SharedString::from(format!("pal-mem-{ix}")))
-                                            .h(theme::layout::palette_row_h())
-                                            .px_3()
-                                            .rounded(cx.theme().radius)
-                                            .on_click(cx.listener(|_, _, _, cx| {
-                                                cx.emit(PaletteEvent::OpenMemory);
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .gap_2p5()
-                                                    .child(
-                                                        Icon::new(IconName::Database)
-                                                            .small()
-                                                            .text_color(
-                                                                cx.theme().muted_foreground,
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .child(text),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(palette.text_faint)
-                                                            .child("memory"),
-                                                    ),
-                                            )
-                                    }
-                                    PaletteEntry::SearchHit {
-                                        thread_id,
-                                        snippet,
-                                        kind,
-                                    } => ListItem::new(SharedString::from(format!("pal-hit-{ix}")))
-                                        .h(theme::layout::palette_row_h())
-                                        .px_3()
-                                        .rounded(cx.theme().radius)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(PaletteEvent::OpenThread(thread_id.clone()));
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2p5()
-                                                .child(
-                                                    Icon::new(IconName::Search)
-                                                        .small()
-                                                        .text_color(cx.theme().muted_foreground),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .child(snippet),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(palette.text_faint)
-                                                        .child(kind),
-                                                ),
-                                        ),
-                                }
-                            })),
-                    ),
+                    .gap_0p5()
+                    .children(rows),
+            )
+            // Keep actual focus on the editor while announcing the highlighted
+            // sibling row to assistive technology.
+            .child(
+                LiveRegion::new("palette-selection", announcement)
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
+            .child(LiveRegion::new("palette-status", status).map(|region| {
+                if status.is_empty() {
+                    region.absolute().size_0().overflow_hidden()
+                } else {
+                    region
+                        .flex_none()
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("↑ ↓ Select    Enter Open    Esc Close"),
             )
     }
 }
@@ -614,6 +684,159 @@ impl Render for CommandPaletteView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use gpui_kit::{
+        InputEvent as _, Keystroke, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    use tempa_core::MemoryScope;
+
+    struct PaletteHarness {
+        view: Entity<CommandPaletteView>,
+        _event: Subscription,
+    }
+
+    impl Render for PaletteHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.view.clone()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn navigation_keeps_search_focus_scrolls_and_fires_once(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::workspace::init(app);
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut palette = None;
+        let handle = cx.open_window(size(px(480.), px(210.)), |window, app| {
+            let view = app.new(|cx| CommandPaletteView::new(engine, None, window, cx));
+            palette = Some(view.clone());
+            let emitted = events.clone();
+            let harness = app.new(|cx| PaletteHarness {
+                _event: cx.subscribe(&view, move |_, _, event: &PaletteEvent, _| {
+                    emitted.borrow_mut().push(event.clone());
+                }),
+                view,
+            });
+            Root::new(harness, window, app)
+        });
+        let palette = palette.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            let query = palette.read(app).query.clone();
+            assert!(query.read(app).focus_handle(app).is_focused(window));
+            let first = window.find(("palette-row", 0usize));
+            assert_eq!(first.role(), Some(Role::ListBoxOption));
+            assert_eq!(first.label(), Some("New chat"));
+            assert_eq!(first.selected(), Some(true));
+            let last = CommandPaletteView::builtin_commands().len() - 1;
+            window.press("up", app);
+            assert_eq!(palette.read(app).selected, last);
+            assert_eq!(window.find(("palette-row", last)).selected(), Some(true));
+            assert!(palette.read(app).scroll.offset().y < px(0.));
+            window.press("down", app);
+            assert_eq!(window.find(("palette-row", 0usize)).selected(), Some(true));
+            window.press("down", app);
+            assert_eq!(window.find(("palette-row", 1usize)).selected(), Some(true));
+            window.press("tab", app);
+            window.press("shift-tab", app);
+            assert!(query.read(app).focus_handle(app).is_focused(window));
+
+            let enter = Keystroke::parse_with_os("enter", app.platform_info().os).unwrap();
+            for held in [false, true, true] {
+                window.dispatch_event(
+                    KeyDownEvent {
+                        keystroke: enter.clone(),
+                        is_held: held,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    app,
+                );
+            }
+            assert!(events.borrow().is_empty());
+            window.dispatch_event(KeyUpEvent { keystroke: enter }.to_platform_input(), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::OpenFolder]
+        ));
+        cx.update_window(handle.into(), |_, window, app| {
+            window.press("enter", app);
+            window.click(("palette-row", 1usize), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn editing_a_query_never_activates_a_stale_search_hit(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project.path()).unwrap();
+        engine
+            .add_memory(&project.id, "stargazer", None, MemoryScope::Project, None)
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::workspace::init(app);
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut palette = None;
+        let handle = cx.open_window(size(px(480.), px(300.)), |window, app| {
+            let view = app.new(|cx| CommandPaletteView::new(engine, Some(project.id), window, cx));
+            palette = Some(view.clone());
+            let emitted = events.clone();
+            let harness = app.new(|cx| PaletteHarness {
+                _event: cx.subscribe(&view, move |_, _, event: &PaletteEvent, _| {
+                    emitted.borrow_mut().push(event.clone());
+                }),
+                view,
+            });
+            Root::new(harness, window, app)
+        });
+        let palette = palette.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.input("stargazer", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(palette.read(app).memory_hits.len(), 1);
+            assert_eq!(
+                window.find(("palette-row", 0usize)).label(),
+                Some("Memory: stargazer")
+            );
+            window.input("q", app);
+        })
+        .unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(palette.read(app).memory_hits.is_empty());
+            assert!(window.try_find(("palette-row", 0usize)).is_none());
+            window.press("up", app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+        cx.update_window(handle.into(), |_, window, app| {
+            assert_eq!(palette.read(app).search_state, SearchState::Ready);
+            window.press("escape", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(events.borrow().as_slice(), [PaletteEvent::Close]));
+    }
 
     #[test]
     fn linear_url_formats_and_trims() {

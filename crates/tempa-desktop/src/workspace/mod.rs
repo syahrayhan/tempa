@@ -60,7 +60,7 @@ use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
-use crate::theme::{self, Palette};
+use crate::theme;
 
 gpui_kit::actions!(
     tempa,
@@ -81,7 +81,7 @@ gpui_kit::actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "Tempa";
+pub(crate) const KEY_CONTEXT: &str = "Tempa";
 const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
@@ -104,6 +104,7 @@ const QUIT_CONFIRM: Duration = Duration::from_secs(2);
 
 /// Registers the window's keyboard shortcuts. Call once at startup.
 pub fn init(cx: &mut App) {
+    crate::command_palette::init(cx);
     #[cfg(target_os = "macos")]
     let keys = [
         "cmd-j",
@@ -184,8 +185,12 @@ struct Live {
     /// The provider's session id, once the agent has started one.
     native: Option<String>,
     recorder: Option<TurnRecorder>,
+    /// A cancellation was sent, but the agent has not reported its outcome yet.
+    stop_requested: bool,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
+    /// Editable input kept until the agent completes or rejects this prompt.
+    submitted_draft: Option<ComposerDraft>,
     /// Images sent along with `pending_prompt`.
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.
@@ -332,7 +337,11 @@ pub struct Workspace {
     marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
-    palette: Option<(Entity<CommandPaletteView>, Subscription)>,
+    palette: Option<(
+        Entity<CommandPaletteView>,
+        Subscription,
+        Option<gpui_kit::WeakFocusHandle>,
+    )>,
     /// Focus target of the workspace root, so its key bindings keep working
     /// when the focused element (such as the palette's input) goes away.
     focus_handle: gpui_kit::FocusHandle,
@@ -352,8 +361,10 @@ pub struct Workspace {
     /// Directories whose Run was just started: the pane opens once the
     /// script prints an address.
     browser_open_on_url: HashSet<PathBuf>,
-    /// Unsent composer text per thread, restored when the thread is reopened.
-    drafts: HashMap<ThreadId, String>,
+    /// The text and files of off-screen chats. The visible draft lives in the editor.
+    drafts: HashMap<ThreadId, ComposerDraft>,
+    /// Additional unsent drafts. Never dispatch these automatically.
+    spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
     sidebar_filter: Entity<InputState>,
     sidebar_open: bool,
@@ -474,6 +485,7 @@ mod ci;
 mod compare;
 mod conflicts;
 mod cross_review;
+mod drafts;
 mod git;
 mod import;
 mod interrupted;
@@ -502,6 +514,7 @@ mod transcript;
 mod turn;
 mod util;
 
+use drafts::{ComposerDraft, TurnMessage};
 use util::*;
 
 /// One entry of a composer dropdown.
@@ -748,6 +761,7 @@ impl Workspace {
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
+            spare_drafts: HashMap::new(),
             file_explorer: None,
             sidebar_filter,
             sidebar_open: true,
@@ -897,13 +911,8 @@ impl Workspace {
         let running = running.map(|(key, _)| key.clone());
         window.set_window_title(&format!("{} — Tempa", view.thread.title));
         // Keep what was typed and picked for the thread being left.
+        self.park_open_draft(cx);
         if let Some(previous) = &self.open {
-            let text = self.composer.read(cx).value().to_string();
-            if text.trim().is_empty() {
-                self.drafts.remove(&previous.thread.id);
-            } else {
-                self.drafts.insert(previous.thread.id.clone(), text);
-            }
             self.thread_models.insert(
                 previous.thread.id.clone(),
                 ChatModelChoice {
@@ -928,11 +937,7 @@ impl Workspace {
             self.selected_model = choice.model;
             self.selected_options = choice.options;
         }
-        let draft = self
-            .drafts
-            .get(&view.thread.id)
-            .cloned()
-            .unwrap_or_default();
+        let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
         self.revision += 1;
         self.open = Some(OpenThread {
             thread: view.thread,
@@ -980,8 +985,9 @@ impl Workspace {
             self.ensure_explorer(window, cx);
         }
         self.sync_browser(cx);
+        self.attached_files = draft.files;
         self.composer.update(cx, |state, cx| {
-            state.set_value(draft, window, cx);
+            state.set_value(draft.text, window, cx);
             state.focus(window, cx);
         });
         self.refresh_side_data(cx);

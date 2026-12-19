@@ -13,7 +13,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Position, RopeExt as _},
     v_flex,
 };
 use gpui_kit::{
@@ -324,9 +324,75 @@ impl FileExplorerView {
     }
 
     fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rel) = &self.selected else { return };
-        let key = self.key(rel);
-        if self.opening_editor || self.editors.contains_key(&key) {
+        let Some(rel) = self.selected.as_deref() else {
+            return;
+        };
+        if !self.opening_editor {
+            self.open_working_copy(self.key(rel), None, window, cx);
+        }
+    }
+
+    /// A problem is output, not a trusted filesystem path. Unlike selecting a file
+    /// from the tree, do not load a preview: go through the working copy's guarded
+    /// read before making this the selection. A bad target leaves the draft alone.
+    pub(crate) fn open_problem(
+        &mut self,
+        problem: &tempa_engine::CheckProblem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_working_copy(
+            self.key(&problem.path),
+            Some((problem.line, problem.column)),
+            window,
+            cx,
+        );
+    }
+
+    fn activate_problem(
+        &mut self,
+        key: &FileKey,
+        editor: &Entity<WorkingCopy>,
+        (line, column): (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._preview_task = Task::ready(());
+        self.preview_revision += 1;
+        self.selected = Some(key.path.clone());
+        // Only the editor is rendered until the user explicitly returns to preview.
+        self.preview = Some(Preview::Loading);
+        self.editors
+            .retain(|k, (e, _)| k == key || e.read(cx).dirty || e.read(cx).saving);
+        editor.read(cx).input.clone().update(cx, |input, cx| {
+            let text = input.text();
+            let row = (line.saturating_sub(1) as usize).min(text.lines_len().saturating_sub(1));
+            let slice = text.slice_line(row);
+            // Dart columns count UTF-16 code units. GPUI positions count characters.
+            let units = (column.saturating_sub(1) as usize).min(slice.len_utf16());
+            let chars = slice.byte_to_char_idx(slice.utf16_to_byte_idx(units));
+            let position = Position::new(row as u32, chars as u32);
+            input.unfold_at(position, cx);
+            input.set_cursor_position(position, window, cx);
+        });
+    }
+
+    fn open_working_copy(
+        &mut self,
+        key: FileKey,
+        location: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((editor, _)) = self.editors.get(&key) {
+            if let Some(location) = location {
+                let editor = editor.clone();
+                self._open_editor = Task::ready(());
+                self.opening_editor = false;
+                self.edit_error = None;
+                self.activate_problem(&key, &editor, location, window, cx);
+                cx.notify();
+            }
             return;
         }
         self.opening_editor = true;
@@ -335,7 +401,9 @@ impl FileExplorerView {
             let request = key.clone();
             let result = cx.background_spawn(async move { request.read() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.root != key.root || this.selected.as_ref() != Some(&key.path) {
+                if this.root != key.root
+                    || (location.is_none() && this.selected.as_ref() != Some(&key.path))
+                {
                     return;
                 }
                 this.opening_editor = false;
@@ -349,9 +417,14 @@ impl FileExplorerView {
                             }
                             cx.notify();
                         });
+                        if let Some(location) = location {
+                            this.activate_problem(&key, &editor, location, window, cx);
+                        }
                         this.editors.insert(key, (editor, sub));
                     }
-                    Err(error) => this.edit_error = Some(error),
+                    Err(error) => {
+                        this.edit_error = Some(format!("Could not open {}: {error}", key.path))
+                    }
                 }
                 cx.notify();
             });
@@ -783,9 +856,7 @@ impl FileExplorerView {
                 },
             )
             .when_some(
-                self.edit_error.clone().or_else(|| {
-                    editor.and_then(|e| e.read(cx).error.as_ref().map(ToString::to_string))
-                }),
+                editor.and_then(|e| e.read(cx).error.as_ref().map(ToString::to_string)),
                 |this, error| {
                     this.child(
                         div()
@@ -932,6 +1003,15 @@ impl Render for FileExplorerView {
                         ))
                     }),
             )
+            .when_some(self.edit_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(palette.removed)
+                        .child(error),
+                )
+            })
             .children(preview)
     }
 }

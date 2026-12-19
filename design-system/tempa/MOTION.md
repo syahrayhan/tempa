@@ -31,10 +31,22 @@ once per identity; virtualizing the transcript cannot replay a request.
 The separately composited Browser dock skips these effects, as do all surfaces
 when GPUI's Reduce Motion flag is set. Loading spinners keep their existing policy.
 
-Still to do: custom clickable `div` + `Icon` affordances (such as transcript
-actions built without Button), compound Kit controls, context/submenu surfaces
-whose lifecycle is owned by Kit, and remaining send/stop/copy/retry/notification
-feedback. Marker and suggestion popups dismiss immediately; no invisible
+Transcript trace, memory and handoff disclosures use shared buttons with
+keyboard activation and expanded state. The Review layout group and composer’s
+Send / Starting / Stop states acknowledge changes without reanimating on tokens.
+Stop requested is not a claim that the agent has already stopped. Completed
+replies copy their original Markdown using Kit’s checkmark; Edit and retry
+restores the failed prompt to an empty composer without submitting or rewinding.
+
+**Control QA:** macOS native offscreen window, synthetic project and bundled
+offline agent: exercised trace disclosure, draft protection, Send and Stop;
+verified persisted run outcomes. GPUI window tests cover drag-off, pointer and
+keyboard activation, clipboard content, and the same controls with Reduce
+Motion set in GPUI. This does not verify the OS preference bridge or every
+third-party agent.
+
+Still to do: other app-owned custom affordances, context/submenu surfaces
+whose lifecycle is owned by Kit, and remaining notification feedback. Marker and suggestion popups dismiss immediately; no invisible
 surface lingers. The native Browser dock and OS preference bridging need platform QA.
 Use GPUI animation primitives (`Animation` / `with_animation`) for these
 packets and keep virtual-list navigation in its existing controller. Reuse Kit

@@ -1,0 +1,5 @@
+{
+  "scripts": {
+    "check": "dart analyze --format=machine"
+  }
+}

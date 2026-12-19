@@ -1,6 +1,7 @@
 //! Rendering of the workspace and its parts.
 
 mod composer_controls;
+mod transcript_actions;
 
 use super::*;
 use crate::motion::FadeIn as _;
@@ -1617,6 +1618,7 @@ impl Workspace {
                             )
                             .into_any_element()
                     });
+                let retry = self.retry_prompt_button(item, cx);
                 let used = memories_used(item);
                 if used.is_empty() {
                     return v_flex()
@@ -1632,6 +1634,7 @@ impl Workspace {
                                 .h(px(24.))
                                 .items_center()
                                 .justify_end()
+                                .children(retry)
                                 .children(actions),
                         )
                         .into_any_element();
@@ -1641,24 +1644,14 @@ impl Workspace {
                     1 => "Used 1 project memory".to_string(),
                     n => format!("Used {n} project memories"),
                 };
-                let pill = h_flex()
-                    .id(element_id("memories-used"))
-                    .gap_1()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(Icon::new(IconName::Sparkles).xsmall())
-                    .child(label)
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall(),
-                    )
-                    .on_click(toggle);
+                let pill = transcript_actions::disclosure(
+                    element_id("memories-used"),
+                    label.clone(),
+                    expanded,
+                )
+                .label(label)
+                .text_color(muted)
+                .on_click(toggle);
                 let card = expanded.then(|| {
                     let rows = used.iter().map(|mem| {
                         let forgettable = self.memories.iter().any(|m| m.id == mem.id);
@@ -1733,6 +1726,7 @@ impl Workspace {
                             .px_1()
                             .gap_2()
                             .child(pill)
+                            .children(retry)
                             .children(actions),
                     )
                     .children(card)
@@ -1745,7 +1739,9 @@ impl Workspace {
                 } else {
                     &item.text
                 };
-                div()
+                let text = SharedString::from(text.to_owned());
+                v_flex()
+                    .gap_1()
                     .w_full()
                     .px_4()
                     .py_3()
@@ -1756,23 +1752,36 @@ impl Workspace {
                     .text_sm()
                     .when(!text.is_empty(), |this| {
                         this.child(
-                            TextView::markdown(element_id("message"), text.to_string())
+                            TextView::markdown(element_id("message"), text.clone())
                                 .selectable(true),
+                        )
+                    })
+                    .when(!streaming && !text.is_empty(), |this| {
+                        this.child(
+                            h_flex().justify_end().child(
+                                gpui_kit::component::clipboard::Clipboard::new(element_id(
+                                    "copy-reply",
+                                ))
+                                .label("Copy")
+                                .accessibility_label("Copy reply")
+                                .tooltip("Copy the original reply as Markdown")
+                                .value(text),
+                            ),
                         )
                     })
                     .into_any_element()
             }
-            ItemKind::Reasoning => trace_row(
+            ItemKind::Reasoning => transcript_actions::TraceLine {
+                verb: "Thought",
+                subject: None,
+                failed: false,
+            }
+            .disclosure(
                 element_id("thought"),
-                "Thought".into(),
-                None,
                 expanded.then(|| item.text.clone().into()),
-                false,
-                &palette,
+                toggle,
                 cx,
-            )
-            .on_click(toggle)
-            .into_any_element(),
+            ),
             ItemKind::CommandExecution => {
                 let title = item.text.lines().next().unwrap_or_default();
                 // Agents title these "Run `cmd`"; the row's verb already says that.
@@ -1791,40 +1800,36 @@ impl Workspace {
                 } else {
                     "Ran"
                 };
-                trace_row(
+                transcript_actions::TraceLine {
+                    verb: label,
+                    subject: Some(command.to_owned().into()),
+                    failed: item.status == ItemStatus::Failed,
+                }
+                .disclosure(
                     element_id("command"),
-                    label.into(),
-                    Some(command.to_string().into()),
                     expanded.then(|| {
                         output
-                            .filter(|output| !output.trim().is_empty())
+                            .filter(|s| !s.trim().is_empty())
                             .unwrap_or_else(|| "No output".into())
                             .into()
                     }),
-                    item.status == ItemStatus::Failed,
-                    &palette,
+                    toggle,
                     cx,
                 )
-                .on_click(toggle)
-                .into_any_element()
             }
-            ItemKind::ToolCall => trace_row(
-                element_id("tool"),
-                "Used".into(),
-                Some(
+            ItemKind::ToolCall => transcript_actions::TraceLine {
+                verb: "Used",
+                subject: Some(
                     item.text
                         .lines()
                         .next()
                         .unwrap_or_default()
-                        .to_string()
+                        .to_owned()
                         .into(),
                 ),
-                None,
-                item.status == ItemStatus::Failed,
-                &palette,
-                cx,
-            )
-            .into_any_element(),
+                failed: item.status == ItemStatus::Failed,
+            }
+            .caption(cx),
             ItemKind::FileChange => {
                 let path = item
                     .detail
@@ -1940,42 +1945,37 @@ impl Workspace {
         let palette = theme::palette(cx);
         let first = steps[0].id.clone();
         let failures = trace_failures(steps);
-        h_flex()
-            .id(SharedString::from(format!("trace-run-{first}")))
-            .gap_1p5()
-            .items_center()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(palette.text_secondary)
-            .hover(|style| style.text_color(cx.theme().foreground))
-            .child(
-                Icon::new(if folded {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .xsmall(),
+        let summary = trace_summary(steps);
+        transcript_actions::disclosure(
+            SharedString::from(format!("trace-run-{first}")),
+            if failures == 0 {
+                summary.clone()
+            } else {
+                format!("{summary} · {failures} failed")
+            },
+            !folded,
+        )
+        .label(summary)
+        .text_color(palette.text_secondary)
+        .when(failures > 0, |this| {
+            this.child(
+                div()
+                    .text_color(palette.removed)
+                    .child(format!("· {failures} failed")),
             )
-            .child(trace_summary(steps))
-            .when(failures > 0, |this| {
-                this.child(
-                    div()
-                        .text_color(palette.removed)
-                        .child(format!("· {failures} failed")),
-                )
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(open) = &mut this.open {
-                    if let Some(i) = open.items.iter().position(|item| item.id == first) {
-                        open.transcript.changed(i);
-                    }
-                    if !open.expanded_runs.remove(&first) {
-                        open.expanded_runs.insert(first.clone());
-                    }
-                    cx.notify();
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(open) = &mut this.open {
+                if let Some(i) = open.items.iter().position(|item| item.id == first) {
+                    open.transcript.changed(i);
                 }
-            }))
-            .into_any_element()
+                if !open.expanded_runs.remove(&first) {
+                    open.expanded_runs.insert(first.clone());
+                }
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
     /// The command palette floating over the work area, with a dimmed backdrop
@@ -1986,7 +1986,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
-        let Some((view, _)) = self.palette.as_ref() else {
+        let Some((view, _, _)) = self.palette.as_ref() else {
             return frame.palette_exit(scrim);
         };
         Some(
@@ -2067,16 +2067,15 @@ impl Workspace {
             .rounded(cx.theme().radius)
             .bg(palette.inset)
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("handoff-{}", item.id)))
+                transcript_actions::disclosure(
+                    SharedString::from(format!("handoff-{}", item.id)),
+                    format!("Handed off to {target}"),
+                    expanded,
+                )
+                    .w_full()
                     .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .text_xs()
                     .text_color(palette.text_secondary)
-                    .cursor_pointer()
                     .on_click(toggle)
-                    .child(Icon::new(IconName::Repeat).small())
                     .child(
                         h_flex()
                             .flex_1()
@@ -2760,6 +2759,11 @@ impl Workspace {
         }
 
         let planning = self.interaction_mode == InteractionMode::Plan;
+        let stop_requested = open
+            .running
+            .as_ref()
+            .and_then(|key| self.live.get(key))
+            .is_some_and(|live| live.stop_requested);
         let actions = h_flex()
             .max_w_full()
             .flex_wrap()
@@ -2824,28 +2828,40 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
                 )
             })
-            .child(match controls.primary {
-                Primary::Stop => Button::new("stop")
-                    .outline()
-                    .small()
-                    .icon(IconName::Square)
-                    .label("Stop")
-                    .tooltip("Stop the current turn and hold queued messages")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                Primary::Starting => Button::new("starting-turn")
-                    .small()
-                    .loading(true)
-                    .disabled(true)
-                    .label("Starting…"),
-                Primary::Send => Button::new("send")
-                    .primary()
-                    .small()
-                    .icon(IconName::ArrowUp)
-                    .label("Send")
-                    .disabled(!controls.has_draft)
-                    .tooltip("Send message")
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            });
+            .child(crate::motion::ChangeFade::new(
+                SharedString::from(format!("primary-action-{}", open.thread.id)),
+                (controls.primary, stop_requested),
+                match controls.primary {
+                    Primary::Stop => Button::new("stop")
+                        .outline()
+                        .small()
+                        .icon(IconName::Square)
+                        .label(if stop_requested {
+                            "Stop requested"
+                        } else {
+                            "Stop"
+                        })
+                        .tooltip(if stop_requested {
+                            "Waiting for the agent to stop. Click to request again."
+                        } else {
+                            "Stop the current turn and hold queued messages"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                    Primary::Starting => Button::new("starting-turn")
+                        .small()
+                        .loading(true)
+                        .disabled(true)
+                        .label("Starting…"),
+                    Primary::Send => Button::new("send")
+                        .primary()
+                        .small()
+                        .icon(IconName::ArrowUp)
+                        .label("Send")
+                        .disabled(!controls.has_draft)
+                        .tooltip("Send message")
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                },
+            ));
 
         let input = v_flex()
             .px_4()
@@ -3004,6 +3020,10 @@ impl Workspace {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
         let mut out: Vec<AnyElement> = Vec::new();
+
+        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
+            out.push(recovery);
+        }
 
         if self.settings.show_slash_menu {
             let typed = self.composer.read(cx).value().to_string();
@@ -4557,7 +4577,10 @@ mod motion_tests {
                 )
                 .unwrap();
         }
-        cx.update(gpui_kit::init);
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
         let mut ws = None;
         let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
             let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
@@ -4588,8 +4611,19 @@ mod motion_tests {
             window.click("split-close", app);
             assert!(window.try_find("split-close").is_none());
 
-            window.click("open-palette", app);
+            let previous = ws.read(app).focus_handle.clone();
+            previous.focus(window, app);
+            let open_palette = if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            };
+            window.press(open_palette, app);
             assert!(window.try_find("palette-overlay").is_some());
+            assert!(
+                !previous.is_focused(window),
+                "palette focuses its search field"
+            );
             window.press("escape", app);
         })
         .unwrap();
@@ -4599,6 +4633,10 @@ mod motion_tests {
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.try_find("palette-overlay").is_none());
+            assert!(
+                ws.read(app).focus_handle.is_focused(window),
+                "Escape restores the focus before opening"
+            );
             window.click("open-settings", app);
             assert!(
                 ws.read(app).panel == Panel::Settings,
