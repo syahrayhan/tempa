@@ -7,15 +7,19 @@ use super::*;
 pub(super) struct ComposerDraft {
     pub(super) text: String,
     pub(super) files: Vec<String>,
+    pub(super) references: Vec<references::ChatReference>,
 }
 
 impl ComposerDraft {
     pub(super) fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.files.is_empty()
+        self.text.is_empty() && self.files.is_empty() && self.references.is_empty()
     }
 
     pub(super) fn prompt(&self) -> String {
-        with_attachments(self.text.trim(), &self.files)
+        references::with_references(
+            with_attachments(self.text.trim(), &self.files),
+            &self.references,
+        )
     }
 }
 
@@ -46,11 +50,14 @@ impl Workspace {
         ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
             files: self.attached_files.clone(),
+            references: self.attached_references.clone(),
         }
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.attached_files.clear();
+        self.attached_references.clear();
+        self.reference_picker = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
@@ -63,6 +70,7 @@ impl Workspace {
         let draft = ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
             files: std::mem::take(&mut self.attached_files),
+            references: std::mem::take(&mut self.attached_references),
         };
         if !draft.is_empty() {
             self.drafts.insert(open.thread.id.clone(), draft);
@@ -77,8 +85,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
-            if self.composer.read(cx).value().is_empty() && self.attached_files.is_empty() {
+            if self.current_draft(cx).is_empty() {
                 self.attached_files = draft.files;
+                self.attached_references = draft.references;
                 self.composer
                     .update(cx, |state, cx| state.set_value(draft.text, window, cx));
                 cx.notify();
@@ -117,6 +126,8 @@ impl Workspace {
             self.spare_drafts.remove(id);
         }
         self.attached_files = next.files;
+        self.attached_references = next.references;
+        self.reference_picker = None;
         self.composer.update(cx, |state, cx| {
             state.set_value(next.text, window, cx);
             state.focus(window, cx);

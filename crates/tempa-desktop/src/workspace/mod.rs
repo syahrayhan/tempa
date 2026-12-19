@@ -382,6 +382,7 @@ pub struct Workspace {
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
     thread_models: HashMap<ThreadId, ChatModelChoice>,
+    view_positions: HashMap<ThreadId, view_position::ViewPosition>,
     /// Last session config each provider reported, by provider id, so the
     /// model picker has a list before the chat's own agent starts.
     known_configs: HashMap<String, SessionConfig>,
@@ -419,6 +420,8 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
+    attached_references: Vec<references::ChatReference>,
+    reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
@@ -497,6 +500,7 @@ mod needs_you;
 mod panels;
 mod plan;
 mod queue;
+mod references;
 mod render;
 mod repos;
 mod resume;
@@ -513,6 +517,7 @@ mod threads;
 mod transcript;
 mod turn;
 mod util;
+mod view_position;
 
 use drafts::{ComposerDraft, TurnMessage};
 use util::*;
@@ -774,6 +779,7 @@ impl Workspace {
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
+            view_positions: HashMap::new(),
             known_configs: HashMap::new(),
             probing_models: HashSet::new(),
             model_search,
@@ -794,6 +800,8 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
+            attached_references: Vec::new(),
+            reference_picker: None,
             mention_files: None,
             mention_loading: None,
             resumes: HashMap::new(),
@@ -910,6 +918,8 @@ impl Workspace {
         let permission = running.and_then(|(_, live)| live.permission());
         let running = running.map(|(key, _)| key.clone());
         window.set_window_title(&format!("{} — Tempa", view.thread.title));
+        self.scroll_anim = None;
+        self.park_view_position();
         // Keep what was typed and picked for the thread being left.
         self.park_open_draft(cx);
         if let Some(previous) = &self.open {
@@ -981,6 +991,7 @@ impl Workspace {
             running,
             scripts: None,
         });
+        self.restore_view_position();
         self.ensure_model_list(cx);
         self.panel = Panel::Chat;
         self.review = None;
@@ -1007,7 +1018,9 @@ impl Workspace {
             self.ensure_explorer(window, cx);
         }
         self.sync_browser(cx);
+        self.reference_picker = None;
         self.attached_files = draft.files;
+        self.attached_references = draft.references;
         self.composer.update(cx, |state, cx| {
             state.set_value(draft.text, window, cx);
             state.focus(window, cx);
