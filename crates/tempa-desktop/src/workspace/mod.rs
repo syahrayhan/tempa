@@ -6,7 +6,7 @@
 //! [`tempa_acp::AgentConnection`] and their events are folded into history by
 //! the engine's [`TurnRecorder`].
 
-use crate::motion::Button;
+use crate::motion::{Button, Surface};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -293,6 +293,16 @@ struct ChatModelChoice {
     options: HashMap<String, String>,
 }
 
+#[derive(Default)]
+struct WorkspaceMotion {
+    page: Surface<Panel>,
+    sidebar: Surface<()>,
+    terminal: Surface<()>,
+    dock: Surface<RightDockTab>,
+    split: Surface<()>,
+    palette: Surface<()>,
+}
+
 /// The root view of a Tempa window.
 pub struct Workspace {
     engine: Engine,
@@ -302,6 +312,7 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
     memory_text: Entity<InputState>,
     /// The memory being rewritten in the panel, with its text in `memory_edit_input`.
@@ -702,6 +713,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            motion: WorkspaceMotion::default(),
             composer,
             memory_text,
             editing_memory: None,
