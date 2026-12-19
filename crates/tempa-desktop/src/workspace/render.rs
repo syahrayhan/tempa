@@ -1,6 +1,9 @@
 //! Rendering of the workspace and its parts.
 
+mod composer_controls;
+
 use super::*;
+use composer_controls::{Controls, Primary};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The widest a user's message bubble grows, as a share of the chat column.
@@ -2425,6 +2428,11 @@ impl Workspace {
             .collect();
         // Only the pin row left: nothing matched the search.
         let empty = rows.len() <= 1 && !self.model_query.is_empty();
+        let label = if label.is_empty() {
+            "Model".into()
+        } else {
+            label
+        };
         Popover::new("model-picker")
             // Grows upward from the button, so filtering never moves it.
             .anchor(gpui_kit::Anchor::BottomLeft)
@@ -2438,10 +2446,11 @@ impl Workspace {
                 Button::new("model-picker-button")
                     .ghost()
                     .small()
+                    .accessibility_label(format!("Choose model: {label}"))
                     .label(label)
                     .dropdown_caret(true)
                     .disabled(disabled)
-                    .tooltip("Model"),
+                    .tooltip("Choose a model for this chat"),
             )
             .p_2()
             .gap_2()
@@ -2575,7 +2584,13 @@ impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
-        let running = open.running.is_some() || self.preparing_open();
+        let controls = Controls::new(
+            self.preparing_open(),
+            open.running.is_some(),
+            self.settings.queue_follow_ups,
+            self.composer.read(cx).text().chars(),
+        );
+        let busy = controls.primary != Primary::Send;
         let choice = self.agents.get(self.agent_ix);
         let agent_choices: Vec<MenuChoice> = self
             .agents
@@ -2670,8 +2685,9 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(IconName::Paperclip)
+                    .label("Attach")
                     .accessibility_label("Attach files")
-                    .tooltip("Attach files")
+                    .tooltip("Choose files, or paste a file or image into the message")
                     .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
             )
             .child(Self::selector(
@@ -2683,7 +2699,7 @@ impl Workspace {
                     "Agent. Switching agents hands the thread's history over",
                 ),
                 agent_choices,
-                running,
+                busy,
                 cx,
                 |this, value, cx| {
                     if let Ok(ix) = value.parse() {
@@ -2692,7 +2708,7 @@ impl Workspace {
                     }
                 },
             ))
-            .child(self.model_picker(model_label, model_choices, running, cx));
+            .child(self.model_picker(model_label, model_choices, busy, cx));
         for spec in options {
             let id = spec.id.clone();
             let choices = spec
@@ -2717,7 +2733,7 @@ impl Workspace {
                 format!("option-{}", spec.id),
                 PickerFace::new(current, spec.label.clone()).icon(IconName::Gauge),
                 choices,
-                running,
+                busy,
                 cx,
                 move |this, value, cx| this.select_option(id.clone(), value, cx),
             ));
@@ -2725,7 +2741,9 @@ impl Workspace {
 
         let planning = self.interaction_mode == InteractionMode::Plan;
         let actions = h_flex()
-            .flex_none()
+            .max_w_full()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap_1p5()
             .child(
@@ -2733,7 +2751,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(IconName::ListTodo)
-                    .label("Plan")
+                    .label(if planning { "Plan on" } else { "Plan" })
                     .selected(planning)
                     .toggled(planning)
                     // An outline on top of the selected fill, so "on" reads at a glance.
@@ -2758,7 +2776,7 @@ impl Workspace {
                 "runtime-mode",
                 PickerFace::new(
                     self.runtime_mode.label(),
-                    "How permission requests are handled",
+                    "Permission mode: choose which actions need approval",
                 )
                 .icon(permission_icon(self.runtime_mode)),
                 runtime_choices,
@@ -2766,12 +2784,13 @@ impl Workspace {
                 cx,
                 |this, value, cx| this.set_runtime_mode(RuntimeMode::from_id(&value), cx),
             ))
-            .when(running && self.settings.queue_follow_ups, |this| {
+            .when(controls.show_follow_ups, |this| {
                 this.child(
                     Button::new("queue")
                         .outline()
                         .small()
                         .label("Queue")
+                        .disabled(!controls.has_draft)
                         .tooltip("Send this when the agent finishes")
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                 )
@@ -2780,27 +2799,32 @@ impl Workspace {
                         .outline()
                         .small()
                         .label("Steer")
+                        .disabled(!controls.has_draft)
                         .tooltip("Stop the agent and send this now")
                         .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
                 )
             })
-            .child(if running {
-                Button::new("stop")
+            .child(match controls.primary {
+                Primary::Stop => Button::new("stop")
                     .outline()
                     .small()
                     .icon(IconName::Square)
-                    .accessibility_label("Stop")
-                    .tooltip("Stop the agent")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-            } else {
-                Button::new("send")
+                    .label("Stop")
+                    .tooltip("Stop the current turn and hold queued messages")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                Primary::Starting => Button::new("starting-turn")
+                    .small()
+                    .loading(true)
+                    .disabled(true)
+                    .label("Starting…"),
+                Primary::Send => Button::new("send")
                     .primary()
                     .small()
                     .icon(IconName::ArrowUp)
-                    .loading(self.preparing_open())
-                    .accessibility_label("Send")
-                    .tooltip("Send")
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    .label("Send")
+                    .disabled(!controls.has_draft)
+                    .tooltip("Send message")
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             });
 
         let input = v_flex()
@@ -2832,8 +2856,8 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::X)
-                                    .accessibility_label("Remove attachment")
-                                    .tooltip("Remove attachment")
+                                    .accessibility_label(format!("Remove {file}"))
+                                    .tooltip(format!("Remove {file}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if ix < this.attached_files.len() {
                                             this.attached_files.remove(ix);
@@ -2936,7 +2960,12 @@ impl Workspace {
                         })
                         .child(format_cost(micros, &currency)),
                 )
-            });
+            })
+            .child(div().ml_auto().child(controls.hint(
+                !self.attached_files.is_empty(),
+                self.settings.send_shortcut == SendShortcut::Enter,
+                cfg!(target_os = "macos"),
+            )));
 
         v_flex()
             .gap_1()
