@@ -333,6 +333,7 @@ pub struct Workspace {
     transcript_scroll: gpui_kit::ListState,
     /// One cancellable animation for both the bottom button and the prompt rail.
     scroll_anim: Option<(scroll::Destination, gpui_kit::Task<()>)>,
+    deferred_upward_wheel: Option<scroll::DeferredUpwardWheel>,
     /// The marker-rail dash under the pointer, whose hover card is open.
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
@@ -753,6 +754,7 @@ impl Workspace {
                 state
             },
             scroll_anim: None,
+            deferred_upward_wheel: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
             review: None,
@@ -923,6 +925,7 @@ impl Workspace {
         let running = running.map(|(key, _)| key.clone());
         window.set_window_title(&format!("{} — Tempa", view.thread.title));
         self.scroll_anim = None;
+        self.deferred_upward_wheel = None;
         self.park_view_position();
         // Keep what was typed and picked for the thread being left.
         self.park_open_draft(cx);

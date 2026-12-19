@@ -262,8 +262,13 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         let markers = &rows.markers;
+        let overlay = div()
+            .id("transcript-markers")
+            .absolute()
+            .inset_0()
+            .on_scroll(cx.listener(Self::on_marker_scroll));
         if markers.is_empty() {
-            return None;
+            return Some(overlay.into_any_element());
         }
         let active = self.current_active_marker(&rows);
         let viewport_h = f32::from(self.transcript_scroll.viewport_bounds().size.height);
@@ -343,15 +348,7 @@ impl Workspace {
                     }),
             );
         }
-        Some(
-            div()
-                .id("transcript-markers")
-                .absolute()
-                .inset_0()
-                .on_scroll(cx.listener(Self::on_marker_scroll))
-                .child(rail)
-                .into_any_element(),
-        )
+        Some(overlay.child(rail).into_any_element())
     }
 
     fn render_marker_card(
@@ -488,8 +485,10 @@ impl Workspace {
     /// ⌥-scroll over the transcript steps between prompts; other scrolls fall through.
     fn on_marker_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !ev.modifiers.alt {
+            self.guard_upward_wheel(ev, window, cx);
             return;
         }
+        self.deferred_upward_wheel = None;
         cx.stop_propagation();
         let Some(open) = &self.open else { return };
         let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
