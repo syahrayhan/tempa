@@ -6,8 +6,9 @@
 //! The edits stay in memory while another file is selected, so switching away and back keeps
 //! them; they are dropped with "Discard edits" or when the review moves to another worktree.
 
+use crate::working_copy::{Document, EditEvent, FileKey, WorkingCopy, editor_state};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::IconNamed as _;
@@ -16,9 +17,6 @@ use gpui_kit::component::input::{
 };
 
 use super::*;
-
-/// Files larger than this are not opened in the editor.
-const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
 
 /// A line diff stops looking for the best match past this many cells and marks the whole
 /// changed middle instead, so typing in a large file stays quick.
@@ -31,16 +29,9 @@ pub(super) struct DiffEdit {
     /// The `HEAD` version, read-only; `None` for a file `HEAD` doesn't have.
     head: Option<Entity<EditorState>>,
     /// The working copy, editable.
-    working: Entity<EditorState>,
+    pub(super) working: Entity<WorkingCopy>,
     /// The text `HEAD` has, compared against as the user types.
     head_text: String,
-    /// The file's bytes on disk when it was opened or last saved, to notice outside writes.
-    disk: String,
-    /// The editor's text when it was opened or last saved.
-    clean: String,
-    pub(super) dirty: bool,
-    saving: bool,
-    error: Option<SharedString>,
     head_rows: Option<LineDecorationCollection>,
     working_rows: LineDecorationCollection,
     _subscription: Subscription,
@@ -48,7 +39,7 @@ pub(super) struct DiffEdit {
 
 /// What a background read of a file to edit returns.
 struct Loaded {
-    path: String,
+    file: Document,
     text: String,
     head: Option<String>,
 }
@@ -99,10 +90,10 @@ impl ReviewView {
     }
 
     /// Whether `path` has edits that are not saved yet.
-    pub(super) fn has_unsaved_edits(&self, path: &str) -> bool {
+    pub(super) fn has_unsaved_edits(&self, path: &str, cx: &App) -> bool {
         self.editing
             .as_ref()
-            .is_some_and(|edit| edit.path == path && edit.dirty)
+            .is_some_and(|edit| edit.path == path && edit.working.read(cx).dirty)
     }
 
     /// Opens the selected file in the editor, reading it from disk unless it is already open.
@@ -119,7 +110,7 @@ impl ReviewView {
                 cx.notify();
                 return;
             }
-            if edit.dirty {
+            if edit.working.read(cx).dirty || edit.working.read(cx).saving {
                 self.action_error = Some(
                     format!(
                         "Save or discard your edits to {} before editing another file.",
@@ -161,32 +152,22 @@ impl ReviewView {
     }
 
     fn install_editor(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.as_deref() != Some(loaded.path.as_str()) || !self.edit_open {
+        let path = loaded.file.key.path.clone();
+        if self.selected.as_deref() != Some(path.as_str()) || !self.edit_open {
             // The user moved on while the file was read.
             self.edit_open = false;
             return;
         }
-        let language = language_for(&loaded.path);
-        let working = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(language.clone())
-                .soft_wrap(false)
-                .line_number(true)
-                .default_value(loaded.text.clone())
-        });
-        let head = loaded.head.as_ref().map(|text| {
-            cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language(language.clone())
-                    .soft_wrap(false)
-                    .line_number(true)
-                    .default_value(text.clone())
-            })
-        });
-        let clean = working.read(cx).text().to_string();
+        let head = loaded
+            .head
+            .as_ref()
+            .map(|text| editor_state(&path, text.clone(), window, cx));
+        let working = cx.new(|cx| WorkingCopy::new(loaded.file, loaded.text, window, cx));
+        let input = working.read(cx).input.clone();
+        let clean = input.read(cx).text().to_string();
         let head_text = loaded.head.unwrap_or_default();
         let (removed, added) = changed_rows(&head_text, &clean);
-        let working_rows = working.update(cx, |state, cx| {
+        let working_rows = input.update(cx, |state, cx| {
             state.create_line_decorations_collection(
                 Rc::new(ChangedRows {
                     rows: Rc::new(added),
@@ -206,23 +187,22 @@ impl ReviewView {
                 )
             })
         });
-        let subscription =
-            cx.subscribe_in(&working, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.edited(cx);
+        let subscription = cx.subscribe(&working, |this, _, event, cx| {
+            match event {
+                EditEvent::Changed => this.edited(cx),
+                EditEvent::Saved => {
+                    this.load_changes(cx);
+                    cx.emit(ReviewEvent::ChangesReverted);
                 }
-            });
-        working.update(cx, |state, cx| state.focus(window, cx));
+                EditEvent::Status => {}
+            }
+            cx.notify();
+        });
         self.editing = Some(DiffEdit {
-            path: loaded.path,
+            path,
             head,
             working,
             head_text,
-            disk: loaded.text,
-            clean,
-            dirty: false,
-            saving: false,
-            error: None,
             head_rows,
             working_rows,
             _subscription: subscription,
@@ -234,9 +214,7 @@ impl ReviewView {
         let Some(edit) = &mut self.editing else {
             return;
         };
-        let text = edit.working.read(cx).text().to_string();
-        edit.dirty = text != edit.clean;
-        edit.error = None;
+        let text = edit.working.read(cx).input.read(cx).text().to_string();
         let (removed, added) = changed_rows(&edit.head_text, &text);
         edit.working_rows.set_provider(
             Rc::new(ChangedRows {
@@ -259,43 +237,9 @@ impl ReviewView {
 
     /// Writes the working copy to disk, unless the file changed there since it was opened.
     pub(super) fn save_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = &mut self.editing else {
-            return;
-        };
-        if !edit.dirty || edit.saving {
-            return;
+        if let Some(edit) = &self.editing {
+            edit.working.update(cx, |copy, cx| copy.save(cx));
         }
-        edit.saving = true;
-        edit.error = None;
-        let text = edit.working.read(cx).text().to_string();
-        let expected = edit.disk.clone();
-        let path = edit.path.clone();
-        let worktree = self.worktree.clone();
-        let written = text.clone();
-        self._edit_task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { write_edit(&worktree, &path, &expected, &written) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(edit) = &mut this.editing else {
-                    return;
-                };
-                edit.saving = false;
-                match result {
-                    Ok(()) => {
-                        edit.disk = text.clone();
-                        let now = edit.working.read(cx).text().to_string();
-                        edit.clean = text;
-                        edit.dirty = now != edit.clean;
-                        this.load_changes(cx);
-                        cx.emit(ReviewEvent::ChangesReverted);
-                    }
-                    Err(error) => edit.error = Some(error.into()),
-                }
-                cx.notify();
-            });
-        });
-        cx.notify();
     }
 
     /// Goes back to the diff, keeping any edits for later.
@@ -324,7 +268,7 @@ impl ReviewView {
     /// The buttons the path bar shows while the editor is open.
     pub(super) fn render_edit_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let edit = self.editing.as_ref();
+        let edit = self.editing.as_ref().map(|edit| edit.working.read(cx));
         let dirty = edit.is_some_and(|edit| edit.dirty);
         let saving = edit.is_some_and(|edit| edit.saving);
         h_flex()
@@ -390,13 +334,17 @@ impl ReviewView {
             return self.render_loading("Opening file\u{2026}", cx);
         };
         let split = self.diff.read(cx).mode() == DiffMode::Split;
-        let working = editor_pane("Working copy", &edit.working, false, cx);
+        let working = editor_pane("Working copy", edit.working.clone(), cx);
         let body = match (&edit.head, split) {
             (Some(head), true) => h_flex()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .child(editor_pane("HEAD", head, true, cx))
+                .child(editor_pane(
+                    "HEAD (read-only)",
+                    Editor::new(head).readonly(true).bordered(false).size_full(),
+                    cx,
+                ))
                 .child(div().w_px().h_full().bg(cx.theme().border))
                 .child(working)
                 .into_any_element(),
@@ -407,29 +355,12 @@ impl ReviewView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let modifiers = &event.keystroke.modifiers;
-                let save_key = if cfg!(target_os = "macos") {
-                    modifiers.platform
-                } else {
-                    modifiers.control
-                };
-                if save_key && event.keystroke.key.as_str() == "s" {
-                    this.save_edit(cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(body)
             .into_any_element()
     }
 }
 
-fn editor_pane(
-    label: &'static str,
-    state: &Entity<EditorState>,
-    readonly: bool,
-    cx: &App,
-) -> AnyElement {
+fn editor_pane(label: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -443,77 +374,21 @@ fn editor_pane(
                 .text_color(cx.theme().muted_foreground)
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(if readonly {
-                    format!("{label} (read-only)")
-                } else {
-                    label.to_string()
-                }),
+                .child(label),
         )
-        .child(
-            div().flex_1().min_h_0().child(
-                Editor::new(state)
-                    .readonly(readonly)
-                    .bordered(false)
-                    .size_full(),
-            ),
-        )
+        .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }
 
-/// The highlighting name for a file, from its extension (`"text"` when it has none).
-fn language_for(path: &str) -> String {
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_lowercase)
-        .unwrap_or_else(|| "text".to_string())
-}
-
-fn repo_root(worktree: &Path) -> Result<PathBuf, String> {
-    tempa_git::Repo::discover(worktree)
-        .map(|repo| repo.root().to_path_buf())
-        .map_err(|error| error.to_string())
-}
-
-/// Reads a file to edit and its `HEAD` version. Runs on the background executor.
+/// Read the editable bytes from the real checkout and the comparison bytes from Git.
 fn read_for_edit(worktree: &Path, path: String, head_path: &str) -> Result<Loaded, String> {
-    let root = repo_root(worktree)?;
-    let bytes = std::fs::read(root.join(&path))
-        .map_err(|error| format!("Couldn't read {path}: {error}"))?;
-    let text = editable_text(&path, bytes)?;
-    let head = tempa_git::head_text(worktree, head_path).map_err(|error| error.to_string())?;
-    Ok(Loaded { path, text, head })
-}
-
-/// The bytes of a file as text the editor can take, or why it can't.
-fn editable_text(path: &str, bytes: Vec<u8>) -> Result<String, String> {
-    if bytes.len() > MAX_EDIT_BYTES {
-        return Err(format!(
-            "{path} is too large to edit here ({} KB).",
-            bytes.len() / 1024
-        ));
-    }
-    if bytes.contains(&0) {
-        return Err(format!(
-            "{path} looks like a binary file, so it can't be edited here."
-        ));
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| format!("{path} isn't UTF-8 text, so it can't be edited here."))
-}
-
-/// Writes `text` to the file, unless what is on disk is no longer `expected`. Runs on the
-/// background executor.
-fn write_edit(worktree: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
-    let root = repo_root(worktree)?;
-    let file = root.join(path);
-    let current = std::fs::read(&file).map_err(|error| format!("Couldn't read {path}: {error}"))?;
-    if current != expected.as_bytes() {
-        return Err(format!(
-            "{path} changed on disk since you opened it. Discard your edits to see the new version."
-        ));
-    }
-    std::fs::write(&file, text).map_err(|error| format!("Couldn't save {path}: {error}"))
+    let root = tempa_git::Repo::discover(worktree)
+        .map_err(|e| e.to_string())?
+        .root()
+        .to_path_buf();
+    let (file, text) = FileKey { root, path }.read()?;
+    let head = tempa_git::head_text(worktree, head_path).map_err(|e| e.to_string())?;
+    Ok(Loaded { file, text, head })
 }
 
 /// The rows of `old` that `new` no longer has and the rows of `new` that `old` didn't have,
@@ -592,53 +467,5 @@ mod tests {
         assert_eq!(changed_rows(old, new), (vec![], vec![1]));
         let (removed, added) = changed_rows("1\n2\n3\n4", "1\n3\n4\n5");
         assert_eq!((removed, added), (vec![1], vec![3]));
-    }
-
-    #[test]
-    fn refuses_binary_and_large_files() {
-        assert!(editable_text("a.png", vec![0x89, 0, 1]).is_err());
-        assert!(editable_text("big.txt", vec![b'a'; MAX_EDIT_BYTES + 1]).is_err());
-        assert!(editable_text("bad.txt", vec![0xff, 0xfe, b'a']).is_err());
-        assert_eq!(
-            editable_text("ok.rs", b"fn main() {}\n".to_vec()).unwrap(),
-            "fn main() {}\n"
-        );
-    }
-
-    #[test]
-    fn saves_only_over_the_version_that_was_opened() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let git = |args: &[&str]| {
-            assert!(
-                std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .args(args)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-        };
-        git(&["init", "-q"]);
-        std::fs::write(root.join("f.txt"), "one\n").unwrap();
-        write_edit(root, "f.txt", "one\n", "two\n").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("f.txt")).unwrap(),
-            "two\n"
-        );
-        let error = write_edit(root, "f.txt", "one\n", "three\n").unwrap_err();
-        assert!(error.contains("changed on disk"), "{error}");
-        assert_eq!(
-            std::fs::read_to_string(root.join("f.txt")).unwrap(),
-            "two\n"
-        );
-    }
-
-    #[test]
-    fn picks_the_language_from_the_extension() {
-        assert_eq!(language_for("src/main.RS"), "rs");
-        assert_eq!(language_for("Makefile"), "text");
     }
 }

@@ -333,6 +333,14 @@ impl Workspace {
                     FileExplorerEvent::OpenPreview(path) => {
                         this.open_preview(Some(path.clone()), window, cx)
                     }
+                    FileExplorerEvent::FileSaved(root) => {
+                        if this.open.as_ref().is_some_and(|open| &open.workdir == root) {
+                            this.refresh_side_data(cx);
+                            if let Some((review, _)) = &this.review {
+                                review.update(cx, |view, cx| view.refresh(cx));
+                            }
+                        }
+                    }
                     FileExplorerEvent::Close => {
                         if this.right_dock == Some(RightDockTab::Files) {
                             this.close_right_dock(cx);
@@ -448,6 +456,7 @@ impl Workspace {
         if !settings.queue_follow_ups {
             self.queue.clear();
         }
+        self.transcript_scroll.remeasure();
         self.settings = settings;
     }
 

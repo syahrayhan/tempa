@@ -13,6 +13,7 @@ pub mod review_view;
 pub mod settings_view;
 pub mod terminal_view;
 pub mod theme;
+mod working_copy;
 pub mod workspace;
 
 /// Posts a notification from the app process, so macOS shows Tempa's own icon
