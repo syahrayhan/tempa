@@ -67,8 +67,41 @@ pub(super) fn marker_row_height(viewport_h: f32, n: usize) -> f32 {
     if viewport_h <= 0.0 || n == 0 {
         return 10.0;
     }
-    // shortcut: rail compresses to 3px rows; add viewport-window sampling if threads exceed ~250 prompts
     ((viewport_h - 48.0) / n as f32).clamp(3.0, 10.0)
+}
+
+/// Keep the rail's hit targets on screen even when thousands of prompts no
+/// longer fit at the minimum row height. Keep both ends and the active prompt;
+/// modifier-scroll still walks the full, unsampled marker index.
+fn rail_samples(
+    n: usize,
+    viewport_h: f32,
+    active: Option<usize>,
+    bookmarked: &[usize],
+) -> Vec<usize> {
+    let h = if viewport_h > 0. { viewport_h } else { 600. };
+    let limit = (((h - 48.) / 3.).floor() as usize).max(3);
+    if n <= limit {
+        return (0..n).collect();
+    }
+    let mut shown = std::collections::BTreeSet::from([0, n - 1]);
+    shown.extend(active.filter(|&i| i < n));
+    // Preserve bookmarked prompts before spending hit targets on ordinary ones.
+    let room = (limit - shown.len()).min(bookmarked.len());
+    for slot in 0..room {
+        shown.insert(bookmarked[slot * bookmarked.len() / room]);
+    }
+    let room = limit - shown.len();
+    for slot in 1..=room {
+        shown.insert(slot * (n - 1) / (room + 1));
+    }
+    for i in 1..limit - 1 {
+        if shown.len() == limit {
+            break;
+        }
+        shown.insert(i * (n - 1) / (limit - 1));
+    }
+    shown.into_iter().collect()
 }
 
 /// Turns ⌥-scroll events into at most one marker step per gesture.
@@ -225,13 +258,15 @@ impl Workspace {
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let markers = marker_positions(&open.items);
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+        let markers = &rows.markers;
         if markers.is_empty() {
             return None;
         }
-        let active = self.current_active_marker(&markers);
-        let viewport_h = f32::from(self.transcript_scroll.bounds().size.height);
-        let row_h = marker_row_height(viewport_h, markers.len());
+        let active = self.current_active_marker(&rows);
+        let viewport_h = f32::from(self.transcript_scroll.viewport_bounds().size.height);
+        let samples = rail_samples(markers.len(), viewport_h, active, &rows.bookmarked);
+        let row_h = marker_row_height(viewport_h, samples.len());
 
         let mut rail = v_flex()
             .absolute()
@@ -241,7 +276,9 @@ impl Workspace {
             .w(px(20.))
             .justify_center()
             .items_end();
-        for (marker_ix, &item_ix) in markers.iter().enumerate() {
+        for marker_ix in samples {
+            let item_ix = markers[marker_ix];
+            let list_ix = rows.row_for(item_ix);
             let item = &open.items[item_ix];
             let item_id = item.id.clone();
             let bookmarked = open.bookmarks.contains(&item.id);
@@ -280,7 +317,10 @@ impl Workspace {
                         if ev.modifiers().secondary(cx) {
                             this.toggle_marker_bookmark(item_id.clone(), cx);
                         } else {
-                            this.transcript_scroll.scroll_to_top_of_item(item_ix);
+                            this.transcript_scroll.scroll_to(gpui_kit::ListOffset {
+                                item_ix: list_ix,
+                                offset_in_item: px(0.),
+                            });
                             cx.notify();
                         }
                     }))
@@ -429,11 +469,13 @@ impl Workspace {
         )
     }
 
-    fn current_active_marker(&self, markers: &[usize]) -> Option<usize> {
-        let max_y = f32::from(self.transcript_scroll.max_offset().y);
-        let scrolled_y = -f32::from(self.transcript_scroll.offset().y);
+    fn current_active_marker(&self, rows: &transcript::Rows) -> Option<usize> {
+        let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
+        let scrolled_y = -f32::from(self.transcript_scroll.scroll_px_offset_for_scrollbar().y);
         let at_bottom = max_y > 0.0 && scrolled_y >= max_y - 2.0;
-        active_marker(markers, self.transcript_scroll.top_item(), at_bottom)
+        let top = self.transcript_scroll.logical_scroll_top().item_ix;
+        let item = rows.entries.get(top).map_or(usize::MAX, |row| row.item());
+        active_marker(&rows.markers, item, at_bottom)
     }
 
     /// ⌥-scroll over the transcript steps between prompts; other scrolls fall through.
@@ -450,11 +492,14 @@ impl Workspace {
         if step == 0 {
             return;
         }
-        let markers = marker_positions(&open.items);
-        let active = self.current_active_marker(&markers);
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+        let markers = &rows.markers;
+        let active = self.current_active_marker(&rows);
         if let Some(target) = step_marker(markers.len(), active, step) {
-            self.transcript_scroll
-                .scroll_to_top_of_item(markers[target]);
+            self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
+                item_ix: rows.row_for(markers[target]),
+                offset_in_item: px(0.),
+            });
             cx.notify();
         }
     }
@@ -463,6 +508,7 @@ impl Workspace {
         match self.engine.toggle_item_bookmark(&id) {
             Ok(now_bookmarked) => {
                 if let Some(open) = &mut self.open {
+                    open.transcript.changed(open.items.len());
                     if now_bookmarked {
                         open.bookmarks.insert(id);
                     } else {
@@ -497,6 +543,21 @@ mod tests {
             run_status: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn long_rail_fits_and_keeps_both_ends_and_the_current_prompt() {
+        for active in [0, 1, 782, 9_998, 9_999] {
+            let shown = rail_samples(10_000, 348., Some(active), &[42, 900]);
+            assert_eq!(shown.len(), 100);
+            assert_eq!(shown.first(), Some(&0));
+            assert_eq!(shown.last(), Some(&9_999));
+            assert!(shown.contains(&active));
+            assert!(shown.contains(&42) && shown.contains(&900));
+            assert!(shown.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        assert_eq!(rail_samples(3, 348., None, &[]), [0, 1, 2]);
+        assert!(rail_samples(0, 0., None, &[]).is_empty());
     }
 
     #[test]

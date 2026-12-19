@@ -275,13 +275,14 @@ pub(super) fn trace_failures(items: &[Item]) -> usize {
 /// Replaces the entry with the same id, or inserts `item` where its creation
 /// time puts it: an item first seen late (a tool call that was already running
 /// when the thread was reopened) still lands in reading order.
-pub(super) fn upsert(items: &mut Vec<Item>, item: Item) {
-    if let Some(existing) = items.iter_mut().find(|existing| existing.id == item.id) {
-        *existing = item;
-        return;
+pub(super) fn upsert(items: &mut Vec<Item>, item: Item) -> usize {
+    if let Some(ix) = items.iter().position(|existing| existing.id == item.id) {
+        items[ix] = item;
+        return ix;
     }
     let at = items.partition_point(|existing| existing.created_at <= item.created_at);
     items.insert(at, item);
+    at
 }
 
 /// A thread title from the first prompt: its first line, shortened.
