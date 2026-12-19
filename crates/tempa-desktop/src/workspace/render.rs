@@ -1,6 +1,7 @@
 //! Rendering of the workspace and its parts.
 
 mod composer_controls;
+mod context_menu;
 mod transcript_actions;
 
 use super::*;
@@ -858,14 +859,14 @@ impl Workspace {
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
         let menu = menu
             .item(
-                PopupMenuItem::new("New chat (Worktree)").on_click(move |_, window, cx| {
+                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
                     let _ = wt_owner.update(cx, |this, cx| {
                         this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
                     });
                 }),
             )
             .item(
-                PopupMenuItem::new("New chat (Worktree, with my changes)").on_click(
+                context_menu::command("New chat (Worktree, with my changes)").on_click(
                     move |_, window, cx| {
                         let _ = carry_owner.update(cx, |this, cx| {
                             this.new_chat_with_changes(&carry_id, window, cx)
@@ -874,43 +875,45 @@ impl Workspace {
                 ),
             )
             .item(
-                PopupMenuItem::new("Import agent sessions").on_click(move |_, window, cx| {
+                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
                     let _ = import_owner
                         .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
                 }),
             )
-            .item(
-                PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
+            .item(context_menu::command("New chat (Project root)").on_click(
+                move |_, window, cx| {
                     let _ = root_owner.update(cx, |this, cx| {
                         this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
                     });
-                }),
-            )
+                },
+            ))
             .separator()
-            .item(
-                PopupMenuItem::new("Link another repository…").on_click(move |_, window, cx| {
+            .item(context_menu::command("Link another repository…").on_click(
+                move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
-                }),
-            );
+                },
+            ));
         let menu = repos.iter().fold(menu, |menu, repo| {
             let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
             menu.item(
-                PopupMenuItem::new(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
+                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
                 }),
             )
         });
         menu.separator()
             .item(
-                PopupMenuItem::new(REVEAL_LABEL)
+                context_menu::command(REVEAL_LABEL)
                     .on_click(move |_, _, _| reveal_in_file_manager(&path)),
             )
             .separator()
-            .item(PopupMenuItem::new("Remove project from Tempa…").on_click(
-                move |_, window, cx| {
-                    Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
-                },
-            ))
+            .item(
+                context_menu::command("Remove project from Tempa…").on_click(
+                    move |_, window, cx| {
+                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
+                    },
+                ),
+            )
     }
 
     /// Whether the user snoozed `thread` out of the main lists.
@@ -1393,14 +1396,14 @@ impl Workspace {
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
         let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
         menu.item(
-            PopupMenuItem::new(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
+            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
                 move |_, _, cx| {
                     let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
                 },
             ),
         )
         .item(
-            PopupMenuItem::new(if snoozed {
+            context_menu::command(if snoozed {
                 "Unsnooze thread"
             } else {
                 "Snooze thread"
@@ -1410,25 +1413,25 @@ impl Workspace {
             }),
         )
         .item(
-            PopupMenuItem::new("Rename thread").on_click(move |_, window, cx| {
+            context_menu::command("Rename thread").on_click(move |_, window, cx| {
                 let _ = rename_owner.update(cx, |this, cx| {
                     this.start_rename(rename_id.clone(), window, cx)
                 });
             }),
         )
         .item(
-            PopupMenuItem::new("Fork thread").on_click(move |_, window, cx| {
+            context_menu::command("Fork thread").on_click(move |_, window, cx| {
                 let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
             }),
         )
         .item(
-            PopupMenuItem::new("Open in split view").on_click(move |_, _, cx| {
+            context_menu::command("Open in split view").on_click(move |_, _, cx| {
                 let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
             }),
         )
         .separator()
         .item(
-            PopupMenuItem::new("Archive thread").on_click(move |_, window, cx| {
+            context_menu::command("Archive thread").on_click(move |_, window, cx| {
                 Self::ask_remove(
                     &archive_owner,
                     archive_id.clone(),
@@ -1440,7 +1443,7 @@ impl Workspace {
             }),
         )
         .item(
-            PopupMenuItem::new("Delete thread…").on_click(move |_, window, cx| {
+            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
                 Self::ask_remove(
                     &delete_owner,
                     delete_id.clone(),
