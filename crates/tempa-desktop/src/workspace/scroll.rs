@@ -6,6 +6,19 @@ pub(super) const PAD_TOP: gpui_kit::Rems = gpui_kit::rems(1.5);
 pub(super) const PAD_BOTTOM: gpui_kit::Rems = gpui_kit::rems(1.);
 pub(super) const ROW_HINT: Pixels = px(72.);
 const TRAVEL_TIME: Duration = Duration::from_millis(280);
+const MAX_WHEEL_WAIT: Duration = Duration::from_millis(750);
+
+/// An upward wheel delta crossing into a predecessor whose measured height
+/// is still a parser placeholder. Keep the current viewport until the
+/// predecessor has a real height, then reapply from this known boundary.
+pub(super) struct DeferredUpwardWheel {
+    thread: ThreadId,
+    previous: ItemId,
+    origin: gpui_kit::ListOffset,
+    distance: Pixels,
+    started: std::time::Instant,
+    frame_ticket: Rc<()>,
+}
 
 /// The prompt is a history item, not a list row: folding a trace can change
 /// its row while the animation is in flight.
@@ -51,12 +64,140 @@ impl Destination {
 }
 
 impl Workspace {
+    pub(super) fn guard_upward_wheel(
+        &mut self,
+        event: &gpui_kit::ScrollEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Match GPUI List's wheel unit. Trackpad events already carry pixels.
+        let delta = event.delta.pixel_delta(px(20.)).y;
+        if delta <= px(0.) {
+            if delta < px(0.) {
+                self.deferred_upward_wheel = None;
+            }
+            return;
+        }
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let list = &self.transcript_scroll;
+        let origin = list.logical_scroll_top();
+        if let Some(waiting) = self.deferred_upward_wheel.as_mut()
+            && waiting.thread == open.thread.id
+            && waiting.origin == origin
+        {
+            waiting.distance += delta;
+            cx.stop_propagation();
+            return;
+        }
+        self.deferred_upward_wheel = None;
+        if delta <= origin.offset_in_item {
+            return;
+        }
+        let Some(previous_row) = origin.item_ix.checked_sub(1) else {
+            return;
+        };
+        let rows = open.transcript.sync(open, list);
+        let Some(previous) = rows
+            .entries
+            .get(previous_row)
+            .map(|row| &open.items[row.item()].id)
+        else {
+            return;
+        };
+        if !open
+            .transcript
+            .retain_wheel_markdown(previous_row, previous)
+        {
+            return;
+        }
+        self.scroll_anim = None;
+        list.pause_following_tail();
+        self.deferred_upward_wheel = Some(DeferredUpwardWheel {
+            thread: open.thread.id.clone(),
+            previous: previous.clone(),
+            origin,
+            distance: delta,
+            started: cx.background_executor().now(),
+            frame_ticket: Rc::new(()),
+        });
+        cx.stop_propagation();
+        self.resume_wheel_on_next_frame(window, cx);
+    }
+
+    fn resume_wheel_on_next_frame(&self, window: &Window, cx: &Context<Self>) {
+        let Some(waiting) = &self.deferred_upward_wheel else {
+            return;
+        };
+        let ticket = waiting.frame_ticket.clone();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, app| {
+            let _ = view.update(app, |this, cx| {
+                if this
+                    .deferred_upward_wheel
+                    .as_ref()
+                    .is_some_and(|waiting| Rc::ptr_eq(&waiting.frame_ticket, &ticket))
+                {
+                    this.resume_upward_wheel(window, cx);
+                }
+            });
+        });
+    }
+
+    fn resume_upward_wheel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(waiting) = self.deferred_upward_wheel.take() else {
+            return;
+        };
+        let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|open| open.thread.id == waiting.thread)
+        else {
+            return;
+        };
+        let list = &self.transcript_scroll;
+        if list.logical_scroll_top() != waiting.origin {
+            return;
+        }
+        let rows = open.transcript.sync(open, list);
+        let previous = waiting.origin.item_ix - 1;
+        if !rows
+            .entries
+            .get(previous)
+            .is_some_and(|row| open.items[row.item()].id == waiting.previous)
+        {
+            return;
+        }
+        // bounds_for_item only reports rows at or after the anchor. Peek at
+        // the preceding row without a draw, then restore the exact anchor.
+        list.scroll_to(gpui_kit::ListOffset {
+            item_ix: previous,
+            offset_in_item: px(0.),
+        });
+        let measured = list
+            .bounds_for_item(previous)
+            .map(|bounds| bounds.size.height);
+        list.scroll_to(waiting.origin);
+        if let Some(height) = measured {
+            // Stay clear of any other unmeasured row. A larger continuing
+            // gesture will move further through the ordinary list handler.
+            let stable_distance = waiting.distance.min(height + waiting.origin.offset_in_item);
+            list.scroll_by(-stable_distance);
+            cx.notify();
+        } else if cx.background_executor().now() - waiting.started < MAX_WHEEL_WAIT {
+            self.deferred_upward_wheel = Some(waiting);
+            self.resume_wheel_on_next_frame(window, cx);
+        }
+    }
+
     pub(super) fn smooth_scroll_to(
         &mut self,
         target: Destination,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.deferred_upward_wheel = None;
         self.scroll_anim = None; // dropping the old task cancels it before the next frame
         self.transcript_scroll.pause_following_tail();
         let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());

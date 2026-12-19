@@ -1772,11 +1772,13 @@ impl Workspace {
                         // Large replacements parse after the first layout. Keep
                         // their placeholder height provisional so a cold message
                         // can't make the outer list move the reading anchor.
-                        let state = window.use_keyed_state(
-                            element_id("transcript-markdown"),
-                            cx,
-                            |_, cx| TextViewState::markdown(&text, cx),
-                        );
+                        let state = open.transcript.wheel_markdown(&item.id).unwrap_or_else(|| {
+                            window.use_keyed_state(
+                                element_id("transcript-markdown"),
+                                cx,
+                                |_, cx| TextViewState::markdown(&text, cx),
+                            )
+                        });
                         state.update(cx, |state, cx| state.set_text(&text, cx));
                         open.transcript.note_markdown(row, &state, cx);
                         this.child(TextView::new(&state).selectable(true))

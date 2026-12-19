@@ -82,9 +82,36 @@ pub(super) struct Index {
     dirty_from: Cell<Option<usize>>,
     // Only provisional rows are tracked; the window owns the actual text state.
     pending_markdown: PendingMarkdown,
+    // A row can be laid out just above the viewport, then skipped for a
+    // frame because it's measured. Retain that exact parse state for the
+    // wheel handoff so becoming visible doesn't start a cold parse again.
+    wheel_markdown: RefCell<Option<(ItemId, Entity<TextViewState>)>>,
 }
 
 impl Index {
+    pub fn retain_wheel_markdown(&self, row: usize, item: &ItemId) -> bool {
+        let Some(text) = self
+            .pending_markdown
+            .borrow()
+            .get(&row)
+            .and_then(WeakEntity::upgrade)
+        else {
+            return false;
+        };
+        // A completed parse can still have a provisional height until the
+        // next list layout, so use membership, not is_parsing(), here.
+        *self.wheel_markdown.borrow_mut() = Some((item.clone(), text));
+        true
+    }
+
+    pub fn wheel_markdown(&self, item: &ItemId) -> Option<Entity<TextViewState>> {
+        self.wheel_markdown
+            .borrow()
+            .as_ref()
+            .filter(|(held, _)| held == item)
+            .map(|(_, text)| text.clone())
+    }
+
     pub fn note_markdown(&self, row: usize, text: &Entity<TextViewState>, cx: &App) {
         let mut pending = self.pending_markdown.borrow_mut();
         if text.read(cx).is_parsing() {
@@ -273,6 +300,153 @@ mod tests {
             assert!(
                 list.logical_scroll_top().item_ix < LONG_ROW,
                 "an upward wheel event must still move into the preceding row"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn upward_wheel_enters_pending_tall_reply_from_its_end(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            ListOffset, ScrollDelta, base::Root, point, size, test::TestWindowExt as _,
+        };
+
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let thread = engine
+            .create_thread(
+                &project.id,
+                "Tall-row wheel fixture",
+                Isolation::ProjectRoot,
+            )
+            .unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        const LONG: usize = 8;
+        const REFLOW: usize = 38;
+        for i in 0..84 {
+            let mut message = item(ItemKind::AssistantMessage);
+            message.thread_id = thread.id.clone();
+            message.created_at = i as i64;
+            message.text = if i == LONG || i == REFLOW {
+                (0..140)
+                    .map(|b| format!("## Block {b}\n\nVaried mixed content paragraph. {}\n\n```text\nSynthetic sample\n```\n\n", "wrap ".repeat(6+b%11)))
+                    .collect()
+            } else {
+                "Standard reply with a visible boundary.".repeat(1 + i % 5)
+            };
+            engine.store().insert_item(&message).unwrap();
+        }
+
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(1100.), px(700.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        let list = cx.update(|app| workspace.read(app).transcript_scroll.clone());
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            list.scroll_to(ListOffset {
+                item_ix: LONG + 1,
+                offset_in_item: px(0.),
+            });
+            window.render_frame(app);
+            assert!(
+                workspace
+                    .read(app)
+                    .open
+                    .as_ref()
+                    .unwrap()
+                    .transcript
+                    .pending_markdown
+                    .borrow()
+                    .contains_key(&LONG),
+                "fixture must put a cold parsing row immediately above the viewport"
+            );
+            for delta in [18., 13., 7.] {
+                window.scroll(
+                    "transcript",
+                    ScrollDelta::Pixels(point(px(0.), px(delta))),
+                    app,
+                );
+            }
+            window.render_frame(app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.simulate_next_frame(app);
+            window.render_frame(app);
+            let anchor = list.logical_scroll_top();
+            assert_eq!(anchor.item_ix, LONG);
+            let height = list.bounds_for_item(LONG).unwrap().size.height;
+            assert!(height > px(2000.));
+            assert_eq!(
+                height - anchor.offset_in_item,
+                px(38.),
+                "small upward wheel events must enter the tall row from its end and retain their combined distance"
+            );
+        }).unwrap();
+
+        // Changing the viewport width invalidates the list's measurements.
+        // A subsequent reversal must cancel, not replay, deferred momentum.
+        cx.update_window(handle.into(), |_, window, app| {
+            let after_cold = ListOffset {
+                item_ix: REFLOW + 1,
+                offset_in_item: px(0.),
+            };
+            list.scroll_to(after_cold);
+            window.render_frame(app);
+            let width = list.viewport_bounds().size.width;
+            workspace.update(app, |view, cx| {
+                view.sidebar_open = false;
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(
+                list.viewport_bounds().size.width > width,
+                "fixture reflows the transcript"
+            );
+            window.scroll(
+                "transcript",
+                ScrollDelta::Pixels(point(px(0.), px(18.))),
+                app,
+            );
+            assert!(workspace.read(app).deferred_upward_wheel.is_some());
+            window.scroll(
+                "transcript",
+                ScrollDelta::Pixels(point(px(0.), px(-12.))),
+                app,
+            );
+            assert!(workspace.read(app).deferred_upward_wheel.is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.simulate_next_frame(app);
+            window.render_frame(app);
+            assert_eq!(
+                list.logical_scroll_top(),
+                ListOffset {
+                    item_ix: REFLOW + 1,
+                    offset_in_item: px(12.)
+                },
+                "the new downward input wins over the deferred upward motion even after reflow"
             );
         })
         .unwrap();
