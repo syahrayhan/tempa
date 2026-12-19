@@ -13,6 +13,9 @@ use tempa_desktop::workspace::{
 };
 use tempa_engine::Engine;
 
+#[cfg(any(target_os = "macos", test))]
+mod motion_preference;
+
 /// Where Tempa keeps its database and worktrees. `TEMPA_DATA_DIR` overrides it.
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("TEMPA_DATA_DIR") {
@@ -137,6 +140,8 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        motion_preference::macos::install(cx);
         workspace::init(cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
         #[cfg(not(target_os = "macos"))]

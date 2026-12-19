@@ -12,7 +12,7 @@ up with input; do not animate these on a delay.
 | Workspace navigation (shell panels implemented) | Switch Chat / Board / Review / Settings / Devices. Toggle sidebar, side chat, split pane and bottom terminal. Reverse before a transition finishes. | Reveal/collapse identifies which region changed, without sliding the whole desktop around; repeated shortcuts land on the latest state. Preserve focus, scroll, and selection. |
 | Menus and overlays (app-owned entry and dialogs implemented) | Open the command palette, model picker, context menu, marker preview and permission dialog by pointer and keyboard; dismiss with Escape or click outside. | Open and close have matching, short feedback. No click-through, delayed keyboard input, stranded focus, or invisible element intercepting a click. |
 | Chat actions and status (notices and permission implemented) | Send, stop, queue, expand/fold a trace, bookmark, copy, retry and dismiss a notice. Exercise success, working, empty and error states. | The action gets immediate meaningful feedback; state changes animate once, not once per token/render. Text, icon or label still communicates the result without motion or color. |
-| Accessibility and performance | Repeat each packet with reduced motion on, rapid alternating input, large histories, and panels resized. Verify the OS preference reaches GPUI on each supported platform; add that bridge where missing (the transcript consumes GPUI’s flag). | Skip spatial travel and decorative loops when reduced; destination and focus are unchanged. No background animation while idle, no full-history traversal/layout to draw a frame, no new input backlog. |
+| Accessibility and performance | Repeat each packet with reduced motion on, rapid alternating input, large histories, and panels resized. Verify the OS preference reaches GPUI. macOS reads and observes the system setting; non-macOS OS bridges remain separate. | Skip spatial travel and decorative loops when reduced; destination and focus are unchanged. No background animation while idle, no full-history traversal/layout to draw a frame, no new input backlog. |
 
 **Shared primitives.** Tempa's `motion::Button` delegates focus, actions,
 hit testing, hover and held styles to GPUI Kit. Completed pointer, touch or
@@ -42,12 +42,17 @@ restores the failed prompt to an empty composer without submitting or rewinding.
 offline agent: exercised trace disclosure, draft protection, Send and Stop;
 verified persisted run outcomes. GPUI window tests cover drag-off, pointer and
 keyboard activation, clipboard content, and the same controls with Reduce
-Motion set in GPUI. This does not verify the OS preference bridge or every
-third-party agent.
+Motion set in GPUI. This does not verify every third-party agent.
 
 Still to do: other app-owned custom affordances, context/submenu surfaces
 whose lifecycle is owned by Kit, and remaining notification feedback. Marker and suggestion popups dismiss immediately; no invisible
-surface lingers. The native Browser dock and OS preference bridging need platform QA.
+surface lingers. The native Browser dock and the Linux/Windows OS preference
+bridges need platform QA.
+
+On macOS, startup reads AppKit’s accessibility display preference before
+opening a window. A display-options notification refreshes GPUI only when the
+value changes; there is no polling or write to System Settings. Existing GPUI
+consumers share that one flag.
 Use GPUI animation primitives (`Animation` / `with_animation`) for these
 packets and keep virtual-list navigation in its existing controller. Reuse Kit
 transitions when present; do not layer competing loops on the same control.
