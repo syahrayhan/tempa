@@ -7992,6 +7992,7 @@ dependencies = [
  "tempa-handoff",
  "tempa-terminal",
  "tempfile",
+ "time",
  "wry",
 ]
 

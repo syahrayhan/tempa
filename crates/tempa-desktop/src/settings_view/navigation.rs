@@ -63,7 +63,7 @@ impl Group {
             Self::Providers => (
                 SettingsTab::Providers,
                 "Agents & Accounts",
-                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI",
+                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
             ),
             Self::Custom => (
                 SettingsTab::Providers,
