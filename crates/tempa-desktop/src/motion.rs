@@ -1,0 +1,338 @@
+//! Short, paint-only feedback without replacing GPUI Kit's button behavior.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    Animation, App, ClickEvent, ElementId, InteractiveElement, Interactivity, IntoElement,
+    ParentElement, RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window,
+    component::{
+        Disableable, Icon, Selectable, Sizable, Size,
+        button::{Button as KitButton, ButtonVariant, ButtonVariants},
+        menu::DropdownMenu,
+    },
+    size,
+};
+
+const PRESS: Duration = Duration::from_millis(40);
+const RELEASE: Duration = Duration::from_millis(130);
+
+pub(crate) fn appear() -> Animation {
+    Animation::new(Duration::from_millis(150)).with_easing(ease_out)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
+
+#[derive(Clone, Copy)]
+struct Pulse {
+    start: Instant,
+    from: f32,
+}
+
+impl Pulse {
+    /// Retarget from the current visual position; repeated clicks do not snap.
+    fn restart(previous: Option<Self>, now: Instant) -> Self {
+        Self {
+            start: now,
+            from: previous.and_then(|p| p.sample(now)).unwrap_or(0.),
+        }
+    }
+
+    fn sample(self, now: Instant) -> Option<f32> {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed < PRESS {
+            let t = elapsed.as_secs_f32() / PRESS.as_secs_f32();
+            Some(self.from + (1. - self.from) * ease_out(t))
+        } else if elapsed < PRESS + RELEASE {
+            let t = (elapsed - PRESS).as_secs_f32() / RELEASE.as_secs_f32();
+            Some(1. - ease_out(t))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct Feedback {
+    pulse: Cell<Option<Pulse>>,
+    popup_open: Cell<bool>,
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Tempa's shared button. Kit still owns hit testing, hover/held styling,
+/// keyboard and accessibility activation, focus, disabled and loading states.
+/// Only completed activations replay the glyph pulse; dragging off cancels.
+#[derive(IntoElement)]
+pub(crate) struct Button {
+    id: ElementId,
+    inner: KitButton,
+    icon: Option<Icon>,
+    on_click: Option<OnClick>,
+    inert: bool,
+    loading: bool,
+}
+
+impl Button {
+    pub(crate) fn new(id: impl Into<ElementId>) -> Self {
+        let id = id.into();
+        Self {
+            inner: KitButton::new(id.clone()),
+            id,
+            icon: None,
+            on_click: None,
+            inert: false,
+            loading: false,
+        }
+    }
+
+    pub(crate) fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub(crate) fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self.inner = self.inner.loading(loading);
+        self
+    }
+
+    pub(crate) fn tooltip_with_action(
+        mut self,
+        label: impl Into<SharedString>,
+        action: &dyn gpui_kit::Action,
+        context: Option<&str>,
+    ) -> Self {
+        self.inner = self.inner.tooltip_with_action(label, action, context);
+        self
+    }
+}
+
+macro_rules! forward {
+    ($name:ident($($parameter:ident: $ty:ty),*)) => {
+        pub(crate) fn $name(mut self, $($parameter: $ty),*) -> Self {
+            self.inner = self.inner.$name($($parameter),*);
+            self
+        }
+    };
+}
+impl Button {
+    forward!(accessibility_label(value: impl Into<SharedString>));
+    forward!(aria_expanded(value: bool));
+    forward!(dropdown_caret(value: bool));
+    forward!(label(value: impl Into<SharedString>));
+    forward!(outline());
+    forward!(toggled(value: bool));
+    forward!(tooltip(value: impl Into<SharedString>));
+}
+
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl ParentElement for Button {
+    fn extend(&mut self, children: impl IntoIterator<Item = gpui_kit::AnyElement>) {
+        self.inner.extend(children);
+    }
+}
+
+impl InteractiveElement for Button {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl Selectable for Button {
+    fn open(mut self, open: bool) -> Self {
+        self.inner = self.inner.open(open);
+        self
+    }
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+    fn selected(mut self, selected: bool) -> Self {
+        self.inner = self.inner.selected(selected);
+        self
+    }
+    fn is_selected(&self) -> bool {
+        self.inner.is_selected()
+    }
+}
+
+impl ButtonVariants for Button {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.inner = self.inner.with_variant(variant);
+        self
+    }
+}
+
+impl Sizable for Button {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.inner = self.inner.with_size(size);
+        self
+    }
+    fn prepare_for_toolbar(mut self) -> Self {
+        self.inner = self.inner.prepare_for_toolbar();
+        self
+    }
+}
+
+impl Disableable for Button {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.inert = disabled;
+        self.inner = self.inner.disabled(disabled);
+        self
+    }
+}
+
+impl DropdownMenu for Button {}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let feedback = window
+            .use_keyed_state(self.id, cx, |_, _| Rc::new(Feedback::default()))
+            .read(cx)
+            .clone();
+        let mut inner = self.inner;
+        let enabled = !self.inert && !self.loading && !cx.reduce_motion();
+        let now = cx.background_executor().now();
+        let open = inner.is_open();
+        if !enabled {
+            feedback.pulse.set(None);
+        } else if open && !feedback.popup_open.get() {
+            // Popovers own their own input callback. Their selected/open state
+            // is the acknowledgement, so do not install a competing handler.
+            feedback
+                .pulse
+                .set(Some(Pulse::restart(feedback.pulse.get(), now)));
+        }
+        feedback.popup_open.set(open);
+        let active = feedback.pulse.get().and_then(|pulse| pulse.sample(now));
+        if active.is_some() {
+            window.request_animation_frame();
+        } else {
+            feedback.pulse.set(None);
+        }
+        if let Some(icon) = self.icon {
+            inner = inner.icon(match active {
+                Some(value) => {
+                    let s = 1. - 0.18 * value;
+                    icon.transform(Transformation::scale(size(s, s)))
+                }
+                None => icon,
+            });
+        } else if let Some(value) = active {
+            // Text-only controls get the same timing without moving text or
+            // introducing a competing hover color on danger/primary variants.
+            inner = inner.opacity(1. - 0.12 * value);
+        }
+        if let Some(on_click) = self.on_click {
+            inner = inner.on_click(move |event, window, cx| {
+                if !cx.reduce_motion() {
+                    feedback.pulse.set(Some(Pulse::restart(
+                        feedback.pulse.get(),
+                        cx.background_executor().now(),
+                    )));
+                    window.refresh();
+                }
+                on_click(event, window, cx);
+            });
+        }
+        inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Context, Render, TestAppContext, div, px, test::TestWindowExt as _};
+
+    #[test]
+    fn pulse_rises_releases_and_retargets_from_the_current_scale() {
+        let start = Instant::now();
+        let first = Pulse::restart(None, start);
+        assert_eq!(first.sample(start), Some(0.));
+        assert_eq!(first.sample(start + PRESS), Some(1.));
+        assert_eq!(first.sample(start + PRESS + RELEASE), None);
+        let later = start + PRESS + Duration::from_millis(20);
+        let before = first.sample(later).unwrap();
+        assert!(before > 0. && before < 1.);
+        let again = Pulse::restart(Some(first), later);
+        assert_eq!(again.sample(later), Some(before));
+        assert_eq!(again.sample(later + PRESS), Some(1.));
+    }
+
+    struct Harness {
+        actions: Rc<Cell<usize>>,
+        focus: gpui_kit::FocusHandle,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let action = |id| {
+                let actions = self.actions.clone();
+                Button::new(id)
+                    .icon(gpui_kit::assets::IconName::Plus)
+                    .accessibility_label(id)
+                    .on_click(move |_, _, _| actions.set(actions.get() + 1))
+            };
+            let mut normal = action("normal");
+            normal.inner = normal.inner.track_focus(&self.focus);
+            div()
+                .flex()
+                .gap_2()
+                .child(normal)
+                .child(action("disabled").disabled(true))
+                .child(action("loading").loading(true))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn shared_button_preserves_single_activation_and_disabled_semantics(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let actions = Rc::new(Cell::new(0));
+        let mut focus = None;
+        let handle = cx.open_window(size(px(300.), px(100.)), |_, cx| {
+            let handle = cx.focus_handle();
+            focus = Some(handle.clone());
+            Harness {
+                actions: actions.clone(),
+                focus: handle,
+            }
+        });
+        let focus = focus.unwrap();
+        cx.update_window(handle.into(), |_, w, app| {
+            w.click("normal", app);
+            assert_eq!(actions.get(), 1);
+            w.click("disabled", app);
+            w.click("loading", app);
+            assert_eq!(actions.get(), 1);
+            w.drag_to("normal", "disabled", app);
+            assert_eq!(actions.get(), 1);
+            focus.focus(w, app);
+            w.press("enter", app);
+            assert_eq!(actions.get(), 2);
+            let before = w.find("normal").bounds();
+            app.set_reduce_motion(true);
+            w.press("space", app);
+            assert_eq!(actions.get(), 3);
+            assert_eq!(w.find("normal").bounds(), before);
+        })
+        .unwrap();
+    }
+}

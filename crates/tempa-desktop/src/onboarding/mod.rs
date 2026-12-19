@@ -10,15 +10,13 @@
 mod access;
 mod art;
 
+use crate::motion::Button;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    switch::Switch,
-    v_flex,
+    button::ButtonVariants as _, h_flex, switch::Switch, v_flex,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,

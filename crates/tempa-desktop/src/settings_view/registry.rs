@@ -3,13 +3,11 @@
 //! update or remove it, and sign in through the methods the agent itself
 //! advertises over ACP (its own browser flow, or a terminal login).
 
+use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Input,
-    v_flex,
+    Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
+    input::Input, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, IntoElement as _, ParentElement as _, SharedString,

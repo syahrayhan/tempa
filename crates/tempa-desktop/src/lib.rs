@@ -6,6 +6,7 @@ pub mod browser_view;
 pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
+mod motion;
 pub mod onboarding;
 pub mod pr_view;
 pub mod preview_view;

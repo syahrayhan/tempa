@@ -12,12 +12,13 @@ mod providers;
 mod registry;
 mod tabs;
 
+use crate::motion::Button;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState, TextareaState},
     switch::Switch,

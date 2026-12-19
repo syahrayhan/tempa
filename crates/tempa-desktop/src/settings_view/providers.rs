@@ -6,13 +6,11 @@
 //! The terminal account the user already has is never shown, used or signed
 //! out here. Other providers keep using the default (terminal) account.
 
+use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Input,
-    v_flex,
+    Disableable as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
+    input::Input, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,

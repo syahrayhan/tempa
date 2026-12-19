@@ -5,6 +5,7 @@
 //! Every external command (`xcrun`, `adb`, `emulator`, `open`) runs on a background
 //! thread. A missing tool only empties its own half of the list.
 
+use crate::motion::Button;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -13,10 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    spinner::Spinner,
-    v_flex,
+    button::ButtonVariants as _, h_flex, spinner::Spinner, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,

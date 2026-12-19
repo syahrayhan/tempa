@@ -7,13 +7,14 @@
 //! revision number and each action an action number, so a slow answer can never overwrite
 //! newer state or state that belongs to a previous worktree.
 
+use crate::motion::Button;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     list::ListItem,
