@@ -863,3 +863,58 @@ fn launch_env_remove_and_path_are_applied_to_the_child() {
     assert!(text.contains("PATH=/tempa/own/path]"), "{text}");
     assert!(text.contains("TEMPA_BOTH=<unset>"), "{text}");
 }
+
+#[test]
+fn account_quota_is_capability_gated_and_confined_to_its_live_connection() {
+    use tempa_acp::AccountQuotaError as E;
+    let unsupported = Harness::start();
+    assert!(!unsupported.conn.can_read_account_quota());
+    assert_eq!(
+        unsupported.conn.read_account_quota(RESTORE_TIMEOUT),
+        Err(E::Unsupported)
+    );
+    let a = Harness::start_with(&[("TEMPA_MOCK_QUOTA", "first")], ClientOptions::default());
+    let b = Harness::start_with(&[("TEMPA_MOCK_QUOTA", "second")], ClientOptions::default());
+    assert!(a.conn.can_read_account_quota());
+    let snap = a.conn.read_account_quota(RESTORE_TIMEOUT).unwrap();
+    assert_eq!(snap.pools[0].pool_id, "first");
+    assert_eq!(snap.pools[0].meters[0].used_percent, Some(11.5));
+    assert_eq!(b.conn.cached_account_quota(), None);
+    assert_eq!(
+        b.conn.read_account_quota(RESTORE_TIMEOUT).unwrap().pools[0].pool_id,
+        "second"
+    );
+    a.conn.forget_account_quota();
+    assert_eq!(a.conn.cached_account_quota(), None);
+    b.conn.shutdown();
+    assert_eq!(b.conn.cached_account_quota(), None);
+}
+
+#[test]
+fn account_quota_handles_signin_timeout_and_newer_empty_snapshot() {
+    use tempa_acp::AccountQuotaError as E;
+    for (mode, error) in [("auth", E::SignInRequired), ("timeout", E::TimedOut)] {
+        let h = Harness::start_with(&[("TEMPA_MOCK_QUOTA", mode)], ClientOptions::default());
+        assert_eq!(
+            h.conn
+                .read_account_quota(std::time::Duration::from_millis(200)),
+            Err(error)
+        );
+        assert_eq!(h.conn.cached_account_quota(), None);
+        while let Ok(event) = h.rx.try_recv() {
+            assert!(!matches!(
+                event,
+                AgentEvent::AuthRequired { .. } | AgentEvent::Error { .. }
+            ));
+        }
+    }
+    let h = Harness::start_with(&[("TEMPA_MOCK_QUOTA", "push")], ClientOptions::default());
+    assert!(
+        h.conn
+            .read_account_quota(RESTORE_TIMEOUT)
+            .unwrap()
+            .pools
+            .is_empty()
+    );
+    assert!(h.conn.cached_account_quota().unwrap().pools.is_empty());
+}
