@@ -2905,36 +2905,8 @@ impl Workspace {
             .border_color(cx.theme().input)
             .bg(palette.surface)
             .shadow_xs()
-            .when(!self.attached_files.is_empty(), |this| {
-                this.child(h_flex().flex_wrap().gap_1().children(
-                    self.attached_files.iter().enumerate().map(|(ix, file)| {
-                        h_flex()
-                            .h(px(22.))
-                            .pl_2()
-                            .pr_0p5()
-                            .gap_1()
-                            .rounded(cx.theme().radius)
-                            .bg(palette.inset)
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(palette.text_secondary)
-                            .child(div().max_w(px(220.)).truncate().child(file.clone()))
-                            .child(
-                                Button::new(SharedString::from(format!("detach-{ix}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label(format!("Remove {file}"))
-                                    .tooltip(format!("Remove {file}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if ix < this.attached_files.len() {
-                                            this.attached_files.remove(ix);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                    }),
-                ))
+            .when_some(self.render_pending_attachments(cx), |this, attachments| {
+                this.child(attachments)
             })
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(panel)
@@ -4344,6 +4316,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.sync_browser_visibility(cx);
+        self.sync_attachment_previews(window, cx);
         let browser = self.right_dock == Some(RightDockTab::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
