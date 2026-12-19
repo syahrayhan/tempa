@@ -282,10 +282,13 @@ impl OnboardingView {
 
     fn can_probe_providers(&self) -> bool {
         #[cfg(test)]
-        if self.skip_provider_probes {
-            return false;
+        {
+            !self.skip_provider_probes
         }
-        true
+        #[cfg(not(test))]
+        {
+            true
+        }
     }
 
     fn publish_settings(
@@ -635,22 +638,55 @@ impl OnboardingView {
 
     fn render_start(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.show_access;
-        v_flex().gap_5()
+        let access = Button::new("onboarding-access")
+            .w_full()
+            .ghost()
+            .h_auto()
+            .px_3()
+            .py_2()
+            .aria_expanded(expanded)
+            .icon(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label("Access and approvals (optional)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_access = !this.show_access;
+                cx.notify();
+            }));
+        v_flex()
+            .gap_5()
             .child(art::heat_bend(self.animate_mark && !cx.reduce_motion()))
-            .child(v_flex().gap_1()
-                .child(div().text_2xl().font_semibold().child("Start working in Tempa"))
-                .child(div().text_sm().text_color(look.secondary).child("Open a project to get started, or try the demo without an account.")))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_2xl().font_semibold().child("Start working in Tempa"))
+                    .child(div().text_sm().text_color(look.secondary).child(
+                        "Open a project to get started, or try the demo without an account.",
+                    )),
+            )
             .child(self.project_actions(cx))
-            .child(v_flex().gap_1().text_xs().text_color(look.muted)
-                .child("Git chats can use isolated worktrees. Without Git, files are edited in place.")
-                .child(format!("Agent mode: {}. You can change it per chat.", self.settings.runtime_mode.label())))
-            .child(v_flex().rounded(look.radius).border_1().border_color(look.border).bg(look.surface)
-                .child(Button::new("onboarding-access").w_full().ghost().h_auto().px_3().py_2()
-                    .aria_expanded(expanded).accessibility_label("Access and approvals (optional)")
-                    .icon(if expanded {IconName::ChevronDown} else {IconName::ChevronRight})
-                    .label("Access and approvals (optional)")
-                    .on_click(cx.listener(|this, _, _, cx| {this.show_access=!this.show_access;cx.notify();})))
-                .when(expanded, |d| d.child(div().p_3().border_t_1().border_color(look.border).child(self.render_access(look, cx)))))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(look.muted)
+                    .child("Git chats can use isolated worktrees. Without Git, files are edited in place.")
+                    .child(format!("Agent mode: {}. You can change it per chat.", self.settings.runtime_mode.label())),
+            )
+            .child(
+                v_flex()
+                    .rounded(look.radius)
+                    .border_1()
+                    .border_color(look.border)
+                    .bg(look.surface)
+                    .child(access)
+                    .when(expanded, |d| {
+                        d.child(div().p_3().border_t_1().border_color(look.border)
+                            .child(self.render_access(look, cx)))
+                    }),
+            )
             .into_any_element()
     }
 
