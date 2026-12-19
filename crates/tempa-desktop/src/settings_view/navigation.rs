@@ -63,7 +63,7 @@ impl Group {
             Self::Providers => (
                 SettingsTab::Providers,
                 "Agents & Accounts",
-                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI",
+                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
             ),
             Self::Custom => (
                 SettingsTab::Providers,
@@ -193,7 +193,14 @@ mod tests {
     fn search_spans_categories_and_matches_all_terms() {
         assert_eq!(Group::search("  PERMISSION   deny "), [Group::Rules]);
         assert_eq!(Group::search("mono width"), [Group::Type]);
-        for query in ["ChatGPT", "chat gpt", "Codex account", "OpenAI login"] {
+        for query in [
+            "ChatGPT",
+            "chat gpt",
+            "Codex account",
+            "OpenAI login",
+            "account usage",
+            "quota",
+        ] {
             assert_eq!(Group::search(query), [Group::Providers]);
         }
         assert_eq!(Group::search("copy diagnostics"), [Group::About]);
