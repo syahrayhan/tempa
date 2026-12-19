@@ -1,4 +1,4 @@
-//! Short, paint-only feedback without replacing GPUI Kit's button behavior.
+//! Shared motion that does not delay input, focus or layout.
 
 use std::{
     cell::Cell,
@@ -7,25 +7,192 @@ use std::{
 };
 
 use gpui_kit::{
-    Animation, App, ClickEvent, ElementId, InteractiveElement, Interactivity, IntoElement,
-    ParentElement, RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Hsla, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled,
+    Transformation, Window, canvas,
     component::{
         Disableable, Icon, Selectable, Sizable, Size,
         button::{Button as KitButton, ButtonVariant, ButtonVariants},
         menu::DropdownMenu,
     },
-    size,
+    div, fill, point, px, size,
 };
 
 const PRESS: Duration = Duration::from_millis(40);
 const RELEASE: Duration = Duration::from_millis(130);
 
-pub(crate) fn appear() -> Animation {
-    Animation::new(Duration::from_millis(150)).with_easing(ease_out)
-}
-
 fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
+}
+
+const SURFACE_TIME: Duration = Duration::from_millis(150);
+
+/// Observe the live UI target. Only a paint-only remnant can outlive it:
+/// no splitter resize, delayed input, or completion callback.
+pub(crate) struct Surface<Key> {
+    target: Option<Option<Key>>,
+    started: Option<Instant>,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl<Key> Default for Surface<Key> {
+    fn default() -> Self {
+        Self {
+            target: None,
+            started: None,
+            bounds: Rc::new(Cell::new(None)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Idle,
+    Enter(f32),
+    Exit(f32),
+}
+
+impl<Key: Copy + Eq> Surface<Key> {
+    fn update(&mut self, target: Option<Key>, now: Instant, reduced: bool) -> Phase {
+        if let Some(previous) = self.target
+            && previous != target
+        {
+            self.started = Some(now);
+        }
+        self.target = Some(target);
+        if reduced {
+            self.started = None;
+        }
+        let Some(started) = self.started else {
+            return Phase::Idle;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= SURFACE_TIME {
+            self.started = None;
+            return Phase::Idle;
+        }
+        let t = ease_out(elapsed.as_secs_f32() / SURFACE_TIME.as_secs_f32());
+        if target.is_some() {
+            Phase::Enter(t)
+        } else {
+            Phase::Exit(1. - t)
+        }
+    }
+
+    pub(crate) fn frame(&mut self, target: Option<Key>, window: &Window, cx: &App) -> SurfaceFrame {
+        self.frame_if(target, true, window, cx)
+    }
+
+    pub(crate) fn frame_if(
+        &mut self,
+        target: Option<Key>,
+        animate: bool,
+        window: &Window,
+        cx: &App,
+    ) -> SurfaceFrame {
+        let phase = self.update(
+            target,
+            cx.background_executor().now(),
+            !animate || cx.reduce_motion(),
+        );
+        if phase != Phase::Idle {
+            window.request_animation_frame();
+        }
+        SurfaceFrame {
+            phase,
+            bounds: self.bounds.clone(),
+        }
+    }
+}
+
+pub(crate) enum Edge {
+    Left,
+    Right,
+    Top,
+}
+
+pub(crate) struct SurfaceFrame {
+    phase: Phase,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl SurfaceFrame {
+    pub(crate) fn opacity(&self) -> f32 {
+        if let Phase::Enter(t) = self.phase {
+            0.80 + 0.20 * t
+        } else {
+            1.
+        }
+    }
+
+    pub(crate) fn capture(&self) -> impl IntoElement + use<> {
+        let last = self.bounds.clone();
+        // Canvas has no hitbox, focus handle or accessibility node.
+        canvas(move |bounds, _, _| last.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .inset_0()
+    }
+
+    pub(crate) fn present(&self, child: AnyElement) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .opacity(self.opacity())
+            .child(child)
+            .child(self.capture())
+            .into_any_element()
+    }
+
+    /// Let layout settle once, then leave a short highlight on the old seam.
+    pub(crate) fn seam(&self, edge: Edge, color: Hsla) -> Option<AnyElement> {
+        let Phase::Exit(t) = self.phase else {
+            return None;
+        };
+        let last = self.bounds.get()?;
+        let thickness = px(2. + t * 8.);
+        let region = match edge {
+            Edge::Left => Bounds::new(last.origin, size(thickness, last.size.height)),
+            Edge::Right => Bounds::new(
+                point(last.right() - thickness, last.top()),
+                size(thickness, last.size.height),
+            ),
+            Edge::Top => Bounds::new(last.origin, size(last.size.width, thickness)),
+        };
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |clip, _, window, _| {
+                    if clip.intersects(&region) {
+                        window.paint_quad(fill(clip.intersect(&region), color.opacity(0.30 * t)));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
+    pub(crate) fn palette_exit(&self, scrim: Hsla) -> Option<AnyElement> {
+        let Phase::Exit(t) = self.phase else {
+            return None;
+        };
+        self.bounds.get()?;
+        // Fade a light remainder of the scrim, not the palette's old input.
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_quad(fill(bounds, scrim.opacity(0.58 * t)));
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -263,6 +430,35 @@ mod tests {
     use gpui_kit::{
         AppContext as _, Context, Render, TestAppContext, div, px, test::TestWindowExt as _,
     };
+
+    #[test]
+    fn surface_follows_the_latest_target_and_never_replays_after_reduced_motion() {
+        let start = Instant::now();
+        let mut panel = Surface::default();
+        assert_eq!(panel.update(None, start, false), Phase::Idle);
+        assert_eq!(panel.update(Some("Files"), start, false), Phase::Enter(0.));
+        let interrupted = start + Duration::from_millis(24);
+        assert!(
+            matches!(panel.update(Some("Files"), interrupted, false), Phase::Enter(t) if t > 0. && t < 1.)
+        );
+        assert_eq!(panel.update(None, interrupted, false), Phase::Exit(1.));
+        assert_eq!(
+            panel.update(Some("Side"), interrupted, false),
+            Phase::Enter(0.)
+        );
+        assert_eq!(
+            panel.update(Some("Side"), interrupted + SURFACE_TIME, false),
+            Phase::Idle
+        );
+        assert_eq!(
+            panel.update(None, interrupted + SURFACE_TIME, true),
+            Phase::Idle
+        );
+        assert_eq!(
+            panel.update(None, interrupted + SURFACE_TIME, false),
+            Phase::Idle
+        );
+    }
 
     #[test]
     fn pulse_rises_releases_and_retargets_from_the_current_scale() {

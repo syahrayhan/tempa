@@ -32,7 +32,7 @@ impl Workspace {
                 match event {
                     BrowserEvent::Close => {
                         if this.right_dock == Some(RightDockTab::Browser) {
-                            this.close_right_dock(cx);
+                            this.close_right_dock(window, cx);
                         }
                     }
                     BrowserEvent::Navigated(url) => {

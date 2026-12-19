@@ -1978,11 +1978,19 @@ impl Workspace {
 
     /// The command palette floating over the work area, with a dimmed backdrop
     /// that closes it on click.
-    fn render_palette_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (view, _) = self.palette.as_ref()?;
+    fn render_palette_overlay(
+        &self,
+        frame: crate::motion::SurfaceFrame,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
+        let Some((view, _)) = self.palette.as_ref() else {
+            return frame.palette_exit(scrim);
+        };
         Some(
             div()
                 .id("palette-overlay")
+                .test_support()
                 .absolute()
                 .inset_0()
                 .occlude()
@@ -1991,19 +1999,14 @@ impl Workspace {
                 .items_start()
                 .pt(px(72.))
                 .px_6()
-                // A lighter scrim on light themes, where 45% black reads as grey mud.
-                .bg(gpui_kit::hsla(
-                    0.,
-                    0.,
-                    0.,
-                    if cx.theme().is_dark() { 0.45 } else { 0.2 },
-                ))
+                .bg(scrim)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
                 )
                 .child(
                     div()
+                        .relative()
                         .w_full()
                         .max_w(px(640.))
                         .h(px(440.))
@@ -2016,11 +2019,9 @@ impl Workspace {
                         .bg(cx.theme().popover)
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .opacity(frame.opacity())
                         .child(view.clone())
-                        // Keep the focused palette and its hit box in place.
-                        .with_animation("palette-appear", crate::motion::appear(), |panel, t| {
-                            panel.opacity(0.72 + 0.28 * t)
-                        }),
+                        .child(frame.capture()),
                 )
                 .into_any_element(),
         )
@@ -4044,8 +4045,8 @@ impl Workspace {
                                         .accessibility_label("Close shell")
                                         .tooltip("Close this shell")
                                         .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.close_terminal_tab(ix, cx)
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.close_terminal_tab(ix, window, cx)
                                             }),
                                         ),
                                     )
@@ -4222,7 +4223,9 @@ impl Workspace {
                                 .icon(IconName::X)
                                 .accessibility_label("Close inspector")
                                 .tooltip("Close inspector")
-                                .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_right_dock(window, cx)
+                                })),
                         ),
                 )
                 .child(
@@ -4239,8 +4242,17 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::motion::Edge;
         self.sync_browser_visibility(cx);
+        let browser = self.right_dock == Some(RightDockTab::Browser);
+        let split_frame = self.motion.split.frame(
+            (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
+                .then_some(()),
+            window,
+            cx,
+        );
+        let page_frame = self.motion.page.frame(Some(self.panel), window, cx);
         let main = match (&self.open, self.panel) {
             (_, Panel::Settings) => match &self.settings_view {
                 Some((view, _)) => view.clone().into_any_element(),
@@ -4279,7 +4291,7 @@ impl Render for Workspace {
                     .child(
                         resizable_panel()
                             .size_range(px(280.)..px(8000.))
-                            .child(split),
+                            .child(split_frame.present(split)),
                     )
                     .into_any_element(),
                 None => self.render_chat(open, cx),
@@ -4287,6 +4299,28 @@ impl Render for Workspace {
         };
         let terminal = self.render_terminal(cx);
         let right_dock = self.render_right_dock(cx);
+        let sidebar_frame = self
+            .motion
+            .sidebar
+            .frame(self.sidebar_open.then_some(()), window, cx);
+        let terminal_frame =
+            self.motion
+                .terminal
+                .frame(terminal.is_some().then_some(()), window, cx);
+        let dock = self.right_dock.filter(|_| right_dock.is_some());
+        // The macOS webview is composited outside GPUI. Don't layer a GPUI
+        // dock transition or palette exit underneath an already visible page.
+        let dock_frame = self
+            .motion
+            .dock
+            .frame_if(dock.filter(|_| !browser), !browser, window, cx);
+        let palette_frame = self.motion.palette.frame_if(
+            self.palette.is_some().then_some(()),
+            !browser || self.palette.is_some(),
+            window,
+            cx,
+        );
+        let accent = cx.theme().primary;
         v_flex()
             .id("tempa")
             .key_context(KEY_CONTEXT)
@@ -4346,7 +4380,7 @@ impl Render for Workspace {
                                         theme::layout::sidebar_min_w()
                                             ..theme::layout::sidebar_max_w(),
                                     )
-                                    .child(self.render_sidebar(cx)),
+                                    .child(sidebar_frame.present(self.render_sidebar(cx))),
                             )
                             .child(
                                 resizable_panel().size_range(px(300.)..px(8000.)).child(
@@ -4360,16 +4394,16 @@ impl Render for Workspace {
                                                 .child(
                                                     resizable_panel()
                                                         .size_range(px(160.)..px(8000.))
-                                                        .child(
-                                                            div().size_full().min_h_0().child(main),
-                                                        ),
+                                                        .child(page_frame.present(main)),
                                                 )
                                                 .child(
                                                     resizable_panel()
                                                         .visible(terminal.is_some())
                                                         .size(px(240.))
                                                         .size_range(px(140.)..px(560.))
-                                                        .children(terminal),
+                                                        .children(terminal.map(|body| {
+                                                            terminal_frame.present(body)
+                                                        })),
                                                 ),
                                         ),
                                 ),
@@ -4382,10 +4416,20 @@ impl Render for Workspace {
                                         theme::layout::right_dock_min_w()
                                             ..theme::layout::right_dock_max_w(),
                                     )
-                                    .children(right_dock),
+                                    .children(right_dock.map(|body| {
+                                        if browser {
+                                            body
+                                        } else {
+                                            dock_frame.present(body)
+                                        }
+                                    })),
                             ),
                     )
-                    .children(self.render_palette_overlay(cx)),
+                    .children(sidebar_frame.seam(Edge::Right, accent))
+                    .children(terminal_frame.seam(Edge::Top, accent))
+                    .children(dock_frame.seam(Edge::Left, accent))
+                    .children(split_frame.seam(Edge::Left, accent))
+                    .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
 }
@@ -4429,5 +4473,91 @@ fn permission_icon(mode: RuntimeMode) -> IconName {
         RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,
         RuntimeMode::Auto => IconName::Shield,
         RuntimeMode::FullAccess => IconName::ShieldOff,
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn workspace_dismissal_does_not_leave_an_interceptor(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let threads = ["Motion fixture", "Motion split fixture"].map(|name| {
+            engine
+                .create_thread(&project.id, name, Isolation::ProjectRoot)
+                .unwrap()
+        });
+        // Keep the test independent of any agents installed on the runner.
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache:{}", agent.provider),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut ws = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            ws = Some(entity.clone());
+            Root::new(entity, window, cx)
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.click("toggle-explorer", app);
+            assert!(window.try_find("dock-close").is_some());
+            window.click("dock-close", app);
+            assert!(
+                window.try_find("dock-close").is_none(),
+                "the exit must not keep controls live"
+            );
+            // The fake clock doesn't move here: these clicks are mid-transition.
+            window.click("toggle-sidebar", app);
+            assert!(!ws.read(app).sidebar_open);
+            window.click("toggle-sidebar", app);
+            assert!(ws.read(app).sidebar_open);
+
+            ws.update(app, |view, cx| {
+                let current = &view.open.as_ref().unwrap().thread.id;
+                let other = threads.iter().find(|thread| thread.id != *current).unwrap();
+                view.open_split(&other.id, cx);
+            });
+            window.click("split-close", app);
+            assert!(window.try_find("split-close").is_none());
+
+            window.click("open-palette", app);
+            assert!(window.try_find("palette-overlay").is_some());
+            window.press("escape", app);
+        })
+        .unwrap();
+        // Palette and Settings emit entity events. Let subscriptions run
+        // without advancing the clock, so the exit still has visible alpha.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("palette-overlay").is_none());
+            window.click("open-settings", app);
+            assert!(
+                ws.read(app).panel == Panel::Settings,
+                "the exit scrim must not eat this click"
+            );
+
+            app.set_reduce_motion(true);
+            window.click("settings-back", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, app| {
+            assert!(ws.read(app).panel == Panel::Chat);
+        })
+        .unwrap();
     }
 }

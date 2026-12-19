@@ -270,6 +270,8 @@ impl Workspace {
         if self.terminal_open {
             self.ensure_terminal(window, cx);
             self.focus_terminal(window, cx);
+        } else {
+            self.focus_content(window, cx);
         }
         cx.notify();
     }
@@ -294,7 +296,12 @@ impl Workspace {
     }
 
     /// Closes shell tab `ix`; closing the last one hides the drawer.
-    pub(super) fn close_terminal_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn close_terminal_tab(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cwd = self.terminal_dir();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;
@@ -306,6 +313,7 @@ impl Workspace {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
             self.terminal_open = false;
+            self.focus_content(window, cx);
         } else {
             let last = tabs.len() - 1;
             let active = self.active_terminal.entry(cwd).or_insert(0);
@@ -343,7 +351,7 @@ impl Workspace {
                     }
                     FileExplorerEvent::Close => {
                         if this.right_dock == Some(RightDockTab::Files) {
-                            this.close_right_dock(cx);
+                            this.close_right_dock(window, cx);
                         }
                     }
                 }
@@ -362,7 +370,14 @@ impl Workspace {
         if matches!(tab, RightDockTab::SideChat | RightDockTab::Files) && self.open.is_none() {
             return;
         }
+        let leaving_side =
+            self.right_dock == Some(RightDockTab::SideChat) && tab != RightDockTab::SideChat;
         self.right_dock = Some(tab);
+        if leaving_side {
+            // The tab button can take focus before this activation runs. Do
+            // not depend on the old input still being the focused element.
+            self.focus_content(window, cx);
+        }
         match tab {
             RightDockTab::Files => self.ensure_explorer(window, cx),
             RightDockTab::SideChat => {
@@ -385,17 +400,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.right_dock == Some(tab) {
-            self.right_dock = None;
-            self.sync_browser_visibility(cx);
-            cx.notify();
+            self.close_right_dock(window, cx);
         } else {
             self.open_dock_tab(tab, window, cx);
         }
     }
 
-    pub(super) fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_right_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.right_dock = None;
         self.sync_browser_visibility(cx);
+        self.focus_content(window, cx);
         cx.notify();
     }
 
@@ -710,13 +724,17 @@ impl Workspace {
     /// else to the workspace root, so shortcuts such as ⌘K keep working.
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
+        self.focus_content(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() && self.panel == Panel::Chat {
             self.composer
                 .update(cx, |state, cx| state.focus(window, cx));
         } else {
             self.focus_handle.focus(window, cx);
         }
-        cx.notify();
     }
 
     pub(super) fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
