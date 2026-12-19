@@ -178,6 +178,7 @@ pub(super) enum RightDockTab {
 
 /// A running agent process and the turn it is working on, if any.
 struct Live {
+    quota: Option<account_quota::LiveQuota>,
     connection: AgentConnection,
     /// Distinguishes this process from an earlier one under the same key.
     generation: u64,
@@ -401,6 +402,7 @@ pub struct Workspace {
     memories: Vec<Memory>,
     live: HashMap<String, Live>,
     generation: u64,
+    quota_profile_revision: u64,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
     /// Chats being archived because their pull request merged.
@@ -477,6 +479,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+mod account_quota;
 mod agent_requests;
 mod board;
 mod browser;
@@ -787,6 +790,7 @@ impl Workspace {
             memories: Vec::new(),
             live: HashMap::new(),
             generation: 0,
+            quota_profile_revision: 0,
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,

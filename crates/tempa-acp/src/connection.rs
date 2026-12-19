@@ -395,6 +395,10 @@ impl Core {
     }
 
     fn handle_notification(&self, method: &str, params: Option<&Value>) {
+        if method == "auth/status_update" {
+            self.clear_account_quota();
+            return;
+        }
         if method == "quota/status_update" {
             let mut state = lock(&self.state);
             if state.quota_enabled && self.advertises_quota.load(Ordering::SeqCst) {

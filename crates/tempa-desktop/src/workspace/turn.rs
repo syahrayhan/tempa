@@ -186,6 +186,7 @@ impl Workspace {
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
+        let quota_revision = self.quota_profile_revision;
         let (text, editable) = text.into().into_parts();
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
@@ -211,6 +212,9 @@ impl Workspace {
                     // stored native session back, so the turn need not hand
                     // the whole thread over again.
                     let mut native_alive = native_alive;
+                    let bound_quota = needs_connection
+                        .then(|| account_quota::LiveQuota::bind(&turn_choice, &engine))
+                        .flatten();
                     let connection = if needs_connection {
                         // The agent sees the thread's TEMPA_PORT and friends, so
                         // the servers it starts use the worktree's own ports.
@@ -226,13 +230,13 @@ impl Workspace {
                     };
                     let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
                     let blocks = encode_images(&images);
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks))
+                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks)) => {
+                    Ok((plan, connection, blocks, bound_quota)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -248,6 +252,11 @@ impl Workspace {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
+                            if let Some(bound) = bound_quota
+                                && this.quota_profile_revision == quota_revision
+                            {
+                                live.quota = Some(bound);
+                            }
                             live.submitted_draft = editable;
                         }
                     }
@@ -325,6 +334,7 @@ impl Workspace {
                 self.live.insert(
                     key.clone(),
                     Live {
+                        quota: None,
                         connection,
                         generation,
                         thread_id: plan.thread_id.clone(),

@@ -481,6 +481,13 @@ impl Workspace {
 
     /// Re-reads the agent list, keeping the current pick when it still exists.
     pub(super) fn reload_agents(&mut self) {
+        // A sign-in, removal, or replacement invalidates old account readings and
+        // any profile handle captured by a turn still being prepared.
+        self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
+        for live in self.live.values_mut() {
+            live.quota = None;
+            live.connection.forget_account_quota();
+        }
         let current = self.agents.get(self.agent_ix).map(|agent| agent.id.clone());
         let current_provider = self
             .agents
