@@ -85,7 +85,8 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let still_open = this.importer.as_ref().is_some_and(|picker| {
-                    picker.project_id == project_id && picker.agent.id == agent.id
+                    picker.project_id == project_id
+                        && picker.agent.provider_scope() == agent.provider_scope()
                 });
                 if !still_open {
                     return;
@@ -250,6 +251,7 @@ mod tests {
     #[test]
     fn session_detail_shows_the_date_or_the_id() {
         let mut session = ImportableSession {
+            provider_scope: "fixture".into(),
             info: AgentSessionInfo {
                 session_id: "abc".into(),
                 cwd: None,

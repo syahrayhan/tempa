@@ -228,7 +228,7 @@ fn an_exhausted_budget_drops_the_native_session_and_goes_on_without_history() {
     let mut session_a = fx
         .engine
         .store()
-        .find_session(&thread.id, &fx.a.provider, &fx.a.model)
+        .find_session(&thread.id, &fx.a.provider, &fx.a.model, None)
         .unwrap()
         .unwrap();
     session_a.context_window = Some(1_000);
@@ -263,6 +263,7 @@ fn items_that_do_not_fit_the_budget_are_omitted_and_listed() {
     let session_b = tempa_core::ProviderSession {
         id: tempa_core::ProviderSessionId::generate(),
         thread_id: thread.id.clone(),
+        account_id: None,
         provider: fx.b.provider.clone(),
         model: fx.b.model.clone(),
         native_session_id: None,

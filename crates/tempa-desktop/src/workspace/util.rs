@@ -1511,6 +1511,7 @@ mod tests {
         let session = |micros: Option<i64>, currency: Option<&str>| ProviderSession {
             id: tempa_core::ProviderSessionId::generate(),
             thread_id: ThreadId::generate(),
+            account_id: None,
             provider: "claude".into(),
             model: "default".into(),
             native_session_id: None,

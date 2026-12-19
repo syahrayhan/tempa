@@ -118,7 +118,7 @@ impl Workspace {
             .agent
             .as_deref()
             .and_then(|name| self.agent_named(name))
-            .map(|agent| Some((agent.provider.clone(), String::new())));
+            .map(|agent| Some((agent.provider_scope(), String::new())));
         let Some((choice, model)) = self.agent_for(named.unwrap_or(hint)) else {
             self.notice = Some(
                 format!(

@@ -2644,7 +2644,9 @@ impl Workspace {
             open.sessions
                 .iter()
                 .find(|session| {
-                    session.provider == choice.provider && session.model == choice.model
+                    session.provider == choice.provider
+                        && session.account_id.as_deref() == choice.account_id()
+                        && session.model == choice.model
                 })
                 .and_then(|session| Some((session.used_tokens?, session.context_window?)))
         });
@@ -4602,7 +4604,7 @@ mod motion_tests {
             engine
                 .store()
                 .set_setting(
-                    &format!("model_cache:{}", agent.provider),
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
                     &serde_json::to_string(&SessionConfig::default()).unwrap(),
                 )
                 .unwrap();

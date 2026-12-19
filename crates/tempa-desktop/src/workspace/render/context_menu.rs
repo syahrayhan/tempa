@@ -137,7 +137,7 @@ mod tests {
             engine
                 .store()
                 .set_setting(
-                    &format!("model_cache:{}", agent.provider),
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
                     &serde_json::to_string(&tempa_acp::SessionConfig::default()).unwrap(),
                 )
                 .unwrap();
