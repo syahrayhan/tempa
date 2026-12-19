@@ -310,8 +310,8 @@ pub struct Workspace {
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
     transcript_scroll: gpui_kit::ListState,
-    /// Active smooth scroll-to-bottom animation task, cancelled on manual scroll.
-    scroll_anim: Option<gpui_kit::Task<()>>,
+    /// One cancellable animation for both the bottom button and the prompt rail.
+    scroll_anim: Option<(scroll::Destination, gpui_kit::Task<()>)>,
     /// The marker-rail dash under the pointer, whose hover card is open.
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
@@ -476,6 +476,7 @@ mod resume;
 mod review;
 mod rewind;
 mod scripts;
+mod scroll;
 mod ship;
 mod side_chat;
 mod spec;

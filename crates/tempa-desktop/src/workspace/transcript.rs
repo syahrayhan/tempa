@@ -123,7 +123,7 @@ impl Index {
         } else {
             // Include one footer row for working/permission/changes cards. A hint
             // makes scroll position useful before distant messages are measured.
-            state.reset_with_uniform_height(new.entries.len() + 1, px(72.));
+            state.reset_with_uniform_height(new.entries.len() + 1, scroll::ROW_HINT);
             state.set_follow_mode(gpui_kit::FollowMode::Tail);
         }
         *cached = Some(new.clone());
