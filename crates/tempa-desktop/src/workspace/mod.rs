@@ -244,6 +244,7 @@ struct OpenThread {
     project: Project,
     workdir: PathBuf,
     items: Vec<Item>,
+    transcript: transcript::Index,
     sessions: Vec<ProviderSession>,
     changes: Vec<FileChange>,
     branches: Vec<BranchInfo>,
@@ -308,7 +309,7 @@ pub struct Workspace {
     memory_filter: Entity<InputState>,
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
-    transcript_scroll: ScrollHandle,
+    transcript_scroll: gpui_kit::ListState,
     /// Active smooth scroll-to-bottom animation task, cancelled on manual scroll.
     scroll_anim: Option<gpui_kit::Task<()>>,
     /// The marker-rail dash under the pointer, whose hover card is open.
@@ -481,6 +482,7 @@ mod spec;
 mod split;
 mod spotlight;
 mod threads;
+mod transcript;
 mod turn;
 mod util;
 
@@ -704,7 +706,14 @@ impl Workspace {
             memory_edit_input,
             memory_filter,
             memory_query: String::new(),
-            transcript_scroll: ScrollHandle::new(),
+            transcript_scroll: {
+                let state = gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(160.));
+                state.set_scroll_handler(cx.listener(|this, _, _, cx| {
+                    this.scroll_anim = None;
+                    cx.notify();
+                }));
+                state
+            },
             scroll_anim: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
@@ -913,6 +922,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            transcript: transcript::Index::default(),
             sessions: view.sessions,
             changes: Vec::new(),
             branches: Vec::new(),
@@ -959,7 +969,7 @@ impl Workspace {
         });
         self.refresh_side_data(cx);
         self.start_auto_fetch(cx);
-        self.transcript_scroll.scroll_to_bottom();
+        self.scroll_anim = None;
         // A follow-up queued for this thread waits for it to be on screen.
         if self
             .open
@@ -994,10 +1004,8 @@ impl Workspace {
                     return;
                 }
                 if let Some(open) = &mut this.open {
-                    // The changes card sits at the end of the transcript.
-                    if open.changes.len() != changes.len() {
-                        this.transcript_scroll.scroll_to_bottom();
-                    }
+                    // The virtual footer is remeasured when visible; tail-follow
+                    // keeps the changes card in view only if the reader is at the end.
                     open.changes = changes.clone();
                 }
                 if let Some((explorer, _)) = &this.file_explorer {

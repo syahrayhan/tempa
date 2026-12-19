@@ -456,6 +456,7 @@ impl Workspace {
         if !settings.queue_follow_ups {
             self.queue.clear();
         }
+        self.transcript_scroll.remeasure();
         self.settings = settings;
     }
 
