@@ -39,6 +39,12 @@ log.workspace = true
 gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5" }
 wry = "0.57.3"
 
+# Apple's read-only accessibility display preference and change notification.
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "block2"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
