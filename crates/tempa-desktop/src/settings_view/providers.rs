@@ -41,6 +41,13 @@ const QUICK_AUTH: [(&str, &str); 2] = [
     ("glab auth login", "glab auth login"),
 ];
 
+const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
+
+/// Keep ChatGPT sign-in discoverable even before Codex is on the GUI's PATH.
+fn collapse_provider(sign_in_only: bool, id: &str, offline: bool, unavailable: bool) -> bool {
+    !sign_in_only && (offline || (unavailable && id != "codex"))
+}
+
 /// How long a status probe may run before it reports "unknown".
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -820,10 +827,16 @@ impl SettingsView {
             })
             .count();
 
+        let codex = !agent.offline && agent.id == "codex";
         let (dot_color, badge, badge_color) = if agent.offline {
             (look.faint, "Offline demo".to_owned(), look.muted)
         } else if unavailable {
-            (look.faint, "Not installed".to_owned(), look.faint)
+            let badge = if codex {
+                "Setup needed"
+            } else {
+                "Not installed"
+            };
+            (look.faint, badge.to_owned(), look.faint)
         } else if managed {
             if accounts.is_empty() {
                 (look.muted, "No accounts".to_owned(), look.muted)
@@ -877,7 +890,11 @@ impl SettingsView {
                             .text_sm()
                             .font_medium()
                             .when(unavailable, |d| d.text_color(muted))
-                            .child(agent.label.clone()),
+                            .child(if codex {
+                                "Codex (ChatGPT)".to_owned()
+                            } else {
+                                agent.label.clone()
+                            }),
                     )
                     .child(
                         div()
@@ -973,6 +990,19 @@ impl SettingsView {
                 },
             );
 
+        let header = v_flex().child(header).when(codex, |col| {
+            let hint = if unavailable {
+                "Tempa needs the Codex CLI and Node.js (npx) on your PATH. Once both are available, choose Refresh."
+            } else {
+                "Choose Add account for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
+            };
+            col.child(v_flex().px_3p5().pb_3().gap_1p5()
+                .child(div().text_xs().text_color(muted).child(hint))
+                .when(unavailable, |help| help.child(h_flex().child(
+                    Button::new("codex-setup-guide").small().outline().label("Codex setup guide")
+                        .on_click(|_, _, cx| cx.open_url(CODEX_SETUP_URL)),
+                ))))
+        });
         if !multi_account || accounts.is_empty() {
             return header.into_any_element();
         }
@@ -1218,17 +1248,19 @@ impl SettingsView {
     /// agents tucked into a collapsible disclosure in full Settings.
     pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::new(cx);
-        let mut active_cards = Vec::new();
+        let mut visible_cards = Vec::new();
+        let mut has_installed_agents = false;
         let mut inactive_rows = Vec::new();
         for agent in &self.agents {
             let probe = self.auth.get(&agent.id);
             let unavailable =
                 !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
             let row = self.render_agent_row(agent, &look, cx);
-            if !self.sign_in_only && (agent.offline || unavailable) {
+            has_installed_agents |= !agent.offline && !unavailable;
+            if collapse_provider(self.sign_in_only, &agent.id, agent.offline, unavailable) {
                 inactive_rows.push(row);
             } else {
-                active_cards.push(card(&look, vec![row]));
+                visible_cards.push(card(&look, vec![row]));
             }
         }
         let refresh = Button::new("providers-refresh")
@@ -1263,7 +1295,7 @@ impl SettingsView {
             .then(|| self.render_active_auth_terminal(&look, cx))
             .flatten();
 
-        let no_installed_agents = !self.sign_in_only && active_cards.is_empty();
+        let no_installed_agents = !self.sign_in_only && !has_installed_agents;
         let body = v_flex()
             .gap_3()
             .when(no_installed_agents, |col| {
@@ -1278,7 +1310,7 @@ impl SettingsView {
                 col.child(help)
             })
             .children(active_signin)
-            .children(active_cards)
+            .children(visible_cards)
             .children(inactive_disclosure)
             .into_any_element();
 
@@ -1860,6 +1892,68 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    #[test]
+    fn chatgpt_setup_stays_visible_even_before_codex_is_detected() {
+        assert!(!collapse_provider(false, "codex", false, true));
+        assert!(!collapse_provider(false, "codex", false, false));
+        assert!(collapse_provider(false, "gemini", false, true));
+        assert!(collapse_provider(false, "tempa-demo", true, false));
+        assert!(!collapse_provider(false, "opencode", false, false));
+        assert!(!collapse_provider(true, "gemini", false, true));
+    }
+
+    #[gpui_kit::test]
+    fn settings_offers_setup_then_add_account_without_expanding_hidden_agents(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::Engine;
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let mut view = None;
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine, None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.agents = this
+                    .engine
+                    .agents()
+                    .into_iter()
+                    .filter(|a| a.id == "codex")
+                    .collect();
+                this.agents[0].available = false;
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("codex-setup-guide").is_some());
+            assert!(window.try_find("add-account-codex").is_none());
+
+            // A completed refresh now sees both components. Never launch a real login.
+            view.update(app, |this, cx| {
+                this.agents[0].available = true;
+                this.auth.insert(
+                    "codex".into(),
+                    AuthProbe {
+                        cli: Some(PathBuf::from("codex")),
+                        status: AuthStatus::SignedOut,
+                    },
+                );
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(window.try_find("codex-setup-guide").is_none());
+            assert!(window.try_find("add-account-codex").is_some());
+        })
+        .unwrap();
     }
 
     #[test]

@@ -40,6 +40,14 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 - **Agents Managing Chats**: With **Let agents start and message chats** on, Tempa's MCP server lets an agent start chats in its own project (each in its own worktree by default), send them work, check on them and wait for their replies (`create_chat`, `send_message`, `chat_status`, `wait_for_chat`). The open app runs each queued message once the chat is idle.
 - **Runtime & Interaction Modes**: Choose between `Approval`, `Auto-edits` (strictly scoped to verified file edits), `Auto`, and `Full access`, paired with `Default` or `Plan` interaction modes.
 
+### Use multiple ChatGPT accounts with Codex
+
+1. Make sure the [Codex CLI](https://developers.openai.com/codex/cli/) and Node.js (including `npx`) are on your PATH. Open **Settings → Providers → Codex (ChatGPT)** and choose **Refresh** after setup. If you changed PATH while Tempa was open, restart Tempa.
+2. Choose **Add account** and sign in with your ChatGPT account in the browser opened by Codex. Repeat **Add account** for each additional login. Tempa gives each account a separate Codex home.
+3. In a new chat's agent picker, choose **Codex (Account 1)** or the label of the account you want. The plain **Codex** entry still uses your terminal login.
+
+This connects a ChatGPT account to the Codex agent. It doesn't import your ChatGPT web chats or require an OpenAI API key. [How Codex sign-in works](https://developers.openai.com/codex/auth/).
+
 ### Git, Worktrees, Diff Review & Pull Requests
 - **Isolated Git Worktrees** (`tempa-git`): Spin up per-thread worktrees (or work directly in project root) with optional start-from-remote and background auto-fetch.
 - **Unified & Split Diff Review**: Inspect every changed file, filter paths, hide test files, revert individual hunks or entire files, add inline **Review Comments** and send them straight back to the agent, commit (with protected-branch guard), and push safely.

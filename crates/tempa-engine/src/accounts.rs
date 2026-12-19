@@ -521,6 +521,45 @@ mod tests {
     }
 
     #[test]
+    fn codex_chat_choices_use_the_same_private_home_as_each_login() {
+        let (_data, engine) = engine();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        let personal = engine.add_provider_account("codex", "Personal").unwrap();
+        let choices = engine.workspace_agents();
+        let codex: Vec<_> = choices
+            .iter()
+            .filter(|choice| choice.provider == "codex")
+            .collect();
+        assert_eq!(codex.len(), 3);
+        assert_eq!(codex[0].id, "codex");
+        assert!(codex[0].account.is_none());
+        assert!(env_of(codex[0], "CODEX_HOME").is_none());
+
+        for (account, choice) in [work, personal].iter().zip(&codex[1..]) {
+            assert_eq!(choice.id, format!("codex@{}", account.id));
+            assert_eq!(choice.label, format!("Codex ({})", account.label));
+            let dir = engine.provider_account_dir(account).unwrap();
+            let profile = tempa_acp::Profile {
+                dir: Some(&dir),
+                mode: tempa_acp::AuthMode::OfficialCli,
+            };
+            let login = tempa_acp::login_command("codex", Path::new("codex"), &profile).unwrap();
+            assert_eq!(login.args, ["login"]);
+            assert!(
+                login
+                    .env
+                    .iter()
+                    .any(|(k, v)| k == "CODEX_HOME" && Path::new(v) == dir)
+            );
+            assert_eq!(env_of(choice, "CODEX_HOME"), dir.to_str());
+        }
+        assert_ne!(
+            env_of(codex[1], "CODEX_HOME"),
+            env_of(codex[2], "CODEX_HOME")
+        );
+    }
+
+    #[test]
     fn workspace_agents_expand_all_accounts_across_providers() {
         let (_d, engine) = engine();
         let a1 = engine.add_provider_account("antigravity", "Work").unwrap();
