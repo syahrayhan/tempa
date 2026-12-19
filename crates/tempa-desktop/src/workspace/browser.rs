@@ -212,11 +212,12 @@ mod tests {
                 .unwrap()
                 .id
         });
+        // A cached catalog keeps the test from opening a real provider session.
         for agent in engine.workspace_agents() {
             engine
                 .store()
                 .set_setting(
-                    &format!("model_cache:{}", agent.provider),
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
                     &serde_json::to_string(&SessionConfig::default()).unwrap(),
                 )
                 .unwrap();
