@@ -4487,9 +4487,11 @@ mod motion_tests {
         let project_dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(data.path()).unwrap();
         let project = engine.add_project(project_dir.path()).unwrap();
-        engine
-            .create_thread(&project.id, "Motion fixture", Isolation::ProjectRoot)
-            .unwrap();
+        let threads = ["Motion fixture", "Motion split fixture"].map(|name| {
+            engine
+                .create_thread(&project.id, name, Isolation::ProjectRoot)
+                .unwrap()
+        });
         // Keep the test independent of any agents installed on the runner.
         for agent in engine.workspace_agents() {
             engine
@@ -4522,6 +4524,14 @@ mod motion_tests {
             assert!(!ws.read(app).sidebar_open);
             window.click("toggle-sidebar", app);
             assert!(ws.read(app).sidebar_open);
+
+            ws.update(app, |view, cx| {
+                let current = &view.open.as_ref().unwrap().thread.id;
+                let other = threads.iter().find(|thread| thread.id != *current).unwrap();
+                view.open_split(&other.id, cx);
+            });
+            window.click("split-close", app);
+            assert!(window.try_find("split-close").is_none());
 
             window.click("open-palette", app);
             assert!(window.try_find("palette-overlay").is_some());
