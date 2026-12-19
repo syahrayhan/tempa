@@ -1,421 +1,104 @@
 <!doctype html>
-<html lang="en" class="no-js">
+<html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tempa · Forge software with every AI coding agent</title>
-<meta name="claude:search" content="An animated landing page for Tempa, a native desktop workspace for AI coding agents. Visitors watch a mock app thread, switch agents, click through feature demos, try a command palette and recolor the page with theme presets. Dark forge look with a copper accent, like a developer tool product site.">
-<meta name="color-scheme" content="dark">
-<meta name="description" content="Tempa is a native Rust desktop workspace that runs Claude Code, Codex, Gemini CLI, Antigravity and more over the Agent Client Protocol, with isolated worktrees, diff review and code-anchored memory.">
-<meta name="theme-color" content="#0b0d10">
-<meta property="og:title" content="Tempa · Forge software with every AI coding agent">
-<meta property="og:description" content="A local-first, native Rust AI coding workspace built on GPUI.">
-<meta property="og:type" content="website">
-<link rel="icon" type="image/png" href="assets/favicon.png">
-<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600;700&amp;display=swap">
-<link rel="stylesheet" href="styles.css">
-<script>document.documentElement.classList.remove('no-js')</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0d1212">
+  <title>Tempa | A native workbench for AI coding agents</title>
+  <meta name="description" content="Hand a coding thread between ACP agents, isolate it in a Git worktree and review the patch in Tempa, an open-source Rust desktop app.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Tempa | Switch agents. Keep the thread.">
+  <meta property="og:description" content="A local-first workbench for developers who use more than one coding agent. Follow a task from the first prompt to the final diff.">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
 </head>
-<body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
-    <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></symbol>
-    <symbol id="i-swap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"/></symbol>
-    <symbol id="i-branch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="7" r="2.5"/><path d="M6 7.5v9M18 9.5c0 5-6 4-12 7"/></symbol>
-    <symbol id="i-diff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 12v6M9 15h6"/></symbol>
-    <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></symbol>
-    <symbol id="i-split" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a3 3 0 0 0 3 3h6a3 3 0 0 1 3 3v6M12 12v9M6 3h0M18 21h0"/><circle cx="6" cy="3" r="1.5"/><circle cx="12" cy="21" r="1.5"/><circle cx="18" cy="21" r="1.5"/></symbol>
-    <symbol id="i-term" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
-    <symbol id="i-pr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3l-3 3 3 3"/></symbol>
-    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
-    <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/></symbol>
-    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
-    <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18h2"/></symbol>
-    <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
-    <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
-    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
-    <symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/></symbol>
-    <symbol id="i-msg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
-    <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
-    <symbol id="i-ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
-    <symbol id="i-brain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3h0a2 2 0 0 0 3-1.7V5.7A2 2 0 0 0 9 4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3h0a2 2 0 0 1-3-1.7"/></symbol>
-  </defs>
-</svg>
-
-<div class="progress" id="progress" aria-hidden="true"></div>
-
-<header class="nav" id="nav">
-  <div class="wrap">
-    <a class="brand" href="#top" aria-label="Tempa home"><img src="assets/logo.webp" alt="" width="32" height="32">tempa</a>
-    <nav class="nav-links" id="navlinks" aria-label="Main">
-      <a href="#agents">Agents</a>
-      <a href="#features">Features</a>
-      <a href="#palette">Palette</a>
-      <a href="#themes">Themes</a>
-      <a href="#roadmap">Roadmap</a>
-    </nav>
-    <a class="btn btn-ghost btn-sm gh" href="https://github.com/syahrayhan/tempa" target="_blank" rel="noopener">GitHub<svg aria-hidden="true"><use href="#i-ext"/></svg></a>
-    <button class="menu-btn" id="menubtn" aria-label="Open menu" aria-expanded="false" aria-controls="navlinks"><span></span></button>
+<body id="top">
+<svg class="sprites" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><defs>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M6 18 18 6m-9 0h9v9"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 6v12m0-4c0-4 11-1 11-8"/><circle cx="6" cy="4.5" r="2"/><circle cx="6" cy="19.5" r="2"/><circle cx="17" cy="4.5" r="2"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 7 5 5-5 5m8 0h7"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><path d="M4 7h8m-4-4v8m4 6h8"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M8 3h8l-1 7 4 4H5l4-4-1-7Zm4 11v7"/></symbol>
+  <symbol id="i-handoff" viewBox="0 0 24 24"><path d="M3 8h17l-4-4m5 12H4l4 4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="m16 16 5 5m-4-11a7 7 0 1 1-14 0 7 7 0 0 1 14 0"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM4 16V3h12"/></symbol>
+  <symbol id="i-circle" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+  <symbol id="i-aperture" viewBox="0 0 24 24"><path d="M3 7h6l3 5h9m-18 5h6l3-5m4-9 5 9-5 9"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M4 12h16m-8-8v16"/></symbol>
+</defs></svg>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="frame mast-inner">
+  <a class="brand" href="#top" aria-label="Tempa home"><img src="assets/logo.webp" alt="" width="32" height="32"><span>Tempa</span></a>
+  <nav aria-label="Main"><a href="#workflow">Workflow</a><a href="#architecture">Architecture</a><a href="#get-started">Build</a></nav>
+  <a class="source" href="https://github.com/syahrayhan/tempa">GitHub <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-external"/></svg></a>
+</div></header>
+<main id="main">
+<section class="hero" aria-labelledby="hero-title"><div class="frame hero-grid">
+  <div class="hero-copy"><span class="eyebrow"><span class="rule"></span>TEMPA / NATIVE AGENT WORKSPACE</span>
+    <h1 id="hero-title">Switch agents.<br><em>Keep the thread.</em></h1>
+    <p>Take a coding task from Claude Code to Codex without starting over. Give it a Git worktree, then review the patch in one native desktop app.</p>
+    <div class="actions"><a class="cta primary" href="#get-started">Build Tempa <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></a><a class="text-link" href="#workflow">Try the workflow <span aria-hidden="true">↓</span></a></div>
+    <div class="hero-spec"><span class="signal"></span> Open source <span aria-hidden="true">/</span> Rust + GPUI</div>
   </div>
-</header>
-
-<main id="top">
-<!-- HERO -->
-<section class="hero">
-  <div class="hero-bg" aria-hidden="true"><div class="grid"></div><div class="ember"></div></div>
-  <div class="wrap">
-    <div class="hero-top">
-      <div class="anvil" aria-hidden="true">
-        <img src="assets/logo.webp" alt="" width="88" height="88">
-        <i class="spark" style="--sx:-38px;--sd:0s"></i><i class="spark" style="--sx:22px;--sd:.5s"></i><i class="spark" style="--sx:-12px;--sd:1s"></i><i class="spark" style="--sx:40px;--sd:1.5s"></i><i class="spark" style="--sx:-28px;--sd:1.9s"></i>
-      </div>
-      <span class="pill"><b>tempa</b> to forge, to shape by hammer and fire</span>
-      <h1>Forge software with <span class="swap" id="swap"><span>Claude Code</span></span>in one native workspace.</h1>
-      <p class="lead">Tempa runs your AI coding agents side by side over the open Agent Client Protocol. Hand a thread from one agent to another mid-conversation, give every thread its own Git worktree, and review every change before it lands. Written in Rust, rendered on the GPU, local-first.</p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/syahrayhan/tempa" target="_blank" rel="noopener">Get Tempa on GitHub<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
-        <a class="btn btn-ghost" href="#features">See what it does</a>
-      </div>
-      <div class="hero-meta"><span><i></i>Rust + GPUI</span><span><i></i>ACP v1 over stdio</span><span><i></i>Local SQLite, no cloud</span><span><i></i>Apache-2.0</span></div>
-    </div>
-
-    <div class="mock rv" id="mock" role="img" aria-label="Tempa app: a thread where an agent plans, runs tests and edits a file, with an agent picker in the composer">
-      <div class="mock-bar"><div class="dots"><i></i><i></i><i></i></div><span class="title">tempa · acme-api</span><span class="kbd">⌘K</span></div>
-      <div class="mock-body">
-        <aside class="side" aria-hidden="true">
-          <h4>Needs attention</h4>
-          <div class="thread"><i class="st attn"></i>Fix flaky e2e login<small>2m</small></div>
-          <h4>Working</h4>
-          <div class="thread active"><i class="st working"></i>Rate-limit uploads<small>now</small></div>
-          <div class="thread"><i class="st working"></i>↳ Write load tests<small>sub</small></div>
-          <h4>Idle</h4>
-          <div class="thread"><i class="st done"></i>Memory guide docs<small>1h</small></div>
-          <div class="thread"><i class="st idle"></i>Migrate to axum 0.8<small>3h</small></div>
-          <div class="thread"><i class="st idle"></i>Audit CORS headers<small>1d</small></div>
-        </aside>
-        <div class="chat">
-          <div class="chat-scroll" id="stream">
-            <div class="bubble step" data-s="0">Add rate limiting to the /upload route, 20 requests a minute per key.</div>
-            <div class="thought step" data-s="1"><svg aria-hidden="true"><use href="#i-spark"/></svg>Thought for 4s</div>
-            <div class="plan step" data-s="1">
-              <div data-p="2"><span class="cb"><svg><use href="#i-check"/></svg></span><span>Read the upload handler and middleware</span></div>
-              <div data-p="4"><span class="cb"><svg><use href="#i-check"/></svg></span><span>Add a token bucket per API key</span></div>
-              <div data-p="5"><span class="cb"><svg><use href="#i-check"/></svg></span><span>Run the test suite</span></div>
-            </div>
-            <div class="tool step" data-s="3"><span class="tag">Edited</span><span class="file">src/api/upload.rs</span><span class="add">+18</span><span class="del">−3</span></div>
-            <div class="tool step" data-s="5"><span class="tag">Ran</span>cargo test upload<span class="add">✓ 14 passed</span></div>
-            <div class="step" data-s="6"><span class="mem-chip"><svg width="12" height="12" aria-hidden="true"><use href="#i-pin"/></svg>Used 2 project memories</span></div>
-            <div class="step" data-s="6">Done. Uploads now return 429 after 20 requests a minute per key. The diff is ready in Review.</div>
-            <div class="handoff-note step" id="handoff" hidden><svg aria-hidden="true"><use href="#i-swap"/></svg><span id="handoff-text"></span></div>
-          </div>
-          <div class="composer">
-            <div class="ph">Ask the agent to change, explain or run something<span class="caret"></span></div>
-            <div class="comp-row" role="group" aria-label="Pick an agent">
-              <button class="agent-chip" aria-pressed="true" data-agent="0"><span class="mono-ic" style="background:#f0a875">CC</span>Claude Code</button>
-              <button class="agent-chip" aria-pressed="false" data-agent="1"><span class="mono-ic" style="background:#9fb4c7">Cx</span>Codex</button>
-              <button class="agent-chip" aria-pressed="false" data-agent="2"><span class="mono-ic" style="background:#a8c7fa">Gm</span>Gemini CLI</button>
-              <button class="agent-chip" aria-pressed="false" data-agent="3"><span class="mono-ic" style="background:#c9d1d9">OC</span>OpenCode</button>
-              <div class="comp-meta"><span class="model" id="model">Claude Opus 4.6 · high</span><span class="send" aria-hidden="true"><svg><use href="#i-up"/></svg></span></div>
-            </div>
-          </div>
-          <div class="branch"><svg aria-hidden="true"><use href="#i-branch"/></svg>tempa/rate-limit-uploads · worktree</div>
-        </div>
-      </div>
-    </div>
-    <p class="mock-hint">Pick another agent in the composer to hand the thread over</p>
-  </div>
-</section>
-
-<!-- AGENTS -->
-<section class="agents" id="agents">
-  <div class="wrap agents-head">
-    <div><span class="eyebrow">Supported agents</span><h2 class="rv">Every agent you already use.</h2></div>
-    <p class="rv" style="--d:.1s">Built-in presets launch each vendor’s own CLI. Your sign-ins stay in that CLI, with more than one account per provider when you need it.</p>
-  </div>
-  <div class="marquee" aria-label="Agents Tempa can run">
-    <div class="track" id="track1"></div>
-    <div class="track rev" id="track2" aria-hidden="true"></div>
-  </div>
-  <p class="agents-note wrap">Names are shown to describe compatibility. Tempa is an independent open-source project and is not affiliated with these vendors.</p>
-</section>
-
-<!-- FEATURES -->
-<section class="sec" id="features">
-  <div class="wrap">
-    <span class="eyebrow">The power of Tempa</span>
-    <h2 class="rv">One thread, many agents, zero lost context.</h2>
-    <p class="lead rv" style="--d:.08s">Five things Tempa does that a single-vendor chat window can’t. Click through, or let them play.</p>
-
-    <div class="tabs-wrap">
-      <div class="tablist" role="tablist" aria-label="Tempa features" id="tablist">
-        <button class="tab" role="tab" id="tab-0" aria-controls="panel-0" aria-selected="true"><span class="t"><svg aria-hidden="true"><use href="#i-swap"/></svg>Cross-agent handoff</span><span class="d">Switch providers or models mid-thread. Tempa carries the history over within a budget, with no summarization drift.</span><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-1" aria-controls="panel-1" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-branch"/></svg>Worktree per thread</span><span class="d">Each thread can run in its own Git worktree, with shadow checkpoints you can restore in one click.</span><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-2" aria-controls="panel-2" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-diff"/></svg>Review that talks back</span><span class="d">Unified or split diffs, hunk-level revert, and inline comments sent straight back to the agent.</span><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-3" aria-controls="panel-3" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-pin"/></svg>Code-anchored memory</span><span class="d">Project notes pinned to tree-sitter symbols. Change the code and Tempa flags the note as stale.</span><i class="bar"></i></button>
-        <button class="tab" role="tab" id="tab-4" aria-controls="panel-4" aria-selected="false" tabindex="-1"><span class="t"><svg aria-hidden="true"><use href="#i-split"/></svg>Fork and /delegate</span><span class="d">Fork any thread or hand parallel subtasks to subagent threads, and track them from the parent.</span><i class="bar"></i></button>
-      </div>
-
-      <div class="stage rv" style="--d:.1s">
-        <!-- handoff -->
-        <div class="panel on" role="tabpanel" id="panel-0" aria-labelledby="tab-0">
-          <div class="panel-label"><span class="kbd">/agent codex</span>mid-thread switch</div>
-          <div class="ho">
-            <div class="ho-line" aria-hidden="true"></div>
-            <span class="packet" aria-hidden="true">history · 38 msgs</span>
-            <div class="ho-node live" id="ho-a"><span class="logo" style="--hue:#f0a875">CC</span>Claude Code</div>
-            <div class="ho-node"><span class="logo" style="--hue:#9fb4c7">Cx</span>Codex</div>
-            <div class="ho-node"><span class="logo" style="--hue:#a8c7fa">Gm</span>Gemini CLI</div>
-          </div>
-          <div class="ho-foot">
-            <div class="mini"><b>Budgeted</b>Fits the next model’s context.</div>
-            <div class="mini"><b>Lossless</b>Real messages, not a summary.</div>
-            <div class="mini"><b>Live config</b>Models, modes and effort per agent.</div>
-          </div>
-        </div>
-        <!-- worktrees -->
-        <div class="panel" role="tabpanel" id="panel-1" aria-labelledby="tab-1" hidden>
-          <div class="panel-label"><span class="kbd">main</span>protected · threads branch off safely</div>
-          <div class="wt">
-            <svg class="tree" viewBox="0 0 560 260" role="img" aria-label="Three threads branching off main into their own worktrees">
-              <path class="path" d="M20 130 H540" stroke="#4a5160"/>
-              <path class="path" style="--dl:.3s;stroke:var(--ac)" d="M90 130 C140 130 140 50 200 50 H520"/>
-              <path class="path" style="--dl:.6s" d="M170 130 C220 130 220 210 280 210 H520" stroke="#7cc4e8"/>
-              <path class="path" style="--dl:.9s" d="M300 130 C340 130 340 90 380 90 H520" stroke="#22c55e"/>
-              <circle class="node" style="--dl:.2s" cx="90" cy="130" r="6" fill="#f3f5f8"/>
-              <circle class="node" style="--dl:.5s" cx="170" cy="130" r="6" fill="#f3f5f8"/>
-              <circle class="node" style="--dl:.8s" cx="300" cy="130" r="6" fill="#f3f5f8"/>
-              <circle class="node" style="--dl:1.2s;fill:var(--bg2);stroke:var(--ac);stroke-width:2.5" cx="300" cy="50" r="7"/>
-              <circle class="node" style="--dl:1.4s;fill:var(--bg2);stroke:var(--ac);stroke-width:2.5" cx="420" cy="50" r="7"/>
-              <circle class="node" style="--dl:1.5s;fill:var(--bg2);stroke:#7cc4e8;stroke-width:2.5" cx="400" cy="210" r="7"/>
-              <circle class="node" style="--dl:1.7s;fill:var(--bg2);stroke:#22c55e;stroke-width:2.5" cx="460" cy="90" r="7"/>
-              <text x="20" y="160">main</text>
-              <text x="210" y="36">tempa/rate-limit-uploads</text>
-              <text x="290" y="238">tempa/fix-e2e-login</text>
-              <text x="388" y="78">tempa/cors-audit</text>
-              <text x="430" y="40" style="fill:var(--fg3)">checkpoint</text>
-            </svg>
-          </div>
-          <div class="ho-foot">
-            <div class="mini"><b>Isolated</b>Agents never collide on files.</div>
-            <div class="mini"><b>Checkpoints</b>Restore any snapshot.</div>
-            <div class="mini"><b>Guarded</b>No commits to protected branches.</div>
-          </div>
-        </div>
-        <!-- review -->
-        <div class="panel" role="tabpanel" id="panel-2" aria-labelledby="tab-2" hidden>
-          <div class="diff">
-            <div class="diff-h"><svg width="14" height="14" aria-hidden="true"><use href="#i-diff"/></svg>src/api/upload.rs<span class="add">+18</span><span class="del">−3</span></div>
-            <button class="dl" data-line="1"><span class="n">41</span><span class="s"> </span>pub async fn upload(State(app): State&lt;App&gt;, key: ApiKey,</button>
-            <button class="dl r" data-line="2"><span class="n">42</span><span class="s">−</span>    // TODO: limit abuse</button>
-            <button class="dl a" data-line="3"><span class="n">42</span><span class="s">+</span>    let bucket = app.limits.bucket(&amp;key, 20, MINUTE);</button>
-            <button class="dl a" data-line="4"><span class="n">43</span><span class="s">+</span>    if !bucket.try_take() {</button>
-            <button class="dl a" data-line="5"><span class="n">44</span><span class="s">+</span>        return Err(ApiError::TooManyRequests);</button>
-            <button class="dl a" data-line="6"><span class="n">45</span><span class="s">+</span>    }</button>
-            <div class="comment" id="comment">
-              <b>Your comment</b><div style="color:var(--fg2);margin-top:2px">Read the limit from config instead of hard-coding 20.</div>
-              <div class="row"><span class="sent" id="sent"><svg width="13" height="13" aria-hidden="true"><use href="#i-check"/></svg>Sent to Claude Code</span><button class="btn btn-primary btn-sm" id="sendc">Send to agent<svg aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
-            </div>
-          </div>
-          <div class="hint"><svg aria-hidden="true"><use href="#i-msg"/></svg>Click a line to leave a review comment</div>
-        </div>
-        <!-- memory -->
-        <div class="panel" role="tabpanel" id="panel-3" aria-labelledby="tab-3" hidden>
-          <div class="panel-label"><span class="kbd">/remember</span>notes every agent in the project reads</div>
-          <div class="memgrid">
-<div class="code" aria-label="Code with the anchored function highlighted"><span class="c">// src/api/upload.rs</span>
-<span class="k">pub async fn</span> <span class="f anchor">upload</span>(…) {
-    <span class="k">let</span> limit = <span class="chg" id="chg">20</span>;
-    <span class="f">store</span>(<span class="s">"blobs"</span>, body).<span class="k">await</span>
-}</div>
-            <div class="memcard" id="memcard">
-              <div class="top"><span class="sym">⚓ fn upload</span><span class="badge fresh" id="badge">● Fresh</span></div>
-              <div>Uploads are capped at 20 per minute per key. Keep this in sync with the docs.</div>
-              <button class="btn btn-ghost btn-sm" id="editcode" style="align-self:flex-start">Change the code</button>
-            </div>
-          </div>
-          <div class="hint"><svg aria-hidden="true"><use href="#i-brain"/></svg>Notes follow symbols, not line numbers</div>
-        </div>
-        <!-- delegate -->
-        <div class="panel" role="tabpanel" id="panel-4" aria-labelledby="tab-4" hidden>
-          <div class="dg">
-            <div class="dg-parent"><span class="cmd">/delegate</span>Ship rate limiting: tests, docs and a load check</div>
-            <div class="dg-kids">
-              <div class="kid" style="--hue:#f0a875"><span>Write integration tests</span><small>Claude Code</small><span class="meter"><i style="--w:100%;--t:2.2s"></i></span></div>
-              <div class="kid" style="--hue:#9fb4c7"><span>Update the API docs</span><small>Codex</small><span class="meter"><i style="--w:72%;--t:2.8s"></i></span></div>
-              <div class="kid" style="--hue:#a8c7fa"><span>Run a load check</span><small>Gemini CLI</small><span class="meter"><i style="--w:45%;--t:3.2s"></i></span></div>
-            </div>
-          </div>
-          <div class="hint"><svg aria-hidden="true"><use href="#i-split"/></svg>Child threads report back to the parent when they finish</div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- PALETTE -->
-<section class="sec pal-sec" id="palette">
-  <div class="wrap pal-grid">
-    <div>
-      <span class="eyebrow">Keyboard first</span>
-      <h2 class="rv">Everything is one keystroke away.</h2>
-      <p class="lead rv" style="--d:.08s">The command palette searches every thread and message instantly with SQLite FTS5, and slash commands drive the agent without leaving the composer. Try it here.</p>
-      <ul class="pts">
-        <li class="rv"><svg aria-hidden="true"><use href="#i-search"/></svg><span><b>⌘K</b> palette and global search across all threads</span></li>
-        <li class="rv" style="--d:.06s"><svg aria-hidden="true"><use href="#i-zap"/></svg><span><b>Workflows</b>: named prompts you fire with your own trigger</span></li>
-        <li class="rv" style="--d:.12s"><svg aria-hidden="true"><use href="#i-term"/></svg><span><b>⌘J</b> terminal, <b>⌘B</b> explorer, <b>⌘\</b> sidebar</span></li>
-      </ul>
-    </div>
-    <div class="rv" style="--d:.1s">
-      <div class="palette">
-        <label class="pal-in"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">Search commands</span><input id="palq" type="text" autocomplete="off" spellcheck="false" placeholder="Type / to filter commands, try /de" role="combobox" aria-expanded="true" aria-controls="pallist" aria-autocomplete="list"><span class="kbd" id="palkbd">⌘K</span></label>
-        <ul class="pal-list" id="pallist" role="listbox" aria-label="Commands"></ul>
-        <div class="pal-foot"><span>↑↓ move</span><span>↵ run</span><span>esc clear</span></div>
-      </div>
-      <div class="pal-toast" id="paltoast" aria-live="polite"></div>
-    </div>
-  </div>
-</section>
-
-<!-- BENTO -->
-<section class="sec" id="more">
-  <div class="wrap">
-    <span class="eyebrow">Built in, not bolted on</span>
-    <h2 class="rv">The whole workbench, in one window.</h2>
-    <div class="bento">
-      <article class="card w4 wide-m rv">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-term"/></svg></div>
-        <h3>Multi-tab terminal</h3>
-        <p>A native PTY with a VT100 emulator, tabs per working directory, right under the chat.</p>
-        <div class="term-tabs" aria-hidden="true"><span class="on">zsh · rate-limit</span><span>zsh · main</span><span>+</span></div>
-        <div class="term" id="term" aria-label="Terminal demo"></div>
+  <figure class="instrument"><div class="art-stage"><img src="assets/forge-stack.svg" width="600" height="410" alt="Three glass layers aligned around a glowing core, illustrating context, worktree and review."></div>
+    <figcaption><span>Fig 01.</span> Anatomy of a thread <i></i> <b>EXPLODED VIEW</b></figcaption>
+  </figure>
+</div></section>
+<section class="agents" id="agents" aria-label="Compatible coding agents"><div class="frame agents-inner"><span class="small-label">Connect via ACP</span><ul><li><b class="provider-mark claude" aria-hidden="true">✳</b>Claude Code</li><li><b class="provider-mark" aria-hidden="true">›_</b>Codex</li><li><b class="provider-mark gem" aria-hidden="true">✦</b>Gemini CLI</li><li><b class="provider-mark open" aria-hidden="true">◧</b>OpenCode</li><li class="custom">+ Custom ACP</li></ul></div></section>
+<section class="workflow light" id="workflow" aria-labelledby="workflow-title"><div class="frame" id="features">
+  <span class="eyebrow"><span class="rule"></span>01 / INTERACTIVE WALKTHROUGH</span>
+  <div class="section-heading"><h2 id="workflow-title">Inside a single <em>thread.</em></h2><p>A notes app says “Saved” too soon. Follow that fix from the first handoff to the decision worth keeping.</p></div>
+  <div class="bench" id="bench">
+    <div class="bench-bar"><span><i class="signal"></i> Guided example</span><button id="palette-trigger" type="button" class="palette-trigger js-only"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"/></svg> Find a step <kbd>/</kbd></button></div>
+    <nav id="step-nav" aria-label="Walkthrough steps"><a id="step-0" href="#scene-0"><small>01</small> Handoff</a><a id="step-1" href="#scene-1"><small>02</small> Worktree</a><a id="step-2" href="#scene-2"><small>03</small> Review</a><a id="step-3" href="#scene-3"><small>04</small> Memory</a></nav>
+    <div class="scenes">
+      <article id="scene-0" class="scene" tabindex="-1" aria-labelledby="scene-title-0">
+        <div class="scene-copy"><div class="scene-index"><span>01</span> / 04</div><h3 id="scene-title-0">Pass the conversation, not a recap.</h3><p>Switch providers without rewriting the brief. Tempa fits messages from the thread into the next agent’s context budget.</p><button type="button" data-action="0" class="demo-action js-only">Pass to Codex <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button></div>
+        <div class="device" aria-label="Handoff example"><div class="device-bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><span>notebook / draft-save</span><span class="device-light" aria-hidden="true"></span></div><div class="device-main"><div class="device-section"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-handoff"/></svg> Handoff preview</span><span>01</span></div><div class="msg"><small>YOU · TASK BRIEF</small>Don’t show “Saved” until the draft is on disk.</div><div class="railrow"><b class="chip">CC</b><span>Claude Code<small>Located the save handler</small></span></div><div class="railrow next"><b class="chip">Cx</b><span>Codex<small id="handoff-state">Ready to take the thread</small></span></div></div><div class="device-status" id="output-0" aria-live="polite">Active agent: Claude Code</div></div>
       </article>
-      <article class="card w2 rv" style="--d:.06s">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-pr"/></svg></div>
-        <h3>Pull requests and CI</h3>
-        <p>List PRs and MRs, check CI, check out branches and open new ones through gh or glab.</p>
-        <div class="checks" aria-hidden="true"><div><i class="dot ok"></i>fmt<small>9s</small></div><div><i class="dot ok"></i>clippy<small>1m 12s</small></div><div><i class="dot" id="ci3"></i>test<small id="ci3t">running</small></div></div>
+      <article id="scene-1" class="scene" tabindex="-1" aria-labelledby="scene-title-1">
+        <div class="scene-copy"><div class="scene-index"><span>02</span> / 04</div><h3 id="scene-title-1">Let the fix have its own checkout.</h3><p>Give this thread a Git worktree. Another thread can edit the same repository without touching the files in your main checkout.</p><button type="button" data-action="1" class="demo-action js-only">Create worktree <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button></div>
+        <div class="device" aria-label="Worktree example"><div class="device-bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><span>notebook / draft-save</span><span class="device-light" aria-hidden="true"></span></div><div class="device-main"><div class="device-section"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-branch"/></svg> Worktree preview</span><span>02</span></div><div class="tree"><div class="railrow"><b class="chip"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-branch"/></svg></b><span>main<small>Project checkout</small></span></div><div class="railrow child"><b class="chip"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-branch"/></svg></b><span>fix/draft-save<small id="tree-state">Proposed thread worktree</small></span></div></div><div class="meta-line">Project <code>notebook</code></div></div><div class="device-status" id="output-1" aria-live="polite">Main checkout unchanged</div></div>
       </article>
-      <article class="card w3 rv">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
-        <h3>You decide how much it can do</h3>
-        <p>Four permission modes, paired with Default or Plan interaction.</p>
-        <div class="modes" role="group" aria-label="Permission modes" id="modes">
-          <button aria-pressed="true" data-m="0">Approval</button><button aria-pressed="false" data-m="1">Auto-edits</button><button aria-pressed="false" data-m="2">Auto</button><button aria-pressed="false" data-m="3">Full access</button>
-        </div>
-        <p class="mode-desc" id="modedesc" aria-live="polite">The agent asks before every edit and command.</p>
+      <article id="scene-2" class="scene" tabindex="-1" aria-labelledby="scene-title-2">
+        <div class="scene-copy"><div class="scene-index"><span>03</span> / 04</div><h3 id="scene-title-2">Ask about the line that matters.</h3><p>Compare the patch, revert a hunk or send an inline comment back to the agent. You choose what makes the commit.</p><button type="button" data-action="2" class="demo-action js-only">Send inline comment <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button></div>
+        <div class="device" aria-label="Review example"><div class="device-bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><span>notebook / draft-save</span><span class="device-light" aria-hidden="true"></span></div><div class="device-main"><div class="device-section"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-diff"/></svg> Review preview</span><span>03</span></div><div class="filebar"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-code"/></svg> src/draft.ts</div><pre class="diffcode"><code><span class="removed">− showSaved();</span>
+<span class="added">+ await writeDraft(text);</span>
+<span class="added">+ showSaved();</span></code></pre><div class="note"><small>REVIEW COMMENT · LINE 24</small><span>What happens if the write fails?</span></div></div><div class="device-status" id="output-2" aria-live="polite">Comment draft</div></div>
       </article>
-      <article class="card w3 rv" style="--d:.06s">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-users"/></svg></div>
-        <h3>Many accounts, one provider</h3>
-        <p>Tempa runs each vendor’s unmodified CLI and never reads or copies its credentials.</p>
-        <div class="accts" aria-hidden="true">
-          <div class="acct"><span class="av" style="--hue:#f0a875">W</span>Claude Code · work<small>default</small></div>
-          <div class="acct"><span class="av" style="--hue:#f4c06a">P</span>Claude Code · personal<small>profile</small></div>
-          <div class="acct"><span class="av" style="--hue:#8ab4f8">A</span>Antigravity · team<small>profile</small></div>
-        </div>
+      <article id="scene-3" class="scene" tabindex="-1" aria-labelledby="scene-title-3">
+        <div class="scene-copy"><div class="scene-index"><span>04</span> / 04</div><h3 id="scene-title-3">Keep the decision next to the code.</h3><p>Pin a project note to a code symbol. If the implementation changes, Tempa flags the note so the next agent knows to check it.</p><button type="button" data-action="3" class="demo-action js-only">Simulate code change <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button></div>
+        <div class="device" aria-label="Memory example"><div class="device-bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><span>notebook / draft-save</span><span class="device-light" aria-hidden="true"></span></div><div class="device-main"><div class="device-section"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-memory"/></svg> Memory preview</span><span>04</span></div><div class="filebar"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-memory"/></svg> src/draft.ts <span>/ saveDraft</span></div><div class="note anchored"><small>PROJECT NOTE</small><span>Only acknowledge a save after the write succeeds.</span></div><div class="meta-line">Anchor status <strong id="memory-state">Current</strong></div></div><div class="device-status" id="output-3" aria-live="polite">Linked to saveDraft</div></div>
       </article>
-      <article class="card rv">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-folder"/></svg></div>
-        <h3>Explorer and rich preview</h3>
-        <p>Git status badges, @file mentions, and previews for images, Markdown, HTML and Mermaid.</p>
-      </article>
-      <article class="card rv" style="--d:.06s">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-phone"/></svg></div>
-        <h3>Device panel</h3>
-        <p>Boot iOS simulators and Android emulators, capture screenshots and attach them to chat.</p>
-      </article>
-      <article class="card rv" style="--d:.12s">
-        <div class="ic"><svg aria-hidden="true"><use href="#i-db"/></svg></div>
-        <h3>Local-first by default</h3>
-        <p>Threads, memories, checkpoints and settings live in one SQLite file on your machine.</p>
-        <div class="facts" aria-hidden="true"><span>WAL</span><span>FTS5</span><span>no account</span></div>
-      </article>
-    </div>
-
-    <div class="native rv" aria-label="How Tempa is built">
-      <div class="nat"><div class="big">Rust<span class="ac">.</span></div><p>End to end, as a modular Cargo workspace of nine crates.</p></div>
-      <div class="nat"><div class="big">GPUI<span class="ac">.</span></div><p>GPU-accelerated rendering, smooth up to 120Hz.</p></div>
-      <div class="nat"><div class="big">0 Electron<span class="ac">.</span></div><p>No browser engine. Starts fast and stays light.</p></div>
-      <div class="nat"><div class="big">ACP v1<span class="ac">.</span></div><p>An open protocol, so any compatible agent plugs in.</p></div>
-    </div>
-  </div>
+    </div><div class="bench-foot"><span>Interactive illustration · no live agent calls</span><label class="theme-field js-only">Preview theme <select id="theme" aria-label="Preview theme"><option value="forge">Tempa Forge</option><option value="night">Tokyo Night</option><option value="solar">Solarized Light</option></select></label></div>
+  </div></div>
 </section>
-
-<!-- THEMES -->
-<section class="sec" id="themes" style="padding-top:20px">
-  <div class="wrap themes">
-    <div>
-      <span class="eyebrow">Make it yours</span>
-      <h2 class="rv">Seven themes, led by Tempa Forge.</h2>
-      <p class="lead rv" style="--d:.08s">Titanium surfaces with a copper-ember accent, or pick a classic. Choosing one here recolors this whole page.</p>
-      <div class="swatches" id="swatches" role="group" aria-label="Themes"></div>
-    </div>
-    <div class="preview rv" id="preview" style="--d:.1s" aria-hidden="true">
-      <div class="pv-bar"><i></i><i></i><i></i><span class="pv-name" id="pvname">Tempa Forge</span></div>
-      <div class="pv-body">
-        <div class="pv-side"><i class="on"></i><i></i><i></i><i style="width:70%"></i><i></i></div>
-        <div class="pv-main"><div class="u"></div><div class="l" style="width:85%"></div><div class="l" style="width:70%"></div><div class="l" style="width:78%"></div><div class="l" style="width:40%"></div><span class="btnx">Send</span></div>
-      </div>
-    </div>
+<section class="blueprint" id="architecture" aria-labelledby="arch-title"><div class="frame blue-grid">
+  <div><span class="eyebrow"><span class="rule"></span>02 / ARCHITECTURE</span><h2 id="arch-title">Local by design.<br><em>Open by protocol.</em></h2><p>Tempa is a desktop app, not a hosted agent service. Your workspace and your provider have different jobs.</p>
+  <a class="text-link" href="https://github.com/syahrayhan/tempa#architecture">Read the architecture <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-external"/></svg></a></div>
+  <dl class="ledger">
+    <div><dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-stack"/></svg> Workspace</dt><dd>Threads, project notes and preferences live on your machine in SQLite. Rust and GPUI render the interface without Electron.</dd></div>
+    <div><dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-handoff"/></svg> Agent connection</dt><dd>Tempa talks to compatible agent processes over the Agent Client Protocol (ACP). Agents use their own sign-in and may send requests to their provider.</dd></div>
+    <div><dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-branch"/></svg> Parallel work</dt><dd>Fork a thread to try another approach, or delegate a subtask to a child thread. Use separate worktrees when their edits should stay apart.</dd></div>
+    <div><dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-terminal"/></svg> Developer tools</dt><dd>Open a terminal in the thread’s working directory. Inspect diffs in the app and use gh or glab for pull or merge requests.</dd></div>
+  </dl></div></section>
+<section class="build light" id="get-started" aria-labelledby="build-title"><div class="frame build-grid">
+  <div><span class="eyebrow"><span class="rule"></span>03 / GET STARTED</span><h2 id="build-title">Build <em>Tempa.</em></h2><p>Start from source on macOS 13 or later with Git and the project’s Rust toolchain. Add an ACP-compatible CLI when you’re ready to run your agent.</p>
+    <a class="text-link" href="https://github.com/syahrayhan/tempa#getting-started">Full setup guide <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-external"/></svg></a>
   </div>
-</section>
-
-<!-- ROADMAP -->
-<section class="sec" id="roadmap">
-  <div class="wrap">
-    <div class="head-c">
-      <span class="eyebrow">The future of Tempa</span>
-      <h2 class="rv">Where the forge is heading.</h2>
-      <p class="lead rv" style="--d:.08s">On the roadmap and not shipped yet. Plans can change as the work lands.</p>
-    </div>
-    <div class="road">
-      <div class="lane">
-        <h3><i></i>Next up</h3>
-        <div class="items">
-          <div class="ri rv"><b>Session resume <span class="tagp">Planned</span></b><p>Pick an agent session back up over ACP after a restart.</p></div>
-          <div class="ri rv" style="--d:.05s"><b>Worktree setup and run scripts <span class="tagp">Planned</span></b><p>Install, seed and start each new worktree automatically.</p></div>
-          <div class="ri rv" style="--d:.1s"><b>Best-of-N across agents <span class="tagp">Planned</span></b><p>Give one task to several agents and keep the best result.</p></div>
-          <div class="ri rv" style="--d:.15s"><b>Scheduled workflows <span class="tagp">Planned</span></b><p>Run a workflow on a timer, not just a trigger.</p></div>
-        </div>
-      </div>
-      <div class="lane later">
-        <h3><i></i>Later</h3>
-        <div class="items">
-          <div class="ri rv"><b>PR watch with CI auto-fix <span class="tagp">Exploring</span></b><p>Follow a pull request and let an agent fix failing checks.</p></div>
-          <div class="ri rv" style="--d:.05s"><b>ACP Registry installs <span class="tagp">Exploring</span></b><p>Find and install new agents from the ACP Registry.</p></div>
-          <div class="ri rv" style="--d:.1s"><b>/btw side chat <span class="tagp">Exploring</span></b><p>Ask a quick side question without derailing the thread.</p></div>
-          <div class="ri rv" style="--d:.15s"><b>Browser pane for dev servers <span class="tagp">Exploring</span></b><p>See your running app right next to the agent.</p></div>
-        </div>
-      </div>
-    </div>
-    <p class="road-note">Have an idea? Open a feature request on GitHub.</p>
-  </div>
-</section>
-
-<!-- FINAL -->
-<section class="final">
-  <div class="ember" aria-hidden="true"></div>
-  <div class="wrap" style="position:relative">
-    <h2 class="rv">Ready to <span class="ac">forge</span>?</h2>
-    <p class="lead rv" style="--d:.08s;margin-inline:auto">Tempa is open source. Build it from source on macOS 13 or later with a Rust toolchain.</p>
-    <div class="rv" style="--d:.14s"><div class="snippet"><code id="snip"><span class="p">$</span> git clone https://github.com/syahrayhan/tempa &amp;&amp; cd tempa &amp;&amp; cargo run --bin tempa</code><button class="btn btn-primary btn-sm copy" id="copy">Copy</button></div></div>
-    <div class="cta-row rv" style="--d:.2s"><a class="btn btn-ghost" href="https://github.com/syahrayhan/tempa" target="_blank" rel="noopener">View on GitHub<svg aria-hidden="true"><use href="#i-ext"/></svg></a></div>
-  </div>
-</section>
+  <div class="shell"><div class="shell-bar"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-terminal"/></svg> Terminal</span><button type="button" id="copy" class="js-only">Copy commands <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-copy"/></svg></button></div><pre><code id="commands">git clone https://github.com/syahrayhan/tempa
+cd tempa
+cargo run --bin tempa</code></pre><p class="shell-foot" id="copy-state" aria-live="polite">Development build · macOS</p></div>
+</div></section>
 </main>
-
-<footer>
-  <div class="wrap">
-    <a class="brand" href="#top"><img src="assets/logo.webp" alt="" width="28" height="28" loading="lazy">tempa</a>
-    <nav aria-label="Footer"><a href="https://github.com/syahrayhan/tempa" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/syahrayhan/tempa/blob/develop/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a><a href="https://github.com/syahrayhan/tempa/blob/develop/LICENSE" target="_blank" rel="noopener">Apache-2.0</a></nav>
-  </div>
-</footer>
-
-<script src="main.js" defer></script>
+<footer><div class="frame foot"><a class="brand" href="#top" aria-label="Tempa home"><img src="assets/logo.webp" alt="" width="32" height="32"><span>Tempa</span></a><span>Independent open-source project.</span><nav aria-label="Footer"><a href="https://github.com/syahrayhan/tempa/blob/develop/LICENSE">Apache 2.0</a><a href="https://github.com/syahrayhan/tempa/blob/develop/CONTRIBUTING.md">Contribute</a><a href="https://github.com/syahrayhan/tempa">Source <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-external"/></svg></a></nav></div></footer>
+<dialog id="finder" aria-labelledby="finder-title"><div class="dialog-head"><h2 id="finder-title">Find a workflow step</h2><button id="close-finder" type="button" aria-label="Close step finder">×</button></div><label for="query">Filter by step or action</label><input id="query" type="search" autocomplete="off" placeholder="Try “patch” or “memory”"><div id="matches"><button type="button" data-go="0"><span>01 / Handoff</span><span>Pass the conversation, not a recap.</span></button><button type="button" data-go="1"><span>02 / Worktree</span><span>Let the fix have its own checkout.</span></button><button type="button" data-go="2"><span>03 / Review</span><span>Ask about the line that matters.</span></button><button type="button" data-go="3"><span>04 / Memory</span><span>Keep the decision next to the code.</span></button></div><p id="no-matches" hidden>No matching step. Try “worktree”.</p></dialog>
 </body>
 </html>
