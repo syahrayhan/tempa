@@ -148,63 +148,6 @@ pub(super) fn acp_mode_for(
     }
 }
 
-/// A quiet one-line trace row: a verb, an optional monospace subject, and an
-/// optional expanded body.
-pub(super) fn trace_row(
-    id: SharedString,
-    verb: SharedString,
-    subject: Option<SharedString>,
-    body: Option<SharedString>,
-    failed: bool,
-    palette: &Palette,
-    cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let mono = cx.theme().mono_font_family.clone();
-    v_flex()
-        .id(id)
-        .gap_1p5()
-        .cursor_pointer()
-        .child(
-            h_flex()
-                .gap_1p5()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(if failed {
-                            palette.removed
-                        } else {
-                            palette.text_secondary
-                        })
-                        .child(verb),
-                )
-                .when_some(subject, |this, subject| {
-                    this.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .child(subject),
-                    )
-                }),
-        )
-        .when_some(body, |this, body| {
-            this.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius)
-                    .bg(palette.inset)
-                    .text_xs()
-                    .font_family(mono)
-                    .text_color(palette.text_secondary)
-                    .child(body),
-            )
-        })
-}
-
 /// Consecutive trace steps this long fold into one summary row.
 pub(super) const TRACE_RUN_MIN: usize = 3;
 

@@ -43,6 +43,35 @@ pub(crate) trait FadeIn: Styled + IntoElement + Sized + 'static {
 
 impl<E: Styled + IntoElement + Sized + 'static> FadeIn for E {}
 
+/// Fade only when the rendered meaning changes (not on mount, hover, or
+/// repeated stream updates). The child keeps its own hit box and handlers.
+#[derive(IntoElement)]
+pub(crate) struct ChangeFade<Key: Eq + 'static> {
+    id: ElementId,
+    value: Key,
+    child: AnyElement,
+}
+
+impl<Key: Eq + 'static> ChangeFade<Key> {
+    pub(crate) fn new(id: impl Into<ElementId>, value: Key, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            value,
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl<Key: Eq + 'static> RenderOnce for ChangeFade<Key> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, _| Surface::<Key>::default());
+        let alpha = state.update(cx, |surface, cx| {
+            surface.frame(Some(self.value), window, cx).opacity()
+        });
+        div().flex().opacity(alpha).child(self.child)
+    }
+}
+
 /// Use the existing alert host, including its enter/exit and Reduce Motion
 /// policy. A stationary fade keeps confirm/cancel targets from moving.
 pub(crate) fn alert(

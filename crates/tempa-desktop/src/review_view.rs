@@ -1267,26 +1267,25 @@ impl ReviewView {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
-                ButtonGroup::new("review-mode")
-                    .small()
-                    .outline()
-                    .child(
-                        gpui_kit::component::button::Button::new("review-mode-unified")
-                            .label("Unified")
-                            .selected(mode == DiffMode::Unified),
-                    )
-                    .child(
-                        gpui_kit::component::button::Button::new("review-mode-split")
-                            .label("Split")
-                            .selected(mode == DiffMode::Split),
-                    )
-                    .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
-                        let mode = match selected.first() {
-                            Some(1) => DiffMode::Split,
-                            _ => DiffMode::Unified,
-                        };
-                        this.set_diff_mode(mode, cx);
-                    })),
+                ButtonGroup::new("review-mode").small().outline().children(
+                    [
+                        ("review-mode-unified", "Unified", DiffMode::Unified),
+                        ("review-mode-split", "Split", DiffMode::Split),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, choice)| {
+                        let selected = mode == choice;
+                        // The group still supplies joined edges and pressed semantics.
+                        // Each button owns its callback for both pointer and key activation.
+                        gpui_kit::component::button::Button::new(id)
+                            .accessibility_label(label)
+                            .selected(selected)
+                            .child(crate::motion::ChangeFade::new(id, selected, label))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_diff_mode(choice, cx)),
+                            )
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -2379,6 +2378,39 @@ fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn compound_review_mode_keeps_pointer_and_keyboard_selection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        let data = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1380.), px(940.)), |window, cx| {
+            let review = cx.new(|cx| ReviewView::new(data.path().into(), window, cx));
+            view = Some(review.clone());
+            Root::new(review, window, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.click("review-mode-split", app);
+            assert_eq!(view.read(app).diff.read(app).mode(), DiffMode::Split);
+            app.set_reduce_motion(true);
+            for _ in 0..80 {
+                if window.find("review-mode-unified").focused() == Some(true) {
+                    break;
+                }
+                window.focus_next(app);
+                window.render_frame(app);
+            }
+            assert_eq!(window.find("review-mode-unified").focused(), Some(true));
+            window.press("enter", app);
+            assert_eq!(view.read(app).diff.read(app).mode(), DiffMode::Unified);
+        })
+        .unwrap();
+    }
 
     #[test]
     fn a_viewed_mark_lapses_when_the_file_changes() {
