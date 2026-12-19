@@ -60,7 +60,7 @@ use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
-use crate::theme::{self, Palette};
+use crate::theme;
 
 gpui_kit::actions!(
     tempa,
@@ -185,6 +185,8 @@ struct Live {
     /// The provider's session id, once the agent has started one.
     native: Option<String>,
     recorder: Option<TurnRecorder>,
+    /// A cancellation was sent, but the agent has not reported its outcome yet.
+    stop_requested: bool,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
     /// Editable input kept until the agent completes or rejects this prompt.

@@ -330,6 +330,7 @@ impl Workspace {
                         thread_id: plan.thread_id.clone(),
                         native: None,
                         recorder: None,
+                        stop_requested: false,
                         pending_prompt: None,
                         submitted_draft: None,
                         pending_images: Vec::new(),
@@ -379,6 +380,7 @@ impl Workspace {
             return false;
         };
         live.recorder = Some(recorder);
+        live.stop_requested = false;
         live.answered.clear();
         live.model = model;
         live.options = options;
@@ -795,15 +797,20 @@ impl Workspace {
     pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let Some(key) = &open.running else { return };
-        if let Some(live) = self.live.get(key) {
+        if let Some(live) = self.live.get_mut(key) {
             match &live.native {
-                Some(native) => {
-                    if let Err(error) = live.connection.cancel(native) {
+                Some(native) => match live.connection.cancel(native) {
+                    Ok(()) => live.stop_requested = true,
+                    Err(error) => {
+                        live.stop_requested = false;
                         self.notice = Some(format!("Couldn't stop the agent: {error}").into());
                     }
-                }
+                },
                 // No session to cancel yet: end the process, which fails the turn.
-                None => live.connection.shutdown(),
+                None => {
+                    live.connection.shutdown();
+                    live.stop_requested = true;
+                }
             }
         }
         cx.notify();
