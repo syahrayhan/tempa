@@ -27,10 +27,16 @@ impl Engine {
         thread_id: &ThreadId,
         choice: &AgentChoice,
     ) -> Result<Option<String>> {
+        self.ensure_current_account(choice)?;
         Ok(self
             .inner
             .store
-            .find_session(thread_id, &choice.provider, &choice.model)?
+            .find_session(
+                thread_id,
+                &choice.provider,
+                &choice.model,
+                choice.account_id(),
+            )?
             .and_then(|session| session.native_session_id))
     }
 

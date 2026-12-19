@@ -48,6 +48,7 @@ fn session_in(
     let session = ProviderSession {
         id: ProviderSessionId::generate(),
         thread_id: thread.id.clone(),
+        account_id: None,
         provider: provider.into(),
         model: model.into(),
         native_session_id: Some(format!("native-{provider}-{model}")),
@@ -498,7 +499,7 @@ fn sessions_round_trip_upsert_and_find() {
 
     assert_eq!(
         store
-            .find_session(&thread.id, "codex", "gpt-5")
+            .find_session(&thread.id, "codex", "gpt-5", None)
             .unwrap()
             .unwrap()
             .id,
@@ -506,7 +507,7 @@ fn sessions_round_trip_upsert_and_find() {
     );
     assert_eq!(
         store
-            .find_session(&thread.id, "codex", "other-model")
+            .find_session(&thread.id, "codex", "other-model", None)
             .unwrap(),
         None
     );
@@ -514,7 +515,7 @@ fn sessions_round_trip_upsert_and_find() {
     let newer = session_in(&store, &thread, "codex", "gpt-5", 50);
     assert_eq!(
         store
-            .find_session(&thread.id, "codex", "gpt-5")
+            .find_session(&thread.id, "codex", "gpt-5", None)
             .unwrap()
             .unwrap()
             .id,
@@ -1735,4 +1736,41 @@ fn v2_sessions_keep_their_rows_and_gain_cost() {
     assert_eq!(stored.cost_micros, Some(1_250_000));
     assert_eq!(stored.native_cost_micros, Some(1_250_000));
     assert_eq!(stored.cost_currency.as_deref(), Some("USD"));
+}
+
+#[test]
+fn legacy_multi_account_sessions_keep_history_but_never_resume_as_terminal_or_named_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for migration in &crate::schema::MIGRATIONS[..3] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch("INSERT INTO projects VALUES ('p','p','/fixture',0);
+            INSERT INTO threads(id,project_id,title,status,created_at,updated_at) VALUES('t','p','Fixture','idle',0,0);
+            INSERT INTO provider_sessions(id,thread_id,provider,model,native_session_id,used_tokens,created_at)
+              VALUES('s','t','codex','m','fixture-native',7,0),
+                    ('safe','t','offline-demo','m','demo-native',0,0);").unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let thread = "t".to_string().into();
+    let old = store.get_session(&"s".to_string().into()).unwrap().unwrap();
+    assert_eq!(old.used_tokens, Some(7));
+    assert_eq!(old.account_id.as_deref(), Some("legacy:unknown"));
+    for id in [None, Some("account1")] {
+        assert!(
+            store
+                .find_session(&thread, "codex", "m", id)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .find_session(&thread, "offline-demo", "m", None)
+            .unwrap()
+            .is_some()
+    );
 }

@@ -27,7 +27,7 @@ fn project_disclosure_thread_navigation_and_filtered_model_choice(
         engine
             .store()
             .set_setting(
-                &format!("model_cache:{}", agent.provider),
+                &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
                 &serde_json::to_string(&config).unwrap(),
             )
             .unwrap();

@@ -30,7 +30,7 @@ fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
 
 const SESSION_COLS: &str = "id, thread_id, provider, model, native_session_id, \
      last_completed_run_ordinal, context_window, used_tokens, created_at, cost_micros, \
-     native_cost_micros, cost_currency";
+     native_cost_micros, cost_currency, account_id";
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderSession> {
     Ok(ProviderSession {
@@ -46,6 +46,7 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<ProviderSession> {
         cost_micros: row.get(9)?,
         native_cost_micros: row.get(10)?,
         cost_currency: row.get(11)?,
+        account_id: row.get(12)?,
     })
 }
 
@@ -172,7 +173,7 @@ impl Store {
             conn.execute(
                 &format!(
                     "INSERT INTO provider_sessions ({SESSION_COLS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(id) DO UPDATE SET
                          provider = excluded.provider,
                          model = excluded.model,
@@ -182,7 +183,8 @@ impl Store {
                          used_tokens = excluded.used_tokens,
                          cost_micros = excluded.cost_micros,
                          native_cost_micros = excluded.native_cost_micros,
-                         cost_currency = excluded.cost_currency"
+                         cost_currency = excluded.cost_currency,
+                         account_id = excluded.account_id"
                 ),
                 params![
                     session.id.as_str(),
@@ -197,6 +199,7 @@ impl Store {
                     session.cost_micros,
                     session.native_cost_micros,
                     session.cost_currency,
+                    session.account_id,
                 ],
             )?;
             Ok(())
@@ -228,22 +231,23 @@ impl Store {
         })
     }
 
-    /// The newest session of a thread for this provider and model, if any.
+    /// The newest session of a thread for this exact provider, model and account.
     pub fn find_session(
         &self,
         thread_id: &ThreadId,
         provider: &str,
         model: &str,
+        account_id: Option<&str>,
     ) -> Result<Option<ProviderSession>> {
         self.with_conn(|conn| {
             Ok(conn
                 .query_row(
                     &format!(
                         "SELECT {SESSION_COLS} FROM provider_sessions
-                         WHERE thread_id = ?1 AND provider = ?2 AND model = ?3
+                         WHERE thread_id = ?1 AND provider = ?2 AND model = ?3 AND account_id IS ?4
                          ORDER BY created_at DESC, id DESC LIMIT 1"
                     ),
-                    params![thread_id.as_str(), provider, model],
+                    params![thread_id.as_str(), provider, model, account_id],
                     session_from_row,
                 )
                 .optional()?)

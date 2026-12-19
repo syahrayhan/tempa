@@ -22,6 +22,8 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// One of the agent's sessions that can be imported into a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportableSession {
+    /// Which profile supplied this listing. A result cannot be imported under another.
+    pub provider_scope: String,
     /// What the agent reported.
     pub info: AgentSessionInfo,
     /// Whether a thread of the project already holds this session.
@@ -65,10 +67,11 @@ impl Engine {
             )))
         };
         connection.shutdown();
-        let held = self.held_native_sessions(project_id, &choice.provider)?;
+        let held = self.held_native_sessions(project_id, choice)?;
         Ok(listed?
             .into_iter()
             .map(|info| ImportableSession {
+                provider_scope: choice.provider_scope(),
                 imported: held.contains(&info.session_id),
                 info,
             })
@@ -85,6 +88,12 @@ impl Engine {
         choice: &AgentChoice,
         session: &ImportableSession,
     ) -> Result<Thread> {
+        self.ensure_current_account(choice)?;
+        if session.provider_scope != choice.provider_scope() {
+            return Err(Error::Invalid(
+                "The selected account changed; refresh the session list.".into(),
+            ));
+        }
         let native = session.info.session_id.trim();
         if native.is_empty() {
             return Err(Error::Invalid(
@@ -92,7 +101,7 @@ impl Engine {
             ));
         }
         if self
-            .held_native_sessions(project_id, &choice.provider)?
+            .held_native_sessions(project_id, choice)?
             .contains(native)
         {
             return Err(Error::Invalid(
@@ -105,6 +114,7 @@ impl Engine {
             id: ProviderSessionId::generate(),
             thread_id: thread.id.clone(),
             provider: choice.provider.clone(),
+            account_id: choice.account_id().map(str::to_owned),
             model: choice.model.clone(),
             native_session_id: Some(native.to_owned()),
             last_completed_run_ordinal: 0,
@@ -128,13 +138,14 @@ impl Engine {
     fn held_native_sessions(
         &self,
         project_id: &ProjectId,
-        provider: &str,
+        choice: &AgentChoice,
     ) -> Result<HashSet<String>> {
         let store = &self.inner.store;
         let mut held = HashSet::new();
         for thread in store.list_threads(project_id)? {
             for session in store.list_sessions(&thread.id)? {
-                if session.provider == provider
+                if session.provider == choice.provider
+                    && session.account_id.as_deref() == choice.account_id()
                     && let Some(native) = session.native_session_id
                 {
                     held.insert(native);

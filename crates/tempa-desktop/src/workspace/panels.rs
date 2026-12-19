@@ -481,14 +481,22 @@ impl Workspace {
 
     /// Re-reads the agent list, keeping the current pick when it still exists.
     pub(super) fn reload_agents(&mut self) {
-        let current = self.agents.get(self.agent_ix).map(|agent| agent.id.clone());
+        let current = self
+            .agents
+            .get(self.agent_ix)
+            .map(AgentChoice::provider_scope);
         let current_provider = self
             .agents
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
         self.agents = self.engine.workspace_agents();
         self.agent_ix = current
-            .and_then(|id| self.agents.iter().position(|agent| agent.id == id))
+            .as_ref()
+            .and_then(|id| {
+                self.agents
+                    .iter()
+                    .position(|agent| agent.provider_scope() == *id)
+            })
             .or_else(|| {
                 current_provider.and_then(|provider| {
                     self.agents
@@ -498,6 +506,15 @@ impl Workspace {
             })
             .or_else(|| self.agents.iter().position(|agent| agent.available))
             .unwrap_or(0);
+        if self
+            .agents
+            .get(self.agent_ix)
+            .map(AgentChoice::provider_scope)
+            != current
+        {
+            self.selected_model = None;
+            self.selected_options.clear();
+        }
     }
 
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {

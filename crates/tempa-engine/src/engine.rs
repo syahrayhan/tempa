@@ -20,6 +20,8 @@ pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
     /// Root for data owned by the engine; worktrees live below it.
     pub(crate) data_dir: PathBuf,
+    /// Serialize account registry read-modify-write operations across cloned handles.
+    pub(crate) account_writes: Mutex<()>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -86,6 +88,16 @@ pub struct AgentChoice {
 }
 
 impl AgentChoice {
+    /// Stable identity of the isolated login, or None for terminal/default.
+    pub fn account_id(&self) -> Option<&str> {
+        self.account.as_ref().map(|account| account.id.as_str())
+    }
+
+    /// Independent of how many accounts are currently visible in the menu.
+    pub fn provider_scope(&self) -> String {
+        tempa_core::provider_scope(&self.provider, self.account_id())
+    }
+
     /// Returns a copy of this choice targeting `model`.
     pub fn with_model(&self, model: impl Into<String>) -> Self {
         let mut copy = self.clone();
@@ -155,7 +167,7 @@ impl Engine {
                             .unwrap_or_default();
                         let (provider, model) = store
                             .get_session(&run.session_id)?
-                            .map(|session| (session.provider, session.model))
+                            .map(|session| (session.provider_scope(), session.model))
                             .unwrap_or_default();
                         if latest
                             .as_ref()
@@ -252,6 +264,7 @@ impl Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
+                account_writes: Mutex::new(()),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
             }),
@@ -657,6 +670,7 @@ impl Engine {
         workdir: &Path,
         options: ClientOptions,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        self.ensure_current_account(choice)?;
         if choice.needs_account {
             return Err(Error::Invalid(format!(
                 "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",

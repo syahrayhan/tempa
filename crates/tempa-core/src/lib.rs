@@ -133,6 +133,11 @@ pub struct ProviderSession {
     pub thread_id: ThreadId,
     /// Stable provider key, for example `claude`, `codex`, `gemini`.
     pub provider: String,
+    /// Isolated account that owns this native session. None means terminal/default.
+    /// Pre-account database rows of multi-account providers have an unmatched
+    /// scope ("legacy:unknown"), since their original owner cannot be inferred.
+    #[serde(default)]
+    pub account_id: Option<String>,
     pub model: String,
     /// The provider's own session id. `None` until the provider has started
     /// one, and again after Tempa abandons a session that ran out of room.
@@ -157,7 +162,20 @@ pub struct ProviderSession {
     pub created_at: TimestampMs,
 }
 
+/// The same account scope even if the menu label, order or active account changes.
+pub fn provider_scope(provider: &str, account_id: Option<&str>) -> String {
+    match account_id {
+        Some(id) => format!("{provider}@{id}"),
+        None => provider.to_owned(),
+    }
+}
+
 impl ProviderSession {
+    /// Routing identity used for provider/account selection and recovery.
+    pub fn provider_scope(&self) -> String {
+        provider_scope(&self.provider, self.account_id.as_deref())
+    }
+
     /// Forgets the provider's own session, which is gone or abandoned. What
     /// it cost stays in [`Self::cost_micros`].
     pub fn drop_native(&mut self) {
@@ -554,6 +572,7 @@ mod tests {
         let mut session = ProviderSession {
             id: ProviderSessionId::generate(),
             thread_id: ThreadId::generate(),
+            account_id: None,
             provider: "claude".into(),
             model: "default".into(),
             native_session_id: Some("n1".into()),

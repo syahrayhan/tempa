@@ -86,12 +86,19 @@ fn scoped_engine_reads_never_follow_active_selection_or_unknown_ids() {
     engine
         .set_active_provider_account("codex", &personal.id)
         .unwrap();
+    // Bind the protocol fixture to the profile directories created by this
+    // engine. No assumptions about the allocator or the active login.
+    for (account, pct) in [(&work, 17), (&personal, 82)] {
+        let dir = engine.provider_account_dir(account).unwrap();
+        std::fs::write(dir.join("fixture-percent"), format!("{pct}\n")).unwrap();
+    }
     let cli = fixture(
         temp.path(),
         r#"
 [ "$#" -eq 3 ] && [ "$1" = app-server ] && [ "$2" = --listen ] && [ "$3" = stdio:// ] || exit 8
 [ -z "${OPENAI_API_KEY+x}" ] && [ -z "${CODEX_API_KEY+x}" ] || exit 9
-case "$CODEX_HOME" in */accounts/codex/account1) pct=17;; */accounts/codex/account2) pct=82;; *) exit 11;; esac
+case "$CODEX_HOME" in */accounts/codex/*) :;; *) exit 11;; esac
+IFS= read -r pct < "$CODEX_HOME/fixture-percent" || exit 11
 IFS= read -r first; case "$first" in *'"method":"initialize"'*) :;; *) exit 12;; esac
 echo '{"id":1,"result":{}}'
 IFS= read -r ready; case "$ready" in *'"method":"initialized"'*) :;; *) exit 13;; esac
@@ -126,11 +133,16 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
         engine.provider_usage("codex", Some(&work.id), &cli),
         MISSING_PROFILE
     );
-    // Reuse is permitted: do not preserve an old quota for the recycled ID.
-    let reused = engine.add_provider_account("codex", "New account").unwrap();
-    assert_eq!(work.id, reused.id);
+    // Neither a replacement profile nor the active sibling can answer for a
+    // deleted ID, and a fresh login must not inherit the deleted one's quota.
+    let replacement = engine.add_provider_account("codex", "New account").unwrap();
+    assert_ne!(work.id, replacement.id);
+    assert_eq!(
+        engine.provider_usage("codex", Some(&work.id), &cli),
+        MISSING_PROFILE
+    );
     assert!(matches!(
-        engine.provider_usage("codex", Some(&reused.id), absent),
+        engine.provider_usage("codex", Some(&replacement.id), &cli),
         ProviderUsage::Unavailable { .. }
     ));
 }

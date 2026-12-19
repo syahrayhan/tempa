@@ -99,12 +99,17 @@ impl AccountBook {
         }
     }
 
-    /// The first `accountN` id not taken in `provider`.
-    fn next_id(&self, provider: &str) -> (String, usize) {
+    /// A reusable display number, separate from the permanent identity.
+    fn next_label(&self, provider: &str) -> String {
         (1..)
-            .map(|n| (format!("account{n}"), n))
-            .find(|(id, _)| self.find(provider, id).is_none())
-            .expect("an unbounded range always has a free id")
+            .map(|n| format!("Account {n}"))
+            .find(|label| {
+                !self
+                    .accounts
+                    .iter()
+                    .any(|a| a.provider_id == provider && a.label == *label)
+            })
+            .expect("an unbounded range always has a free label")
     }
 }
 
@@ -138,6 +143,13 @@ pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Opti
 }
 
 impl Engine {
+    fn account_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .account_writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn account_book(&self) -> Result<AccountBook> {
         let Some(raw) = self.inner.store.get_setting(ACCOUNTS_KEY)? else {
             return Ok(AccountBook::default());
@@ -164,6 +176,21 @@ impl Engine {
         let json = serde_json::to_string(book)
             .map_err(|e| Error::Invalid(format!("serializing provider accounts: {e}")))?;
         self.inner.store.set_setting(ACCOUNTS_KEY, &json)?;
+        Ok(())
+    }
+
+    /// A delayed UI action must not re-open a removed profile or silently run
+    /// on a replacement account even if it has the same display name.
+    pub(crate) fn ensure_current_account(&self, choice: &crate::AgentChoice) -> Result<()> {
+        if let Some(account) = &choice.account
+            && (account.provider_id != choice.provider
+                || self
+                    .account_book()?
+                    .find(&choice.provider, &account.id)
+                    .is_none())
+        {
+            return Err(Error::not_found("provider account", &account.id));
+        }
         Ok(())
     }
 
@@ -197,10 +224,12 @@ impl Engine {
     /// becomes its active one. The account still has to sign in.
     pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
         ensure_supports_accounts(provider)?;
+        let _write = self.account_write();
         let mut book = self.account_book()?;
-        let (id, n) = book.next_id(provider);
+        // Never reuse a deleted profile path, live connection or historical session.
+        let id = uuid::Uuid::now_v7().to_string();
         let label = match label.trim() {
-            "" => format!("Account {n}"),
+            "" => book.next_label(provider),
             text => text.to_owned(),
         };
         let account = ProviderAccount {
@@ -225,6 +254,7 @@ impl Engine {
         if label.is_empty() {
             return Err(Error::Invalid("an account needs a name".to_owned()));
         }
+        let _write = self.account_write();
         let mut book = self.account_book()?;
         let account = book
             .accounts
@@ -237,6 +267,7 @@ impl Engine {
 
     /// Makes account `id` the one new connections of `provider` run on.
     pub fn set_active_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        let _write = self.account_write();
         let mut book = self.account_book()?;
         if book.find(provider, id).is_none() {
             return Err(Error::not_found("account", id));
@@ -250,6 +281,7 @@ impl Engine {
     /// the Keychain, outside the folder. Another account becomes active when
     /// the removed one was.
     pub fn remove_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        let _write = self.account_write();
         let mut book = self.account_book()?;
         let account = book
             .find(provider, id)
@@ -309,19 +341,19 @@ mod tests {
                 .is_none()
         );
         let a = engine.add_provider_account("claude-code", "").unwrap();
-        assert_eq!(a.id, "account1");
+        assert!(is_safe_id(&a.id));
         assert_eq!(a.label, "Account 1");
         let b = engine
             .add_provider_account("claude-code", " Work ")
             .unwrap();
-        assert_eq!(b.id, "account2");
+        assert_ne!(a.id, b.id);
         assert_eq!(b.label, "Work");
         assert_eq!(
             engine.active_provider_account("claude-code").unwrap(),
             Some(a.clone())
         );
         let dir = engine.provider_account_dir(&a).unwrap();
-        assert_eq!(dir, d.path().join("accounts/claude-code/account1"));
+        assert_eq!(dir, d.path().join("accounts/claude-code").join(&a.id));
         assert!(dir.is_dir());
         #[cfg(unix)]
         {
@@ -332,6 +364,34 @@ mod tests {
         // Providers keep separate lists.
         assert!(engine.provider_accounts("antigravity").unwrap().is_empty());
         assert_eq!(engine.provider_accounts("claude-code").unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn simultaneous_account_adds_keep_every_profile_and_one_active_choice() {
+        let (_d, engine) = engine();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    start.wait();
+                    engine.add_provider_account("codex", "").unwrap();
+                });
+            }
+        });
+        let accounts = engine.provider_accounts("codex").unwrap();
+        assert_eq!(accounts.len(), 8);
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|a| &a.label)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            8
+        );
+        assert_eq!(
+            engine.active_provider_account("codex").unwrap().as_ref(),
+            accounts.first()
+        );
     }
 
     #[test]
@@ -383,12 +443,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             (active.id.as_str(), active.label.as_str()),
-            ("account1", "Personal")
+            (a.id.as_str(), "Personal")
         );
 
-        // A freed id is reused.
+        // Display labels can be reused, but identity and config homes must never be.
         let c = engine.add_provider_account("antigravity", "").unwrap();
-        assert_eq!(c.id, "account2");
+        assert_ne!(c.id, b.id);
+        assert_ne!(engine.provider_account_dir(&c).unwrap(), b_dir);
 
         engine
             .remove_provider_account("antigravity", &a.id)

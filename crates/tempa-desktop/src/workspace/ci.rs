@@ -164,13 +164,14 @@ impl Workspace {
     /// agent picked in the composer.
     pub(super) fn agent_for(&self, hint: SessionHint) -> Option<(AgentChoice, Option<String>)> {
         let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
-        if let Some((provider, model)) = hint
-            && let Some(agent) = self
+        if let Some((provider, model)) = hint {
+            // An account-scoped hint is binding; never send its work to the
+            // current composer selection if that account is missing.
+            let agent = self
                 .agents
                 .iter()
                 .filter(usable)
-                .find(|agent| agent.provider == provider)
-        {
+                .find(|agent| agent.provider_scope() == provider)?;
             let model = (!model.is_empty()).then_some(model);
             return Some((agent.clone(), model));
         }
@@ -322,5 +323,5 @@ pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint
         .store()
         .get_session(thread.active_session_id.as_ref()?)
         .ok()??;
-    Some((session.provider, session.model))
+    Some((session.provider_scope(), session.model))
 }
