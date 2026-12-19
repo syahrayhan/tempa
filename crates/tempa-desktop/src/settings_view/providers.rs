@@ -8,7 +8,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Sizable as _, StyledExt as _,
+    Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -31,8 +31,8 @@ use tempa_engine::{
 };
 
 use super::{
-    AuthProbe, AuthTerminal, Look, SettingsEvent, SettingsView, card, clear_input, disclosure,
-    read_text, section_with_action, slugify,
+    AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input,
+    disclosure, labeled_field, read_text, section_with_action, slugify,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -1265,14 +1265,26 @@ impl SettingsView {
             .then(|| self.render_active_auth_terminal(&look, cx))
             .flatten();
 
+        let no_installed_agents = !self.sign_in_only && active_cards.is_empty();
         let body = v_flex()
             .gap_3()
+            .when(no_installed_agents, |col| {
+                let help = v_flex().gap_2().p_4().rounded(look.radius)
+                    .border_1().border_color(look.border).bg(look.surface)
+                    .child(div().text_sm().font_medium().child("No installed agents detected"))
+                    .child(div().text_xs().text_color(look.muted)
+                        .child("Browse available agents, or install a provider’s CLI and choose Refresh to detect it."))
+                    .child(h_flex().child(Button::new("browse-registry-empty").outline().small()
+                        .label("Browse the ACP Registry")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_group(Group::Registry, window, cx)))));
+                col.child(help)
+            })
             .children(active_signin)
             .children(active_cards)
             .children(inactive_disclosure)
             .into_any_element();
 
-        section_with_action(&look, "Agents", Some(refresh), body)
+        section_with_action(&look, Group::Providers.title(), Some(refresh), body)
     }
 
     /// Guided UI card for an active sign-in flow: opens the browser link, shows
@@ -1560,7 +1572,7 @@ impl SettingsView {
         )
     }
 
-    pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let mono = look.mono.clone();
         let muted = look.muted;
@@ -1575,92 +1587,85 @@ impl SettingsView {
         let override_count = self.settings.provider_overrides.len();
         let override_badge =
             (override_count > 0).then(|| SharedString::from(format!("{override_count} active")));
-        let overrides_disclosure =
-            disclosure(
-                "toggle-binary-overrides",
-                "Binary Path Overrides",
-                override_badge,
-                self.show_overrides,
-                |this, _| this.show_overrides = !this.show_overrides,
-                |cx| {
-                    v_flex()
-                        .gap_3()
-                        .child(div().text_xs().text_color(muted).child(
+        let overrides_disclosure = disclosure(
+            "toggle-binary-overrides",
+            "Binary Path Overrides",
+            override_badge,
+            self.show_overrides,
+            |this, _| this.show_overrides = !this.show_overrides,
+            |cx| {
+                v_flex()
+                    .gap_3()
+                    .child(
+                        div().text_xs().text_color(muted).child(
                             "Pick a provider to override its binary path or extra arguments.",
-                        ))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .children(builtin.iter().map(|agent| {
-                                    let id = agent.id.clone();
-                                    let selected =
-                                        self.override_provider.as_deref() == Some(id.as_str());
-                                    let has_override = self
-                                        .settings
-                                        .provider_overrides
-                                        .iter()
-                                        .any(|o| o.provider_id == id);
-                                    let label = if has_override {
-                                        format!("{} •", agent.label)
-                                    } else {
-                                        agent.label.clone()
-                                    };
-                                    Button::new(SharedString::from(format!("ovr-{id}")))
-                                        .small()
-                                        .label(label)
-                                        .when(selected, |b| b.primary())
-                                        .when(!selected, |b| b.outline())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.select_override_provider(&id, window, cx)
-                                        }))
-                                })),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2p5()
-                                .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.override_path)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
-                                )
-                                .child(
-                                    div().flex_1().child(
-                                        Input::new(&self.override_args)
-                                            .px_3()
-                                            .h(theme::layout::input_h()),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("override-save")
-                                        .primary()
-                                        .small()
-                                        .label("Save override")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_override(false, window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("override-reset")
-                                        .outline()
-                                        .small()
-                                        .label("Reset")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_override(true, window, cx)
-                                        })),
-                                ),
-                        )
-                        .into_any_element()
-                },
-                &look,
-                cx,
-            );
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(builtin.iter().map(|agent| {
+                                let id = agent.id.clone();
+                                let selected =
+                                    self.override_provider.as_deref() == Some(id.as_str());
+                                let has_override = self
+                                    .settings
+                                    .provider_overrides
+                                    .iter()
+                                    .any(|o| o.provider_id == id);
+                                let label = if has_override {
+                                    format!("{} •", agent.label)
+                                } else {
+                                    agent.label.clone()
+                                };
+                                Button::new(SharedString::from(format!("ovr-{id}")))
+                                    .small()
+                                    .label(label)
+                                    .when(selected, |b| b.primary())
+                                    .when(!selected, |b| b.outline())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.select_override_provider(&id, window, cx)
+                                    }))
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(&look, "Executable path", &self.override_path))
+                            .child(labeled_field(&look, "Extra arguments", &self.override_args)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("override-save")
+                                    .primary()
+                                    .small()
+                                    .label("Save override")
+                                    .disabled(self.override_provider.is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_override(false, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("override-reset")
+                                    .outline()
+                                    .small()
+                                    .label("Reset override")
+                                    .disabled(self.override_provider.is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_override(true, window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            },
+            &look,
+            cx,
+        );
 
         // Registry agents are managed in the ACP Registry disclosure.
         let custom_rows: Vec<AnyElement> = self
@@ -1691,6 +1696,7 @@ impl SettingsView {
                     )
                     .child(
                         Button::new(SharedString::from(format!("rm-custom-{id}")))
+                            .accessibility_label(format!("Remove {}", provider.label))
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
@@ -1788,7 +1794,7 @@ impl SettingsView {
                         .bg(look.surface)
                         .text_xs()
                         .text_color(muted)
-                        .child("No custom providers added yet.")
+                        .child("No custom providers. Add one if your ACP agent runs from a local executable.")
                         .into_any_element()
                 } else {
                     card(&look, custom_rows)
@@ -1803,39 +1809,23 @@ impl SettingsView {
                             .border_color(look.border)
                             .bg(look.surface)
                             .child(
-                                h_flex()
+                                h_flex().flex_wrap().items_end()
                                     .gap_2p5()
                                     .child(
-                                        div().flex_1().child(
-                                            Input::new(&self.new_label)
-                                                .px_3()
-                                                .h(theme::layout::input_h()),
-                                        ),
+                                        labeled_field(&look, "Provider name", &self.new_label),
                                     )
                                     .child(
-                                        div().flex_1().child(
-                                            Input::new(&self.new_program)
-                                                .px_3()
-                                                .h(theme::layout::input_h()),
-                                        ),
+                                        labeled_field(&look, "Executable", &self.new_program),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_flex().flex_wrap().items_end()
                                     .gap_2p5()
                                     .child(
-                                        div().flex_1().child(
-                                            Input::new(&self.new_args)
-                                                .px_3()
-                                                .h(theme::layout::input_h()),
-                                        ),
+                                        labeled_field(&look, "Arguments (optional)", &self.new_args),
                                     )
                                     .child(
-                                        div().w(px(180.)).child(
-                                            Input::new(&self.new_model)
-                                                .px_3()
-                                                .h(theme::layout::input_h()),
-                                        ),
+                                        labeled_field(&look, "Default model (optional)", &self.new_model),
                                     )
                                     .child(
                                         Button::new("add-custom-provider")
@@ -1852,18 +1842,14 @@ impl SettingsView {
                 .into_any_element(),
         );
 
-        v_flex()
-            .gap_5()
-            .child(self.render_agents_section(cx))
-            .child(custom_section)
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(registry_disclosure)
-                    .child(overrides_disclosure)
-                    .child(quick_auth_disclosure),
-            )
-            .into_any_element()
+        let section_providers = self.render_agents_section(cx);
+        vec![
+            (Group::Providers, section_providers),
+            (Group::Custom, custom_section),
+            (Group::Registry, registry_disclosure),
+            (Group::Overrides, overrides_disclosure),
+            (Group::Login, quick_auth_disclosure),
+        ]
     }
 }
 
