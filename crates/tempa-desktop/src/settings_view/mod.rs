@@ -510,6 +510,20 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut view = Self::new_unprobed(engine, current_project, window, cx);
+        view.refresh_agents();
+        view.probe_all_auth(cx);
+        view.open_registry(cx);
+        view
+    }
+
+    /// Build the settings form before starting vendor CLI probes and registry I/O.
+    fn new_unprobed(
+        engine: Engine,
+        current_project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = engine.settings().unwrap_or_default();
         let search = new_input(window, cx, "Find a setting…", "");
         let search_changed = cx.subscribe_in(
@@ -609,7 +623,7 @@ impl SettingsView {
             &settings.jira_site,
         );
 
-        let mut view = Self {
+        Self {
             engine,
             tab: SettingsTab::General,
             search,
@@ -680,11 +694,7 @@ impl SettingsView {
             show_add_mcp: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
-        };
-        view.refresh_agents();
-        view.probe_all_auth(cx);
-        view.open_registry(cx);
-        view
+        }
     }
 
     /// The provider sign-in alone: the same agents, Tempa accounts and
