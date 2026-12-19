@@ -1,21 +1,23 @@
-//! The board: every live chat across projects as cards in three columns,
-//! what needs you, what is working, and what is idle, for running many agents
-//! at once without opening each chat.
+//! The board groups visible chats by attention and activity across projects.
+//! Acknowledging a failed run clears its alert, not the failure.
 
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
 
 /// A column of the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoardColumn {
     NeedsYou,
     Working,
+    Failed,
     Idle,
 }
 
 impl BoardColumn {
-    pub(super) const ALL: [BoardColumn; 3] = [
+    pub(super) const ALL: [BoardColumn; 4] = [
         BoardColumn::NeedsYou,
         BoardColumn::Working,
+        BoardColumn::Failed,
         BoardColumn::Idle,
     ];
 
@@ -23,26 +25,38 @@ impl BoardColumn {
         match self {
             BoardColumn::NeedsYou => "Needs you",
             BoardColumn::Working => "Working",
+            BoardColumn::Failed => "Failed",
             BoardColumn::Idle => "Idle",
         }
     }
 }
 
-/// Where a chat goes on the board. `needs_you` is its "Needs you" reason.
-pub(super) fn board_column(status: ThreadStatus, needs_you: Option<&str>) -> Option<BoardColumn> {
-    match status {
-        ThreadStatus::Archived => None,
-        _ if needs_you.is_some() => Some(BoardColumn::NeedsYou),
-        ThreadStatus::Running => Some(BoardColumn::Working),
-        _ => Some(BoardColumn::Idle),
+/// Attention can move a card between lanes, but must not change its status label.
+fn board_placement(
+    status: ThreadStatus,
+    attention: Option<&'static str>,
+    snoozed: bool,
+) -> Option<(BoardColumn, &'static str)> {
+    if snoozed {
+        return None;
     }
+    Some(match status {
+        ThreadStatus::Archived => return None,
+        ThreadStatus::Running => (BoardColumn::Working, "Agent running"),
+        ThreadStatus::NeedsApproval => (BoardColumn::NeedsYou, "Needs approval"),
+        ThreadStatus::Failed if attention.is_some() => (BoardColumn::NeedsYou, "Failed"),
+        ThreadStatus::Failed => (BoardColumn::Failed, "Failed"),
+        ThreadStatus::Idle => match attention {
+            Some(reason) => (BoardColumn::NeedsYou, reason),
+            None => (BoardColumn::Idle, "Idle"),
+        },
+    })
 }
 
 /// One card.
 struct BoardCard {
     thread_id: ThreadId,
     title: String,
-    project: String,
     detail: String,
     updated_at: i64,
 }
@@ -68,7 +82,9 @@ impl Workspace {
         for entry in &self.projects {
             for thread in &entry.threads {
                 let reason = reasons.get(&thread.id).copied();
-                let Some(column) = board_column(thread.status, reason) else {
+                let Some((column, status)) =
+                    board_placement(thread.status, reason, self.is_snoozed(thread))
+                else {
                     continue;
                 };
                 let place = if thread.worktree_path.is_some() {
@@ -76,11 +92,7 @@ impl Workspace {
                 } else {
                     "project folder"
                 };
-                let detail = match (column, reason) {
-                    (_, Some(reason)) => reason.to_owned(),
-                    (BoardColumn::Working, _) => format!("Agent running · {place}"),
-                    _ => format!("Idle · {place}"),
-                };
+                let detail = format!("{status} · {} · {place}", entry.project.name);
                 cards.push((
                     column,
                     BoardCard {
@@ -90,7 +102,6 @@ impl Workspace {
                         } else {
                             thread.title.clone()
                         },
-                        project: entry.project.name.clone(),
                         detail,
                         updated_at: thread.updated_at,
                     },
@@ -107,7 +118,11 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let cards = self.board_cards();
         let open_id = self.open.as_ref().map(|open| open.thread.id.clone());
-        let columns = BoardColumn::ALL.into_iter().map(|column| {
+        // An empty Failed lane would take space from the three usual lanes.
+        let visible = BoardColumn::ALL.into_iter().filter(|column| {
+            *column != BoardColumn::Failed || cards.iter().any(|(lane, _)| lane == column)
+        });
+        let columns = visible.map(|column| {
             let in_column: Vec<&BoardCard> = cards
                 .iter()
                 .filter(|(c, _)| *c == column)
@@ -119,6 +134,7 @@ impl Workspace {
                 let selected = open_id.as_ref() == Some(&card.thread_id);
                 v_flex()
                     .id(SharedString::from(format!("board-{}", card.thread_id)))
+                    .test_support()
                     .p_3()
                     .gap_1()
                     .rounded(cx.theme().radius)
@@ -133,7 +149,7 @@ impl Workspace {
                             .text_xs()
                             .text_color(muted)
                             .truncate()
-                            .child(format!("{} · {}", card.project, card.detail)),
+                            .child(card.detail.clone()),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.panel = Panel::Chat;
@@ -210,27 +226,145 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chats_land_in_the_right_column() {
-        assert_eq!(board_column(ThreadStatus::Archived, None), None);
-        assert_eq!(
-            board_column(ThreadStatus::NeedsApproval, Some("Needs approval")),
-            Some(BoardColumn::NeedsYou)
-        );
-        assert_eq!(
-            board_column(ThreadStatus::Running, None),
-            Some(BoardColumn::Working)
-        );
-        assert_eq!(
-            board_column(ThreadStatus::Idle, None),
-            Some(BoardColumn::Idle)
-        );
-        assert_eq!(
-            board_column(ThreadStatus::Idle, Some("Done, not seen yet")),
-            Some(BoardColumn::NeedsYou)
-        );
-        assert_eq!(
-            board_column(ThreadStatus::Failed, None),
-            Some(BoardColumn::Idle)
-        );
+    fn lanes_separate_attention_from_run_state() {
+        use BoardColumn as Lane;
+        use ThreadStatus::*;
+
+        for (status, attention, expected) in [
+            (Archived, Some("Failed"), None),
+            (Running, None, Some((Lane::Working, "Agent running"))),
+            (
+                NeedsApproval,
+                None,
+                Some((Lane::NeedsYou, "Needs approval")),
+            ),
+            (Idle, None, Some((Lane::Idle, "Idle"))),
+            (
+                Idle,
+                Some("Check fails"),
+                Some((Lane::NeedsYou, "Check fails")),
+            ),
+            (
+                Idle,
+                Some("Queue paused"),
+                Some((Lane::NeedsYou, "Queue paused")),
+            ),
+            (
+                Idle,
+                Some("Done, not seen yet"),
+                Some((Lane::NeedsYou, "Done, not seen yet")),
+            ),
+            (Failed, Some("Failed"), Some((Lane::NeedsYou, "Failed"))),
+            (Failed, None, Some((Lane::Failed, "Failed"))),
+        ] {
+            assert_eq!(board_placement(status, attention, false), expected);
+            assert_eq!(board_placement(status, attention, true), None);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_failed_card_clears_attention_not_the_outcome(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let mut failed = engine
+            .create_thread(&project.id, "Failed fixture", Isolation::ProjectRoot)
+            .unwrap();
+        failed.status = ThreadStatus::Failed;
+        engine.store().update_thread(&failed).unwrap();
+        let other = engine
+            .create_thread(&project.id, "Other fixture", Isolation::ProjectRoot)
+            .unwrap();
+        // Keep the fixture offline, independent of the user's installed agents.
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache:{}", agent.provider),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let workspace = workspace.unwrap();
+        macro_rules! frame {
+            ($window:ident, $app:ident, $body:block) => {{
+                cx.run_until_parked();
+                cx.update_window(frame.into(), |_, $window, $app| {
+                    $window.render_frame($app);
+                    $body
+                })
+                .unwrap()
+            }};
+        }
+        let card_id = SharedString::from(format!("board-{}", failed.id));
+        let placement = |ws: &Workspace| {
+            ws.board_cards()
+                .into_iter()
+                .find(|(_, card)| card.thread_id == failed.id)
+                .map(|(lane, card)| (lane, card.detail))
+        };
+        let detail = format!("Failed · {} · project folder", project.name);
+        frame!(window, app, {
+            app.set_reduce_motion(true);
+            workspace.update(app, |ws, cx| {
+                ws.open_thread(&other.id, window, cx);
+                ws.mark_unseen(&failed.id);
+                ws.toggle_board(cx);
+                assert_eq!(placement(ws), Some((BoardColumn::NeedsYou, detail.clone())));
+            });
+        });
+        frame!(window, app, {
+            window
+                .within("board-col-Needs you")
+                .click(card_id.clone(), app);
+        });
+        frame!(window, app, {
+            workspace.update(app, |ws, cx| {
+                assert!(ws.panel == Panel::Chat);
+                assert_eq!(ws.open.as_ref().unwrap().thread.id, failed.id);
+                assert!(!ws.unseen.contains(&failed.id));
+                ws.toggle_board(cx);
+                assert_eq!(placement(ws), Some((BoardColumn::Failed, detail.clone())));
+            });
+        });
+        frame!(window, app, {
+            assert!(
+                window
+                    .within("board-col-Failed")
+                    .try_find(card_id.clone())
+                    .is_some()
+            );
+            workspace.update(app, |ws, cx| ws.toggle_snooze(&failed.id, cx));
+        });
+        frame!(window, app, {
+            assert!(window.try_find(card_id.clone()).is_none());
+            workspace.update(app, |ws, cx| {
+                ws.toggle_snooze(&failed.id, cx);
+                assert_eq!(placement(ws), Some((BoardColumn::Failed, detail)));
+                assert_eq!(
+                    ws.engine.thread_view(&failed.id).unwrap().thread.status,
+                    ThreadStatus::Failed
+                );
+            });
+        });
+        frame!(window, app, {
+            assert!(
+                window
+                    .within("board-col-Failed")
+                    .try_find(card_id)
+                    .is_some()
+            );
+        });
     }
 }
