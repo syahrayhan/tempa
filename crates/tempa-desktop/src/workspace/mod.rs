@@ -300,7 +300,7 @@ struct ChatModelChoice {
 
 #[derive(Default)]
 struct WorkspaceMotion {
-    page: Surface<Panel>,
+    page: Surface<(Panel, Option<ThreadId>)>,
     sidebar: Surface<()>,
     terminal: Surface<()>,
     dock: Surface<RightDockTab>,
