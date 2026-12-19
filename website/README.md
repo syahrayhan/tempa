@@ -1,30 +1,19 @@
 # Tempa website
 
-A static GitHub Pages site. Serve `website/` directly; there are no dependencies, build step, analytics, external fonts, or agent calls.
+A static page without a build step, analytics, external fonts, or agent calls.
 
 ```sh
 python3 -m http.server --directory website 8080
 ```
 
-The Pages workflow deploys this directory after changes reach `develop`. The primary CTA opens the source-build instructions, not a guessed installer URL. Keep platform requirements and product claims in sync with the [project README](../README.md).
+## Visual direction and provenance
 
-## Design and content
+The hero shows the native macOS app, not a generated illustration or HTML mock. The camera frames are responsive crops of one real capture from an isolated profile, a synthetic Orbit Notes repository, and a seeded offline handoff fixture. The worktree in the capture is a real Git worktree of the synthetic project. The review chapter uses Tempa’s actual changed-file summary next to an exact Git diff excerpt; it does not depict the native Review pane or a live agent run. Only the app window was captured. No personal project was used.
 
-The home page follows one example: fixing a notes app that reports a save before a disk write completes. The four steps demonstrate an agent handoff, an isolated Git worktree, a review comment, and a symbol-anchored project note. Controls manipulate examples in the page only. The guide distinguishes local workspace storage from network behavior of agents and providers.
+The narrative uses the [And–But–Therefore framework](https://abtframework.com/books-abt/): agents are useful, but switching tools can scatter the conversation, so Tempa keeps the thread, worktree, and review together. [Nova](https://nova.app/) informed the authentic app-first frame. [GitButler Desktop](https://gitbutler.com/client) informed the plainspoken feature story and warm editorial surface. [Osmo](https://www.osmo.supply/) informed demos that demonstrate the product, not ornamental movement. No third-party imagery or layouts were copied.
 
-Research decisions:
-- [Linear](https://linear.app/) shows a concrete project in the interface before expanding into capabilities. Tempa follows a single bug rather than presenting an unrelated feature carousel.
-- [Zed's AI workflow](https://zed.dev/ai) separates delegation and human review. The Tempa example lets the visitor use a different control in each phase and see the result.
-- [Raycast](https://www.raycast.com/) demonstrates a keyboard-first product with recognizable objects and sample interactions. Here the `/` step finder navigates the actual walkthrough rather than pretending to run agent commands.
-- [Cursor](https://cursor.com/) makes the entry action prominent and separates the agent's work from the developer's decisions. Tempa's first action leads to setup; the adjacent link lets someone evaluate the workflow first.
+Presets, workspace features, and feature status follow the [ACP launch definitions](../crates/tempa-acp/src/launch.rs), [README](../README.md), and [changelog](../CHANGELOG.md). The [ACP Registry UI](../crates/tempa-desktop/src/settings_view/registry.rs) and [browser pane](../crates/tempa-desktop/src/workspace/browser.rs) are on develop, not dated releases. Space Grotesk is [OFL 1.1](assets/space-grotesk-OFL.txt).
 
-The three floating glass layers are an original, local SVG, not third-party brand art. The etched traces and warm core represent one thread passing through layers. System type, opaque reading surfaces and solid border fallbacks keep the text independent of compositing effects.
+## Check
 
-## Interaction checks
-
-- Resize from 320 px to wide desktop: keep navigation, the setup commands and all four steps reachable.
-- Use the step links with JavaScript disabled. All four examples and the build instructions should remain readable.
-- With JavaScript, use arrow keys, Home and End on the tabs. Use `/` or **Find a step**, filter, select, and close with Escape.
-- Try each example's action and reset, and switch the preview theme. No data leaves the page.
-- Test the source command copy on a secure origin and with clipboard access unavailable. The fallback selects the complete commands.
-- Enable reduced motion: changing steps should not animate.
+Exercise the clickable walkthrough, arrow-key focus, replay/pause, deep links, filters, and clipboard fallback. Reduced motion hides replay and preserves manual control; no JavaScript leaves all three captures and the setup instructions readable.
