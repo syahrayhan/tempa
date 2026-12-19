@@ -11,6 +11,10 @@
 //! error page. Errors the page logs (`console.error`, uncaught exceptions and
 //! rejections) are collected so they can be handed to the agent.
 
+pub(crate) mod element_context;
+#[cfg(target_os = "macos")]
+use element_context::ElementPick;
+
 use crate::motion::Button;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::time::Duration;
@@ -30,6 +34,8 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
+#[cfg(target_os = "macos")]
+use tempa_core::ThreadId;
 use tempa_engine::{local_endpoint, normalize_address};
 
 use crate::theme;
@@ -80,6 +86,13 @@ pub enum BrowserEvent {
     Navigated(String),
     /// Put this text in the composer, such as the page's errors.
     SendToChat(String),
+    /// Insert a reviewed structure-only description into this thread's draft.
+    #[cfg(target_os = "macos")]
+    InsertElementContext {
+        thread: ThreadId,
+        origin: String,
+        text: String,
+    },
     /// Go back to the worktree's own app.
     Home,
 }
@@ -105,6 +118,12 @@ enum PageMessage {
     Error(String),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
+    /// Delivered only by the isolated native WebKit completion, never page IPC.
+    #[cfg(target_os = "macos")]
+    ElementPicked {
+        request: u64,
+        text: Option<String>,
+    },
 }
 
 /// The browser pane.
@@ -132,6 +151,12 @@ pub struct BrowserView {
     dark: Option<bool>,
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
+    #[cfg(target_os = "macos")]
+    element_scope: Option<(ThreadId, String)>,
+    #[cfg(target_os = "macos")]
+    element_pick: ElementPick,
+    #[cfg(target_os = "macos")]
+    element_request: u64,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -174,6 +199,12 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             dark: None,
             page_error: None,
+            #[cfg(target_os = "macos")]
+            element_scope: None,
+            #[cfg(target_os = "macos")]
+            element_pick: ElementPick::Idle,
+            #[cfg(target_os = "macos")]
+            element_request: 0,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -191,6 +222,7 @@ impl BrowserView {
         if self.url.as_deref() == Some(url.as_str()) && self.phase != Phase::NotListening {
             return;
         }
+        self.reset_element_pick(cx);
         self.pending_address = Some(url.clone());
         self.url = Some(url.clone());
         self.errors.clear();
@@ -201,6 +233,7 @@ impl BrowserView {
     /// Loads the current address again, waiting for its server if needed.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
+        self.reset_element_pick(cx);
         self.errors.clear();
         if self.phase != Phase::Showing {
             self.wait_or_show(url, cx);
@@ -221,6 +254,9 @@ impl BrowserView {
             return;
         }
         self.shown = shown;
+        if !shown {
+            self.reset_element_pick(cx);
+        }
         self.sync_native(cx);
         cx.notify();
     }
@@ -299,6 +335,7 @@ impl BrowserView {
     fn on_message(&mut self, message: PageMessage, cx: &mut Context<Self>) {
         match message {
             PageMessage::Started => {
+                self.reset_element_pick(cx);
                 self.loading = true;
                 self.errors.clear();
             }
@@ -328,6 +365,11 @@ impl BrowserView {
                         self.errors.remove(0);
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            PageMessage::ElementPicked { request, text } => {
+                let page = self.eligible_element_page(cx);
+                self.element_pick.complete(request, page, text);
             }
             PageMessage::OpenHere(url) => {
                 self.navigate(url.clone(), cx);
@@ -421,6 +463,9 @@ impl BrowserView {
         self.sync_native(cx);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn reset_element_pick(&mut self, _: &mut Context<Self>) {}
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
@@ -489,6 +534,7 @@ impl BrowserView {
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.reset_element_pick(cx);
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             let raw = page.read(cx).raw();
@@ -650,6 +696,12 @@ impl Render for BrowserView {
         {
             self.ensure_page(window, cx);
             self.sync_page(cx);
+            if self
+                .element_pick
+                .stale(self.eligible_element_page(cx).as_ref())
+            {
+                self.reset_element_pick(cx);
+            }
         }
         #[cfg(target_os = "macos")]
         let page = self
@@ -660,30 +712,34 @@ impl Render for BrowserView {
         let page: Option<AnyElement> = None;
         let toolbar = self.render_toolbar(cx);
         let errors = self.render_errors(cx);
+        #[cfg(target_os = "macos")]
+        let element_picker = self.render_element_picker(cx);
         let body = match page {
             Some(page) => div().size_full().child(page).into_any_element(),
             None => self.render_placeholder(cx),
         };
-        v_flex()
+        let pane = v_flex()
             .id("browser-pane")
             .size_full()
             .bg(cx.theme().background)
             .child(toolbar)
-            .children(errors)
-            .child(div().relative().flex_1().min_h_0().child(body).when(
-                self.loading && self.phase == Phase::Showing,
-                |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(2.))
-                            .bg(cx.theme().primary),
-                    )
-                },
-            ))
+            .children(errors);
+        #[cfg(target_os = "macos")]
+        let pane = pane.children(element_picker);
+        pane.child(div().relative().flex_1().min_h_0().child(body).when(
+            self.loading && self.phase == Phase::Showing,
+            |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(cx.theme().primary),
+                )
+            },
+        ))
     }
 }
 
