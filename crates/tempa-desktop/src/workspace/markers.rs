@@ -279,6 +279,7 @@ impl Workspace {
         for marker_ix in samples {
             let item_ix = markers[marker_ix];
             let item = &open.items[item_ix];
+            let created_at = item.created_at;
             let item_id = item.id.clone();
             let bookmarked = open.bookmarks.contains(&item.id);
             let hovered = self.hovered_marker.as_ref() == Some(&item.id);
@@ -316,7 +317,15 @@ impl Workspace {
                         if ev.modifiers().secondary(cx) {
                             this.toggle_marker_bookmark(item_id.clone(), cx);
                         } else {
-                            this.smooth_scroll_to(scroll::Destination::Prompt(item_ix), window, cx);
+                            this.smooth_scroll_to(
+                                scroll::Destination::Prompt {
+                                    ordinal: marker_ix,
+                                    id: item_id.clone(),
+                                    created_at,
+                                },
+                                window,
+                                cx,
+                            );
                         }
                     }))
                     .child(dash)
@@ -491,12 +500,22 @@ impl Workspace {
         let markers = &rows.markers;
         // A second notch should step from the requested prompt, not whichever
         // row happens to be passing through the viewport at this frame.
-        let active = match self.scroll_anim.as_ref().map(|(target, _)| target) {
-            Some(scroll::Destination::Prompt(item)) => markers.binary_search(item).ok(),
-            _ => self.current_active_marker(&rows),
-        };
+        let active = self
+            .scroll_anim
+            .as_ref()
+            .and_then(|(target, _)| target.marker(open, &rows))
+            .or_else(|| self.current_active_marker(&rows));
         if let Some(target) = step_marker(markers.len(), active, step) {
-            self.smooth_scroll_to(scroll::Destination::Prompt(markers[target]), window, cx);
+            let item = &open.items[markers[target]];
+            self.smooth_scroll_to(
+                scroll::Destination::Prompt {
+                    ordinal: target,
+                    id: item.id.clone(),
+                    created_at: item.created_at,
+                },
+                window,
+                cx,
+            );
         }
     }
 

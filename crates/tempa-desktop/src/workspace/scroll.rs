@@ -8,10 +8,45 @@ const TRAVEL_TIME: Duration = Duration::from_millis(280);
 
 /// The prompt is a history item, not a list row: folding a trace can change
 /// its row while the animation is in flight.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Destination {
     Tail,
-    Prompt(usize),
+    Prompt {
+        ordinal: usize,
+        id: ItemId,
+        created_at: i64,
+    },
+}
+
+impl Destination {
+    // A late tool event can insert an item above a prompt without changing
+    // its marker ordinal. If even the ordinal changes, identify the clicked
+    // prompt amongst those with the same timestamp, not by scanning history.
+    pub(super) fn marker(&self, open: &OpenThread, rows: &transcript::Rows) -> Option<usize> {
+        let Self::Prompt {
+            ordinal,
+            id,
+            created_at,
+        } = self
+        else {
+            return None;
+        };
+        if rows
+            .markers
+            .get(*ordinal)
+            .is_some_and(|&i| open.items[i].id == *id)
+        {
+            return Some(*ordinal);
+        }
+        let first = rows
+            .markers
+            .partition_point(|&i| open.items[i].created_at < *created_at);
+        rows.markers[first..]
+            .iter()
+            .take_while(|&&i| open.items[i].created_at == *created_at)
+            .position(|&i| open.items[i].id == *id)
+            .map(|n| first + n)
+    }
 }
 
 impl Workspace {
@@ -25,12 +60,13 @@ impl Workspace {
         self.transcript_scroll.pause_following_tail();
         let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());
         if cx.reduce_motion() {
-            self.scroll_frame(target, 1., padding);
+            self.scroll_frame(&target, 1., padding);
             cx.notify();
             return;
         }
         let started = cx.background_executor().now();
         let mut previous = 0.;
+        let moving = target.clone();
         let task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -48,7 +84,7 @@ impl Workspace {
                     } else {
                         1. - ((1. - t) / (1. - previous)).powi(3)
                     };
-                    let valid = this.scroll_frame(target, part, padding);
+                    let valid = this.scroll_frame(&moving, part, padding);
                     if done || !valid {
                         this.scroll_anim = None;
                     }
@@ -64,7 +100,7 @@ impl Workspace {
         self.scroll_anim = Some((target, task));
     }
 
-    fn scroll_frame(&self, target: Destination, part: f32, padding: Pixels) -> bool {
+    fn scroll_frame(&self, target: &Destination, part: f32, padding: Pixels) -> bool {
         let list = &self.transcript_scroll;
         let start = list.scroll_px_offset_for_scrollbar();
         let bottom = list.max_offset_for_scrollbar().y + padding;
@@ -74,16 +110,13 @@ impl Workspace {
                 return true;
             }
             Destination::Tail => -bottom,
-            Destination::Prompt(item) => {
+            Destination::Prompt { .. } => {
                 let Some(open) = &self.open else { return false };
-                if open
-                    .items
-                    .get(item)
-                    .is_none_or(|i| i.kind != ItemKind::UserMessage)
-                {
-                    return false;
-                }
                 let rows = open.transcript.sync(open, list);
+                let Some(marker) = target.marker(open, &rows) else {
+                    return false;
+                };
+                let item = rows.markers[marker];
                 let at = gpui_kit::ListOffset {
                     item_ix: rows.row_for(item),
                     offset_in_item: px(0.),
@@ -210,12 +243,27 @@ mod tests {
         let reversed_at = list.logical_scroll_top().item_ix;
         advance!(48);
         assert!(list.logical_scroll_top().item_ix > reversed_at);
+        // An older item arriving late changes both the target's item index
+        // and its marker ordinal. Finish at the original ID, not its neighbor.
+        frame!(
+            w,
+            app,
+            view.update(app, |ws, cx| {
+                let open = ws.open.as_mut().unwrap();
+                let mut late = open.items[1].clone();
+                late.id = ItemId::generate();
+                late.kind = ItemKind::UserMessage;
+                open.items.insert(2, late);
+                open.transcript.changed(2);
+                cx.notify();
+            })
+        );
         advance!(300);
         frame!(w, app, ());
         assert_eq!(
             list.logical_scroll_top(),
             gpui_kit::ListOffset {
-                item_ix: 72,
+                item_ix: 73,
                 offset_in_item: px(0.)
             }
         );
@@ -237,7 +285,7 @@ mod tests {
             })
         );
         frame!(w, app, ());
-        assert_eq!(list.logical_scroll_top().item_ix, 72);
+        assert_eq!(list.logical_scroll_top().item_ix, 73);
 
         frame!(w, app, w.click(markers[2].clone(), app));
         advance!(32);
@@ -260,7 +308,7 @@ mod tests {
         assert_eq!(
             list.logical_scroll_top(),
             gpui_kit::ListOffset {
-                item_ix: 16,
+                item_ix: 17,
                 offset_in_item: px(0.)
             }
         );
