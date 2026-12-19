@@ -53,6 +53,7 @@ mod permission_rules;
 mod preview;
 mod provider_usage;
 mod recorder;
+mod references;
 mod registry;
 mod repos;
 mod resume;
@@ -69,6 +70,8 @@ mod threads;
 mod tour;
 mod turn;
 mod worktree_setup;
+
+pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, is_managed_provider,

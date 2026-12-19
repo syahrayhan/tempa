@@ -272,6 +272,7 @@ impl Workspace {
                             editable.unwrap_or(ComposerDraft {
                                 text,
                                 files: Vec::new(),
+                                references: Vec::new(),
                             }),
                             window,
                             cx,

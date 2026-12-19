@@ -47,6 +47,7 @@ impl FollowUpQueue {
             ComposerDraft {
                 text,
                 files: Vec::new(),
+                references: Vec::new(),
             },
         )
     }
@@ -428,6 +429,7 @@ mod tests {
         let draft = ComposerDraft {
             text: "  retry this  ".into(),
             files: vec!["photo.png".into(), "main.rs".into()],
+            references: Vec::new(),
         };
         let id = queue.push_draft(chat.clone(), draft.clone());
         let item = queue.pop_next(&chat).unwrap();
@@ -444,6 +446,7 @@ mod tests {
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 files: Vec::new(),
+                references: Vec::new(),
             },
         };
         assert_eq!(item.preview(), "fix the test");
