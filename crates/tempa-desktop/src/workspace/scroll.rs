@@ -64,7 +64,7 @@ impl Destination {
 }
 
 impl Workspace {
-    pub(super) fn guard_upward_wheel(
+    pub(super) fn handle_transcript_wheel(
         &mut self,
         event: &gpui_kit::ScrollEvent,
         window: &Window,
@@ -72,20 +72,49 @@ impl Workspace {
     ) {
         // Match GPUI List's wheel unit. Trackpad events already carry pixels.
         let delta = event.delta.pixel_delta(px(20.)).y;
-        if delta <= px(0.) {
-            if delta < px(0.) {
-                self.deferred_upward_wheel = None;
-            }
+        if delta == px(0.) {
             return;
         }
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        self.transcript_wheel_revision = self.transcript_wheel_revision.wrapping_add(1);
+        self.scroll_anim = None;
         let list = &self.transcript_scroll;
+        if delta < px(0.) {
+            self.deferred_upward_wheel = None;
+            if !list.is_following_tail() {
+                let revision = self.revision;
+                let wheel_revision = self.transcript_wheel_revision;
+                let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());
+                let view = cx.entity().downgrade();
+                // The list handles this same wheel event after the overlay.
+                // Re-enable following only if the reader actually requests
+                // downward motion and the list then reaches its current end.
+                cx.defer(move |app| {
+                    let _ = view.update(app, |this, cx| {
+                        if this.revision == revision
+                            && this.transcript_wheel_revision == wheel_revision
+                            && this.transcript_is_at_end(padding)
+                        {
+                            this.transcript_scroll
+                                .set_follow_mode(gpui_kit::FollowMode::Tail);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            return;
+        }
+        // "Pause" would let GPUI re-engage following on a layout alone if
+        // reflow or short provisional content temporarily puts us at the end.
+        list.set_follow_mode(gpui_kit::FollowMode::Normal);
         let origin = list.logical_scroll_top();
+        let now = cx.background_executor().now();
         if let Some(waiting) = self.deferred_upward_wheel.as_mut()
             && waiting.thread == open.thread.id
             && waiting.origin == origin
+            && now - waiting.started < MAX_WHEEL_WAIT
         {
             waiting.distance += delta;
             cx.stop_propagation();
@@ -112,18 +141,30 @@ impl Workspace {
         {
             return;
         }
-        self.scroll_anim = None;
-        list.pause_following_tail();
         self.deferred_upward_wheel = Some(DeferredUpwardWheel {
             thread: open.thread.id.clone(),
             previous: previous.clone(),
             origin,
             distance: delta,
-            started: cx.background_executor().now(),
+            started: now,
             frame_ticket: Rc::new(()),
         });
         cx.stop_propagation();
         self.resume_wheel_on_next_frame(window, cx);
+    }
+
+    fn transcript_is_at_end(&self, padding: Pixels) -> bool {
+        let list = &self.transcript_scroll;
+        list.is_scrolled_to_end().unwrap_or_else(|| {
+            // Earlier, offscreen rows may not be measured at this width,
+            // but the laid-out footer can still establish the visible end.
+            list.item_count()
+                .checked_sub(1)
+                .and_then(|footer| list.bounds_for_item(footer))
+                .is_some_and(|footer| {
+                    footer.bottom() + padding <= list.viewport_bounds().bottom() + px(1.)
+                })
+        })
     }
 
     fn resume_wheel_on_next_frame(&self, window: &Window, cx: &Context<Self>) {
@@ -149,6 +190,9 @@ impl Workspace {
         let Some(waiting) = self.deferred_upward_wheel.take() else {
             return;
         };
+        if cx.background_executor().now() - waiting.started >= MAX_WHEEL_WAIT {
+            return;
+        }
         let Some(open) = self
             .open
             .as_ref()
@@ -185,7 +229,7 @@ impl Workspace {
             let stable_distance = waiting.distance.min(height + waiting.origin.offset_in_item);
             list.scroll_by(-stable_distance);
             cx.notify();
-        } else if cx.background_executor().now() - waiting.started < MAX_WHEEL_WAIT {
+        } else {
             self.deferred_upward_wheel = Some(waiting);
             self.resume_wheel_on_next_frame(window, cx);
         }
@@ -197,9 +241,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.transcript_wheel_revision = self.transcript_wheel_revision.wrapping_add(1);
         self.deferred_upward_wheel = None;
         self.scroll_anim = None; // dropping the old task cancels it before the next frame
-        self.transcript_scroll.pause_following_tail();
+        self.transcript_scroll
+            .set_follow_mode(gpui_kit::FollowMode::Normal);
         let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());
         if cx.reduce_motion() {
             self.scroll_frame(&target, 1., padding);
@@ -299,10 +345,7 @@ impl Workspace {
                     });
                     return true;
                 }
-                // GPUI re-engages tail following within 1px of the end.
-                // Approach a trailing prompt without letting incoming text
-                // steal the journey; the final logical anchor clamps naturally.
-                target_y.max(-(bottom - px(2.)).max(px(0.)))
+                target_y
             }
         };
         list.set_offset_from_scrollbar(gpui_kit::point(

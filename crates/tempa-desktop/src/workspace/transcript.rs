@@ -209,6 +209,149 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn history_wheel_does_not_follow_the_tail_after_relayout(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{ScrollDelta, base::Root, point, size, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let thread = engine
+            .create_thread(
+                &project.id,
+                "Reader remains in history",
+                Isolation::ProjectRoot,
+            )
+            .unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+
+        let mut rail_id = SharedString::default();
+        for ix in 0..64 {
+            let mut message = item(if ix % 2 == 0 {
+                ItemKind::UserMessage
+            } else {
+                ItemKind::AssistantMessage
+            });
+            message.thread_id = thread.id.clone();
+            message.created_at = ix;
+            message.text = if ix == 41 {
+                (0..140)
+                    .map(|block| format!("## Long reply {block}\n\nSynthetic content here.\n\n"))
+                    .collect()
+            } else if ix % 2 == 0 {
+                format!("Prompt {ix}")
+            } else {
+                "An ordinary answer to the prompt.\n\n".repeat(3)
+            };
+            if ix == 60 {
+                rail_id = format!("marker-{}", message.id).into();
+            }
+            engine.store().insert_item(&message).unwrap();
+        }
+
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        let list = cx.update(|app| workspace.read(app).transcript_scroll.clone());
+
+        cx.run_until_parked();
+        let scrolled = cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(list.is_following_tail());
+            let bottom = list.logical_scroll_top();
+            let wheel = ScrollDelta::Pixels(point(px(0.), px(95.)));
+            window.hover(rail_id.clone(), app);
+            window.render_frame(app);
+            assert_eq!(list.logical_scroll_top(), bottom, "hover does not navigate");
+            for _ in 0..3 {
+                window.scroll(rail_id.clone(), wheel, app);
+                window.render_frame(app);
+            }
+            let scrolled = list.logical_scroll_top();
+            assert!(scrolled.item_ix < bottom.item_ix.saturating_sub(1),
+                "plain upward wheel should cross a prompt boundary: bottom={bottom:?}; scrolled={scrolled:?}");
+            assert!(!list.is_following_tail());
+            scrolled
+        }).unwrap();
+
+        // Relayout can bring the visible slice back into contact with the existing end.
+        // This is not a new request to follow the live stream.
+        cx.simulate_window_resize(handle.into(), size(px(1100.), px(1050.)));
+        cx.run_until_parked();
+        let resized = cx
+            .update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                let resized = list.logical_scroll_top();
+                assert!(resized.item_ix <= scrolled.item_ix);
+                workspace.update(app, |ws, cx| {
+                    let open = ws.open.as_mut().unwrap();
+                    let first = open.items.len();
+                    for ix in 0..6 {
+                        let mut message = item(if ix % 2 == 0 {
+                            ItemKind::UserMessage
+                        } else {
+                            ItemKind::AssistantMessage
+                        });
+                        message.thread_id = open.thread.id.clone();
+                        message.created_at = 64 + ix;
+                        message.text = "Later message arrives while reading history.\n\n".repeat(6);
+                        open.items.push(message);
+                    }
+                    open.transcript.changed(first);
+                    cx.notify();
+                });
+                window.render_frame(app);
+                resized
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(list.logical_scroll_top(), resized,
+                "passive marker/highlight motion and new responses must not follow the tail after the reader scrolls up");
+            assert!(!list.is_following_tail());
+            window.scroll(
+                "transcript",
+                ScrollDelta::Pixels(point(px(0.), px(-25.))),
+                app,
+            );
+            window.render_frame(app);
+            assert!(!list.is_following_tail(), "ordinary downward motion in history does not follow");
+            // Keep scrolling as virtual rows ahead of us become measured.
+            for _ in 0..12 {
+                window.scroll(
+                    "transcript",
+                    ScrollDelta::Pixels(point(px(0.), px(-900.))),
+                    app,
+                );
+                window.render_frame(app);
+            }
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(
+                list.is_following_tail(),
+                "actively scrolling down to the end resumes following"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn cold_long_markdown_is_not_measured_until_parse_finishes(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{
             ListOffset, ScrollDelta, base::Root, point, size, test::TestWindowExt as _,
@@ -332,12 +475,13 @@ mod tests {
                 .unwrap();
         }
         const LONG: usize = 8;
+        const LATE: usize = 23;
         const REFLOW: usize = 38;
         for i in 0..84 {
             let mut message = item(ItemKind::AssistantMessage);
             message.thread_id = thread.id.clone();
             message.created_at = i as i64;
-            message.text = if i == LONG || i == REFLOW {
+            message.text = if i == LONG || i == LATE || i == REFLOW {
                 (0..140)
                     .map(|b| format!("## Block {b}\n\nVaried mixed content paragraph. {}\n\n```text\nSynthetic sample\n```\n\n", "wrap ".repeat(6+b%11)))
                     .collect()
@@ -447,6 +591,45 @@ mod tests {
                     offset_in_item: px(12.)
                 },
                 "the new downward input wins over the deferred upward motion even after reflow"
+            );
+        })
+        .unwrap();
+
+        // A long-suspended frame must not replay a wheel gesture even if the
+        // parse has now succeeded and the preceding row has a real height.
+        let after_late = ListOffset {
+            item_ix: LATE + 1,
+            offset_in_item: px(0.),
+        };
+        let text = cx
+            .update_window(handle.into(), |_, window, app| {
+                list.scroll_to(after_late);
+                window.render_frame(app);
+                window.scroll(
+                    "transcript",
+                    ScrollDelta::Pixels(point(px(0.), px(18.))),
+                    app,
+                );
+                let ws = workspace.read(app);
+                assert!(ws.deferred_upward_wheel.is_some());
+                let open = ws.open.as_ref().unwrap();
+                open.transcript
+                    .wheel_markdown(&open.items[LATE].id)
+                    .unwrap()
+            })
+            .unwrap();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(800));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            assert!(!text.read(app).is_parsing());
+            window.render_frame(app);
+            window.simulate_next_frame(app);
+            window.render_frame(app);
+            assert_eq!(
+                list.logical_scroll_top(),
+                after_late,
+                "do not replay stale input"
             );
         })
         .unwrap();
