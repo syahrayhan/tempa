@@ -55,8 +55,9 @@ impl Workspace {
                         text,
                     } => {
                         if this.right_dock == Some(RightDockTab::Browser)
-                            && this.element_preview_scope(cx).as_ref()
-                                == Some(&(thread.clone(), origin.clone()))
+                            && this.local_preview_scope(cx).is_some_and(|scope| {
+                                scope.thread == *thread && scope.origin == *origin
+                            })
                         {
                             this.append_to_composer(text, window, cx);
                         }
@@ -104,11 +105,16 @@ impl Workspace {
     }
 
     #[cfg(target_os = "macos")]
-    fn element_preview_scope(&self, cx: &App) -> Option<(ThreadId, String)> {
-        let thread = self.open.as_ref()?.thread.id.clone();
+    fn local_preview_scope(&self, cx: &App) -> Option<crate::browser_view::PreviewScope> {
+        let open = self.open.as_ref()?;
         let address = self.browser_auto_url(cx)?;
         let origin = crate::browser_view::element_context::origin(&address)?;
-        Some((thread, origin))
+        Some(crate::browser_view::PreviewScope {
+            project: open.project.id.clone(),
+            thread: open.thread.id.clone(),
+            worktree: open.workdir.clone(),
+            origin,
+        })
     }
 
     /// Points the pane at the open worktree's page: the one the user chose
@@ -122,8 +128,8 @@ impl Workspace {
         };
         #[cfg(target_os = "macos")]
         {
-            let scope = self.element_preview_scope(cx);
-            view.update(cx, |view, cx| view.set_element_scope(scope, cx));
+            let scope = self.local_preview_scope(cx);
+            view.update(cx, |view, cx| view.set_preview_scope(scope, cx));
         }
         let dir = self.terminal_dir();
         let target = self
@@ -144,7 +150,13 @@ impl Workspace {
             && self.palette.is_none()
             && self.panel != Panel::Onboarding;
         if let Some((view, _)) = &self.browser {
-            view.update(cx, |view, cx| view.set_shown(shown, cx));
+            #[cfg(target_os = "macos")]
+            let scope = self.local_preview_scope(cx);
+            view.update(cx, |view, cx| {
+                #[cfg(target_os = "macos")]
+                view.set_preview_scope(scope, cx);
+                view.set_shown(shown, cx);
+            });
         }
     }
 

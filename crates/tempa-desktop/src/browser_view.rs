@@ -13,6 +13,8 @@
 
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
+mod visual_review;
+#[cfg(target_os = "macos")]
 use element_context::ElementPick;
 
 use crate::motion::Button;
@@ -34,9 +36,12 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
-#[cfg(target_os = "macos")]
-use tempa_core::ThreadId;
 use tempa_engine::{local_endpoint, normalize_address};
+#[cfg(target_os = "macos")]
+use {
+    std::path::PathBuf,
+    tempa_core::{ProjectId, ThreadId},
+};
 
 use crate::theme;
 
@@ -126,6 +131,16 @@ enum PageMessage {
     },
 }
 
+/// The native features can only operate within this thread's configured preview.
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PreviewScope {
+    pub(crate) project: ProjectId,
+    pub(crate) thread: ThreadId,
+    pub(crate) worktree: PathBuf,
+    pub(crate) origin: String,
+}
+
 /// The browser pane.
 pub struct BrowserView {
     address: gpui_kit::Entity<InputState>,
@@ -152,7 +167,11 @@ pub struct BrowserView {
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
     #[cfg(target_os = "macos")]
-    element_scope: Option<(ThreadId, String)>,
+    preview_scope: Option<PreviewScope>,
+    #[cfg(target_os = "macos")]
+    visual_review: visual_review::Review,
+    #[cfg(target_os = "macos")]
+    capture_task: Task<()>,
     #[cfg(target_os = "macos")]
     element_pick: ElementPick,
     #[cfg(target_os = "macos")]
@@ -200,7 +219,11 @@ impl BrowserView {
             dark: None,
             page_error: None,
             #[cfg(target_os = "macos")]
-            element_scope: None,
+            preview_scope: None,
+            #[cfg(target_os = "macos")]
+            visual_review: visual_review::Review::default(),
+            #[cfg(target_os = "macos")]
+            capture_task: Task::ready(()),
             #[cfg(target_os = "macos")]
             element_pick: ElementPick::Idle,
             #[cfg(target_os = "macos")]
@@ -223,6 +246,7 @@ impl BrowserView {
             return;
         }
         self.reset_element_pick(cx);
+        self.pause_visual_review();
         self.pending_address = Some(url.clone());
         self.url = Some(url.clone());
         self.errors.clear();
@@ -234,6 +258,7 @@ impl BrowserView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.url.clone() else { return };
         self.reset_element_pick(cx);
+        self.pause_visual_review();
         self.errors.clear();
         if self.phase != Phase::Showing {
             self.wait_or_show(url, cx);
@@ -242,7 +267,7 @@ impl BrowserView {
         }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
-            let _ = page.read(cx).raw().reload();
+            self.loading = page.read(cx).raw().reload().is_ok();
         }
         cx.notify();
     }
@@ -256,6 +281,7 @@ impl BrowserView {
         self.shown = shown;
         if !shown {
             self.reset_element_pick(cx);
+            self.pause_visual_review();
         }
         self.sync_native(cx);
         cx.notify();
@@ -319,7 +345,8 @@ impl BrowserView {
     fn sync_native(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
-            let visible = self.shown && self.phase == Phase::Showing;
+            let visible =
+                self.shown && self.phase == Phase::Showing && !self.visual_review.comparing;
             if page.read(cx).visible() != visible {
                 page.update(cx, |page, _| {
                     if let Err(error) = page.set_visible(visible) {
@@ -336,6 +363,7 @@ impl BrowserView {
         match message {
             PageMessage::Started => {
                 self.reset_element_pick(cx);
+                self.pause_visual_review();
                 self.loading = true;
                 self.errors.clear();
             }
@@ -466,6 +494,9 @@ impl BrowserView {
     #[cfg(not(target_os = "macos"))]
     fn reset_element_pick(&mut self, _: &mut Context<Self>) {}
 
+    #[cfg(not(target_os = "macos"))]
+    fn pause_visual_review(&mut self) {}
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
@@ -535,6 +566,7 @@ impl BrowserView {
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.reset_element_pick(cx);
+        self.pause_visual_review();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             let raw = page.read(cx).raw();
@@ -704,20 +736,27 @@ impl Render for BrowserView {
             }
         }
         #[cfg(target_os = "macos")]
-        let page = self
-            .page
-            .clone()
-            .filter(|_| self.phase == Phase::Showing && self.page_error.is_none());
+        let page = self.page.clone().filter(|_| {
+            self.phase == Phase::Showing
+                && self.page_error.is_none()
+                && !self.visual_review.comparing
+        });
         #[cfg(not(target_os = "macos"))]
         let page: Option<AnyElement> = None;
         let toolbar = self.render_toolbar(cx);
         let errors = self.render_errors(cx);
         #[cfg(target_os = "macos")]
-        let element_picker = self.render_element_picker(cx);
+        let element_picker = if self.visual_review.comparing {
+            None
+        } else {
+            self.render_element_picker(cx)
+        };
         let body = match page {
             Some(page) => div().size_full().child(page).into_any_element(),
             None => self.render_placeholder(cx),
         };
+        #[cfg(target_os = "macos")]
+        let body = self.render_visual_comparison(cx).unwrap_or(body);
         let pane = v_flex()
             .id("browser-pane")
             .size_full()
@@ -725,7 +764,9 @@ impl Render for BrowserView {
             .child(toolbar)
             .children(errors);
         #[cfg(target_os = "macos")]
-        let pane = pane.children(element_picker);
+        let pane = pane
+            .children(element_picker)
+            .children(self.render_visual_review_controls(cx));
         pane.child(div().relative().flex_1().min_h_0().child(body).when(
             self.loading && self.phase == Phase::Showing,
             |this| {
