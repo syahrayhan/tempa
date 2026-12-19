@@ -10,7 +10,7 @@ use super::*;
 use crate::motion::{FadeIn as _, Row};
 use composer_controls::{Controls, Primary};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::ThemeStyled as _;
+use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The widest a user's message bubble grows, as a share of the chat column.
@@ -1526,10 +1526,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_item(
+    fn render_item(
         &self,
         open: &OpenThread,
         item: &Item,
+        row: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = theme::palette(cx);
@@ -1767,10 +1769,17 @@ impl Workspace {
                     .bg(palette.surface)
                     .text_sm()
                     .when(!text.is_empty(), |this| {
-                        this.child(
-                            TextView::markdown(element_id("message"), text.clone())
-                                .selectable(true),
-                        )
+                        // Large replacements parse after the first layout. Keep
+                        // their placeholder height provisional so a cold message
+                        // can't make the outer list move the reading anchor.
+                        let state = window.use_keyed_state(
+                            element_id("transcript-markdown"),
+                            cx,
+                            |_, cx| TextViewState::markdown(&text, cx),
+                        );
+                        state.update(cx, |state, cx| state.set_text(&text, cx));
+                        open.transcript.note_markdown(row, &state, cx);
+                        this.child(TextView::new(&state).selectable(true))
                     })
                     .when(!streaming && !text.is_empty(), |this| {
                         this.child(
@@ -3615,6 +3624,7 @@ impl Workspace {
         open: &OpenThread,
         rows: &transcript::Rows,
         ix: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use transcript::Row;
@@ -3624,15 +3634,18 @@ impl Workspace {
         let indented = |el| div().pl(px(18.)).child(el).into_any_element();
         if let Some(row) = rows.entries.get(ix) {
             let el = match *row {
-                Row::Item(i) => self.render_item(open, &open.items[i], cx),
-                Row::Indented(i) => indented(self.render_item(open, &open.items[i], cx)),
+                Row::Item(i) => self.render_item(open, &open.items[i], ix, window, cx),
+                Row::Indented(i) => {
+                    indented(self.render_item(open, &open.items[i], ix, window, cx))
+                }
                 Row::Header { start, end, folded } => {
                     let steps = &open.items[start..end];
                     v_flex()
                         .gap_3()
                         .child(self.render_trace_header(steps, folded, cx))
                         .when(!folded, |header| {
-                            header.child(indented(self.render_item(open, &steps[0], cx)))
+                            header
+                                .child(indented(self.render_item(open, &steps[0], ix, window, cx)))
                         })
                         .into_any_element()
                 }
@@ -3763,12 +3776,12 @@ impl Workspace {
                 let thread = open.thread.id.clone();
                 let scroll = gpui_kit::list(
                     self.transcript_scroll.clone(),
-                    cx.processor(move |this, ix, _, cx| {
+                    cx.processor(move |this, ix, window, cx| {
                         let Some(open) = this.open.as_ref().filter(|open| open.thread.id == thread)
                         else {
                             return div().into_any_element();
                         };
-                        this.render_transcript_row(open, &rows, ix, cx)
+                        this.render_transcript_row(open, &rows, ix, window, cx)
                     }),
                 )
                 .size_full()
