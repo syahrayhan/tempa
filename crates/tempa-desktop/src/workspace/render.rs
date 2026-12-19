@@ -1633,7 +1633,6 @@ impl Workspace {
                         )
                         .into_any_element();
                 }
-                // One element per item keeps the transcript 1:1 with `open.items`.
                 let muted = cx.theme().muted_foreground;
                 let label = match used.len() {
                     1 => "Used 1 project memory".to_string(),
@@ -1964,6 +1963,9 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(open) = &mut this.open {
+                    if let Some(i) = open.items.iter().position(|item| item.id == first) {
+                        open.transcript.changed(i);
+                    }
                     if !open.expanded_runs.remove(&first) {
                         open.expanded_runs.insert(first.clone());
                     }
@@ -3531,68 +3533,43 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let max_width = self.chat_max_width();
-        let column = || v_flex().w_full().max_w(max_width).mx_auto();
-        let preparing = self.preparing_open();
-        let empty = open.items.is_empty() && !preparing;
-
-        // One direct child of `#transcript` per item, so the scroll handle's item
-        // index is the index into `open.items` (the marker rail relies on it).
-        let row = |el: AnyElement| div().flex_none().w_full().child(column().px_6().child(el));
-        let runs = trace_runs(&open.items, TRACE_RUN_MIN);
-        // Steps of an opened run sit under the summary text, past its chevron.
-        let run_step = |el: AnyElement, live: bool| -> AnyElement {
-            if live {
-                el
-            } else {
-                div().pl(px(18.)).child(el).into_any_element()
-            }
-        };
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(open.items.len() + 3);
-        for (ix, item) in open.items.iter().enumerate() {
-            let Some(run) = runs.iter().find(|run| run.contains(&ix)) else {
-                rows.push(row(self.render_item(open, item, cx)).into_any_element());
-                continue;
-            };
-            let steps = &open.items[run.clone()];
-            let first = &steps[0].id;
-            // A run still in progress stays open so the live step is visible; the
-            // tail run of a running turn counts too, or it would flicker between steps.
-            let live = steps
-                .iter()
-                .any(|step| step.status == ItemStatus::InProgress)
-                || (open.running.is_some() && run.end == open.items.len());
-            let folded = !live && !open.expanded_runs.contains(first);
-            if ix != run.start {
-                // Kept as a zero-height in-flow child, not dropped or `hidden()`: one child
-                // per item keeps the marker rail's indexes, and in-flow bounds stay sorted
-                // for `ScrollHandle::top_item`'s binary search. The negative margin cancels
-                // the transcript's `gap_3`.
-                rows.push(if folded {
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .h_0()
-                        .mt(px(-theme::layout::TRANSCRIPT_GAP_PX))
+    fn render_transcript_row(
+        &self,
+        open: &OpenThread,
+        rows: &transcript::Rows,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use transcript::Row;
+        let width = self.chat_max_width();
+        let gap = px(theme::layout::TRANSCRIPT_GAP_PX);
+        let column = |el: AnyElement| v_flex().w_full().max_w(width).mx_auto().px_6().child(el);
+        let indented = |el| div().pl(px(18.)).child(el).into_any_element();
+        if let Some(row) = rows.entries.get(ix) {
+            let el = match *row {
+                Row::Item(i) => self.render_item(open, &open.items[i], cx),
+                Row::Indented(i) => indented(self.render_item(open, &open.items[i], cx)),
+                Row::Header { start, end, folded } => {
+                    let steps = &open.items[start..end];
+                    v_flex()
+                        .gap_3()
+                        .child(self.render_trace_header(steps, folded, cx))
+                        .when(!folded, |header| {
+                            header.child(indented(self.render_item(open, &steps[0], cx)))
+                        })
                         .into_any_element()
-                } else {
-                    row(run_step(self.render_item(open, item, cx), live)).into_any_element()
-                });
-                continue;
-            }
-            let header = (!live).then(|| self.render_trace_header(steps, folded, cx));
-            rows.push(
-                row(v_flex()
-                    .gap_3()
-                    .children(header)
-                    .when(!folded, |this| {
-                        this.child(run_step(self.render_item(open, item, cx), live))
-                    })
-                    .into_any_element())
-                .into_any_element(),
-            );
+                }
+            };
+            return div()
+                .w_full()
+                .when(ix != 0, |row| row.pt(gap))
+                .child(column(el))
+                .into_any_element();
         }
+
+        let preparing = self.preparing_open();
+        let row = |el: AnyElement| div().w_full().child(column(el));
+        let mut rows: Vec<AnyElement> = Vec::new();
         if preparing && open.running.is_none() {
             let label = self
                 .agents
@@ -3629,6 +3606,21 @@ impl Workspace {
             rows.push(row(self.render_changes_card(open, cx)).into_any_element());
         }
 
+        let has_gap = ix > 0 && !rows.is_empty();
+        v_flex()
+            .w_full()
+            .gap(gap)
+            .when(has_gap, |footer| footer.pt(gap))
+            .children(rows)
+            .into_any_element()
+    }
+
+    pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let max_width = self.chat_max_width();
+        let column = || v_flex().w_full().max_w(max_width).mx_auto();
+        let empty = open.items.is_empty() && !self.preparing_open();
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+
         let subagents = self.render_subagents(open, cx);
         v_flex()
             .id("chat-drop")
@@ -3650,8 +3642,9 @@ impl Workspace {
             .child(if empty {
                 self.render_start_screen(open, cx)
             } else {
-                let max_y = f32::from(self.transcript_scroll.max_offset().y);
-                let scrolled_y = -f32::from(self.transcript_scroll.offset().y);
+                let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
+                let scrolled_y =
+                    -f32::from(self.transcript_scroll.scroll_px_offset_for_scrollbar().y);
                 let show_scroll_bottom = max_y > 40.0 && scrolled_y < max_y - 32.0;
                 let scroll_bottom = show_scroll_bottom.then(|| {
                     let palette = theme::palette(cx);
@@ -3686,22 +3679,22 @@ impl Workspace {
                             |el, t| el.bottom(px(6. + 6. * t)).opacity(t),
                         )
                 });
-                let scroll = div()
-                    .id("transcript")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.transcript_scroll)
-                    .on_scroll(cx.listener(|this, _, _, cx| {
-                        this.scroll_anim = None;
-                        cx.notify();
-                    }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme::layout::TRANSCRIPT_GAP_PX))
-                    .pt_6()
-                    .pb_4()
-                    .children(rows);
+                let thread = open.thread.id.clone();
+                let scroll = gpui_kit::list(
+                    self.transcript_scroll.clone(),
+                    cx.processor(move |this, ix, _, cx| {
+                        let Some(open) = this.open.as_ref().filter(|open| open.thread.id == thread)
+                        else {
+                            return div().into_any_element();
+                        };
+                        this.render_transcript_row(open, &rows, ix, cx)
+                    }),
+                )
+                .size_full()
+                .pt_6()
+                .pb_4();
                 div()
+                    .id("transcript")
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -3723,7 +3716,7 @@ impl Workspace {
 
     /// Smoothly animates the chat transcript to the bottom with a cubic ease-out curve.
     pub(super) fn smooth_scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
-        let start = self.transcript_scroll.offset();
+        let start = self.transcript_scroll.scroll_px_offset_for_scrollbar();
         let start_y = f32::from(start.y);
         let x = start.x;
         let duration = Duration::from_millis(280);
@@ -3737,12 +3730,15 @@ impl Workspace {
                 let keep_going = this
                     .update(cx, |this, cx| {
                         if done {
-                            this.transcript_scroll.scroll_to_bottom();
+                            this.transcript_scroll
+                                .set_follow_mode(gpui_kit::FollowMode::Tail);
                             this.scroll_anim = None;
                         } else {
-                            let target_y = -f32::from(this.transcript_scroll.max_offset().y);
+                            let target_y =
+                                -f32::from(this.transcript_scroll.max_offset_for_scrollbar().y);
                             let y = start_y + (target_y - start_y) * ease;
-                            this.transcript_scroll.set_offset(gpui_kit::point(x, px(y)));
+                            this.transcript_scroll
+                                .set_offset_from_scrollbar(gpui_kit::point(x, px(y)));
                         }
                         cx.notify();
                     })

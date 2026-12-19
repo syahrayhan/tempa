@@ -304,7 +304,8 @@ impl Workspace {
             && open.thread.id == plan.thread_id
         {
             for item in &plan.new_items {
-                upsert(&mut open.items, item.clone());
+                let ix = upsert(&mut open.items, item.clone());
+                open.transcript.changed(ix);
             }
         }
 
@@ -417,11 +418,13 @@ impl Workspace {
         } else if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
+            open.transcript.changed(open.items.len().saturating_sub(1));
             open.running = Some(key);
             open.thread.status = ThreadStatus::Running;
         }
         self.reload_projects();
-        self.transcript_scroll.scroll_to_bottom();
+        self.transcript_scroll
+            .set_follow_mode(gpui_kit::FollowMode::Tail);
     }
 
     pub(super) fn on_agent_event(
@@ -658,18 +661,20 @@ impl Workspace {
             && open.thread.id == thread_id
         {
             for change in changes {
-                upsert(&mut open.items, change.item);
+                let ix = upsert(&mut open.items, change.item);
+                open.transcript.changed(ix);
             }
             // Only the agent running this turn owns the turn's state.
             if open.running.as_deref() == Some(key) {
                 approval_changed = open.permission.is_some() != permission.is_some();
                 open.permission = permission;
                 if finished {
+                    open.transcript.changed(open.items.len().saturating_sub(1));
                     open.running = None;
                     open.permission = None;
                 }
             }
-            self.transcript_scroll.scroll_to_bottom();
+            // Native tail-follow pauses while the reader is in earlier history.
         } else {
             // Off screen, the sidebar is the only place the state shows.
             approval_changed = true;
@@ -742,6 +747,7 @@ impl Workspace {
             open.sessions = view.sessions;
             if open.running.is_none() {
                 open.items = view.items;
+                open.transcript.changed(0);
             }
         }
     }
