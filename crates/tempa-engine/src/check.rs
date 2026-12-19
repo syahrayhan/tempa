@@ -2,8 +2,11 @@
 //! turn that changed files, and over and over in goal mode, so failures go
 //! back to the agent instead of waiting for the user to spot them.
 
+mod problems;
+pub use problems::{CheckProblem, Severity};
+
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -21,6 +24,9 @@ const OUTPUT_TAIL: usize = 12_000;
 /// How a run of the check script went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckOutcome {
+    /// The worktree in which these problem locations were reported.
+    pub workdir: PathBuf,
+    pub problems: Vec<CheckProblem>,
     /// The script that ran.
     pub command: String,
     /// Whether it exited with status 0 in time.
@@ -88,6 +94,8 @@ pub fn run_check_script(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "/bin/sh".to_string());
     let failed = |output: String| CheckOutcome {
+        workdir: workdir.into(),
+        problems: Vec::new(),
         command: script.to_string(),
         passed: false,
         exit_code: None,
@@ -173,11 +181,14 @@ pub fn run_check_script(
         output.push_str(&err);
     }
     let exit_code = status.and_then(|s| s.code());
+    let output = keep_tail(&output);
     CheckOutcome {
+        workdir: workdir.into(),
+        problems: problems::parse(&output, workdir),
         command: script.to_string(),
         passed: !timed_out && status.is_some_and(|s| s.success()),
         exit_code,
-        output: keep_tail(&output),
+        output,
         timed_out,
         duration: started.elapsed(),
     }

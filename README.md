@@ -149,6 +149,7 @@ Put a `tempa.json` in the project root (it can be committed and shared with your
 
 - `scripts.setup` runs once in each new worktree, on a **Setup** terminal tab (also for threads started by a workflow).
 - `scripts.run` is started and stopped with the **Run** button; it runs on a **Run** tab.
+- `scripts.check` verifies the thread’s checkout after you allow project scripts. **Run check** runs it on demand; supported Flutter/Dart diagnostics open at their line and column in Files. Try the [Flutter/Dart check fixture](examples/flutter-check/).
 - `copyFiles` lists paths relative to the project root (files or folders, `*` allowed in the last part) that are copied into each new worktree. Existing files are never overwritten.
 
 Scripts run through your login shell (`$SHELL -l -c`) in the thread's working directory. Scripts, new terminal tabs and the agent itself get (a variable of the same name in the provider's own settings wins):
