@@ -9,6 +9,7 @@
 
 mod navigation;
 mod provider_usage;
+pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
 mod registry;
 mod tabs;
@@ -415,7 +416,7 @@ pub struct SettingsView {
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
-    usage: provider_usage::UsageInspector,
+    usage: provider_usage::UsageAuthRevision,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<InputState>,
@@ -647,7 +648,7 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
-            usage: provider_usage::UsageInspector::default(),
+            usage: provider_usage::UsageAuthRevision::default(),
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),

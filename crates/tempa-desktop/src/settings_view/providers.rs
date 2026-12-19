@@ -909,11 +909,6 @@ impl SettingsView {
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(badge)),
             )
-            .children(
-                (!managed && !agent.offline && !confirming)
-                    .then(|| self.usage_button(&target, cx))
-                    .flatten(),
-            )
             .when(can_add_now && !confirming, |row| {
                 let id = agent.id.clone();
                 let is_primary = managed && accounts.is_empty();
@@ -1001,7 +996,6 @@ impl SettingsView {
             );
 
         let header = v_flex().child(header)
-            .children(self.usage_details(&target, look, cx))
             .when(codex, |col| {
             let hint = if unavailable && cli.is_some() {
                 "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
@@ -1128,7 +1122,6 @@ impl SettingsView {
                 )
                 .when(!confirming_any, |row| {
                     row.child(div().text_xs().text_color(color).child(badge))
-                        .children(self.usage_button(&target, cx))
                 })
                 .when(
                     managed && !active && is_signed_in(status) && !confirming_any,
@@ -1255,10 +1248,7 @@ impl SettingsView {
                             })),
                     )
                 });
-        v_flex()
-            .child(row)
-            .children(self.usage_details(&target, look, cx))
-            .into_any_element()
+        v_flex().child(row).into_any_element()
     }
 
     /// The "Agents" section: each installed provider in its own clean card,
