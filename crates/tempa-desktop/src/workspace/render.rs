@@ -3834,6 +3834,13 @@ impl Workspace {
             .bg(palette.inset)
             .text_xs()
             .text_color(palette.text_secondary)
+            .child(
+                div()
+                    .id("notice-brand")
+                    .test_support()
+                    .flex_none()
+                    .child(img(theme::logo_image()).size(px(20.))),
+            )
             .child(div().flex_1().min_w_0().child(notice))
             .child(
                 Button::new("dismiss-notice")
@@ -4740,7 +4747,12 @@ mod motion_tests {
                 this.notice = Some("Motion notice fixture".into());
                 cx.notify();
             });
+            window.render_frame(app);
+            let brand = window.find("notice-brand");
+            assert!(brand.visible());
+            assert_eq!(brand.bounds().size, size(px(20.), px(20.)));
             window.click("dismiss-notice", app);
+            assert!(window.try_find("notice-brand").is_none());
             assert!(window.try_find("dismiss-notice").is_none());
             assert!(ws.read(app).notice.is_none());
 
