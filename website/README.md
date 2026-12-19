@@ -1,30 +1,19 @@
 # Tempa website
 
-A static GitHub Pages site. Serve `website/` directly; there are no dependencies, build step, analytics, external fonts, or agent calls.
+This static site has no build step, analytics, or network calls to agents. The previews simulate ACP handoff, diff review and a symbol-linked note in the page. The panels are illustrative, not screenshots of the native app.
 
 ```sh
 python3 -m http.server --directory website 8080
 ```
 
-The Pages workflow deploys this directory after changes reach `develop`. The primary CTA opens the source-build instructions, not a guessed installer URL. Keep platform requirements and product claims in sync with the [project README](../README.md).
+## Design and source notes
 
-## Design and content
-
-The home page follows one example: fixing a notes app that reports a save before a disk write completes. The four steps demonstrate an agent handoff, an isolated Git worktree, a review comment, and a symbol-anchored project note. Controls manipulate examples in the page only. The guide distinguishes local workspace storage from network behavior of agents and providers.
-
-Research decisions:
-- [Linear](https://linear.app/) shows a concrete project in the interface before expanding into capabilities. Tempa follows a single bug rather than presenting an unrelated feature carousel.
-- [Zed's AI workflow](https://zed.dev/ai) separates delegation and human review. The Tempa example lets the visitor use a different control in each phase and see the result.
-- [Raycast](https://www.raycast.com/) demonstrates a keyboard-first product with recognizable objects and sample interactions. Here the `/` step finder navigates the actual walkthrough rather than pretending to run agent commands.
-- [Cursor](https://cursor.com/) makes the entry action prominent and separates the agent's work from the developer's decisions. Tempa's first action leads to setup; the adjacent link lets someone evaluate the workflow first.
-
-The three floating glass layers are an original, local SVG, not third-party brand art. The etched traces and warm core represent one thread passing through layers. System type, opaque reading surfaces and solid border fallbacks keep the text independent of compositing effects.
+- The prior page separated the stack artwork and product demo. This version uses the workspace as the hero, surrounded by original beveled violet rails. Handoff changes the active agent and context; review reveals feedback on the same file.
+- The feature progression borrows the concrete workflow sequence of [Linear](https://linear.app/) and [Zed](https://zed.dev/ai); [Raycast](https://www.raycast.com/) informed the physical treatment of integration marks. The illustrations and icon forms are original, not third-party brand assets.
+- Agent coverage is sourced from [Tempa’s ACP presets](../crates/tempa-acp/src/launch.rs). Claude Code and Codex presets require vendor CLIs and an ACP adapter; the source notes that adapter package names and flags are unverified. No partner or marketplace claims are made.
+- Feature status follows the [CHANGELOG](../CHANGELOG.md), distinguishing available source from unreleased develop work. The two exploratory roadmap ideas are from the previous public roadmap, with no delivery dates or promises. Do not add planned items without a source.
+- Space Grotesk’s local Latin WOFF2 uses the [included OFL 1.1](assets/space-grotesk-OFL.txt). The native Tempa logo and favicon are unchanged.
 
 ## Interaction checks
 
-- Resize from 320 px to wide desktop: keep navigation, the setup commands and all four steps reachable.
-- Use the step links with JavaScript disabled. All four examples and the build instructions should remain readable.
-- With JavaScript, use arrow keys, Home and End on the tabs. Use `/` or **Find a step**, filter, select, and close with Escape.
-- Try each example's action and reset, and switch the preview theme. No data leaves the page.
-- Test the source command copy on a secure origin and with clipboard access unavailable. The fallback selects the complete commands.
-- Enable reduced motion: changing steps should not animate.
+Exercise phase switching via button or keyboard, the integration filters, the memory demo and both clipboard paths. Check narrow touch layouts, readable no-JavaScript mode, and `prefers-reduced-motion`. The hero’s motion is brief on load; the branch paths trace once on entry. Demo phase changes use a short highlight and nothing loops.
