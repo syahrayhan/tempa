@@ -8,6 +8,7 @@
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
 mod navigation;
+mod provider_usage;
 mod providers;
 mod registry;
 mod tabs;
@@ -414,6 +415,7 @@ pub struct SettingsView {
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
+    usage: provider_usage::UsageInspector,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<InputState>,
@@ -505,6 +507,20 @@ impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
     pub fn new(
+        engine: Engine,
+        current_project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new_unprobed(engine, current_project, window, cx);
+        view.refresh_agents();
+        view.probe_all_auth(cx);
+        view.open_registry(cx);
+        view
+    }
+
+    /// Build the settings form before starting vendor CLI probes and registry I/O.
+    fn new_unprobed(
         engine: Engine,
         current_project: Option<ProjectId>,
         window: &mut Window,
@@ -609,7 +625,7 @@ impl SettingsView {
             &settings.jira_site,
         );
 
-        let mut view = Self {
+        Self {
             engine,
             tab: SettingsTab::General,
             search,
@@ -631,6 +647,7 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
+            usage: provider_usage::UsageInspector::default(),
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
@@ -680,11 +697,7 @@ impl SettingsView {
             show_add_mcp: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
-        };
-        view.refresh_agents();
-        view.probe_all_auth(cx);
-        view.open_registry(cx);
-        view
+        }
     }
 
     /// The provider sign-in alone: the same agents, Tempa accounts and
@@ -697,6 +710,7 @@ impl SettingsView {
     }
 
     fn refresh_agents(&mut self) {
+        self.usage.close();
         self.agents = self.engine.agents();
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
@@ -743,6 +757,7 @@ impl SettingsView {
             clear_input(&self.search.clone(), window, cx);
         }
         self.focused_group = None;
+        self.usage.close();
         self.tab = tab;
         self.status = None;
         self.confirm_signout = None;
