@@ -2969,6 +2969,7 @@ impl Workspace {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(self.render_branch(open, cx))
+            .children(self.render_live_quota(cx))
             .when_some(usage, |this, (used, window_size)| {
                 let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
                 let tight = percent >= 80.;
@@ -3022,6 +3023,7 @@ impl Workspace {
             .gap_1()
             .child(input)
             .child(status)
+            .children(self.render_live_quota_details(cx))
             .into_any_element()
     }
 

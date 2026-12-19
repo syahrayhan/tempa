@@ -29,6 +29,10 @@
 //! The crate also ships `tempa-mock-agent`, a scripted offline agent used for
 //! tests and as a demo agent; see [`mock_launch`].
 
+mod account_quota;
+pub use account_quota::{
+    AccountQuotaError, AccountQuotaMeter, AccountQuotaPool, AccountQuotaSnapshot,
+};
 pub mod auth;
 mod connection;
 mod error;
