@@ -1,5 +1,8 @@
 //! Shared motion that does not delay input, focus or layout.
 
+mod row;
+pub(crate) use row::Row;
+
 use std::{
     cell::Cell,
     rc::Rc,

@@ -301,7 +301,7 @@ struct ChatModelChoice {
 
 #[derive(Default)]
 struct WorkspaceMotion {
-    page: Surface<Panel>,
+    page: Surface<(Panel, Option<ThreadId>)>,
     sidebar: Surface<()>,
     terminal: Surface<()>,
     dock: Surface<RightDockTab>,
@@ -923,7 +923,7 @@ impl Workspace {
                     agent_id: self
                         .agents
                         .get(self.agent_ix)
-                        .map(|agent| agent.id.clone())
+                        .map(AgentChoice::provider_scope)
                         .unwrap_or_default(),
                     model: self.selected_model.clone(),
                     options: self.selected_options.clone(),
@@ -934,12 +934,33 @@ impl Workspace {
             if let Some(ix) = self
                 .agents
                 .iter()
-                .position(|agent| agent.id == choice.agent_id)
+                .position(|agent| agent.provider_scope() == choice.agent_id)
             {
                 self.agent_ix = ix;
+                self.selected_model = choice.model;
+                self.selected_options = choice.options;
+            } else {
+                self.selected_model = None;
+                self.selected_options.clear();
             }
-            self.selected_model = choice.model;
-            self.selected_options = choice.options;
+        } else {
+            // An unseen chat has no composer overrides. After a restart or
+            // session import, recover its actual account rather than inheriting
+            // whichever account was open immediately before it.
+            self.selected_model = None;
+            self.selected_options.clear();
+            if let Some(session) = view
+                .sessions
+                .iter()
+                .find(|session| Some(&session.id) == view.thread.active_session_id.as_ref())
+                && let Some(ix) = self.agents.iter().position(|agent| {
+                    agent.provider == session.provider
+                        && agent.account_id() == session.account_id.as_deref()
+                })
+            {
+                self.agent_ix = ix;
+                self.selected_model = Some(session.model.clone());
+            }
         }
         let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
         self.revision += 1;
@@ -964,6 +985,7 @@ impl Workspace {
             running,
             scripts: None,
         });
+        self.ensure_model_list(cx);
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;

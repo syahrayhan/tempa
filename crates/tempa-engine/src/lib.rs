@@ -51,6 +51,7 @@ mod merged;
 mod multitask;
 mod permission_rules;
 mod preview;
+mod provider_usage;
 mod recorder;
 mod registry;
 mod repos;
@@ -101,6 +102,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
+pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,

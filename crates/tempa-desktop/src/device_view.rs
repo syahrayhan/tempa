@@ -5,7 +5,7 @@
 //! Every external command (`xcrun`, `adb`, `emulator`, `open`) runs on a background
 //! thread. Discovery reports each source independently; one failure does not hide other targets.
 
-use crate::motion::Button;
+use crate::motion::{Button, Surface};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, spinner::Spinner, v_flex,
+    button::ButtonVariants as _, h_flex, live_region::LiveRegion, spinner::Spinner, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,
@@ -116,7 +116,8 @@ pub struct DeviceView {
     /// Label of the running device action, if any.
     busy: Option<&'static str>,
     /// Last outcome: text and whether it is an error.
-    status: Option<(String, bool)>,
+    status: Option<(SharedString, bool)>,
+    action_motion: Surface<SharedString>,
     shot: Option<Shot>,
     _refresh_task: Task<()>,
     _action_task: Task<()>,
@@ -140,6 +141,7 @@ impl DeviceView {
             loading: false,
             busy: None,
             status: None,
+            action_motion: Surface::default(),
             shot: None,
             _refresh_task: Task::ready(()),
             _action_task: Task::ready(()),
@@ -210,7 +212,7 @@ impl DeviceView {
                         this.status = Some(("Simulator opened".into(), false));
                         this.refresh(cx);
                     }
-                    Err(e) => this.status = Some((e, true)),
+                    Err(e) => this.action_failed(e),
                 }
                 cx.notify();
             });
@@ -234,10 +236,10 @@ impl DeviceView {
                 this.busy = None;
                 match result {
                     Ok(()) => {
-                        this.status = Some((format!("Emulator {label} is starting"), false));
+                        this.status = Some((format!("Emulator {label} is starting").into(), false));
                         this.refresh(cx);
                     }
-                    Err(e) => this.status = Some((e, true)),
+                    Err(e) => this.action_failed(e),
                 }
                 cx.notify();
             });
@@ -269,9 +271,9 @@ impl DeviceView {
                         } else {
                             "screenshots"
                         };
-                        this.status = Some((format!("Removed {count} {noun}"), false));
+                        this.status = Some((format!("Removed {count} {noun}").into(), false));
                     }
-                    Err(e) => this.status = Some((e, true)),
+                    Err(e) => this.action_failed(e),
                 }
                 cx.notify();
             });
@@ -302,7 +304,8 @@ impl DeviceView {
                             format!(
                                 "Captured {} · {} ({})",
                                 source.name, source.runtime, source.id
-                            ),
+                            )
+                            .into(),
                             false,
                         ));
                         this.shot = Some(Shot {
@@ -311,7 +314,7 @@ impl DeviceView {
                             source,
                         });
                     }
-                    Err(e) => this.status = Some((e, true)),
+                    Err(e) => this.action_failed(e),
                 }
                 cx.notify();
             });
@@ -546,7 +549,49 @@ impl DeviceView {
             .into_any_element()
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn action_failed(&mut self, reason: String) {
+        self.status = Some((format!("Device action failed: {reason}").into(), true));
+    }
+
+    fn render_action_status(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let (text, color) = match (self.busy, &self.status) {
+            (Some(label), _) => (Some(label.into()), palette.text_secondary),
+            (None, Some((text, error))) => (
+                Some(text.clone()),
+                if *error {
+                    palette.removed
+                } else {
+                    palette.added
+                },
+            ),
+            (None, None) => (None, palette.text_secondary),
+        };
+        // Clearing the row is immediate. A redraw (including a device refresh)
+        // should never restart the acknowledgement of an unchanged result.
+        let visible = text.is_some();
+        let opacity = self
+            .action_motion
+            .frame_if(text.clone(), visible, window, cx)
+            .opacity();
+        h_flex()
+            .items_center()
+            .gap_2()
+            .h(px(20.))
+            .text_xs()
+            .opacity(opacity)
+            .when(self.busy.is_some(), |row| row.child(Spinner::new().small()))
+            .child(
+                LiveRegion::new("device-action-status", text.unwrap_or_default())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color),
+            )
+            .into_any_element()
+    }
+
+    fn render_detail(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.render_action_status(window, cx);
         let palette = theme::palette(cx);
         let device = self.selected_device();
         let is_ios = device.is_some_and(|d| d.platform == DevicePlatform::IosSimulator);
@@ -651,31 +696,7 @@ impl DeviceView {
                             .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
                     ),
             )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(20.))
-                    .text_xs()
-                    .when_some(self.busy, |this, label| {
-                        this.child(Spinner::new().small())
-                            .child(div().text_color(palette.text_secondary).child(label))
-                    })
-                    .when(self.busy.is_none(), |this| {
-                        this.when_some(self.status.clone(), |this, (text, error)| {
-                            this.child(
-                                div()
-                                    .truncate()
-                                    .text_color(if error {
-                                        palette.removed
-                                    } else {
-                                        palette.added
-                                    })
-                                    .child(SharedString::from(text)),
-                            )
-                        })
-                    }),
-            )
+            .child(status)
             .when_some(
                 device.and_then(DetectedDevice::capture_hint),
                 |this, hint| {
@@ -693,9 +714,9 @@ impl DeviceView {
 }
 
 impl Render for DeviceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = self.render_list(cx);
-        let detail = self.render_detail(cx);
+        let detail = self.render_detail(window, cx);
         v_flex()
             .size_full()
             .min_h_0()
@@ -1138,6 +1159,86 @@ mod tests {
         let none = Discovery::from_results(None, Ok(vec![]));
         assert!(matches!(none.simctl, SourceState::Unsupported));
         assert!(matches!(none.adb, SourceState::Ready));
+    }
+
+    #[gpui_kit::test]
+    fn device_action_status_follows_the_real_clear_without_replaying(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("device-test.png");
+        std::fs::write(&shot, b"fixture").unwrap();
+        let mut panel = None;
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1024.), px(720.)), |w, cx| {
+            let view = cx.new(|_| DeviceView::empty(dir.path().into()));
+            panel = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let panel = panel.unwrap();
+        for reduced in [false, true] {
+            cx.update_window(frame.into(), |_, w, app| {
+                app.set_reduce_motion(reduced);
+                if reduced {
+                    // Use a file as the directory to exercise an actual I/O failure.
+                    let invalid = dir.path().join("not-a-directory");
+                    std::fs::write(&invalid, b"keep").unwrap();
+                    panel.update(app, |view, _| view.screenshot_dir = invalid);
+                }
+                w.render_frame(app);
+                w.click("device-clear-shots", app);
+                w.render_frame(app);
+                assert_eq!(panel.read(app).busy, Some("Clearing screenshots"));
+                assert_eq!(w.find("device-clear-shots").disabled(), Some(true));
+                assert_eq!(panel.read(app).action_motion.opacity() == 1., reduced);
+                for _ in 0..16 {
+                    if w.find("device-close").focused() == Some(true) {
+                        break;
+                    }
+                    w.focus_next(app);
+                    w.render_frame(app);
+                }
+                assert_eq!(w.find("device-close").focused(), Some(true));
+                if let Some(tree) = w.debug_a11y_tree_json() {
+                    assert!(
+                        tree.contains(r#""value": "Clearing screenshots""#),
+                        "{tree}"
+                    );
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(frame.into(), |_, w, app| {
+                w.render_frame(app);
+                assert_eq!(w.find("device-close").focused(), Some(true));
+                assert!(panel.read(app).busy.is_none());
+                let (message, failed) = panel.read(app).status.as_ref().unwrap();
+                assert_eq!(*failed, reduced);
+                if reduced {
+                    assert!(message.starts_with("Device action failed: "));
+                } else {
+                    assert_eq!(message.as_ref(), "Removed 1 screenshot");
+                    assert!(!shot.exists());
+                }
+                if let Some(tree) = w.debug_a11y_tree_json() {
+                    assert!(tree.contains(&format!(r#""value": "{message}""#)), "{tree}");
+                }
+                assert_ne!(w.find("device-clear-shots").disabled(), Some(true));
+                assert_eq!(panel.read(app).action_motion.opacity() == 1., reduced);
+            })
+            .unwrap();
+            cx.background_executor
+                .advance_clock(Duration::from_millis(200));
+            cx.update_window(frame.into(), |_, w, app| {
+                w.render_frame(app);
+                w.render_frame(app);
+                assert_eq!(panel.read(app).action_motion.opacity(), 1.);
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]

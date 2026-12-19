@@ -90,8 +90,16 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return false;
         };
-        let hint = (!turn.provider.is_empty()).then(|| (turn.provider.clone(), turn.model.clone()));
-        let Some((choice, model)) = self.agent_for(hint) else {
+        // Old interruption records contain only a provider name. Trust the
+        // originating run's session, never guess terminal or the active login.
+        let store = self.engine.store();
+        let hint = store
+            .list_runs(thread_id)
+            .ok()
+            .and_then(|runs| runs.into_iter().find(|run| run.id == turn.run_id))
+            .and_then(|run| store.get_session(&run.session_id).ok().flatten())
+            .map(|session| (session.provider_scope(), session.model));
+        let Some((choice, model)) = hint.and_then(|hint| self.agent_for(Some(hint))) else {
             self.notice =
                 Some("No agent is available to continue. Pick one in the composer.".into());
             cx.notify();

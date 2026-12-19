@@ -4,7 +4,7 @@
 
 /// Migration `n` (1-based) moves the database from `user_version = n - 1` to
 /// `n`.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
+pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -166,4 +166,15 @@ const MIGRATION_3: &str = r#"
 ALTER TABLE provider_sessions ADD COLUMN cost_micros INTEGER;
 ALTER TABLE provider_sessions ADD COLUMN native_cost_micros INTEGER;
 ALTER TABLE provider_sessions ADD COLUMN cost_currency TEXT;
+"#;
+
+/// Old multi-account sessions do not say which account owned them. Keep their
+/// transcript, cost and history but never restore them under a guessed identity.
+const MIGRATION_4: &str = r#"
+ALTER TABLE provider_sessions ADD COLUMN account_id TEXT;
+UPDATE provider_sessions SET account_id = 'legacy:unknown'
+WHERE provider IN ('claude-code','antigravity','codex','opencode','kiro','gemini','cursor','pi');
+DROP INDEX provider_sessions_by_thread;
+CREATE INDEX provider_sessions_by_thread
+    ON provider_sessions(thread_id, provider, model, account_id, created_at);
 "#;

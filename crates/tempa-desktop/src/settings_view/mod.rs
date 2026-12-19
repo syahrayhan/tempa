@@ -8,6 +8,7 @@
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
 mod navigation;
+mod provider_usage;
 mod providers;
 mod registry;
 mod tabs;
@@ -414,6 +415,7 @@ pub struct SettingsView {
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
+    usage: provider_usage::UsageInspector,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<InputState>,
@@ -645,6 +647,7 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
+            usage: provider_usage::UsageInspector::default(),
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
@@ -707,6 +710,7 @@ impl SettingsView {
     }
 
     fn refresh_agents(&mut self) {
+        self.usage.close();
         self.agents = self.engine.agents();
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
@@ -753,6 +757,7 @@ impl SettingsView {
             clear_input(&self.search.clone(), window, cx);
         }
         self.focused_group = None;
+        self.usage.close();
         self.tab = tab;
         self.status = None;
         self.confirm_signout = None;

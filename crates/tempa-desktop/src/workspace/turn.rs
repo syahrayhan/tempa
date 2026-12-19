@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod account_tests;
+
 impl Workspace {
     /// Whether a turn is being planned for the open thread.
     pub(super) fn preparing_open(&self) -> bool {
@@ -546,7 +549,7 @@ impl Workspace {
                     let _ = live.connection.set_mode(session_id, mode);
                 }
                 live.session_config = Some(config.clone());
-                remembered = Some((live.thread_id.clone(), config.clone()));
+                remembered = Some(config.clone());
             }
             AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
                 if let Some(config) = &mut live.session_config {
@@ -604,11 +607,10 @@ impl Workspace {
                 }
             }
             AgentEvent::AuthRequired { .. } => {
-                // The key is `<thread id>:<agent id>[@<account id>]`.
-                let agent = key
-                    .rsplit_once(':')
-                    .map(|(_, rest)| rest.split_once('@').map_or(rest, |(id, _)| id))
-                    .and_then(|id| self.agents.iter().find(|a| a.id == id));
+                let agent = self
+                    .agents
+                    .iter()
+                    .find(|choice| live_key(&live.thread_id, choice) == key);
                 let label = agent.map_or("the agent", |agent| agent.label.as_str());
                 let from_registry =
                     agent.is_some_and(|a| a.id.starts_with(tempa_engine::REGISTRY_PROVIDER_PREFIX));
@@ -659,14 +661,8 @@ impl Workspace {
                 });
             });
         }
-        if let Some((thread_id, config)) = remembered
-            && let Some(provider) = self
-                .agents
-                .iter()
-                .find(|choice| live_key(&thread_id, choice) == key)
-                .map(|choice| choice.provider.clone())
-        {
-            self.remember_config(&provider, &config);
+        if let Some(config) = remembered {
+            self.remember_config(key, &config);
         }
         if let Some(notice) = notice {
             self.notice = Some(notice.into());
@@ -872,11 +868,21 @@ impl Workspace {
             .and_then(|live| live.session_config.as_ref())
             .or_else(|| {
                 let choice = self.agents.get(self.agent_ix)?;
-                self.known_configs.get(&choice.provider)
+                self.known_configs
+                    .get(&self.config_scope(choice))
+                    .or_else(|| self.known_configs.get(&catalog_scope(choice)))
             })
     }
 
-    /// Remembers `config` as `provider`'s latest, in memory and in the store.
+    fn config_scope(&self, choice: &AgentChoice) -> String {
+        match &self.open {
+            Some(open) => live_key(&open.thread.id, choice),
+            None => live_key(&"no-thread", choice),
+        }
+    }
+
+    /// Session configs include current options, not just a catalog: scope the
+    /// cache by originating thread and account, including background probes.
     pub(super) fn remember_config(&mut self, provider: &str, config: &SessionConfig) {
         if self.known_configs.get(provider) == Some(config) {
             return;
@@ -897,29 +903,26 @@ impl Workspace {
     /// turn: from the store, else by asking the agent once in the background.
     /// Only agents whose preset has no models of its own are asked.
     pub(super) fn ensure_model_list(&mut self, cx: &mut Context<Self>) {
-        // Every saved list loads up front, so a chat that opens on another
-        // agent finds its models too.
-        let providers: Vec<String> = self.agents.iter().map(|a| a.provider.clone()).collect();
-        for provider in providers {
-            if !self.known_configs.contains_key(&provider)
-                && let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(&provider))
-                && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
-            {
-                self.known_configs.insert(provider, config);
-            }
-        }
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return;
         };
-        let provider = choice.provider.clone();
-        if self.known_configs.contains_key(&provider) || self.probing_models.contains(&provider) {
-            return;
+        // Restore a real chat's last options only in that chat. A probe opens
+        // a fresh scratch session, so its defaults can be shared by this
+        // account's chats but never by another account.
+        let thread_scope = self.config_scope(&choice);
+        let provider = catalog_scope(&choice);
+        for scope in [&thread_scope, &provider] {
+            if !self.known_configs.contains_key(scope)
+                && let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(scope))
+                && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
+            {
+                self.known_configs.insert(scope.clone(), config);
+            }
         }
-        if let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(&provider))
-            && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
+        if self.known_configs.contains_key(&thread_scope)
+            || self.known_configs.contains_key(&provider)
+            || self.probing_models.contains(&provider)
         {
-            self.known_configs.insert(provider, config);
-            cx.notify();
             return;
         }
         let preset_has_models = choice.models.iter().any(|m| m.id != "default");
@@ -1395,15 +1398,17 @@ impl Workspace {
 /// `@<account id>` when the agent runs on a Tempa account, so switching the
 /// provider's account never reuses a connection signed in to the previous one.
 pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice) -> String {
-    match &choice.account {
-        Some(account) => format!("{thread_id}:{}@{}", choice.provider, account.id),
-        None => format!("{thread_id}:{}", choice.id),
-    }
+    format!("{thread_id}:{}", choice.provider_scope())
 }
 
-/// Store key for the model list `provider` last reported.
+/// A scratch probe's default catalog, never the current options of a real chat.
+fn catalog_scope(choice: &AgentChoice) -> String {
+    format!("catalog:{}", choice.provider_scope())
+}
+
+/// Store key for the model options reported by one origin.
 fn model_cache_key(provider: &str) -> String {
-    format!("model_cache:{provider}")
+    format!("model_cache_v2:{provider}")
 }
 
 /// Starts `choice` in a scratch folder, opens a session, and returns the

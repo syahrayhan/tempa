@@ -190,6 +190,7 @@ impl Engine {
         let session = ProviderSession {
             id: ProviderSessionId::generate(),
             thread_id: parent.id.clone(),
+            account_id: None,
             provider: "tempa".to_owned(),
             model: "merge-back".to_owned(),
             native_session_id: None,

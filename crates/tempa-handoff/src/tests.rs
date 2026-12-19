@@ -35,6 +35,7 @@ fn session(native: Option<&str>, last_run: u32) -> ProviderSession {
     ProviderSession {
         id: ProviderSessionId::from("session:target"),
         thread_id: thread(),
+        account_id: None,
         provider: "codex".into(),
         model: "gpt".into(),
         native_session_id: native.map(str::to_owned),

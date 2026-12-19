@@ -91,6 +91,7 @@ impl Engine {
         user_text: &str,
         native_alive: bool,
     ) -> Result<TurnPlan> {
+        self.ensure_current_account(choice)?;
         let before = self.thread_of(thread_id)?.status;
         let since = now_ms();
         let plan = self
@@ -141,12 +142,18 @@ impl Engine {
         let mut warnings = Vec::new();
 
         // 1. The provider session.
-        let mut session = match store.find_session(thread_id, &choice.provider, &choice.model)? {
+        let mut session = match store.find_session(
+            thread_id,
+            &choice.provider,
+            &choice.model,
+            choice.account_id(),
+        )? {
             Some(session) => session,
             None => ProviderSession {
                 id: ProviderSessionId::generate(),
                 thread_id: thread_id.clone(),
                 provider: choice.provider.clone(),
+                account_id: choice.account_id().map(str::to_owned),
                 model: choice.model.clone(),
                 native_session_id: None,
                 last_completed_run_ordinal: 0,

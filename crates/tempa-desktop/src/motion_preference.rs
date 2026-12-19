@@ -99,11 +99,12 @@ pub(crate) mod macos {
 
     #[test]
     fn workspace_notification_is_observed_and_unregistered() {
-        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // A synthetic post to the shared workspace center can wake the GPUI
+        // scheduler of a parallel test from our thread. Keep posts private.
+        let center = NSNotificationCenter::new();
         let (sender, receiver) = async_channel::bounded(1);
         let observer = Observer::register(center.clone(), sender.clone());
-        // Send a synthetic notification to the process's observer on its
-        // actual center. This does not write any accessibility preference.
+        // Use the real notification name without changing a system preference.
         let post = || {
             // SAFETY: pass AppKit's notification name and no associated object.
             unsafe {

@@ -1,10 +1,13 @@
 //! Rendering of the workspace and its parts.
 
 mod composer_controls;
+#[cfg(test)]
+mod compound_rows_test;
+mod context_menu;
 mod transcript_actions;
 
 use super::*;
-use crate::motion::FadeIn as _;
+use crate::motion::{FadeIn as _, Row};
 use composer_controls::{Controls, Primary};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ThemeStyled as _;
@@ -768,52 +771,57 @@ impl Workspace {
             .gap_1()
             .items_center()
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("project-toggle-{project_id}")))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .px_1p5()
-                    .gap_1p5()
-                    .items_center()
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().sidebar_accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                Row::new(
+                    h_flex(),
+                    SharedString::from(format!("project-toggle-{project_id}")),
+                    cx.theme().sidebar_accent.opacity(0.),
+                    cx.theme().sidebar_accent,
+                )
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_1p5()
+                .gap_1p5()
+                .items_center()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.toggle_project_collapsed(&toggle_id, cx)
-                    }))
-                    .child(
-                        Icon::new(if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .xsmall()
-                        .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(project.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_1p5()
-                            .rounded(theme::layout::radius_pill())
-                            .bg(palette.inset)
-                            .text_xs()
-                            .text_color(palette.text_faint)
-                            .child(entry.threads.len().to_string()),
-                    )
-                    .context_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &context_owner, &context_project, &context_repos)
                     }),
+                )
+                .child(
+                    Icon::new(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(project.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded(theme::layout::radius_pill())
+                        .bg(palette.inset)
+                        .text_xs()
+                        .text_color(palette.text_faint)
+                        .child(entry.threads.len().to_string()),
+                )
+                .context_menu(move |menu, _, _| {
+                    Self::project_menu(menu, &context_owner, &context_project, &context_repos)
+                }),
             )
             .child(
                 Button::new(SharedString::from(format!("new-in-{project_id}")))
@@ -858,14 +866,14 @@ impl Workspace {
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
         let menu = menu
             .item(
-                PopupMenuItem::new("New chat (Worktree)").on_click(move |_, window, cx| {
+                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
                     let _ = wt_owner.update(cx, |this, cx| {
                         this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
                     });
                 }),
             )
             .item(
-                PopupMenuItem::new("New chat (Worktree, with my changes)").on_click(
+                context_menu::command("New chat (Worktree, with my changes)").on_click(
                     move |_, window, cx| {
                         let _ = carry_owner.update(cx, |this, cx| {
                             this.new_chat_with_changes(&carry_id, window, cx)
@@ -874,43 +882,45 @@ impl Workspace {
                 ),
             )
             .item(
-                PopupMenuItem::new("Import agent sessions").on_click(move |_, window, cx| {
+                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
                     let _ = import_owner
                         .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
                 }),
             )
-            .item(
-                PopupMenuItem::new("New chat (Project root)").on_click(move |_, window, cx| {
+            .item(context_menu::command("New chat (Project root)").on_click(
+                move |_, window, cx| {
                     let _ = root_owner.update(cx, |this, cx| {
                         this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
                     });
-                }),
-            )
+                },
+            ))
             .separator()
-            .item(
-                PopupMenuItem::new("Link another repository…").on_click(move |_, window, cx| {
+            .item(context_menu::command("Link another repository…").on_click(
+                move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
-                }),
-            );
+                },
+            ));
         let menu = repos.iter().fold(menu, |menu, repo| {
             let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
             menu.item(
-                PopupMenuItem::new(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
+                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
                 }),
             )
         });
         menu.separator()
             .item(
-                PopupMenuItem::new(REVEAL_LABEL)
+                context_menu::command(REVEAL_LABEL)
                     .on_click(move |_, _, _| reveal_in_file_manager(&path)),
             )
             .separator()
-            .item(PopupMenuItem::new("Remove project from Tempa…").on_click(
-                move |_, window, cx| {
-                    Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
-                },
-            ))
+            .item(
+                context_menu::command("Remove project from Tempa…").on_click(
+                    move |_, window, cx| {
+                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
+                    },
+                ),
+            )
     }
 
     /// Whether the user snoozed `thread` out of the main lists.
@@ -1393,14 +1403,14 @@ impl Workspace {
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
         let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
         menu.item(
-            PopupMenuItem::new(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
+            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
                 move |_, _, cx| {
                     let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
                 },
             ),
         )
         .item(
-            PopupMenuItem::new(if snoozed {
+            context_menu::command(if snoozed {
                 "Unsnooze thread"
             } else {
                 "Snooze thread"
@@ -1410,25 +1420,25 @@ impl Workspace {
             }),
         )
         .item(
-            PopupMenuItem::new("Rename thread").on_click(move |_, window, cx| {
+            context_menu::command("Rename thread").on_click(move |_, window, cx| {
                 let _ = rename_owner.update(cx, |this, cx| {
                     this.start_rename(rename_id.clone(), window, cx)
                 });
             }),
         )
         .item(
-            PopupMenuItem::new("Fork thread").on_click(move |_, window, cx| {
+            context_menu::command("Fork thread").on_click(move |_, window, cx| {
                 let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
             }),
         )
         .item(
-            PopupMenuItem::new("Open in split view").on_click(move |_, _, cx| {
+            context_menu::command("Open in split view").on_click(move |_, _, cx| {
                 let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
             }),
         )
         .separator()
         .item(
-            PopupMenuItem::new("Archive thread").on_click(move |_, window, cx| {
+            context_menu::command("Archive thread").on_click(move |_, window, cx| {
                 Self::ask_remove(
                     &archive_owner,
                     archive_id.clone(),
@@ -1440,7 +1450,7 @@ impl Workspace {
             }),
         )
         .item(
-            PopupMenuItem::new("Delete thread…").on_click(move |_, window, cx| {
+            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
                 Self::ask_remove(
                     &delete_owner,
                     delete_id.clone(),
@@ -2400,11 +2410,15 @@ impl Workspace {
                 choice.value == TOGGLE_FAVORITE
                     || matches_search(&self.model_query, &[&choice.label, &choice.value])
             })
-            .enumerate()
-            .map(|(ix, choice)| {
+            .map(|choice| {
                 let value = choice.value.clone();
-                h_flex()
-                    .id(("model-choice", ix))
+                let row_id = if value == TOGGLE_FAVORITE {
+                    SharedString::from("model-toggle-favorite")
+                } else {
+                    SharedString::from(format!("model-choice-{value}"))
+                };
+                Row::new(h_flex(), row_id, accent.opacity(0.), accent)
+                    .disabled(choice.disabled)
                     .w_full()
                     .gap_2()
                     .px_2()
@@ -2414,7 +2428,6 @@ impl Workspace {
                     .when(choice.disabled, |row| row.opacity(0.5))
                     .when(!choice.disabled, |row| {
                         row.cursor_pointer()
-                            .hover(move |style| style.bg(accent))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.model_menu_open = false;
                                 this.model_search
@@ -2631,7 +2644,9 @@ impl Workspace {
             open.sessions
                 .iter()
                 .find(|session| {
-                    session.provider == choice.provider && session.model == choice.model
+                    session.provider == choice.provider
+                        && session.account_id.as_deref() == choice.account_id()
+                        && session.model == choice.model
                 })
                 .and_then(|session| Some((session.used_tokens?, session.context_window?)))
         });
@@ -3442,25 +3457,28 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (icon, prompt))| {
                 let text = *prompt;
-                h_flex()
-                    .id(SharedString::from(format!("starter-{ix}")))
-                    .cursor_pointer()
-                    .gap_2p5()
-                    .items_center()
-                    .p_3p5()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(palette.surface)
-                    .hover(|this| this.bg(palette.accent_surface).border_color(palette.accent))
-                    .child(Icon::new(*icon).small().text_color(palette.accent))
-                    .child(div().flex_1().min_w_0().text_sm().child(text))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.composer.update(cx, |state, cx| {
-                            state.set_value(text, window, cx);
-                            state.focus(window, cx);
-                        });
-                    }))
+                Row::new(
+                    h_flex(),
+                    SharedString::from(format!("starter-{ix}")),
+                    palette.surface,
+                    palette.accent_surface,
+                )
+                .cursor_pointer()
+                .gap_2p5()
+                .items_center()
+                .p_3p5()
+                .rounded(cx.theme().radius_lg)
+                .border_1()
+                .border_color(cx.theme().border)
+                .hover(|this| this.border_color(palette.accent))
+                .child(Icon::new(*icon).small().text_color(palette.accent))
+                .child(div().flex_1().min_w_0().text_sm().child(text))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.composer.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                        state.focus(window, cx);
+                    });
+                }))
             });
         v_flex()
             .flex_1()
@@ -3530,28 +3548,32 @@ impl Workspace {
                 ThreadStatus::Idle => ("Idle", palette.added),
             };
             let id = child.id.clone();
-            h_flex()
-                .id(SharedString::from(format!("subagent-{}", child.id)))
-                .flex_none()
-                .max_w(px(260.))
-                .px_2()
-                .py_0p5()
-                .gap_1p5()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(palette.surface)
-                .cursor_pointer()
-                .child(Icon::new(IconName::Bot).xsmall())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .child(child.title.clone()),
-                )
-                .child(div().flex_none().text_xs().text_color(color).child(status))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&id, window, cx)))
+            Row::new(
+                h_flex(),
+                SharedString::from(format!("subagent-{}", child.id)),
+                palette.surface,
+                palette.accent_surface,
+            )
+            .flex_none()
+            .max_w(px(260.))
+            .px_2()
+            .py_0p5()
+            .gap_1p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(palette.surface)
+            .cursor_pointer()
+            .child(Icon::new(IconName::Bot).xsmall())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .child(child.title.clone()),
+            )
+            .child(div().flex_none().text_xs().text_color(color).child(status))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&id, window, cx)))
         });
         let count = chips.len();
         Some(
@@ -4301,7 +4323,17 @@ impl Render for Workspace {
             window,
             cx,
         );
-        let page_frame = self.motion.page.frame(Some(self.panel), window, cx);
+        // Chat-to-chat navigation changes the destination too. Streaming edits
+        // and selection changes behind other panels must not replay the fade.
+        let chat_id = if self.panel == Panel::Chat {
+            self.open.as_ref().map(|open| open.thread.id.clone())
+        } else {
+            None
+        };
+        let page_frame = self
+            .motion
+            .page
+            .frame(Some((self.panel, chat_id)), window, cx);
         let model_frame = self.motion.model_picker.frame_if(
             (self.model_menu_open
                 && self.panel == Panel::Chat
@@ -4574,7 +4606,7 @@ mod motion_tests {
             engine
                 .store()
                 .set_setting(
-                    &format!("model_cache:{}", agent.provider),
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
                     &serde_json::to_string(&SessionConfig::default()).unwrap(),
                 )
                 .unwrap();
