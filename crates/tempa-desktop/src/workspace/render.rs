@@ -4536,6 +4536,13 @@ mod motion_tests {
             window.click("open-palette", app);
             assert!(window.try_find("palette-overlay").is_some());
             window.press("escape", app);
+        })
+        .unwrap();
+        // Palette and Settings emit entity events. Let subscriptions run
+        // without advancing the clock, so the exit still has visible alpha.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
             assert!(window.try_find("palette-overlay").is_none());
             window.click("open-settings", app);
             assert!(
@@ -4545,6 +4552,10 @@ mod motion_tests {
 
             app.set_reduce_motion(true);
             window.click("settings-back", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, app| {
             assert!(ws.read(app).panel == Panel::Chat);
         })
         .unwrap();

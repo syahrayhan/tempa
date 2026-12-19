@@ -370,15 +370,12 @@ impl Workspace {
         if matches!(tab, RightDockTab::SideChat | RightDockTab::Files) && self.open.is_none() {
             return;
         }
-        let leaving_side_input = self.right_dock == Some(RightDockTab::SideChat)
-            && tab != RightDockTab::SideChat
-            && self
-                .side_chat_input
-                .read(cx)
-                .focus_handle(cx)
-                .contains_focused(window, cx);
+        let leaving_side =
+            self.right_dock == Some(RightDockTab::SideChat) && tab != RightDockTab::SideChat;
         self.right_dock = Some(tab);
-        if leaving_side_input {
+        if leaving_side {
+            // The tab button can take focus before this activation runs. Do
+            // not depend on the old input still being the focused element.
             self.focus_content(window, cx);
         }
         match tab {
