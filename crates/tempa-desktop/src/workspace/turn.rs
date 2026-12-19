@@ -54,42 +54,24 @@ impl Workspace {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || self.preparing_open() {
+        let draft = self.current_draft(cx);
+        if draft.text.trim().is_empty() || self.preparing_open() {
             return;
         }
         let Some(open) = &self.open else { return };
         if open.running.is_some() {
             if self.settings.queue_follow_ups {
-                let text = with_attachments(&text, &self.attached_files);
-                self.queue_follow_up(open.thread.id.clone(), text, window, cx);
+                self.queue.push_draft(open.thread.id.clone(), draft);
+                self.clear_composer(window, cx);
             }
             return;
         }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
-        let (images, _) = split_images(&self.attached_files, &open.workdir);
-        let text = with_attachments(&text, &self.attached_files);
-        if self.start_turn(text, images, window, cx) {
-            self.composer
-                .update(cx, |state, cx| state.set_value("", window, cx));
-            self.attached_files.clear();
+        let (images, _) = split_images(&draft.files, &open.workdir);
+        if self.start_turn(TurnMessage::Composer(draft), images, window, cx) {
+            self.clear_composer(window, cx);
         }
-    }
-
-    /// Holds `text` back until the running turn of `thread_id` ends.
-    pub(super) fn queue_follow_up(
-        &mut self,
-        thread_id: ThreadId,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.queue.push(thread_id, text);
-        self.attached_files.clear();
-        self.composer
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        cx.notify();
     }
 
     /// Sends the next queued follow-up if its thread is on screen and idle.
@@ -102,7 +84,13 @@ impl Workspace {
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
-        if !self.start_turn(item.text.clone(), Vec::new(), window, cx) {
+        let (images, _) = split_images(&item.draft.files, &open.workdir);
+        if !self.start_turn(
+            TurnMessage::Composer(item.draft.clone()),
+            images,
+            window,
+            cx,
+        ) {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
@@ -125,7 +113,7 @@ impl Workspace {
     /// notice, when no agent can take it.
     pub(super) fn start_turn(
         &mut self,
-        text: String,
+        text: impl Into<TurnMessage>,
         images: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -155,7 +143,7 @@ impl Workspace {
         &mut self,
         target: TurnTarget,
         choice: AgentChoice,
-        text: String,
+        text: impl Into<TurnMessage>,
         images: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -198,6 +186,7 @@ impl Workspace {
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
+        let (text, editable) = text.into().into_parts();
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
@@ -246,28 +235,35 @@ impl Workspace {
                     Ok((plan, connection, blocks)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
-                        this.turn_started(
-                            key,
+                        let started = this.turn_started(
+                            key.clone(),
                             plan,
                             connection,
                             workdir,
                             (model, options, blocks),
                             cx,
-                        )
+                        );
+                        if !started {
+                            if let Some(draft) = editable {
+                                this.recover_draft(&thread_id, draft, window, cx);
+                            }
+                        } else if let Some(live) = this.live.get_mut(&key) {
+                            live.submitted_draft = editable;
+                        }
                     }
                     Err(error) => {
                         this.fail("Couldn't start the turn", error);
                         this.reload_open_thread();
                         this.reload_projects();
-                        // Hand the words back so they aren't lost.
-                        let still_open = this
-                            .open
-                            .as_ref()
-                            .is_some_and(|open| open.thread.id == thread_id);
-                        if still_open && this.composer.read(cx).value().is_empty() {
-                            this.composer
-                                .update(cx, |state, cx| state.set_value(text, window, cx));
-                        }
+                        this.recover_draft(
+                            &thread_id,
+                            editable.unwrap_or(ComposerDraft {
+                                text,
+                                files: Vec::new(),
+                            }),
+                            window,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -287,7 +283,7 @@ impl Workspace {
         workdir: PathBuf,
         (model, options, images): (Option<String>, Vec<(String, String)>, Vec<PromptBlock>),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
         for warning in &plan.warnings {
             log::warn!("turn planning: {warning}");
@@ -335,6 +331,7 @@ impl Workspace {
                         native: None,
                         recorder: None,
                         pending_prompt: None,
+                        submitted_draft: None,
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
                         tool_kinds: HashMap::new(),
@@ -365,7 +362,7 @@ impl Workspace {
                 self.fail("Couldn't start the agent", error);
                 self.reload_open_thread();
                 self.reload_projects();
-                return;
+                return false;
             }
             None => {}
         }
@@ -379,7 +376,7 @@ impl Workspace {
             );
             self.reload_open_thread();
             self.reload_projects();
-            return;
+            return false;
         };
         live.recorder = Some(recorder);
         live.answered.clear();
@@ -400,7 +397,7 @@ impl Workspace {
             );
             self.reload_open_thread();
             self.reload_projects();
-            return;
+            return false;
         };
         let sent = match (&live.native, plan.needs_new_native_session) {
             (Some(native), false) => {
@@ -414,6 +411,7 @@ impl Workspace {
                     .new_session_with_mcp(workdir, &self.engine.enabled_mcp_specs())
             }
         };
+        let started = sent.is_ok();
         if let Err(error) = sent {
             if let Some(mut live) = self.live.remove(&key)
                 && let Some(mut recorder) = live.recorder.take()
@@ -430,6 +428,7 @@ impl Workspace {
             open.thread.status = ThreadStatus::Running;
         }
         self.reload_projects();
+        started
     }
 
     pub(super) fn on_agent_event(
@@ -496,6 +495,7 @@ impl Workspace {
             finished = recorder.is_finished();
         }
         let mut notice = None;
+        let mut unsent = None;
         let mut remembered = None;
         match &event {
             AgentEvent::SessionStarted { session_id } => {
@@ -503,6 +503,7 @@ impl Workspace {
                 if let Some(prompt) = live.pending_prompt.take()
                     && let Err(error) = send_prompt(&live.connection, session_id, &prompt, &images)
                 {
+                    unsent = live.submitted_draft.take();
                     notice = Some(format!("Couldn't reach the agent: {error}"));
                     if let Some(recorder) = live.recorder.as_mut() {
                         recorder.finish_if_needed();
@@ -512,6 +513,7 @@ impl Workspace {
             }
             // The session never started, so no result will follow this error.
             AgentEvent::Error { .. } if live.pending_prompt.take().is_some() => {
+                unsent = live.submitted_draft.take();
                 if let Some(recorder) = live.recorder.as_mut() {
                     recorder.finish_if_needed();
                     finished = true;
@@ -606,7 +608,15 @@ impl Workspace {
                     format!("Sign-in required for {label}. Open Settings → Providers.")
                 });
             }
+            // ACP reports a rejected session/prompt request as this specific
+            // stop reason; unrelated tool/config errors must not restore input.
+            AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "error" => {
+                unsent = live.submitted_draft.take();
+            }
             AgentEvent::Exited { .. } => {
+                if live.pending_prompt.is_some() {
+                    unsent = live.submitted_draft.take();
+                }
                 if let Some(recorder) = live.recorder.as_mut() {
                     recorder.finish_if_needed();
                     finished = true;
@@ -615,6 +625,7 @@ impl Workspace {
             _ => {}
         }
         if finished {
+            live.submitted_draft = None;
             live.recorder = None;
             live.tool_kinds.clear();
             live.tool_subjects.clear();
@@ -625,6 +636,16 @@ impl Workspace {
         let thread_id = live.thread_id.clone();
         if matches!(event, AgentEvent::Exited { .. }) {
             self.live.remove(key);
+        }
+        if let Some(draft) = unsent {
+            let handle = self.window_handle;
+            let entity = cx.entity();
+            let id = thread_id.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    entity.update(cx, |this, cx| this.recover_draft(&id, draft, window, cx))
+                });
+            });
         }
         if let Some((thread_id, config)) = remembered
             && let Some(provider) = self
@@ -1297,6 +1318,7 @@ impl Workspace {
     pub(super) fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
+        let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1308,10 +1330,27 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                // A picker can finish after switching chats or deleting its origin.
+                let files = if this
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.thread.id == origin)
+                {
+                    &mut this.attached_files
+                } else if this
+                    .engine
+                    .store()
+                    .get_thread(&origin)
+                    .is_ok_and(|t| t.is_some())
+                {
+                    &mut this.drafts.entry(origin).or_default().files
+                } else {
+                    return;
+                };
                 for path in paths {
                     let shown = attachment_label(&path, &workdir);
-                    if !this.attached_files.contains(&shown) {
-                        this.attached_files.push(shown);
+                    if !files.contains(&shown) {
+                        files.push(shown);
                     }
                 }
                 cx.notify();

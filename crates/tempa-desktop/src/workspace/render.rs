@@ -3005,6 +3005,10 @@ impl Workspace {
         let mono = cx.theme().mono_font_family.clone();
         let mut out: Vec<AnyElement> = Vec::new();
 
+        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
+            out.push(recovery);
+        }
+
         if self.settings.show_slash_menu {
             let typed = self.composer.read(cx).value().to_string();
             let workflows: Vec<(String, String, String)> =

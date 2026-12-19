@@ -15,13 +15,14 @@ use super::*;
 pub(super) struct QueuedPrompt {
     pub id: u64,
     pub thread_id: ThreadId,
-    pub text: String,
+    pub draft: ComposerDraft,
 }
 
 impl QueuedPrompt {
     /// The first line with words on it, for a one-line row.
     pub fn preview(&self) -> &str {
-        self.text
+        self.draft
+            .text
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
@@ -41,12 +42,22 @@ pub(super) struct FollowUpQueue {
 impl FollowUpQueue {
     /// Adds `text` at the end of `thread_id`'s queue and returns its id.
     pub fn push(&mut self, thread_id: ThreadId, text: String) -> u64 {
+        self.push_draft(
+            thread_id,
+            ComposerDraft {
+                text,
+                files: Vec::new(),
+            },
+        )
+    }
+
+    pub fn push_draft(&mut self, thread_id: ThreadId, draft: ComposerDraft) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.items.push(QueuedPrompt {
             id,
             thread_id,
-            text,
+            draft,
         });
         id
     }
@@ -130,17 +141,27 @@ impl FollowUpQueue {
 impl Workspace {
     /// Edits a waiting follow-up: its words go back into the composer.
     pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if !self
+            .queue
+            .for_thread(&open.thread.id)
+            .any(|item| item.id == id)
+        {
+            return;
+        }
         let Some(item) = self.queue.remove(id) else {
             return;
         };
-        let current = self.composer.read(cx).value().trim().to_string();
-        let text = if current.is_empty() {
-            item.text
-        } else {
-            format!("{}\n\n{current}", item.text)
-        };
+        let current = self.current_draft(cx);
+        if !current.is_empty() {
+            self.spare_drafts
+                .entry(item.thread_id)
+                .or_default()
+                .push_back(current);
+        }
+        self.attached_files = item.draft.files;
         self.composer.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
+            state.set_value(item.draft.text, window, cx);
             state.focus(window, cx);
         });
         cx.notify();
@@ -165,17 +186,13 @@ impl Workspace {
     /// The composer's Steer: stops the running turn and sends the composer's
     /// words as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().trim().to_string();
+        let draft = self.current_draft(cx);
         let Some(open) = &self.open else { return };
-        if text.is_empty() || open.running.is_none() {
+        if draft.text.trim().is_empty() || open.running.is_none() {
             return;
         }
-        let thread_id = open.thread.id.clone();
-        let text = with_attachments(&text, &self.attached_files);
-        let id = self.queue.push(thread_id, text);
-        self.attached_files.clear();
-        self.composer
-            .update(cx, |state, cx| state.set_value("", window, cx));
+        let id = self.queue.push_draft(open.thread.id.clone(), draft);
+        self.clear_composer(window, cx);
         self.steer_queued(id, window, cx);
     }
 
@@ -355,8 +372,8 @@ mod tests {
         queue.push(b.clone(), "other thread".into());
         queue.push(a.clone(), "second".into());
         assert_eq!(queue.len_for(&a), 2);
-        assert_eq!(queue.pop_next(&a).unwrap().text, "first");
-        assert_eq!(queue.pop_next(&a).unwrap().text, "second");
+        assert_eq!(queue.pop_next(&a).unwrap().draft.text, "first");
+        assert_eq!(queue.pop_next(&a).unwrap().draft.text, "second");
         assert!(queue.pop_next(&a).is_none());
         assert!(queue.has(&b));
     }
@@ -369,7 +386,7 @@ mod tests {
         queue.pause(a.clone());
         assert!(queue.pop_next(&a).is_none());
         queue.resume(&a);
-        assert_eq!(queue.pop_next(&a).unwrap().text, "wait");
+        assert_eq!(queue.pop_next(&a).unwrap().draft.text, "wait");
     }
 
     #[test]
@@ -401,7 +418,22 @@ mod tests {
         queue.push(a.clone(), "two".into());
         let first = queue.pop_next(&a).unwrap();
         queue.put_back(first);
-        assert_eq!(queue.pop_next(&a).unwrap().text, "one");
+        assert_eq!(queue.pop_next(&a).unwrap().draft.text, "one");
+    }
+
+    #[test]
+    fn queued_input_keeps_text_and_removable_files_across_a_refused_dispatch() {
+        let mut queue = FollowUpQueue::default();
+        let chat = ThreadId::generate();
+        let draft = ComposerDraft {
+            text: "  retry this  ".into(),
+            files: vec!["photo.png".into(), "main.rs".into()],
+        };
+        let id = queue.push_draft(chat.clone(), draft.clone());
+        let item = queue.pop_next(&chat).unwrap();
+        assert_eq!(item.preview(), "retry this");
+        queue.put_back(item);
+        assert_eq!(queue.remove(id).unwrap().draft, draft);
     }
 
     #[test]
@@ -409,7 +441,10 @@ mod tests {
         let item = QueuedPrompt {
             id: 1,
             thread_id: ThreadId::generate(),
-            text: "\n\n  fix the test  \nmore".into(),
+            draft: ComposerDraft {
+                text: "\n\n  fix the test  \nmore".into(),
+                files: Vec::new(),
+            },
         };
         assert_eq!(item.preview(), "fix the test");
     }
