@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    WindowExt as _,
     button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffMode, DiffState},
     h_flex,
@@ -795,7 +794,7 @@ impl ReviewView {
         };
         let owner = cx.entity().downgrade();
         let deletes = deletes_on_revert(change.kind);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let change = change.clone();
             let title = if deletes {
@@ -900,7 +899,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let checkpoint = checkpoint.clone();
             alert

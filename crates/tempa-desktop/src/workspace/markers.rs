@@ -9,6 +9,7 @@ use gpui_kit::{Anchor, ClickEvent, ScrollEvent, anchored, deferred, point};
 
 use super::util::without_attachment_line;
 use super::*;
+use crate::motion::FadeIn as _;
 
 /// Trackpad distance, in pixels, that counts as one marker step.
 const WHEEL_STEP: f32 = 40.0;
@@ -449,7 +450,7 @@ impl Workspace {
                     .child(bookmark_hint)
                     .child(scroll_hint),
             )
-            .into_any_element()
+            .reveal("marker-preview-enter")
     }
 
     /// The agent that answered `item`: its own session, else the thread's active one.

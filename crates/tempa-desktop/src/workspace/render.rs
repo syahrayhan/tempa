@@ -3,8 +3,10 @@
 mod composer_controls;
 
 use super::*;
+use crate::motion::FadeIn as _;
 use composer_controls::{Controls, Primary};
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The widest a user's message bubble grows, as a share of the chat column.
@@ -1314,7 +1316,7 @@ impl Workspace {
             return;
         }
         let owner = owner.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
@@ -1351,7 +1353,7 @@ impl Workspace {
         cx: &mut App,
     ) {
         let owner = owner.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = project.id.clone();
             alert
@@ -2275,6 +2277,7 @@ impl Workspace {
         // Icon in a gutter on the left; the question and its answers share one
         // left edge to its right, so the card reads top to bottom.
         h_flex()
+            .opacity(self.motion.permission.opacity())
             .items_start()
             .p_3()
             .gap_2p5()
@@ -2439,6 +2442,7 @@ impl Workspace {
         } else {
             label
         };
+        let frame = self.motion.model_picker.current_frame();
         Popover::new("model-picker")
             // Grows upward from the button, so filtering never moves it.
             .anchor(gpui_kit::Anchor::BottomLeft)
@@ -2458,27 +2462,37 @@ impl Workspace {
                     .disabled(disabled)
                     .tooltip("Choose a model for this chat"),
             )
-            .p_2()
-            .gap_2()
-            .w(px(340.))
-            .child(Input::new(&self.model_search).cleanable(true).px_3())
+            .appearance(false)
             .child(
                 v_flex()
-                    .id("model-choices")
-                    .mt_1()
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .children(rows)
-                    .when(empty, |list| {
-                        list.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("No models match"),
-                        )
-                    }),
+                    .id("model-picker-surface")
+                    .test_support()
+                    .relative()
+                    .opacity(frame.opacity())
+                    .popover_style(cx)
+                    .p_2()
+                    .gap_2()
+                    .w(px(340.))
+                    .child(Input::new(&self.model_search).cleanable(true).px_3())
+                    .child(
+                        v_flex()
+                            .id("model-choices")
+                            .mt_1()
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .children(rows)
+                            .when(empty, |list| {
+                                list.child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("No models match"),
+                                )
+                            }),
+                    )
+                    .child(frame.capture()),
             )
             .into_any_element()
     }
@@ -3070,7 +3084,7 @@ impl Workspace {
                                         ),
                                 )
                         }))
-                        .into_any_element(),
+                        .reveal("slash-suggestions-enter"),
                 );
             }
         }
@@ -3129,7 +3143,7 @@ impl Workspace {
                                     }),
                             )
                     }))
-                    .into_any_element(),
+                    .reveal("mention-suggestions-enter"),
             );
         }
 
@@ -3726,9 +3740,16 @@ impl Workspace {
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.
-    pub(super) fn render_notice(&self, notice: SharedString, cx: &mut Context<Self>) -> AnyElement {
+    fn render_notice(
+        &self,
+        notice: SharedString,
+        frame: &crate::motion::SurfaceFrame,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = theme::palette(cx);
         h_flex()
+            .relative()
+            .opacity(frame.opacity())
             .flex_none()
             .mx_4()
             .mt_2()
@@ -3748,11 +3769,17 @@ impl Workspace {
                     .xsmall()
                     .icon(IconName::X)
                     .accessibility_label("Dismiss")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    })),
+                    .on_click(
+                        cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                            this.notice = None;
+                            if matches!(event, gpui_kit::ClickEvent::Keyboard(_)) {
+                                this.focus_content(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ),
             )
+            .child(frame.capture())
             .into_any_element()
     }
 
@@ -4253,6 +4280,19 @@ impl Render for Workspace {
             cx,
         );
         let page_frame = self.motion.page.frame(Some(self.panel), window, cx);
+        let model_frame = self.motion.model_picker.frame_if(
+            (self.model_menu_open
+                && self.panel == Panel::Chat
+                && !self.preparing_open()
+                && self
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.running.is_none()))
+            .then_some(()),
+            !browser,
+            window,
+            cx,
+        );
         let main = match (&self.open, self.panel) {
             (_, Panel::Settings) => match &self.settings_view {
                 Some((view, _)) => view.clone().into_any_element(),
@@ -4320,6 +4360,17 @@ impl Render for Workspace {
             window,
             cx,
         );
+        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
+        // Track permission by request, outside the virtual list. Scrolling a
+        // request back into view or receiving stream deltas cannot replay it.
+        let permission = self.open.as_ref().and_then(|open| {
+            open.permission
+                .as_ref()
+                .map(|request| (open.thread.id.clone(), request.request_id.clone()))
+        });
+        self.motion
+            .permission
+            .frame_if(permission, self.panel == Panel::Chat, window, cx);
         let accent = cx.theme().primary;
         v_flex()
             .id("tempa")
@@ -4361,7 +4412,7 @@ impl Render for Workspace {
             )
             .child(self.render_title_bar(cx))
             .when_some(self.notice.clone(), |this, notice| {
-                this.child(self.render_notice(notice, cx))
+                this.child(self.render_notice(notice, &notice_frame, cx))
             })
             .child(
                 div()
@@ -4429,6 +4480,8 @@ impl Render for Workspace {
                     .children(terminal_frame.seam(Edge::Top, accent))
                     .children(dock_frame.seam(Edge::Left, accent))
                     .children(split_frame.seam(Edge::Left, accent))
+                    .children(notice_frame.seam(Edge::Top, accent))
+                    .children(model_frame.seam(Edge::Bottom, accent))
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
@@ -4479,7 +4532,9 @@ fn permission_icon(mode: RuntimeMode) -> IconName {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
-    use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+    use gpui_kit::{
+        TestAppContext, base::Root, component::WindowExt as _, size, test::TestWindowExt as _,
+    };
 
     #[gpui_kit::test]
     fn workspace_dismissal_does_not_leave_an_interceptor(cx: &mut TestAppContext) {
@@ -4555,8 +4610,50 @@ mod motion_tests {
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update_window(frame.into(), |_, _, app| {
+        cx.update_window(frame.into(), |_, window, app| {
             assert!(ws.read(app).panel == Panel::Chat);
+            app.set_reduce_motion(false);
+            window.click("model-picker-button", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("model-picker-surface").is_some());
+            window.input("motion fixture", app);
+            assert!(
+                ws.read(app)
+                    .model_search
+                    .read(app)
+                    .value()
+                    .contains("motion fixture")
+            );
+            window.press("escape", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("model-picker-surface").is_none());
+
+            ws.update(app, |this, cx| {
+                this.notice = Some("Motion notice fixture".into());
+                cx.notify();
+            });
+            window.click("dismiss-notice", app);
+            assert!(window.try_find("dismiss-notice").is_none());
+            assert!(ws.read(app).notice.is_none());
+
+            crate::motion::alert(window, app, |alert, _, _| {
+                alert.title("Motion confirmation fixture").confirm()
+            });
+            window.render_frame(app);
+            assert!(window.has_active_dialog(app));
+            window.press("escape", app);
+            assert!(
+                !window.has_active_dialog(app),
+                "exit must not keep a dialog active"
+            );
         })
         .unwrap();
     }

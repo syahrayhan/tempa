@@ -15,7 +15,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
-    ThemeMode, TitleBar, WindowExt as _,
+    ThemeMode, TitleBar,
     button::{ButtonVariant, ButtonVariants as _},
     diff::DiffMode,
     h_flex,
@@ -301,6 +301,9 @@ struct WorkspaceMotion {
     dock: Surface<RightDockTab>,
     split: Surface<()>,
     palette: Surface<()>,
+    model_picker: Surface<()>,
+    notice: Surface<SharedString>,
+    permission: Surface<(ThreadId, String)>,
 }
 
 /// The root view of a Tempa window.

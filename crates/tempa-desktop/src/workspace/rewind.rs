@@ -33,7 +33,7 @@ impl Workspace {
             return;
         }
         let owner = owner.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let item_id = item_id.clone();
             let alert = if restore_files {
