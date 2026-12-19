@@ -53,8 +53,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn close_split(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.split.take().is_some() {
+            self.focus_content(window, cx);
             cx.notify();
         }
     }
@@ -175,7 +176,7 @@ impl Workspace {
                     .icon(IconName::X)
                     .accessibility_label("Close split view")
                     .tooltip("Close split view")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_split(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_split(window, cx))),
             );
 
         let body: AnyElement = if split.items.is_empty() {
