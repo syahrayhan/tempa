@@ -345,7 +345,11 @@ impl ReviewView {
         if worktree == self.worktree {
             return;
         }
-        if let Some(edit) = self.editing.as_ref().filter(|edit| edit.dirty) {
+        if let Some(edit) = self
+            .editing
+            .as_ref()
+            .filter(|edit| edit.working.read(cx).dirty || edit.working.read(cx).saving)
+        {
             self.action_error = Some(
                 format!(
                     "Save or discard your edits to {} before switching repositories.",
@@ -1735,7 +1739,7 @@ impl ReviewView {
         let deletes = deletes_on_revert(change.kind);
         let editing = self.editing_path(&change.path);
         let editable = self.can_edit(change);
-        let unsaved = self.has_unsaved_edits(&change.path);
+        let unsaved = self.has_unsaved_edits(&change.path, cx);
         h_flex()
             .h(theme::layout::subbar_h())
             .flex_none()

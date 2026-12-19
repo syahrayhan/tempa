@@ -7979,6 +7979,7 @@ dependencies = [
  "gpui-kit",
  "gpui-webview",
  "log",
+ "rustix",
  "serde_json",
  "tempa-acp",
  "tempa-core",

@@ -39,5 +39,9 @@ log.workspace = true
 gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5" }
 wry = "0.57.3"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
+gpui-kit = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5", features = ["test-support"] }
 tempfile.workspace = true
