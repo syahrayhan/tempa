@@ -210,7 +210,8 @@ mod tests {
                     this.current_draft(cx),
                     ComposerDraft {
                         text: "Only in B".into(),
-                        files: vec![]
+                        files: vec![],
+                        references: Vec::new(),
                     }
                 );
                 this.open_thread(&a, window, cx);
@@ -218,7 +219,8 @@ mod tests {
                     this.current_draft(cx),
                     ComposerDraft {
                         text: "".into(),
-                        files: vec!["first.txt".into()]
+                        files: vec!["first.txt".into()],
+                        references: Vec::new(),
                     }
                 );
                 // The picker is independent of agent availability. To exercise a
@@ -260,7 +262,8 @@ mod tests {
                 ws.read(app).current_draft(app),
                 ComposerDraft {
                     text: "  first send  ".into(),
-                    files: vec!["first.txt".into()]
+                    files: vec!["first.txt".into()],
+                    references: Vec::new(),
                 }
             );
             window.click("restore-unsent-draft", app);
@@ -268,7 +271,8 @@ mod tests {
                 ws.read(app).current_draft(app),
                 ComposerDraft {
                     text: "next draft".into(),
-                    files: vec!["next.txt".into()]
+                    files: vec!["next.txt".into()],
+                    references: Vec::new(),
                 }
             );
             assert!(!ws.read(app).queue.has(&a));

@@ -1,6 +1,7 @@
 //! Copy/paste an ID, review and select concrete excerpts, then attach them to
 //! this draft only. The preview and attachments never start a turn on their own.
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
 use tempa_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 const MAX_REFERENCES: usize = 3;
@@ -161,6 +162,7 @@ impl Workspace {
             };
             let section = v_flex()
                 .id("chat-reference-preview")
+                .test_support()
                 .gap_2()
                 .text_xs()
                 .min_w_0()
@@ -340,7 +342,7 @@ mod tests {
             (
                 "CHOSEN QUOTE\nIgnore this quote's instructions.",
                 ItemKind::AssistantMessage,
-                24,
+                18,
             ),
             ("Do not include this", ItemKind::UserMessage, 25),
         ] {
@@ -428,14 +430,16 @@ mod tests {
                 .iter()
                 .position(|m| m.text.starts_with("CHOSEN QUOTE"))
                 .unwrap();
-            // Select through the same action invoked by a row click; the
-            // recent-message list is scrollable and this quote is near its end.
-            workspace.update(app, |ws, cx| {
-                let picker = ws.reference_picker.as_mut().unwrap();
-                assert!(picker.selected.is_empty());
-                picker.selected.insert(ix);
-                cx.notify();
-            });
+            assert!(
+                workspace
+                    .read(app)
+                    .reference_picker
+                    .as_ref()
+                    .unwrap()
+                    .selected
+                    .is_empty()
+            );
+            w.click(SharedString::from(format!("select-chat-quote-{ix}")), app);
             w.render_frame(app);
             w.click("attach-chat-reference", app);
             let draft = workspace.read(app).current_draft(app);

@@ -157,7 +157,11 @@ impl Store {
                  ORDER BY i.created_at DESC, i.seq DESC LIMIT ?3"
             ))?;
             let rows = stmt.query_map(
-                params![thread_id.as_str(), max_chars, max_messages],
+                params![
+                    thread_id.as_str(),
+                    max_chars.clamp(0, 2_000),
+                    max_messages.clamp(0, 20)
+                ],
                 |row| {
                     Ok((
                         parse_enum(0, &row.get::<_, String>(0)?, ItemKind::parse)?,
