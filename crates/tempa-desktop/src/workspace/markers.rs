@@ -33,13 +33,17 @@ pub(super) fn marker_positions(items: &[Item]) -> Vec<usize> {
 }
 
 /// The marker the reader is at: the last one at or above `top_item`, else the first.
-/// When the viewport is scrolled to the bottom, the last marker is active so
-/// trailing prompts that cannot reach the top of the viewport still highlight.
-pub(super) fn active_marker(markers: &[usize], top_item: usize, at_bottom: bool) -> Option<usize> {
+/// When following the live end, the last marker is active even if it cannot
+/// reach the top. An incidental match to the bottom during layout is not follow.
+pub(super) fn active_marker(
+    markers: &[usize],
+    top_item: usize,
+    following_tail: bool,
+) -> Option<usize> {
     if markers.is_empty() {
         return None;
     }
-    if at_bottom {
+    if following_tail {
         return Some(markers.len() - 1);
     }
     Some(
@@ -474,18 +478,19 @@ impl Workspace {
     }
 
     fn current_active_marker(&self, rows: &transcript::Rows) -> Option<usize> {
-        let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
-        let scrolled_y = -f32::from(self.transcript_scroll.scroll_px_offset_for_scrollbar().y);
-        let at_bottom = max_y > 0.0 && scrolled_y >= max_y - 2.0;
         let top = self.transcript_scroll.logical_scroll_top().item_ix;
         let item = rows.entries.get(top).map_or(usize::MAX, |row| row.item());
-        active_marker(&rows.markers, item, at_bottom)
+        active_marker(
+            &rows.markers,
+            item,
+            self.transcript_scroll.is_following_tail(),
+        )
     }
 
     /// ⌥-scroll over the transcript steps between prompts; other scrolls fall through.
     fn on_marker_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !ev.modifiers.alt {
-            self.guard_upward_wheel(ev, window, cx);
+            self.handle_transcript_wheel(ev, window, cx);
             return;
         }
         self.deferred_upward_wheel = None;

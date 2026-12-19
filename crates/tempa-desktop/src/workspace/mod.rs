@@ -331,6 +331,7 @@ pub struct Workspace {
     /// Lower-cased text of `memory_filter`.
     memory_query: String,
     transcript_scroll: gpui_kit::ListState,
+    transcript_wheel_revision: u64,
     /// One cancellable animation for both the bottom button and the prompt rail.
     scroll_anim: Option<(scroll::Destination, gpui_kit::Task<()>)>,
     deferred_upward_wheel: Option<scroll::DeferredUpwardWheel>,
@@ -754,6 +755,7 @@ impl Workspace {
                 state
             },
             scroll_anim: None,
+            transcript_wheel_revision: 0,
             deferred_upward_wheel: None,
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),

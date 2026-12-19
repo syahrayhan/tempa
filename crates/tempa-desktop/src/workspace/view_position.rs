@@ -39,6 +39,8 @@ impl Workspace {
         if let Some((id, offset)) = saved.anchor
             && let Some(index) = open.items.iter().position(|item| item.id == id)
         {
+            self.transcript_scroll
+                .set_follow_mode(gpui_kit::FollowMode::Normal);
             self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
                 item_ix: rows.row_for(index),
                 offset_in_item: offset,
