@@ -884,7 +884,7 @@ impl SettingsView {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(124.))
                     .gap_0p5()
                     .child(
                         h_flex()
@@ -1294,7 +1294,14 @@ impl SettingsView {
                     })
                     .count();
             }
-            if collapse_provider(self.sign_in_only, &agent.id, agent.offline, unavailable) {
+            // Keep configured profiles discoverable even if an adapter disappears from PATH.
+            let has_profiles = self
+                .accounts
+                .get(&agent.id)
+                .is_some_and(|list| !list.is_empty());
+            if !has_profiles
+                && collapse_provider(self.sign_in_only, &agent.id, agent.offline, unavailable)
+            {
                 inactive_rows.push(row);
             } else {
                 visible_cards.push(card(&look, vec![row]));

@@ -193,7 +193,14 @@ mod tests {
     fn search_spans_categories_and_matches_all_terms() {
         assert_eq!(Group::search("  PERMISSION   deny "), [Group::Rules]);
         assert_eq!(Group::search("mono width"), [Group::Type]);
-        for query in ["ChatGPT", "chat gpt", "Codex account", "OpenAI login"] {
+        for query in [
+            "ChatGPT",
+            "chat gpt",
+            "Codex account",
+            "OpenAI login",
+            "account usage",
+            "quota",
+        ] {
             assert_eq!(Group::search(query), [Group::Providers]);
         }
         assert_eq!(Group::search("copy diagnostics"), [Group::About]);

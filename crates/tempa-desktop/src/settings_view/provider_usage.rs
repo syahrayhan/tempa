@@ -3,6 +3,7 @@
 use super::{Look, SettingsView, providers::AuthTarget};
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex, v_flex,
 };
@@ -164,6 +165,15 @@ impl SettingsView {
                 .outline()
                 .icon(IconName::Gauge)
                 .label(if selected { "Hide usage" } else { "Usage" })
+                .aria_expanded(selected)
+                .accessibility_label(format!(
+                    "Usage for {} · {}",
+                    target.provider,
+                    target
+                        .account
+                        .as_ref()
+                        .map_or("terminal account", |a| a.label.as_str())
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.usage.selected.as_deref() == Some(&key) {
                         this.usage.close();
@@ -229,6 +239,7 @@ impl SettingsView {
         };
         let mut body = v_flex()
             .id(SharedString::from(format!("usage-details-{key}")))
+            .test_support()
             .mx_3()
             .mb_3()
             .p_3()
@@ -240,10 +251,12 @@ impl SettingsView {
             .child(header);
         body = match snapshot {
             None => body.child(text("Checking this account’s provider limits…".into())),
-            Some((ProviderUsage::Unsupported, _)) =>
-                body.child(text("Tempa doesn’t have a quota reader for this provider. No usage figure is available.".into())),
-            Some((ProviderUsage::Unavailable { reason }, _)) =>
-                body.child(text(format!("Usage unavailable: {reason}"))),
+            Some((ProviderUsage::Unsupported, _)) => body.child(text(
+                "This provider or CLI version doesn’t report account limits here.".into(),
+            )),
+            Some((ProviderUsage::Unavailable { reason }, _)) => {
+                body.child(text(format!("Usage unavailable: {reason}")))
+            }
             Some((ProviderUsage::Reported { source, windows }, checked)) => {
                 if windows.is_empty() {
                     body = body.child(text("The provider did not report a usage window.".into()));
@@ -254,20 +267,53 @@ impl SettingsView {
                     if let Some(minutes) = window.window_minutes.filter(|v| *v > 0) {
                         context.push(period(minutes));
                     }
-                    if let Some(reset) = window.resets_at.and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok()) {
+                    if let Some(reset) = window
+                        .resets_at
+                        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
+                    {
                         context.push(format!("Resets {}", utc(reset)));
                     }
-                    v_flex().gap_1p5().py_1()
-                        .child(h_flex().flex_wrap().gap_2().items_center()
-                            .child(div().flex_1().min_w_0().text_sm().child(window.label.clone()))
-                            .child(div().font_medium().text_sm().child(value)))
-                        .when_some(bar, |row, fraction| row.child(
-                            div().w_full().h(px(4.)).rounded_full().bg(look.border)
-                                .child(div().w(relative(fraction)).h_full().rounded_full().bg(look.accent))
-                        ))
-                        .when(!context.is_empty(), |row| row.child(text(context.join(" · "))))
+                    v_flex()
+                        .gap_1p5()
+                        .py_1()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .child(window.label.clone()),
+                                )
+                                .child(div().font_medium().text_sm().child(value)),
+                        )
+                        .when_some(bar, |row, fraction| {
+                            row.child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(look.border)
+                                    .child(
+                                        div()
+                                            .w(relative(fraction))
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(look.accent),
+                                    ),
+                            )
+                        })
+                        .when(!context.is_empty(), |row| {
+                            row.child(text(context.join(" · ")))
+                        })
                 }))
-                .child(text(format!("Source: {source} · Checked {}", utc(*checked))))
+                .child(text(format!(
+                    "Source: {source} · Checked {}",
+                    utc(*checked)
+                )))
             }
         };
         Some(body.into_any_element())
