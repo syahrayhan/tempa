@@ -1,0 +1,270 @@
+//! Interruptible navigation on the transcript's variable-height list.
+use super::*;
+
+// GPUI's public scrollbar maximum excludes the list's layout padding.
+pub(super) const PAD_TOP: gpui_kit::Rems = gpui_kit::rems(1.5);
+pub(super) const PAD_BOTTOM: gpui_kit::Rems = gpui_kit::rems(1.);
+const TRAVEL_TIME: Duration = Duration::from_millis(280);
+
+/// The prompt is a history item, not a list row: folding a trace can change
+/// its row while the animation is in flight.
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    Tail,
+    Prompt(usize),
+}
+
+impl Workspace {
+    pub(super) fn smooth_scroll_to(
+        &mut self,
+        target: Destination,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_anim = None; // dropping the old task cancels it before the next frame
+        self.transcript_scroll.pause_following_tail();
+        let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());
+        if cx.reduce_motion() {
+            self.scroll_frame(target, 1., padding);
+            cx.notify();
+            return;
+        }
+        let started = cx.background_executor().now();
+        let mut previous = 0.;
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let elapsed = cx.background_executor().now() - started;
+                let t = (elapsed.as_secs_f32() / TRAVEL_TIME.as_secs_f32()).min(1.);
+                let running = this.update(cx, |this, cx| {
+                    let done = t >= 1. || cx.reduce_motion();
+                    // Apply the remaining part of the original cubic ease-out
+                    // to the *current* distance. Measuring newly visible rows
+                    // can shift either endpoint between frames.
+                    let part = if done {
+                        1.
+                    } else {
+                        1. - ((1. - t) / (1. - previous)).powi(3)
+                    };
+                    let valid = this.scroll_frame(target, part, padding);
+                    if done || !valid {
+                        this.scroll_anim = None;
+                    }
+                    cx.notify();
+                    !done && valid
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+                previous = t;
+            }
+        });
+        self.scroll_anim = Some((target, task));
+    }
+
+    fn scroll_frame(&self, target: Destination, part: f32, padding: Pixels) -> bool {
+        let list = &self.transcript_scroll;
+        let start = list.scroll_px_offset_for_scrollbar();
+        let bottom = list.max_offset_for_scrollbar().y + padding;
+        let end_y = match target {
+            Destination::Tail if part >= 1. => {
+                list.set_follow_mode(gpui_kit::FollowMode::Tail);
+                return true;
+            }
+            Destination::Tail => -bottom,
+            Destination::Prompt(item) => {
+                let Some(open) = &self.open else { return false };
+                if open
+                    .items
+                    .get(item)
+                    .is_none_or(|i| i.kind != ItemKind::UserMessage)
+                {
+                    return false;
+                }
+                let rows = open.transcript.sync(open, list);
+                let at = gpui_kit::ListOffset {
+                    item_ix: rows.row_for(item),
+                    offset_in_item: px(0.),
+                };
+                // ListState doesn't expose its height-tree lookup directly. Set
+                // the logical anchor and read its pixel coordinate in this same
+                // update (no intervening layout/paint). On the last frame leave
+                // that exact anchor in place, including for never-measured rows.
+                list.scroll_to(at);
+                if part >= 1. {
+                    return true;
+                }
+                // GPUI re-engages tail following within 1px of the end.
+                // Approach a trailing prompt without letting incoming text
+                // steal the journey; the final logical anchor clamps naturally.
+                list.scroll_px_offset_for_scrollbar()
+                    .y
+                    .max(-(bottom - px(2.)).max(px(0.)))
+            }
+        };
+        list.set_offset_from_scrollbar(gpui_kit::point(
+            start.x,
+            start.y + (end_y - start.y) * part,
+        ));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn marker_clicks_travel_retarget_and_yield_to_input(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Marker fixture", Isolation::ProjectRoot)
+            .unwrap();
+        // No model probes: this interaction is entirely offline.
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache:{}", agent.provider),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut markers = Vec::new();
+        for i in 0..48 {
+            for (j, kind) in [ItemKind::UserMessage, ItemKind::AssistantMessage]
+                .into_iter()
+                .enumerate()
+            {
+                let id = ItemId::generate();
+                let text = if j == 0 {
+                    markers.push(SharedString::from(format!("marker-{id}")));
+                    format!("Prompt {i}")
+                } else {
+                    "A wrapped answer with multiple paragraphs.\n\n".repeat(1 + i % 6)
+                };
+                engine
+                    .store()
+                    .insert_item(&Item {
+                        id,
+                        thread_id: thread.id.clone(),
+                        kind,
+                        text,
+                        run_id: None,
+                        session_id: None,
+                        run_ordinal: 0,
+                        detail: None,
+                        status: ItemStatus::Completed,
+                        run_status: None,
+                        created_at: (i * 2 + j) as i64,
+                    })
+                    .unwrap();
+            }
+        }
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(700.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(engine, data.path().into(), w, cx));
+            view = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        macro_rules! frame {
+            ($w:ident, $cx:ident, $body:expr) => {{
+                cx.run_until_parked();
+                cx.update_window(handle.into(), |_, $w, $cx| {
+                    $w.render_frame($cx);
+                    $body
+                })
+                .unwrap()
+            }};
+        }
+        let list = frame!(w, app, view.read(app).transcript_scroll.clone());
+        let position = || -f32::from(list.scroll_px_offset_for_scrollbar().y);
+        let bottom = position();
+        assert!(bottom > 1000.);
+        frame!(w, app, w.click(markers[0].clone(), app));
+        assert_eq!(position(), bottom, "no jump on mouse-up");
+
+        macro_rules! advance {
+            ($ms:expr) => {{
+                cx.run_until_parked();
+                cx.background_executor
+                    .advance_clock(Duration::from_millis($ms));
+                cx.run_until_parked();
+            }};
+        }
+        advance!(48);
+        let halfway = position();
+        assert!(halfway > 0. && halfway < bottom);
+
+        // No stale completion from the first click, even after its deadline.
+        frame!(w, app, w.click(markers[36].clone(), app));
+        let reversed_at = list.logical_scroll_top().item_ix;
+        advance!(48);
+        assert!(list.logical_scroll_top().item_ix > reversed_at);
+        advance!(300);
+        frame!(w, app, ());
+        assert_eq!(
+            list.logical_scroll_top(),
+            gpui_kit::ListOffset {
+                item_ix: 72,
+                offset_in_item: px(0.)
+            }
+        );
+        assert!(!list.is_following_tail());
+
+        // A streamed delta invalidates a row's measurement but must not
+        // steal the settled reader's anchor.
+        frame!(
+            w,
+            app,
+            view.update(app, |ws, cx| {
+                let open = ws.open.as_mut().unwrap();
+                let tail = open.items.len() - 1;
+                open.items[tail]
+                    .text
+                    .push_str("\n\nAnother streamed paragraph.");
+                open.transcript.changed(tail);
+                cx.notify();
+            })
+        );
+        frame!(w, app, ());
+        assert_eq!(list.logical_scroll_top().item_ix, 72);
+
+        frame!(w, app, w.click(markers[2].clone(), app));
+        advance!(32);
+        frame!(
+            w,
+            app,
+            w.scroll(
+                "transcript",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(32.))),
+                app
+            )
+        );
+        let interrupted = list.logical_scroll_top();
+        advance!(300);
+        frame!(w, app, ());
+        assert_eq!(list.logical_scroll_top(), interrupted);
+
+        cx.update(|app| app.set_reduce_motion(true));
+        frame!(w, app, w.click(markers[8].clone(), app));
+        assert_eq!(
+            list.logical_scroll_top(),
+            gpui_kit::ListOffset {
+                item_ix: 16,
+                offset_in_item: px(0.)
+            }
+        );
+        frame!(w, app, w.click("scroll-to-bottom", app));
+        assert!(list.is_following_tail());
+    }
+}

@@ -278,7 +278,6 @@ impl Workspace {
             .items_end();
         for marker_ix in samples {
             let item_ix = markers[marker_ix];
-            let list_ix = rows.row_for(item_ix);
             let item = &open.items[item_ix];
             let item_id = item.id.clone();
             let bookmarked = open.bookmarks.contains(&item.id);
@@ -313,15 +312,11 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         if ev.modifiers().secondary(cx) {
                             this.toggle_marker_bookmark(item_id.clone(), cx);
                         } else {
-                            this.transcript_scroll.scroll_to(gpui_kit::ListOffset {
-                                item_ix: list_ix,
-                                offset_in_item: px(0.),
-                            });
-                            cx.notify();
+                            this.smooth_scroll_to(scroll::Destination::Prompt(item_ix), window, cx);
                         }
                     }))
                     .child(dash)
@@ -494,13 +489,14 @@ impl Workspace {
         }
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         let markers = &rows.markers;
-        let active = self.current_active_marker(&rows);
+        // A second notch should step from the requested prompt, not whichever
+        // row happens to be passing through the viewport at this frame.
+        let active = match self.scroll_anim.as_ref().map(|(target, _)| target) {
+            Some(scroll::Destination::Prompt(item)) => markers.binary_search(item).ok(),
+            _ => self.current_active_marker(&rows),
+        };
         if let Some(target) = step_marker(markers.len(), active, step) {
-            self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
-                item_ix: rows.row_for(markers[target]),
-                offset_in_item: px(0.),
-            });
-            cx.notify();
+            self.smooth_scroll_to(scroll::Destination::Prompt(markers[target]), window, cx);
         }
     }
 

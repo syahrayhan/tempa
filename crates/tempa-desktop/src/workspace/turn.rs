@@ -203,6 +203,13 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        // Follow the send now, not when async planning finishes: a later
+        // marker click or wheel gesture must win, even as streaming starts.
+        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+            self.scroll_anim = None;
+            self.transcript_scroll
+                .set_follow_mode(gpui_kit::FollowMode::Tail);
+        }
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -423,8 +430,6 @@ impl Workspace {
             open.thread.status = ThreadStatus::Running;
         }
         self.reload_projects();
-        self.transcript_scroll
-            .set_follow_mode(gpui_kit::FollowMode::Tail);
     }
 
     pub(super) fn on_agent_event(

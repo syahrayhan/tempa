@@ -3667,8 +3667,12 @@ impl Workspace {
                                         .icon(IconName::ChevronDown)
                                         .accessibility_label("Scroll to bottom")
                                         .tooltip("Scroll to bottom")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.smooth_scroll_to_bottom(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.smooth_scroll_to(
+                                                scroll::Destination::Tail,
+                                                window,
+                                                cx,
+                                            );
                                         })),
                                 ),
                         )
@@ -3691,8 +3695,8 @@ impl Workspace {
                     }),
                 )
                 .size_full()
-                .pt_6()
-                .pb_4();
+                .pt(scroll::PAD_TOP)
+                .pb(scroll::PAD_BOTTOM);
                 div()
                     .id("transcript")
                     .relative()
@@ -3712,45 +3716,6 @@ impl Workspace {
                     .child(self.render_composer(open, cx)),
             )
             .into_any_element()
-    }
-
-    /// Smoothly animates the chat transcript to the bottom with a cubic ease-out curve.
-    pub(super) fn smooth_scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
-        let start = self.transcript_scroll.scroll_px_offset_for_scrollbar();
-        let start_y = f32::from(start.y);
-        let x = start.x;
-        let duration = Duration::from_millis(280);
-        let started = std::time::Instant::now();
-        self.scroll_anim = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let elapsed = started.elapsed();
-                let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
-                let ease = 1.0 - (1.0 - t).powi(3);
-                let done = t >= 1.0;
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        if done {
-                            this.transcript_scroll
-                                .set_follow_mode(gpui_kit::FollowMode::Tail);
-                            this.scroll_anim = None;
-                        } else {
-                            let target_y =
-                                -f32::from(this.transcript_scroll.max_offset_for_scrollbar().y);
-                            let y = start_y + (target_y - start_y) * ease;
-                            this.transcript_scroll
-                                .set_offset_from_scrollbar(gpui_kit::point(x, px(y)));
-                        }
-                        cx.notify();
-                    })
-                    .is_ok();
-                if done || !keep_going {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(8))
-                    .await;
-            }
-        }));
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.
