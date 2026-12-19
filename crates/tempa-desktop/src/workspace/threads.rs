@@ -113,7 +113,6 @@ impl Workspace {
             open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
         }) {
             self.panel = Panel::Chat;
-            self.attached_files.clear();
             self.composer
                 .update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
@@ -485,6 +484,7 @@ impl Workspace {
             match self.latest_thread_id() {
                 Some(next) => self.open_thread(&next, window, cx),
                 None => {
+                    self.park_open_draft(cx);
                     self.open = None;
                     self.review = None;
                     self.panel = Panel::Chat;
@@ -492,6 +492,8 @@ impl Workspace {
                 }
             }
         }
+        self.drafts.retain(|id, _| !doomed.contains(id));
+        self.spare_drafts.retain(|id, _| !doomed.contains(id));
         cx.notify();
     }
 
@@ -527,7 +529,13 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(()) => this.thread_removed(&thread_id, window, cx),
+                    Ok(()) => {
+                        this.thread_removed(&thread_id, window, cx);
+                        if delete {
+                            this.drafts.remove(&thread_id);
+                            this.spare_drafts.remove(&thread_id);
+                        }
+                    }
                     Err(error) => this.fail(
                         if delete {
                             "Couldn't delete the thread"
@@ -573,6 +581,7 @@ impl Workspace {
         match self.latest_thread_id() {
             Some(next) => self.open_thread(&next, window, cx),
             None => {
+                self.park_open_draft(cx);
                 self.open = None;
                 self.review = None;
                 self.panel = Panel::Chat;
