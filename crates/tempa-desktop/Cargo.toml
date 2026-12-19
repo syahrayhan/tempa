@@ -33,6 +33,7 @@ anyhow.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 log.workspace = true
 time = "0.3"
+url = "2"
 
 # The browser pane embeds the system web view (WKWebView) through Wry. Elsewhere
 # the pane opens pages in the default browser, so other platforms build without
@@ -46,6 +47,7 @@ block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld", "WKFrameInfo", "WKWebView", "block2"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
