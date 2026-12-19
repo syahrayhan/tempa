@@ -54,7 +54,7 @@ impl WorkingCopy {
         let clean = input.read(cx).text().to_string();
         let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.dirty = input.read(cx).text().to_string() != this.clean;
+                this.dirty = input.read(cx).text() != this.clean.as_str();
                 this.error = None;
                 cx.emit(EditEvent::Changed);
                 cx.notify();
@@ -91,7 +91,7 @@ impl WorkingCopy {
                     Ok(()) => {
                         this.disk = text.clone();
                         this.clean = text;
-                        this.dirty = this.input.read(cx).text().to_string() != this.clean;
+                        this.dirty = this.input.read(cx).text() != this.clean.as_str();
                         cx.emit(EditEvent::Saved);
                     }
                     Err(e) => {

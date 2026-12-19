@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -13,22 +20,49 @@ jobs:
   check-and-test:
     name: Format, Clippy & Test (macOS)
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
+
+      # Running rustup in the checkout installs the version and components
+      # declared in rust-toolchain.toml, rather than overriding it with stable.
+      - name: Use repository Rust toolchain
+        run: rustup show active-toolchain
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Check formatting
         run: cargo fmt --all --check
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build native desktop and bundled mock agent
+        run: cargo build --locked --bin tempa --bin tempa-mock-agent
+
+      # Start the actual desktop binary without requiring a window server.
+      - name: Smoke-test the desktop helper
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+          import subprocess
+          import tempfile
+
+          with tempfile.TemporaryDirectory() as data_dir:
+              reply = subprocess.run(
+                  ["target/debug/tempa", "mcp-server"],
+                  input='{"jsonrpc":"2.0","id":1,"method":"ping"}\n',
+                  env={**os.environ, "TEMPA_DATA_DIR": data_dir},
+                  stdout=subprocess.PIPE, text=True, check=True, timeout=30,
+              )
+              if json.loads(reply.stdout) != {"jsonrpc": "2.0", "id": 1, "result": {}}:
+                  raise SystemExit(f"Unexpected ping response: {reply.stdout!r}")
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
