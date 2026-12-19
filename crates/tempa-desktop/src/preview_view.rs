@@ -2,6 +2,7 @@
 //! Mermaid sources with a browser hand-off, extracted document text (macOS),
 //! and plain code. The owner decides what to do with `MentionFile` and `Close`.
 
+use crate::motion::Button;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
@@ -14,10 +15,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    text::TextView,
-    v_flex,
+    button::ButtonVariants as _, h_flex, text::TextView, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,

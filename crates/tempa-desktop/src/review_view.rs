@@ -5,6 +5,7 @@
 //! All git work runs on the background executor. Every request carries a revision number
 //! so a slow answer can never overwrite a newer selection or a newer refresh.
 
+use crate::motion::Button;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
-    button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
+    button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffMode, DiffState},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -1271,12 +1272,12 @@ impl ReviewView {
                     .small()
                     .outline()
                     .child(
-                        Button::new("review-mode-unified")
+                        gpui_kit::component::button::Button::new("review-mode-unified")
                             .label("Unified")
                             .selected(mode == DiffMode::Unified),
                     )
                     .child(
-                        Button::new("review-mode-split")
+                        gpui_kit::component::button::Button::new("review-mode-split")
                             .label("Split")
                             .selected(mode == DiffMode::Split),
                     )

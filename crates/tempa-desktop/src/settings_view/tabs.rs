@@ -1,9 +1,10 @@
 //! General, Appearance, Workspace, Integrations and About tabs.
 
+use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Input, InputState, Textarea},
     switch::Switch,

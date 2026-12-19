@@ -1,6 +1,7 @@
 //! A collapsible file tree with a filter box and an editable working copy or bounded preview of the
 //! selected file. The owner decides what to do with `MentionFile` and `Close`.
 
+use crate::motion::Button;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read as _;
@@ -10,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,

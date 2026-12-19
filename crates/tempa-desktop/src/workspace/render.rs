@@ -2016,7 +2016,11 @@ impl Workspace {
                         .bg(cx.theme().popover)
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(view.clone()),
+                        .child(view.clone())
+                        // Keep the focused palette and its hit box in place.
+                        .with_animation("palette-appear", crate::motion::appear(), |panel, t| {
+                            panel.opacity(0.72 + 0.28 * t)
+                        }),
                 )
                 .into_any_element(),
         )

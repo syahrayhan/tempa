@@ -6,6 +6,7 @@
 //! [`tempa_acp::AgentConnection`] and their events are folded into history by
 //! the engine's [`TurnRecorder`].
 
+use crate::motion::Button;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     ThemeMode, TitleBar, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{ButtonVariant, ButtonVariants as _},
     diff::DiffMode,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
