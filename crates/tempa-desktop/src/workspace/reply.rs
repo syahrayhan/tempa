@@ -441,11 +441,17 @@ mod tests {
                     assert!(!list.is_following_tail());
                     // No real agent is run, but dispatch takes the same launch
                     // path as the real queue, before its asynchronous rejection.
-                    let choice = &mut ws.agents[ws.agent_ix];
-                    choice.available = true;
-                    choice.needs_account = false;
-                    choice.launch.program =
+                    let fixture = ws
+                        .providers
+                        .all
+                        .iter_mut()
+                        .find(|choice| choice.offline)
+                        .unwrap();
+                    fixture.available = true;
+                    fixture.launch.program =
                         data.path().join("not-installed").to_string_lossy().into();
+                    ws.bound_scope = Some(fixture.provider_scope());
+                    ws.refresh_picker();
                     ws.queue.push(thread.id.clone(), "Queued follow-up".into());
                     ws.dispatch_queued(w, ctx);
                     assert!(ws.preparing.contains(&thread.id));
