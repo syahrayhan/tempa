@@ -1,0 +1,111 @@
+use super::*;
+use std::{fs, io::Write};
+
+fn sample_pdf() -> Vec<u8> {
+    let mut v = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in [
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 24 24] /Contents 5 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 36 24] /Contents 6 0 R >>".into(),
+        "1 0 0 rg 0 0 12 12 re f".to_string(),
+        "0 0 1 rg 0 0 12 12 re f".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        offsets.push(v.len());
+        writeln!(v, "{} 0 obj", i + 1).unwrap();
+        if i >= 4 {
+            writeln!(
+                v,
+                "<< /Length {} >>\nstream\n{object}\nendstream",
+                object.len()
+            )
+            .unwrap();
+        } else {
+            writeln!(v, "{object}").unwrap();
+        }
+        writeln!(v, "endobj").unwrap();
+    }
+    let xref = v.len();
+    writeln!(v, "xref\n0 7\n0000000000 65535 f ").unwrap();
+    for o in offsets {
+        writeln!(v, "{o:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        v,
+        "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    v
+}
+
+#[test]
+fn page_renders_distinct_rasters_and_invalid_pages_fail() {
+    let doc = Arc::new(sample_pdf());
+    let Content::Pdf {
+        index: 1,
+        count: 2,
+        image: a,
+        ..
+    } = mac::page(doc.clone(), 1).unwrap()
+    else {
+        panic!("not first page")
+    };
+    let Content::Pdf {
+        index: 2,
+        count: 2,
+        image: b,
+        ..
+    } = mac::page(doc.clone(), 2).unwrap()
+    else {
+        panic!("not second page")
+    };
+    assert_ne!(a.bytes, b.bytes);
+    assert_eq!(&a.bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(mac::page(doc.clone(), 0).is_err());
+    assert!(mac::page(doc, 3).is_err());
+    assert!(mac::page(Arc::new(b"bad PDF".to_vec()), 1).is_err());
+}
+
+#[test]
+fn media_checks_real_tracks_and_fails_gracefully() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = temp.path().join("silent.wav");
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(16036u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8000u32.to_le_bytes());
+    wav.extend(16000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(16000u32.to_le_bytes());
+    wav.resize(16044, 0);
+    fs::write(&p, wav).unwrap();
+    assert!(matches!(
+        mac::media(&p, false).unwrap(),
+        Content::Media { duration: Some(1) }
+    ));
+    assert!(mac::media(&p, true).is_err());
+    let v = temp.path().join("color.mp4");
+    fs::write(&v, include_bytes!("tests/fixtures/color.mp4")).unwrap();
+    assert!(matches!(
+        mac::media(&v, true).unwrap(),
+        Content::Media { .. }
+    ));
+    fs::write(&p, b"not really audio").unwrap();
+    assert!(mac::media(&p, false).is_err());
+}
+
+#[test]
+fn oversized_pdf_is_not_read() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    tmp.as_file().set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert!(mac::pdf(tmp.path()).unwrap_err().contains("64 MiB"));
+}
