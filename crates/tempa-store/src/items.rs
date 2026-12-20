@@ -4,7 +4,8 @@ use crate::convert::{decode_error, parse_enum};
 use crate::error::expect_changed;
 use crate::{Result, Store, StoreError};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use tempa_core::{Item, ItemId, ItemKind, ItemStatus, RunStatus, ThreadId};
+use std::collections::HashMap;
+use tempa_core::{Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId};
 
 /// Item columns, in the order [`item_from_row`] reads them. `run_status` is
 /// not stored on the item: it comes from the joined run.
@@ -72,6 +73,21 @@ pub(crate) fn insert_item_row(conn: &Connection, item: &Item) -> Result<()> {
 }
 
 impl Store {
+    /// Navigation metadata only. Pick the newest explicit error from the
+    /// latest run of each failed thread, never a stderr line or an older failure.
+    pub fn board_failure_targets(&self) -> Result<HashMap<ThreadId, (RunId, ItemId)>> {
+        self.with_conn(|conn| {
+            let mut stmt=conn.prepare(
+                "SELECT t.id,r.id,i.id FROM threads t
+                 JOIN runs r ON r.id=(SELECT id FROM runs WHERE thread_id=t.id ORDER BY ordinal DESC LIMIT 1)
+                 JOIN items i ON i.seq=(SELECT seq FROM items WHERE thread_id=t.id AND run_id=r.id
+                     AND kind='error' AND status='failed' ORDER BY created_at DESC,seq DESC LIMIT 1)
+                 WHERE t.status='failed' AND r.status='failed'")?;
+            let rows=stmt.query_map([],|row|Ok((row.get::<_,String>(0)?.into(),(row.get::<_,String>(1)?.into(),row.get::<_,String>(2)?.into()))))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Appends an item to a thread. `item.run_status` is ignored: it is
     /// derived from the run the item belongs to when read back.
     pub fn insert_item(&self, item: &Item) -> Result<()> {

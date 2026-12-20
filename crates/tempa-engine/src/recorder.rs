@@ -139,6 +139,11 @@ impl TurnRecorder {
         self.diagnostic_response = self.diagnostic_turn;
     }
 
+    /// Stable identity of this turn, even if a provider reuses a request ID.
+    pub fn run_id(&self) -> &tempa_core::RunId {
+        &self.run.id
+    }
+
     /// Whether the turn has ended (the prompt finished or the agent exited).
     pub fn is_finished(&self) -> bool {
         self.finished
