@@ -958,8 +958,10 @@ impl Workspace {
                 .sessions
                 .iter()
                 .find(|s| Some(&s.id) == view.thread.active_session_id.as_ref());
-            self.bound_scope = session.map(ProviderSession::provider_scope).or_else(||
-                (!view.sessions.is_empty() || view.thread.active_session_id.is_some()).then(|| "\0unresolved-history".into()));
+            self.bound_scope = session.map(ProviderSession::provider_scope).or_else(|| {
+                (!view.sessions.is_empty() || view.thread.active_session_id.is_some())
+                    .then(|| "\0unresolved-history".into())
+            });
             self.selected_model = session.map(|s| s.model.clone());
             self.selected_options.clear();
         }

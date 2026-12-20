@@ -259,7 +259,13 @@ impl Workspace {
                     let _ = connection.set_config_option(&session_id, &option.id, model);
                 }
             }
-            AgentEvent::SessionStarted { .. } if !self.providers.all.iter().any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) => {
+            AgentEvent::SessionStarted { .. }
+                if !self
+                    .providers
+                    .all
+                    .iter()
+                    .any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) =>
+            {
                 chat.pending = None;
                 chat.busy = false;
                 chat.note("Provider disconnected before the question was sent.");

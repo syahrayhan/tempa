@@ -251,17 +251,28 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
-                let outcome = outcome.and_then(|ready| ready.ok_or_else(|| {
-                    this.provider_auth_changed(&choice.provider, choice.account_id(), None, cx);
-                    tempa_engine::Error::Invalid("Account is not signed in. Reconnect it in Settings → Providers.".into())
-                }));
+                let outcome = outcome.and_then(|ready| {
+                    ready.ok_or_else(|| {
+                        this.provider_auth_changed(&choice.provider, choice.account_id(), None, cx);
+                        tempa_engine::Error::Invalid(
+                            "Account is not signed in. Reconnect it in Settings → Providers."
+                                .into(),
+                        )
+                    })
+                });
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota)) => {
                         if !this.providers.permits(&choice) {
-                            if let Some(Ok((conn, _))) = &connection { conn.shutdown(); }
+                            if let Some(Ok((conn, _))) = &connection {
+                                conn.shutdown();
+                            }
                             this.engine.recorder(&plan).finish_if_needed();
-                            if let Some(draft) = editable { this.recover_draft(&thread_id, draft, window, cx); }
-                            this.notice = Some("The provider disconnected before the message was sent.".into());
+                            if let Some(draft) = editable {
+                                this.recover_draft(&thread_id, draft, window, cx);
+                            }
+                            this.notice = Some(
+                                "The provider disconnected before the message was sent.".into(),
+                            );
                             this.reload_open_thread();
                             this.reload_projects();
                             cx.notify();
@@ -541,11 +552,19 @@ impl Workspace {
         let mut unsent = None;
         let mut remembered = None;
         match &event {
-            AgentEvent::SessionStarted { .. } if live.pending_prompt.is_some() && !self.providers.all.iter().any(|a| live_key(&live.thread_id, a) == key && self.providers.permits(a)) => {
+            AgentEvent::SessionStarted { .. }
+                if live.pending_prompt.is_some()
+                    && !self.providers.all.iter().any(|a| {
+                        live_key(&live.thread_id, a) == key && self.providers.permits(a)
+                    }) =>
+            {
                 live.pending_prompt = None;
                 unsent = live.submitted_draft.take();
                 live.connection.shutdown();
-                if let Some(recorder) = live.recorder.as_mut() { recorder.finish_if_needed(); finished = true; }
+                if let Some(recorder) = live.recorder.as_mut() {
+                    recorder.finish_if_needed();
+                    finished = true;
+                }
                 notice = Some("The provider disconnected before the message was sent.".into());
             }
             AgentEvent::SessionStarted { session_id } => {
@@ -686,9 +705,14 @@ impl Workspace {
         if matches!(event, AgentEvent::Exited { .. }) {
             self.live.remove(key);
         }
-        if matches!(event, AgentEvent::AuthRequired { .. }) && let Some(scope) = self.providers.all.iter()
-            .find(|c| live_key(&thread_id, c) == key)
-            .map(|c| (c.provider.clone(), c.account_id().map(str::to_owned))) {
+        if matches!(event, AgentEvent::AuthRequired { .. })
+            && let Some(scope) = self
+                .providers
+                .all
+                .iter()
+                .find(|c| live_key(&thread_id, c) == key)
+                .map(|c| (c.provider.clone(), c.account_id().map(str::to_owned)))
+        {
             self.provider_auth_changed(&scope.0, scope.1.as_deref(), None, cx);
         }
         if let Some(draft) = unsent {

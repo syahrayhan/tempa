@@ -47,13 +47,12 @@ impl Catalog {
     }
 
     fn verifiable(choice: &AgentChoice) -> bool {
-        // agy --status ignores its isolated home. The mere presence of a token
-        // file is not evidence that the selected account is still connected.
-        // OpenCode lists stored credentials, not an authenticated session.
+        // Named AGY relies on the scoped official CLI workflow, never a
+        // global status check or credential presence on its own.
         matches!(
             choice.provider.as_str(),
             "claude-code" | "codex" | "kiro" | "cursor"
-        )
+        ) || (choice.provider == "antigravity" && choice.account.is_some())
     }
 
     fn set_status(&mut self, scope: &str, status: Option<&AuthStatus>) {
@@ -141,8 +140,9 @@ impl Probe {
     /// One bounded, read-only check before starting a named provider. An old
     /// positive in the picker cannot send a message after external CLI logout.
     pub(super) fn ready_for_send(engine: &Engine, choice: &AgentChoice) -> bool {
-        !Catalog::verifiable(choice) || Self::new(engine, choice)
-            .is_some_and(|probe| matches!(probe.read(), AuthStatus::SignedIn { .. }))
+        !Catalog::verifiable(choice)
+            || Self::new(engine, choice)
+                .is_some_and(|probe| matches!(probe.read(), AuthStatus::SignedIn { .. }))
     }
 
     fn read(&self) -> AuthStatus {
@@ -213,14 +213,18 @@ impl Workspace {
     }
 
     pub(super) fn discover_initial_providers(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) { return; }
+        if cfg!(test) {
+            return;
+        }
         let revision = self.providers.revision;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let all = cx.background_spawn(async move {
-                tempa_acp::login_path();
-                engine.workspace_agents()
-            }).await;
+            let all = cx
+                .background_spawn(async move {
+                    tempa_acp::login_path();
+                    engine.workspace_agents()
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.providers.revision == revision {
                     this.providers.all = all;
@@ -229,7 +233,8 @@ impl Workspace {
                     cx.notify();
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn check_provider_sign_ins(&mut self, cx: &mut Context<Self>) {
@@ -271,24 +276,42 @@ mod tests {
         let a = engine.add_provider_account("codex", "A").unwrap();
         let b = engine.add_provider_account("codex", "B").unwrap();
         let mut catalog = Catalog::load(&engine);
-        for c in &mut catalog.all { c.available = true; }
+        for c in &mut catalog.all {
+            c.available = true;
+        }
         assert!(catalog.choices(false, None).is_empty());
         assert!(catalog.choices(true, None).iter().all(|a| a.offline));
         assert_eq!(catalog.choices(false, Some("tempa-demo")).len(), 1);
         let aa = tempa_core::provider_scope("codex", Some(&a.id));
         let bb = tempa_core::provider_scope("codex", Some(&b.id));
         catalog.set_status(&aa, Some(&SIGNED));
-        catalog.set_status(&bb, Some(&AuthStatus::Unknown { reason: "ambiguous".into() }));
+        catalog.set_status(
+            &bb,
+            Some(&AuthStatus::Unknown {
+                reason: "ambiguous".into(),
+            }),
+        );
         catalog.set_status("codex", Some(&AuthStatus::SignedOut));
         catalog.set_status("opencode", Some(&SIGNED)); // credential count ≠ account proof
-        assert_eq!(catalog.choices(false, None).iter().map(AgentChoice::provider_scope).collect::<Vec<_>>(), [aa.clone()]);
+        assert_eq!(
+            catalog
+                .choices(false, None)
+                .iter()
+                .map(AgentChoice::provider_scope)
+                .collect::<Vec<_>>(),
+            [aa.clone()]
+        );
         catalog.observed.insert(aa.clone());
         catalog.set_status(&aa, None);
         assert!(!catalog.discovery(0, &aa, &SIGNED));
         catalog.reload(&engine);
         assert!(!catalog.discovery(0, &aa, &SIGNED));
         assert!(catalog.choices(false, None).is_empty());
-        let c = catalog.all.iter_mut().find(|c| c.provider_scope() == aa).unwrap();
+        let c = catalog
+            .all
+            .iter_mut()
+            .find(|c| c.provider_scope() == aa)
+            .unwrap();
         c.available = false;
         catalog.set_status(&aa, Some(&SIGNED));
         assert!(catalog.choices(false, None).is_empty());
@@ -302,31 +325,46 @@ mod tests {
         let cli = dir.path().join("mock-status");
         fs::write(&cli, "#!/bin/sh\n[ \"$1 $2\" = 'login status' ] || exit 3\ncase \"$CODEX_HOME\" in */a) echo 'Logged in using ChatGPT';; *) echo 'Not logged in'; exit 1;; esac\n").unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut probe = Probe { provider:"codex".into(), program:cli.to_string_lossy().into(), dir:Some(dir.path().join("a")) };
-        assert!(matches!(probe.read(), AuthStatus::SignedIn {..}));
+        let mut probe = Probe {
+            provider: "codex".into(),
+            program: cli.to_string_lossy().into(),
+            dir: Some(dir.path().join("a")),
+        };
+        assert!(matches!(probe.read(), AuthStatus::SignedIn { .. }));
         probe.dir = Some(dir.path().join("b"));
         assert_eq!(probe.read(), AuthStatus::SignedOut);
     }
 
     #[gpui_kit::test]
-    fn disconnected_history_never_picks_the_other_login_or_sends(cx: &mut gpui_kit::TestAppContext) {
+    fn disconnected_history_never_picks_the_other_login_or_sends(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let engine = Engine::open(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
-        let thread = engine.create_thread(&project.id, "History", Isolation::ProjectRoot).unwrap();
-        let a = engine.add_provider_account("codex","A").unwrap();
-        let b = engine.add_provider_account("codex","B").unwrap();
-        let prior = engine.workspace_agents().into_iter().find(|agent| agent.account_id() == Some(&a.id)).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "History", Isolation::ProjectRoot)
+            .unwrap();
+        let a = engine.add_provider_account("codex", "A").unwrap();
+        let b = engine.add_provider_account("codex", "B").unwrap();
+        let prior = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|agent| agent.account_id() == Some(&a.id))
+            .unwrap();
         // Record history without starting a provider executable.
-        let plan = engine.begin_turn(&thread.id, &prior, "Existing transcript", false).unwrap();
+        let plan = engine
+            .begin_turn(&thread.id, &prior, "Existing transcript", false)
+            .unwrap();
         engine.recorder(&plan).finish_if_needed();
         let old_scope = prior.provider_scope();
         cx.update(gpui_kit::init);
         let mut owner = None;
         let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |w, app| {
             let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
-            owner = Some(entity.clone()); Root::new(entity,w,app)
+            owner = Some(entity.clone());
+            Root::new(entity, w, app)
         });
         let owner = owner.unwrap();
         cx.update_window(frame.into(), |_, win, app| {
@@ -334,23 +372,44 @@ mod tests {
             assert!(win.try_find("agent-picker").is_none());
             win.click("connect-provider", app);
             owner.update(app, |workspace, cx| {
-                assert_eq!(workspace.panel, Panel::Settings);
+                assert!(workspace.panel == Panel::Settings);
                 workspace.open_thread(&thread.id, win, cx);
-                for c in &mut workspace.providers.all { c.available = true; }
-                workspace.provider_auth_changed("codex",Some(&b.id),Some(&SIGNED),cx);
+                for c in &mut workspace.providers.all {
+                    c.available = true;
+                }
+                workspace.provider_auth_changed("codex", Some(&b.id), Some(&SIGNED), cx);
                 assert_eq!(workspace.bound_scope.as_deref(), Some(old_scope.as_str()));
                 assert!(workspace.agents.get(workspace.agent_ix).is_none());
-                assert!(workspace.open.as_ref().unwrap().items.iter().any(|i| i.text == "Existing transcript"));
+                assert!(
+                    workspace
+                        .open
+                        .as_ref()
+                        .unwrap()
+                        .items
+                        .iter()
+                        .any(|i| i.text == "Existing transcript")
+                );
                 assert!(!workspace.start_turn("Not sent".to_string(), vec![], win, cx));
-                assert_eq!(engine.store().list_runs(&thread.id).unwrap().len(),1);
-                workspace.provider_auth_changed("codex",Some(&a.id),Some(&SIGNED),cx);
-                assert_eq!(workspace.agents[workspace.agent_ix].account_id(),Some(a.id.as_str()));
-                workspace.provider_auth_changed("codex",Some(&a.id),None,cx);
+                assert_eq!(engine.store().list_runs(&thread.id).unwrap().len(), 1);
+                workspace.provider_auth_changed("codex", Some(&a.id), Some(&SIGNED), cx);
+                assert_eq!(
+                    workspace.agents[workspace.agent_ix].account_id(),
+                    Some(a.id.as_str())
+                );
+                workspace.provider_auth_changed("codex", Some(&a.id), None, cx);
                 assert!(workspace.agents.get(workspace.agent_ix).is_none());
-                let ix = workspace.agents.iter().position(|c| c.account_id() == Some(&b.id)).unwrap();
-                workspace.select_agent(ix,cx);
-                assert_eq!(workspace.agents[workspace.agent_ix].account_id(), Some(b.id.as_str()));
+                let ix = workspace
+                    .agents
+                    .iter()
+                    .position(|c| c.account_id() == Some(&b.id))
+                    .unwrap();
+                workspace.select_agent(ix, cx);
+                assert_eq!(
+                    workspace.agents[workspace.agent_ix].account_id(),
+                    Some(b.id.as_str())
+                );
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 }

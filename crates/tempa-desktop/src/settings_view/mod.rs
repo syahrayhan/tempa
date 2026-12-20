@@ -544,7 +544,9 @@ impl SettingsView {
         let mut view = Self::new_unprobed(engine, project, window, cx);
         view.tab = SettingsTab::Providers;
         view.refresh_agents();
-        if !cfg!(test) { view.probe_all_auth(cx); }
+        if !cfg!(test) {
+            view.probe_all_auth(cx);
+        }
         // Connecting a local account does not require downloading a registry.
         cx.notify();
         view

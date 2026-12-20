@@ -11,7 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,18 +24,37 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Antigravity's app data directory name, relative to its `--gemini-dir`.
 const AGY_APP_DATA: &str = "antigravity-acp";
 /// Antigravity's token file inside the app data directory.
-const AGY_TOKEN_FILE: &str = "acp_token.json";
+const AGY_TOKEN_FILES: [&str; 2] = ["acp_token.json", "antigravity-oauth-token"];
+/// Tempa tracks completion of the exact vendor CLI invocation, without reading credentials.
+const AGY_LOGIN_MARKER: &str = ".tempa-local-login-completed";
 
 /// Variables that leak the host session into a child agent.
 const SESSION_VARS: [&str; 2] = ["CLAUDECODE", "ELECTRON_RUN_AS_NODE"];
 /// Every variable with this prefix is session state of a Claude Code host.
 const SESSION_PREFIX: &str = "CLAUDE_CODE_";
 /// Credential variables that would override the CLI's own sign-in.
-const CREDENTIAL_VARS: [&str; 9] = [
+// Named personal Google profiles must not inherit an enterprise/project, API
+// key or application-default authorization that would pick a different login.
+const AGY_ALTERNATE_AUTH_VARS: [&str; 11] = [
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GCLOUD_PROJECT",
+    "CLOUDSDK_CORE_PROJECT",
+    "AGY_ACP_CCPA_PROJECT",
+    "AGY_ACP_ENABLE_OAUTH",
+];
+
+const CREDENTIAL_VARS: [&str; 10] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "KIRO_API_KEY",
@@ -50,6 +69,14 @@ pub enum AuthMode {
     /// Through the vendor's own CLI sign-in.
     #[default]
     OfficialCli,
+}
+
+/// Explicit official login entry point, separate from the chosen profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CliLoginMethod {
+    #[default]
+    Browser,
+    DeviceCode,
 }
 
 /// Which account a command acts on.
@@ -135,6 +162,9 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
             vec![
                 pair("GEMINI_HOME", &d),
                 pair("AGY_ACP_FORCE_FILE_STORAGE", "1"),
+                // The ACP-only flag is not sufficient for some CLI versions:
+                // sign-in could otherwise use the single system keychain.
+                pair("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
                 pair("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
             ],
             ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA]
@@ -176,6 +206,16 @@ pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) 
         }
     }
     if let Some(dir) = profile.dir {
+        if provider == "antigravity" {
+            launch
+                .env
+                .retain(|(name, _)| !AGY_ALTERNATE_AUTH_VARS.contains(&name.as_str()));
+            for name in AGY_ALTERNATE_AUTH_VARS {
+                if !launch.env_remove.iter().any(|v| v == name) {
+                    launch.env_remove.push(name.to_owned());
+                }
+            }
+        }
         let (env, args) = isolation(provider, dir);
         for (k, v) in env {
             set_env(&mut launch.env, k, v);
@@ -244,11 +284,19 @@ fn cli_command(provider: &str, cli: &Path, args: &[&str], profile: &Profile<'_>)
         "PATH".to_owned(),
         login_path().to_string_lossy().into_owned(),
     );
+    let mut env_remove = scrub_list();
+    if provider == "antigravity" && profile.dir.is_some() {
+        for name in AGY_ALTERNATE_AUTH_VARS {
+            if !env_remove.iter().any(|v| v == name) {
+                env_remove.push(name.to_owned());
+            }
+        }
+    }
     CliCommand {
         program: cli.to_path_buf(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         env,
-        env_remove: scrub_list(),
+        env_remove,
     }
 }
 
@@ -259,7 +307,20 @@ fn cli_command(provider: &str, cli: &Path, args: &[&str], profile: &Profile<'_>)
 /// against the real CLIs. Gemini has no login sub-command; its plain
 /// interactive start offers the sign-in.
 pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Option<CliCommand> {
-    let args: Vec<String> = match (provider, profile.dir) {
+    login_command_with_method(provider, cli, profile, CliLoginMethod::Browser)
+}
+
+/// Create an official vendor login command for the supplied profile only.
+pub fn login_command_with_method(
+    provider: &str,
+    cli: &Path,
+    profile: &Profile<'_>,
+    method: CliLoginMethod,
+) -> Option<CliCommand> {
+    if method == CliLoginMethod::DeviceCode && (provider != "codex" || profile.dir.is_none()) {
+        return None;
+    }
+    let mut args: Vec<String> = match (provider, profile.dir) {
         ("claude-code", _) => vec!["auth".into(), "login".into()],
         ("antigravity", None) => vec!["login".into()],
         ("antigravity", Some(dir)) => {
@@ -273,6 +334,9 @@ pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Optio
         ("gemini", _) => Vec::new(),
         _ => return None,
     };
+    if method == CliLoginMethod::DeviceCode {
+        args.push("--device-auth".into());
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(cli_command(provider, cli, &args, profile))
 }
@@ -298,11 +362,6 @@ fn unknown(reason: impl Into<String>) -> AuthStatus {
     AuthStatus::Unknown {
         reason: reason.into(),
     }
-}
-
-/// `true` when a regular, non-empty file exists at `path`. Never opens it.
-fn has_token(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
 fn parse_claude(stdout: &str) -> AuthStatus {
@@ -361,12 +420,19 @@ fn parse_text_status(text: &str, success: bool) -> AuthStatus {
     }
     let rest = lines.iter().find_map(|(line, lower)| {
         // A help/error line that mentions "signed in" is not a status.
-        let prefix = lower.strip_prefix("you are ").map_or(0, |_| "you are ".len());
-        let positive = SIGNED_IN_PHRASES.iter().find(|p| lower[prefix..].starts_with(**p))?;
+        let prefix = lower
+            .strip_prefix("you are ")
+            .map_or(0, |_| "you are ".len());
+        let positive = SIGNED_IN_PHRASES
+            .iter()
+            .find(|p| lower[prefix..].starts_with(**p))?;
         let rest = line[prefix + positive.len()..].trim();
         let lower = rest.to_ascii_lowercase();
-        (matches!(rest, "" | ".") || ["as ", "using ", "with "].iter().any(|s| lower.starts_with(s)))
-            .then_some(rest)
+        (matches!(rest, "" | ".")
+            || ["as ", "using ", "with "]
+                .iter()
+                .any(|s| lower.starts_with(s)))
+        .then_some(rest)
     });
     match rest {
         Some(rest) if success => {
@@ -399,18 +465,96 @@ fn parse_opencode(stdout: &str) -> AuthStatus {
     }
 }
 
+/// Metadata only; this never opens the vendor's credential or copies its contents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AgTokenStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+type AgTokenStamps = [Option<AgTokenStamp>; AGY_TOKEN_FILES.len()];
+
+fn agy_token_stamps(profile: &Path) -> AgTokenStamps {
+    let app = profile.join(AGY_APP_DATA);
+    if !std::fs::symlink_metadata(profile).is_ok_and(|m| m.is_dir())
+        || !std::fs::symlink_metadata(&app).is_ok_and(|m| m.is_dir())
+    {
+        return [None; AGY_TOKEN_FILES.len()];
+    }
+    AGY_TOKEN_FILES.map(|name| {
+        let meta = std::fs::symlink_metadata(app.join(name)).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return None;
+            }
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        Some(AgTokenStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity,
+        })
+    })
+}
+
+/// Evidence to check after the successfully exited official CLI for this one profile.
+pub struct AntigravityLoginAttempt {
+    dir: PathBuf,
+    before: AgTokenStamps,
+}
+
+impl AntigravityLoginAttempt {
+    /// Snapshot metadata before launching the official CLI.
+    pub fn begin(profile: &Profile<'_>) -> Option<Self> {
+        let dir = profile.dir?.to_path_buf();
+        let before = agy_token_stamps(&dir);
+        Some(Self { dir, before })
+    }
+
+    /// Call only after the official CLI reports successful completion. A
+    /// leftover file from a previous attempt cannot establish a new login.
+    pub fn record_success(&self) -> io::Result<bool> {
+        if !agy_token_stamps(&self.dir)
+            .into_iter()
+            .zip(self.before)
+            .any(|(after, before)| after.is_some() && after != before)
+        {
+            return Ok(false);
+        }
+        let marker = self.dir.join(AGY_LOGIN_MARKER);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Ok(std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file()))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
 /// Ask the vendor CLI who is signed in. Runs at most `timeout`.
-///
-/// An isolated Antigravity profile is judged by its token file alone, because
-/// `agy login --status` ignores the isolation and reports the default
-/// account. Providers without a known status command report
-/// [`AuthStatus::Unknown`], never a guessed sign-in.
+/// Named Antigravity never queries the terminal-wide status. It needs both a
+/// prior successful scoped sign-in and a remaining scoped login artifact. This
+/// is local evidence only; the vendor validates access on the actual session.
 pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Duration) -> AuthStatus {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        return if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
+        return if !agy_token_stamps(dir).iter().any(Option::is_some) {
+            AuthStatus::SignedOut
+        } else if std::fs::symlink_metadata(dir.join(AGY_LOGIN_MARKER)).is_ok_and(|m| m.is_file()) {
             AuthStatus::SignedIn { detail: None }
         } else {
-            AuthStatus::SignedOut
+            unknown("isolated Google sign-in has not been confirmed by Tempa")
         };
     }
     let args: &[&str] = match provider {
@@ -434,7 +578,9 @@ pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Durati
     let success = output.status.success();
     match provider {
         "claude-code" => match parse_claude(&stdout) {
-            AuthStatus::SignedIn { .. } if !success => unknown("the status output and exit code disagree"),
+            AuthStatus::SignedIn { .. } if !success => {
+                unknown("the status output and exit code disagree")
+            }
             status => status,
         },
         "opencode" if success => parse_opencode(&stdout),
@@ -464,10 +610,18 @@ pub fn logout_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Opti
 /// run [`logout_command`] there instead.
 pub fn logout(provider: &str, cli: &Path, profile: &Profile<'_>) -> io::Result<()> {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        return match std::fs::remove_file(dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        for path in AGY_TOKEN_FILES
+            .iter()
+            .map(|name| dir.join(AGY_APP_DATA).join(name))
+            .chain(std::iter::once(dir.join(AGY_LOGIN_MARKER)))
+        {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        return Ok(());
     }
     if provider == "opencode" {
         return Err(io::Error::new(
@@ -633,6 +787,10 @@ mod tests {
     #[test]
     fn antigravity_isolation_adds_args_and_env() {
         let mut l = launch("agy", &["acp"]);
+        l.env.push((
+            "GOOGLE_APPLICATION_CREDENTIALS".into(),
+            "/other-profile".into(),
+        ));
         isolate("antigravity", &mut l, &isolated(Path::new("/p/acct")));
         assert_eq!(
             l.args,
@@ -646,7 +804,17 @@ mod tests {
         );
         assert_eq!(env_of(&l.env, "GEMINI_HOME"), Some("/p/acct"));
         assert_eq!(env_of(&l.env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
+        assert_eq!(
+            env_of(&l.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+            Some("1")
+        );
         assert_eq!(env_of(&l.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true"));
+        assert_eq!(env_of(&l.env, "GOOGLE_APPLICATION_CREDENTIALS"), None);
+        assert!(
+            l.env_remove
+                .iter()
+                .any(|k| k == "GOOGLE_APPLICATION_CREDENTIALS")
+        );
         assert_eq!(env_of(&l.env, "SSH_CONNECTION"), None);
     }
 
@@ -850,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_antigravity_status_checks_the_token_file_only() {
+    fn antigravity_needs_scoped_success_and_a_local_login_artifact() {
         let dir = tempfile::tempdir().unwrap();
         let profile = isolated(dir.path());
         let cli = Path::new("/nonexistent");
@@ -868,6 +1036,17 @@ mod tests {
             AuthStatus::SignedOut
         );
         std::fs::write(&token, "{}").unwrap();
+        assert!(matches!(
+            status("antigravity", cli, &profile, timeout),
+            AuthStatus::Unknown { .. }
+        ));
+        let login = AntigravityLoginAttempt::begin(&profile).unwrap();
+        assert!(
+            !login.record_success().unwrap(),
+            "a stale artifact stays unconfirmed"
+        );
+        std::fs::write(&token, "new test artifact").unwrap();
+        assert!(login.record_success().unwrap());
         assert_eq!(
             status("antigravity", cli, &profile, timeout),
             AuthStatus::SignedIn { detail: None }

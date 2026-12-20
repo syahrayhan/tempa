@@ -244,7 +244,6 @@ mod tests {
                 this.bound_scope = Some(seeded.provider_scope());
                 this.providers.all.push(seeded);
                 this.refresh_picker();
-
             });
             window.input("  first send  ", app);
             window.click("send", app);

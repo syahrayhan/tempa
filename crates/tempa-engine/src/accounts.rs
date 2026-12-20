@@ -277,8 +277,15 @@ impl Engine {
         if runtime.get(&key).is_some_and(|state| state.disconnecting) {
             return Err(sign_out_blocked());
         }
-        if self.account_book()?.find(provider, id).is_none() {
-            return Err(Error::not_found("provider account", id));
+        let book = self.account_book()?;
+        let account = book
+            .find(provider, id)
+            .ok_or_else(|| Error::not_found("provider account", id))?;
+        let home = self.provider_account_dir(account)?;
+        let root = self.inner.data_dir.join(ACCOUNTS_DIR);
+        for path in [&root, &root.join(provider), &home] {
+            isolated_directory(path)
+                .map_err(|e| Error::io("checking the isolated account directory", e))?;
         }
         runtime.entry(key.clone()).or_default().in_use += 1;
         Ok(ProviderProfileUse {
@@ -823,6 +830,109 @@ mod tests {
                 .unwrap();
             assert!(engine.provider_accounts(provider).unwrap().is_empty());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn five_antigravity_logins_share_one_runtime_but_not_auth_outcomes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tempa_acp::{AuthMode, AuthStatus, Profile};
+        let (d, engine) = engine();
+        let cli = d.path().join("mock-agy");
+        std::fs::write(&cli, r#"#!/bin/sh
+set -eu
+[ "$#" -eq 6 ] && [ "$1" = acp ] && [ "$2" = --gemini-dir ] && [ "$3" = "$GEMINI_HOME" ] && [ "$4" = --app-data-dir ] && [ "$5" = antigravity-acp ] && [ "$6" = --login ]
+[ "${AGY_ACP_FORCE_FILE_STORAGE:-}" = 1 ]
+[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ]
+[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]
+case "$GEMINI_HOME" in */accounts/antigravity/*) ;; *) exit 8;; esac
+printf 'synthetic login marker' > "$GEMINI_HOME/antigravity-acp/acp_token.json"
+test ! -e "$GEMINI_HOME/fail-this-login"
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let accounts: Vec<_> = (0..5)
+            .map(|_| engine.add_pending_provider_account("antigravity").unwrap())
+            .collect();
+        assert!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .is_none()
+        );
+        for (index, account) in accounts.iter().enumerate() {
+            engine
+                .rename_provider_account("antigravity", &account.id, &format!("Team {}", index + 1))
+                .unwrap();
+            let dir = engine.provider_account_dir(account).unwrap();
+            let profile = Profile {
+                dir: Some(&dir),
+                mode: AuthMode::OfficialCli,
+            };
+            if index == 2 {
+                std::fs::write(dir.join("fail-this-login"), "fixture").unwrap();
+            }
+            let attempt = tempa_acp::AntigravityLoginAttempt::begin(&profile).unwrap();
+            let command = tempa_acp::login_command("antigravity", &cli, &profile).unwrap();
+            assert_eq!(command.program, cli);
+            let mut process = std::process::Command::new(&command.program);
+            process.args(&command.args).env_clear().env(
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "synthetic-terminal-account",
+            );
+            for key in command.env_remove {
+                process.env_remove(key);
+            }
+            process.envs(command.env);
+            let complete = process.status().unwrap().success();
+            assert_eq!(complete, index != 2);
+            // Files alone cannot make a newly configured account selectable.
+            assert!(matches!(
+                tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
+                AuthStatus::Unknown { .. }
+            ));
+            if complete {
+                assert!(attempt.record_success().unwrap());
+                assert!(matches!(
+                    tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
+                    AuthStatus::SignedIn { .. }
+                ));
+            }
+        }
+        engine
+            .set_active_provider_account("antigravity", &accounts[0].id)
+            .unwrap();
+        engine
+            .disconnect_provider_account(
+                "antigravity",
+                &accounts[0].id,
+                None,
+                std::slice::from_ref(&accounts[1].id),
+            )
+            .unwrap();
+        assert_eq!(engine.provider_accounts("antigravity").unwrap().len(), 4);
+        assert!(!engine.provider_account_dir(&accounts[0]).unwrap().exists());
+        for (index, account) in accounts.iter().enumerate().skip(1) {
+            let dir = engine.provider_account_dir(account).unwrap();
+            let profile = Profile {
+                dir: Some(&dir),
+                mode: AuthMode::OfficialCli,
+            };
+            assert_eq!(
+                matches!(
+                    tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
+                    AuthStatus::SignedIn { .. }
+                ),
+                index != 2
+            );
+        }
+        assert_eq!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .unwrap()
+                .id,
+            accounts[1].id
+        );
     }
 
     #[test]

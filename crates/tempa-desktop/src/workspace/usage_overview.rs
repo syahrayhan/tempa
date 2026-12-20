@@ -220,7 +220,7 @@ impl Workspace {
                     .overview_codex()
                     .into_iter()
                     .filter(|source| {
-                        self.agents.iter().any(|choice| {
+                        self.providers.all.iter().any(|choice| {
                             choice.provider == "codex"
                                 && choice.account_id() == source.account_id.as_deref()
                                 && !choice.offline
@@ -245,7 +245,8 @@ impl Workspace {
     }
 
     fn usage_rows(&self, codex: &[VerifiedCodex], now: OffsetDateTime) -> Vec<UsageRow> {
-        self.agents
+        self.providers
+            .all
             .iter()
             .filter(|choice| {
                 !choice.offline
@@ -585,6 +586,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
         cx.update_window(window.into(), |_, w, app| {
             workspace.update(app, |this, cx| {
                 this.agents.clear();
+                this.providers.all.clear();
                 cx.notify();
             });
             assert!(w.find_by_label("Usage").visible());
@@ -603,6 +605,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 for choice in &mut this.agents {
                     choice.available = choice.account_id() != Some(claude.id.as_str());
                 }
+                this.providers.all = this.agents.clone();
                 let view =
                     cx.new(|cx| SettingsView::usage_fixture(engine.clone(), cli, &accounts, w, cx));
                 let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});

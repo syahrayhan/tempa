@@ -9,8 +9,8 @@
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
-    input::Input, v_flex,
+    Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+    button::ButtonVariants as _, h_flex, input::Input, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tempa_acp::{
-    AgentPreset, AuthMode, AuthStatus, CliCommand, Profile, login_command, logout, logout_command,
-    resolve_program,
+    AgentPreset, AntigravityLoginAttempt, AuthMode, AuthStatus, CliCommand, CliLoginMethod,
+    Profile, login_command, login_command_with_method, logout, logout_command, resolve_program,
 };
 use tempa_engine::{
     AgentChoice, CustomProviderConfig, ProviderAccount, ProviderOverride, is_managed_provider,
@@ -46,6 +46,9 @@ fn owns_named_disconnect(provider: &str) -> bool {
 }
 
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
+const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
+const AGY_SETUP_URL: &str =
+    "https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli";
 
 /// Keep ChatGPT sign-in discoverable even before Codex is on the GUI's PATH.
 fn collapse_provider(sign_in_only: bool, id: &str, offline: bool, unavailable: bool) -> bool {
@@ -492,20 +495,10 @@ impl SettingsView {
                     return;
                 }
                 if !cli_only {
-                    let status = if provider == "antigravity"
-                        && probed_account.is_some()
-                        && is_signed_in(Some(&result.status))
-                    {
-                        AuthStatus::Unknown {
-                            reason: "Antigravity has no account-scoped status check".into(),
-                        }
-                    } else {
-                        result.status.clone()
-                    };
                     cx.emit(SettingsEvent::ProviderAuthChanged {
                         provider,
                         account_id: probed_account.as_ref().map(|a| a.id.clone()),
-                        status: Some(status),
+                        status: Some(result.status.clone()),
                     });
                 }
                 if let Some(account) = probed_account.as_ref()
@@ -520,6 +513,7 @@ impl SettingsView {
                     cx.emit(SettingsEvent::ProvidersChanged);
                 }
                 if let Some(account) = probed_account.as_ref()
+                    && !owns_named_disconnect(&account.provider_id)
                     && let Some(email) = extract_email(&result.status)
                 {
                     let current_label = this
@@ -559,8 +553,189 @@ impl SettingsView {
             .is_some_and(|auth| auth.view.read(cx).is_alive())
     }
 
+    fn choose_provider_for_account(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.entity().downgrade();
+        let providers = [
+            (
+                "codex",
+                "Codex (ChatGPT)",
+                self.known_cli("codex").is_some(),
+                CODEX_SETUP_URL,
+            ),
+            (
+                "claude-code",
+                "Claude Code",
+                self.known_cli("claude-code").is_some(),
+                CLAUDE_SETUP_URL,
+            ),
+            (
+                "antigravity",
+                "Antigravity",
+                self.known_cli("antigravity").is_some(),
+                AGY_SETUP_URL,
+            ),
+        ];
+        window.open_dialog(cx, move |dialog, _, _| {
+            let panel = v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child("Choose a provider. Sign-in stays in that account’s own profile."),
+                )
+                .children(providers.iter().map(|&(id, label, installed, setup_url)| {
+                    let selected = owner.clone();
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "choose-account-provider-{id}"
+                            )))
+                            .outline()
+                            .label(if installed {
+                                label.to_owned()
+                            } else {
+                                format!("{label} · CLI not found")
+                            })
+                            .disabled(!installed)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = selected.update(cx, |this, cx| {
+                                    if id == "codex" {
+                                        this.choose_codex_login(None, true, window, cx);
+                                    } else {
+                                        this.add_account(id, window, cx);
+                                    }
+                                });
+                            }),
+                        )
+                        .when(!installed, |row| {
+                            row.child(
+                                Button::new(SharedString::from(format!(
+                                    "setup-account-provider-{id}"
+                                )))
+                                .ghost()
+                                .label("Setup guide")
+                                .on_click(move |_, _, cx| cx.open_url(setup_url)),
+                            )
+                        })
+                }));
+            dialog.title("Add account").child(panel).footer(
+                Button::new("cancel-add-provider")
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+        });
+    }
+
+    /// A choice is offered only where the existing official CLI supports
+    /// multiple methods. Cancel before choosing creates no profile.
+    fn choose_codex_login(
+        &self,
+        existing: Option<AuthTarget>,
+        can_go_back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let panel =
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(
+                        "Tempa will open the official sign-in for this isolated Codex account.",
+                    ))
+                    .children(
+                        [
+                            (
+                                CliLoginMethod::Browser,
+                                "codex-login-browser",
+                                "Sign in with ChatGPT",
+                            ),
+                            (
+                                CliLoginMethod::DeviceCode,
+                                "codex-login-device",
+                                "Use a device code",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(method, id, label)| {
+                            let selected = owner.clone();
+                            let target = existing.clone();
+                            Button::new(id)
+                                .when(method == CliLoginMethod::Browser, |button| button.primary())
+                                .when(method == CliLoginMethod::DeviceCode, |button| {
+                                    button.ghost()
+                                })
+                                .label(label)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = selected.update(cx, |this, cx| {
+                                        if let Some(target) = &target {
+                                            if let Some(cli) = this.known_cli("codex") {
+                                                this.sign_in_using(
+                                                    target.clone(),
+                                                    &cli,
+                                                    method,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        } else {
+                                            this.add_account_using("codex", method, window, cx);
+                                        }
+                                    });
+                                })
+                        }),
+                    )
+                    .child(div().text_xs().child(
+                        "Device codes must be enabled in your ChatGPT account or workspace.",
+                    ));
+            let back = owner.clone();
+            dialog.title("Connect Codex").child(panel).footer(
+                h_flex()
+                    .gap_2()
+                    .when(can_go_back, |row| {
+                        row.child(
+                            Button::new("back-account-provider")
+                                .outline()
+                                .label("Back")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = back.update(cx, |this, cx| {
+                                        this.choose_provider_for_account(window, cx)
+                                    });
+                                }),
+                        )
+                    })
+                    .child(
+                        Button::new("cancel-codex-login-method")
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+        });
+    }
+
     /// Adds a Tempa account to managed provider `id` and opens its sign-in.
     fn add_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == "codex" && !self.auth_terminal_running(cx) && self.known_cli(id).is_some() {
+            self.choose_codex_login(None, false, window, cx);
+        } else {
+            self.add_account_using(id, CliLoginMethod::Browser, window, cx);
+        }
+    }
+
+    fn add_account_using(
+        &mut self,
+        id: &str,
+        method: CliLoginMethod,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.auth_terminal_running(cx) {
             return;
         }
@@ -590,7 +765,7 @@ impl SettingsView {
                             status: AuthStatus::SignedOut,
                         },
                     );
-                    self.sign_in(target, &cli, window, cx);
+                    self.sign_in_using(target, &cli, method, window, cx);
                 }
             }
             Err(e) => self.notice = Some(format!("Couldn't add an account: {e}").into()),
@@ -606,10 +781,30 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target.provider == "codex" && target.account.is_some() {
+            self.choose_codex_login(Some(target), false, window, cx);
+        } else {
+            self.sign_in_using(target, cli, CliLoginMethod::Browser, window, cx);
+        }
+    }
+
+    fn sign_in_using(
+        &mut self,
+        target: AuthTarget,
+        cli: &Path,
+        method: CliLoginMethod,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.confirm_signout = None;
         self.confirm_remove = None;
-        match login_command(&target.provider, cli, &target.profile()) {
-            Some(command) => self.open_cli_terminal(target, command, window, cx),
+        match login_command_with_method(&target.provider, cli, &target.profile(), method) {
+            Some(command) => {
+                self.open_cli_terminal(target, command, window, cx);
+                if method == CliLoginMethod::DeviceCode {
+                    self.show_auth_terminal = true;
+                }
+            }
             None => self.notice = Some("This provider has no CLI sign-in.".into()),
         }
     }
@@ -913,6 +1108,9 @@ impl SettingsView {
         let program = command.program.to_string_lossy().into_owned();
         let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
         let cwd = self.terminal_cwd();
+        let agy_login = (target.provider == "antigravity")
+            .then(|| AntigravityLoginAttempt::begin(&target.profile()))
+            .flatten();
         let view = cx.new(|cx| {
             let mut terminal = TerminalView::with_command_env(
                 cwd,
@@ -932,6 +1130,11 @@ impl SettingsView {
                 .auth_terminal
                 .as_ref()
                 .is_some_and(|auth| auth.cancelling);
+            let exited_successfully = !cancelling && event.0 == Some(0);
+            let confirmed_local = exited_successfully
+                && agy_login
+                    .as_ref()
+                    .is_none_or(|attempt| attempt.record_success().unwrap_or(false));
             if let Some(auth) = this.auth_terminal.as_mut() {
                 auth._profile_use = None;
             }
@@ -941,8 +1144,10 @@ impl SettingsView {
                 this.status = Some(
                     if cancelling {
                         "Sign-in cancelled."
+                    } else if confirmed_local {
+                        "Checking this account’s sign-in."
                     } else {
-                        "Check the account row for sign-in status."
+                        "Sign-in did not finish for this profile. You can retry or discard it."
                     }
                     .into(),
                 );
@@ -1096,11 +1301,11 @@ impl SettingsView {
         };
         let badge = if agent.offline {
             "Works offline".to_owned()
-        } else if managed {
+        } else if managed || owns_named_disconnect(&agent.id) {
             match accounts.len() {
                 0 => "No Tempa accounts".to_owned(),
                 n if agent.id == "antigravity" => {
-                    format!("{n} Tempa accounts · verification unavailable")
+                    format!("{signed_in_accounts} of {n} local sign-ins saved")
                 }
                 n => format!("{signed_in_accounts} of {n} signed in"),
             }
@@ -1118,9 +1323,14 @@ impl SettingsView {
 
         let cli = probe.and_then(|p| p.cli.as_deref());
         let login = cli
-            .filter(|_| !managed && can_show_sign_in(&agent.id, status, is_signing_out))
+            .filter(|_| {
+                !managed
+                    && !owns_named_disconnect(&agent.id)
+                    && can_show_sign_in(&agent.id, status, is_signing_out)
+            })
             .and_then(|cli| login_command(&agent.id, cli, &target.profile()));
         let can_logout = !managed
+            && !owns_named_disconnect(&agent.id)
             && cli.is_some_and(|cli| logout_command(&agent.id, cli, &target.profile()).is_some());
         let confirming = self.confirm_signout.as_deref() == Some(key.as_str());
         let multi_account = !agent.offline && supports_accounts(&agent.id);
@@ -1163,7 +1373,12 @@ impl SettingsView {
                     .child(div().text_xs().text_color(muted).truncate().child(badge)),
             )
             .when(
-                (can_add_now || owns_named_disconnect(&agent.id)) && !confirming,
+                !confirming
+                    && if owns_named_disconnect(&agent.id) {
+                        self.sign_in_only
+                    } else {
+                        can_add_now
+                    },
                 |row| {
                     let id = agent.id.clone();
                     let is_primary = managed && accounts.is_empty();
@@ -1549,13 +1764,7 @@ impl SettingsView {
             other.id == account.id && other.provider_id == account.provider_id
         });
         let confirming = self.confirm_signout.as_deref() == Some(&key);
-        let display_name = if is_default_account_label(&account.label) {
-            status
-                .and_then(extract_email)
-                .unwrap_or_else(|| account.label.clone())
-        } else {
-            account.label.clone()
-        };
+        let display_name = account.label.clone();
         let badge = if signing_out {
             "Signing out…"
         } else if auth_in_flight {
@@ -1563,7 +1772,7 @@ impl SettingsView {
         } else if probing {
             "Checking…"
         } else if account.provider_id == "antigravity" && local_login {
-            "Verification unavailable"
+            "Google sign-in saved locally"
         } else if matches!(status, Some(AuthStatus::Unknown { .. })) {
             "Verification unavailable"
         } else if local_login {
@@ -1658,24 +1867,13 @@ impl SettingsView {
             }));
         row = row
             .child(div().text_xs().text_color(look.muted).child(badge))
-            .child(edit);
-        if managed && !active && local_login {
-            let account = account.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("use-account-{key}")))
-                    .ghost()
-                    .small()
-                    .label("Set default")
-                    .disabled(signing_out)
-                    .on_click(cx.listener(move |this, _, _, cx| this.use_account(&account, cx))),
-            );
-        }
+            .when(local_login, |row| row.child(edit));
         if !local_login && !signing_out && !probing {
             if let Some(cli) = cli {
                 let (cli, target) = (cli.to_path_buf(), target.clone());
                 row = row.child(
                     Button::new(SharedString::from(format!("account-signin-{key}")))
-                        .outline()
+                        .primary()
                         .small()
                         .label("Finish sign-in")
                         .disabled(self.auth_terminal_running(cx))
@@ -1698,7 +1896,8 @@ impl SettingsView {
         let action_key = key.clone();
         row.child(
             Button::new(SharedString::from(format!("account-signout-{key}")))
-                .outline()
+                .when(local_login, |button| button.outline())
+                .when(!local_login, |button| button.ghost())
                 .small()
                 .label(if local_login { "Sign out" } else { "Discard" })
                 .disabled(!can_disconnect)
@@ -1757,6 +1956,15 @@ impl SettingsView {
                 visible_cards.push(card(&look, vec![row]));
             }
         }
+        let add = Button::new("choose-add-provider-account")
+            .small()
+            .primary()
+            .icon(IconName::Plus)
+            .label("Add account")
+            .disabled(self.auth_terminal_running(cx))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.choose_provider_for_account(window, cx)),
+            );
         let refresh = Button::new("providers-refresh")
             .ghost()
             .small()
@@ -1799,7 +2007,7 @@ impl SettingsView {
                         "{installed} installed · {signed_in} signed in"
                     )))
                     .child(div().text_xs().text_color(look.muted).child(
-                        "Choose Usage beside a signed-in account to check its limits. This won’t switch the account used for chats."
+                        "Open Usage at the bottom of the sidebar to see separate provider and account limits."
                     ))
             ))
             .when(no_installed_agents, |col| {
@@ -1818,7 +2026,18 @@ impl SettingsView {
             .children(inactive_disclosure)
             .into_any_element();
 
-        section_with_action(&look, Group::Providers.title(), Some(refresh), body)
+        section_with_action(
+            &look,
+            Group::Providers.title(),
+            Some(
+                h_flex()
+                    .gap_1()
+                    .when(!self.sign_in_only, |row| row.child(add))
+                    .child(refresh)
+                    .into_any_element(),
+            ),
+            body,
+        )
     }
 
     /// Guided UI card for an active sign-in flow: opens the browser link, shows
@@ -2452,7 +2671,8 @@ mod tests {
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.try_find("codex-setup-guide").is_some());
-            assert_eq!(window.find("add-account-codex").disabled(), Some(true));
+            assert!(window.try_find("add-account-codex").is_none());
+            assert!(window.find("choose-add-provider-account").visible());
 
             // A completed refresh now sees both components. Never launch a real login.
             view.update(app, |this, cx| {
@@ -2460,7 +2680,7 @@ mod tests {
                 this.auth.insert(
                     "codex".into(),
                     AuthProbe {
-                        cli: Some(PathBuf::from("codex")),
+                        cli: Some(PathBuf::from("offline-login-fixture-not-run")),
                         status: AuthStatus::SignedOut,
                     },
                 );
@@ -2468,9 +2688,192 @@ mod tests {
             });
             window.render_frame(app);
             assert!(window.try_find("codex-setup-guide").is_none());
-            assert!(window.try_find("add-account-codex").is_some());
+            assert!(window.try_find("add-account-codex").is_none());
+            assert!(window.try_find("signin-codex").is_none());
+            assert!(window.try_find("signout-codex").is_none());
+
+            // T3-inspired native path: one Add → provider → optional method.
+            // Back and Cancel don't create a profile or invoke even the mock CLI.
+            window.click("choose-add-provider-account", app);
+            window.render_frame(app);
+            assert!(window.find("choose-account-provider-codex").visible());
+            assert_eq!(
+                window
+                    .find("choose-account-provider-antigravity")
+                    .disabled(),
+                Some(true)
+            );
+            assert!(window.find("setup-account-provider-antigravity").visible());
+            window.click("choose-account-provider-codex", app);
+            window.render_frame(app);
+            assert!(window.find("codex-login-browser").visible());
+            assert!(window.find("codex-login-device").visible());
+            assert!(window.find("back-account-provider").visible());
+            assert!(
+                view.read(app)
+                    .engine
+                    .provider_accounts("codex")
+                    .unwrap()
+                    .is_empty()
+            );
+            window.click("back-account-provider", app);
+            window.render_frame(app);
+            assert!(window.find("choose-account-provider-codex").visible());
+            window.click("cancel-add-provider", app);
+            assert!(!window.has_active_dialog(app));
+            assert!(
+                view.read(app)
+                    .engine
+                    .provider_accounts("codex")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(view.read(app).auth_terminal.is_none());
         })
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn add_account_retries_the_same_scoped_cli_and_only_connects_on_success(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use std::os::unix::fs::PermissionsExt as _;
+        use tempa_engine::Engine;
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let cli = data.path().join("fixture-agy");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+set -eu
+[ "$1" = acp ] && [ "$3" = "$GEMINI_HOME" ] && [ "$6" = --login ]
+[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ]
+case "$GEMINI_HOME" in */accounts/antigravity/*) ;; *) exit 9;; esac
+if [ ! -e "$GEMINI_HOME/allow-retry" ]; then
+  printf 'partial fixture' > "$GEMINI_HOME/antigravity-acp/acp_token.json"
+  exit 1
+fi
+printf 'successful fixture artifact' > "$GEMINI_HOME/antigravity-acp/acp_token.json"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut view = None;
+        let for_window = engine.clone();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1280.), px(940.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(for_window, None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.settings.provider_overrides.push(ProviderOverride {
+                    provider_id: "antigravity".into(),
+                    binary_path: Some(cli.to_string_lossy().into_owned()),
+                    extra_args: Vec::new(),
+                });
+                this.settings.check_provider_releases = false;
+                this.auth.insert(
+                    "antigravity".into(),
+                    AuthProbe {
+                        cli: Some(cli),
+                        status: AuthStatus::SignedOut,
+                    },
+                );
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        // This fixture exercises the real PTY exit notification from its waiter
+        // thread. GPUI's deterministic scheduler otherwise rejects such wakes.
+        cx.executor().allow_parking();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("choose-add-provider-account", app);
+            window.render_frame(app);
+            assert!(window.find("choose-account-provider-antigravity").visible());
+            window.click("choose-account-provider-antigravity", app);
+        })
+        .unwrap();
+        let accounts = engine.provider_accounts("antigravity").unwrap();
+        assert_eq!(accounts.len(), 1);
+        let account = &accounts[0];
+        let key = auth_key("antigravity", Some(&account.id));
+        let profile = engine.provider_account_dir(account).unwrap();
+
+        let wait_for_probe = |cx: &mut gpui_kit::TestAppContext, signed_in| {
+            let started = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                let ready = cx.update(|app| {
+                    let settings = view.read(app);
+                    !settings.probing.contains(&key)
+                        && settings.auth.get(&key).is_some_and(|probe| {
+                            if signed_in {
+                                is_signed_in(Some(&probe.status))
+                            } else {
+                                matches!(probe.status, AuthStatus::Unknown { .. })
+                            }
+                        })
+                });
+                if ready {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "mock sign-in did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for_probe(cx, false);
+        assert!(profile.join("antigravity-acp/acp_token.json").is_file());
+        assert!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .is_none()
+        );
+        std::fs::write(profile.join("allow-retry"), "synthetic fixture").unwrap();
+
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("rename-account-{key}")))
+                    .is_none()
+            );
+            window.click(SharedString::from(format!("account-signin-{key}")), app);
+        })
+        .unwrap();
+        wait_for_probe(cx, true);
+        assert_eq!(engine.provider_accounts("antigravity").unwrap(), accounts);
+        assert_eq!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .as_ref(),
+            Some(account)
+        );
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(
+                window
+                    .find(SharedString::from(format!("rename-account-{key}")))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("account-signin-{key}")))
+                    .is_none()
+            );
+        })
+        .unwrap();
+        cx.executor().forbid_parking();
     }
 
     #[gpui_kit::test]
@@ -2540,7 +2943,8 @@ mod tests {
                     cx.notify();
                 });
                 window.render_frame(app);
-                assert!(window.find(add).disabled() != Some(true));
+                assert!(window.try_find(add).is_none());
+                assert!(window.find("choose-add-provider-account").visible());
                 assert!(window.find(sign_out.clone()).disabled() != Some(true));
                 assert!(window.try_find(sign_in).is_none());
                 assert!(window.try_find(remove).is_none());

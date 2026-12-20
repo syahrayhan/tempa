@@ -67,6 +67,20 @@ fn project_disclosure_thread_navigation_and_filtered_model_choice(
             }
             workspace.update(app, |ws, cx| ws.open_thread(&first.id, w, cx));
         }
+        // This fixture exercises the existing picker without running a vendor.
+        workspace.update(app, |ws, cx| {
+            let demo = ws
+                .providers
+                .all
+                .iter_mut()
+                .find(|agent| agent.offline)
+                .unwrap();
+            demo.available = true;
+            ws.bound_scope = Some(demo.provider_scope());
+            ws.refresh_picker();
+            ws.ensure_model_list(cx);
+        });
+        w.render_frame(app);
         w.click("model-picker-button", app);
         workspace.update(app, |ws, cx| {
             ws.model_search

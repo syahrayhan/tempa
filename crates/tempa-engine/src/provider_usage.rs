@@ -93,6 +93,16 @@ impl Engine {
             // the Tempa-managed ACP profile, and OpenCode stats are local activity.
             return ProviderUsage::Unsupported;
         }
+        // A user-triggered scoped quota read cannot overlap disconnection of
+        // that same login. Terminal usage does not borrow any named profile.
+        let _profile_use = if let Some(id) = account_id {
+            match self.use_provider_profile(provider, id) {
+                Ok(lease) => Some(lease),
+                Err(_) => return MISSING_PROFILE,
+            }
+        } else {
+            None
+        };
         let dir = if let Some(id) = account_id {
             let Some(account) = self
                 .provider_accounts(provider)
