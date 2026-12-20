@@ -110,8 +110,7 @@ impl Workspace {
         let id = item.id.clone();
         let thread = item.thread_id.clone();
         let busy = self.thread_busy(&thread);
-        let dirty = self.composer.read(cx).text().chars().next().is_some()
-            || !self.attached_files.is_empty();
+        let dirty = self.composer_has_draft(cx);
         Some(
             Button::new(SharedString::from(format!("retry-prompt-{id}")))
                 .ghost()
@@ -127,10 +126,7 @@ impl Workspace {
                     "Put this failed turn’s prompt in the composer without sending it."
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.thread_busy(&thread)
-                        || !this.attached_files.is_empty()
-                        || this.composer.read(cx).text().chars().next().is_some()
-                    {
+                    if this.thread_busy(&thread) || this.composer_has_draft(cx) {
                         return;
                     }
                     let Some(open) = this.open.as_ref().filter(|open| open.thread.id == thread)
@@ -143,6 +139,11 @@ impl Workspace {
                         return;
                     };
                     let text = item.text.clone();
+                    this.reply_draft = tempa_core::ReplyContext::from_detail(item.detail.as_ref())
+                        .map(|source| reply::ReplyDraft {
+                            thread: thread.clone(),
+                            source,
+                        });
                     this.composer.update(cx, |state, cx| {
                         let end = text.len();
                         state.set_value(text, window, cx);
