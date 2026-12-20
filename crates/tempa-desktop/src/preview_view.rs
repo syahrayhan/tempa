@@ -1,7 +1,9 @@
-//! A rich preview panel for one file: images, rendered Markdown, HTML and
+//! A rich preview panel for one file: images, rendered Markdown, offline HTML,
 //! Mermaid sources with a browser hand-off, extracted document text (macOS),
-//! bounded tables and static notebooks, and plain code. The owner decides what to do with `MentionFile` and `Close`.
+//! bounded tables and static notebooks, and plain code. The owner handles
+//! `MentionFile` and `Close`.
 
+mod offline_html;
 mod rich_data;
 mod static_svg;
 mod zip_directory;
@@ -167,7 +169,7 @@ enum Content {
         source: SharedString,
         body: TextBody,
     },
-    Html(TextBody),
+    Html(offline_html::Html),
     Mermaid {
         source: String,
         summary: MermaidSummary,
@@ -282,6 +284,9 @@ impl PreviewView {
 
     /// `path` relative to the root with `/` separators, or the full path outside it.
     fn mention_path(&self) -> Option<String> {
+        if self.kind == PreviewKind::Html {
+            return None;
+        }
         let path = self.path.as_ref()?;
         let shown = path.strip_prefix(&self.root).unwrap_or(path);
         Some(shown.to_string_lossy().replace('\\', "/"))
@@ -289,6 +294,10 @@ impl PreviewView {
 
     /// Opens the file with the system handler and reports the outcome in the toolbar.
     fn open_system(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        // An old toolbar callback must not hand off a newly-opened HTML file.
+        if self.kind == PreviewKind::Html {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -394,23 +403,26 @@ impl PreviewView {
                     .label("Open file\u{2026}")
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
             )
-            .child(
-                Button::new("preview-mention")
-                    .ghost()
-                    .small()
-                    .icon(IconName::AtSign)
-                    .label("Mention @file")
-                    .disabled(!has_file)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(path) = this.mention_path() {
-                            cx.emit(PreviewEvent::MentionFile(path));
-                        }
-                    })),
-            )
+            .when(self.kind != PreviewKind::Html, |header| {
+                header.child(
+                    Button::new("preview-mention")
+                        .ghost()
+                        .small()
+                        .icon(IconName::AtSign)
+                        .label("Mention @file")
+                        .disabled(!has_file)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(path) = this.mention_path() {
+                                cx.emit(PreviewEvent::MentionFile(path));
+                            }
+                        })),
+                )
+            })
             .when(
                 !matches!(
                     self.kind,
-                    PreviewKind::Table
+                    PreviewKind::Html
+                        | PreviewKind::Table
                         | PreviewKind::Notebook
                         | PreviewKind::Svg
                         | PreviewKind::Archive
@@ -557,18 +569,6 @@ impl PreviewView {
                         )),
                     );
             }
-            Content::Html(_) => {
-                bar = bar.child(
-                    Button::new("preview-html-browser")
-                        .primary()
-                        .small()
-                        .icon(IconName::Globe)
-                        .label("Open in Browser")
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.open_system("Opened in browser", cx)),
-                        ),
-                );
-            }
             Content::Mermaid { summary, .. } => {
                 bar = bar
                     .child(
@@ -602,7 +602,8 @@ impl PreviewView {
                         })),
                 );
             }
-            Content::Table(_)
+            Content::Html(_)
+            | Content::Table(_)
             | Content::Notebook(_)
             | Content::Archive(_)
             | Content::Code(_)
@@ -612,7 +613,8 @@ impl PreviewView {
         let status = self.status.clone();
         let has_buttons = !matches!(
             self.content,
-            Content::Table(_)
+            Content::Html(_)
+                | Content::Table(_)
                 | Content::Notebook(_)
                 | Content::Archive(_)
                 | Content::Code(_)
@@ -660,7 +662,6 @@ impl PreviewView {
                 }
             }
             Content::Markdown { body, .. }
-            | Content::Html(body)
             | Content::Mermaid { body, .. }
             | Content::Code(body) => parts.push(line_count(body)),
             Content::Table(table) => {
@@ -672,7 +673,8 @@ impl PreviewView {
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
-            Content::Document { .. } | Content::Loading | Content::Failed(_) => {}
+            Content::Html(_) | Content::Document { .. } | Content::Loading | Content::Failed(_) => {
+            }
         }
         if !matches!(self.content, Content::Loading | Content::Failed(_)) {
             parts.extend(self.file_size.map(human_size));
@@ -726,7 +728,8 @@ impl PreviewView {
                         .into_any_element()
                 }
             }
-            Content::Html(body) | Content::Code(body) => render_lines(body, palette, mono),
+            Content::Html(html) => html.render(palette, cx),
+            Content::Code(body) => render_lines(body, palette, mono),
             Content::Mermaid { summary, body, .. } => v_flex()
                 .child(
                     v_flex()
@@ -1006,7 +1009,7 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
             source: text.into(),
         }),
         PreviewKind::Html => {
-            read_text(path).map(|(text, cut)| Content::Html(text_body(&text, cut)))
+            read_text(path).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
         }
         PreviewKind::Mermaid => read_text(path).map(|(text, cut)| Content::Mermaid {
             summary: mermaid_summary(&text),
@@ -1536,6 +1539,102 @@ mod tests {
 
     fn kind(name: &str) -> PreviewKind {
         detect_preview_kind(Path::new(name))
+    }
+
+    #[gpui_kit::test]
+    fn files_open_html_as_an_inert_native_document(cx: &mut gpui_kit::TestAppContext) {
+        use crate::workspace::Workspace;
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::{Engine, Isolation};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(
+            folder.path().join("example.html"),
+            r#"<h1>Offline fixture heading</h1>
+            <p><a href="https://example.invalid/page">Read-only label</a></p>
+            <img src="unused-picture.png"><script>Plain fixture text</script>"#,
+        )
+        .unwrap();
+        std::fs::write(folder.path().join("example.md"), "# Normal Markdown").unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "HTML preview fixture", Isolation::ProjectRoot)
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.default_provider_id = Some("tempa-demo".into());
+        engine.save_settings(&settings).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    "{}",
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let checked = engine.clone();
+        let frame = cx.open_window(size(px(1320.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            Root::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.click("toggle-explorer", cx);
+            window.click("file-row-example.html", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-html-rendered").visible());
+            assert_eq!(
+                window
+                    .find(gpui_kit::ElementId::NamedInteger(
+                        "preview-html-block".into(),
+                        0
+                    ))
+                    .label(),
+                Some("Offline fixture heading"),
+            );
+            let label = window.find(gpui_kit::ElementId::NamedInteger(
+                "preview-html-block".into(),
+                1,
+            ));
+            assert_eq!(label.label(), Some("Read-only label"));
+            assert_eq!(label.role(), Some(gpui_kit::Role::Label));
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::NamedInteger(
+                        "preview-html-block".into(),
+                        2
+                    ))
+                    .is_none()
+            );
+            for action in [
+                "preview-html-browser",
+                "preview-external",
+                "preview-mention",
+            ] {
+                assert!(window.try_find(action).is_none(), "{action}");
+            }
+            assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
+            window.click("preview-back", cx);
+            window.click("file-row-example.md", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-md-rendered").visible());
+            assert!(window.find("preview-external").visible());
+            assert!(window.find("preview-mention").visible());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
