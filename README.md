@@ -173,6 +173,20 @@ cargo fmt --all --check
 
 macOS CI also checks the unsigned debug app bundle and starts its MCP helper using a disposable data directory. This smoke test does not launch the desktop UI or test DMG installation or notarization.
 
+### Local chat history backup
+
+Use the `tempa` executable (inside `Tempa.app/Contents/MacOS/` on macOS) to export or review a local, versioned JSON file:
+
+```bash
+tempa history-export --include-private-text NEW.json
+tempa history-inspect NEW.json
+tempa history-restore NEW.json NEW_PROFILE_DIRECTORY
+```
+
+The export is **unencrypted** and contains project names, chat titles and completed user/assistant text, which may contain secrets typed into chat. It reads the current `TEMPA_DATA_DIR` (or the default profile) without starting Tempa, using one live SQLite read snapshot. It does not include provider sessions, account credentials, settings, runs, reasoning, tool records, reply links, attachment metadata or bytes, logs, or Git worktrees. Individual messages over 256 KiB or archives over 16 MiB are rejected, never truncated. Keep exports somewhere private.
+
+Inspect prints counts, not message contents. Restore only creates a **new**, separate profile outside the current and default profiles; it won't replace a file or directory. Projects point to empty local folders inside that profile, not to the old checkouts. Restored chats are archived and no app or agent launches during the operation. Inspection and restore are offline. A later manual desktop launch would run normal startup; do not open an untrusted archive in the desktop or replace your original database. The restore is for reading history, not resuming old agent sessions.
+
 ### Environment Variables
 
 | Variable | Description |

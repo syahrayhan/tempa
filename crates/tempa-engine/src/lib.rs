@@ -142,3 +142,6 @@ pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,
 };
+
+/// Offline, text-only history archive operations used by the desktop CLI.
+pub use tempa_store::history_backup;

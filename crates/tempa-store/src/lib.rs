@@ -15,6 +15,7 @@ mod convert;
 mod drafts;
 mod error;
 mod handoffs;
+pub mod history_backup;
 mod items;
 mod memories;
 mod projects;
