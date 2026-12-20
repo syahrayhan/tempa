@@ -45,7 +45,11 @@ impl SettingsView {
             self.diagnostics.preview = None;
         }
         self.diagnostics._task = cx.spawn(async move |this, cx| {
-            let reply = response.recv().await;
+            // Keep disk-worker wakeups off the foreground scheduler. The caller
+            // and its event handler never wait, even when storage is slow.
+            let reply = cx
+                .background_spawn(async move { response.recv_blocking() })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.diagnostics.busy = false;
                 match reply {
