@@ -4731,7 +4731,23 @@ mod motion_tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
             assert!(ws.read(app).panel == Panel::Chat);
+            // The secured chooser hides offline agents in a regular project.
+            // Explicitly bind the mock for this motion-only interaction check.
+            ws.update(app, |view, cx| {
+                let fixture = view
+                    .providers
+                    .all
+                    .iter_mut()
+                    .find(|agent| agent.offline)
+                    .unwrap();
+                fixture.available = true;
+                view.bound_scope = Some(fixture.provider_scope());
+                view.refresh_picker();
+                view.ensure_model_list(cx);
+                cx.notify();
+            });
             app.set_reduce_motion(false);
+            window.render_frame(app);
             window.click("model-picker-button", app);
         })
         .unwrap();
