@@ -145,8 +145,13 @@ fn read_history(path: &Path) -> Result<(History, HistoryCounts)> {
 /// single read snapshot includes committed WAL content; it is not a live file copy.
 fn snapshot(path: &Path) -> Result<History> {
     regular_file(path)?;
-    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
     connection.busy_timeout(super::BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "query_only", true)?;
+    connection.pragma_update(None, "trusted_schema", false)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let mut statement = transaction.prepare(
         "SELECT p.id, t.id,
@@ -280,8 +285,16 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// checkout from the backup. No app, helper, provider or project is launched.
 pub fn restore(backup: &Path, destination: &Path) -> Result<HistoryCounts> {
     let (history, counts) = read_history(backup)?;
-    private_dir(destination)?;
-    let profile = destination.canonicalize()?;
+    let name = destination.file_name().ok_or(HistoryError::Invalid)?;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let profile = parent.canonicalize()?.join(name);
+    if profile.to_str().is_none() {
+        return Err(HistoryError::Invalid);
+    }
+    private_dir(&profile)?;
     let projects_dir = profile.join("archive-projects");
     private_dir(&projects_dir)?;
 
