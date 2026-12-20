@@ -590,7 +590,7 @@ impl Engine {
         } else {
             self.inner
                 .store
-                .set_setting_and_clear_composer_drafts(SETTINGS_KEY, &json)?;
+                .save_settings_without_composer_drafts(&json)?;
         }
         Ok(())
     }
@@ -1162,6 +1162,50 @@ mod tests {
     }
 
     #[test]
+    fn disabling_recovery_purges_saved_drafts_without_touching_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Local draft", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        assert!(!settings.recover_composer_drafts);
+        settings.recover_composer_drafts = true;
+        engine.save_settings(&settings).unwrap();
+        engine
+            .store()
+            .save_composer_draft(
+                &thread.id,
+                &crate::SavedComposerDraft {
+                    text: "Not history".into(),
+                    reply: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            engine
+                .store()
+                .saved_composer_draft(&thread.id)
+                .unwrap()
+                .is_some()
+        );
+
+        settings.recover_composer_drafts = false;
+        engine.save_settings(&settings).unwrap();
+        assert!(!engine.settings().unwrap().recover_composer_drafts);
+        assert!(
+            engine
+                .store()
+                .saved_composer_draft(&thread.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
+    }
+
+    #[test]
     fn all_new_settings_persist() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
@@ -1175,6 +1219,7 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             queue_follow_ups: false,
+            recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,
             custom_title_instructions: "short titles".into(),

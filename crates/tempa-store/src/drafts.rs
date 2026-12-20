@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tempa_core::{ReplyContext, ThreadId};
 
 pub(crate) const DRAFT_PREFIX: &str = "composer_draft:v1:";
+const APP_SETTINGS_KEY: &str = "app_settings";
 
 /// Only the editable text and a same-thread reply may cross a process restart.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,11 +43,11 @@ impl Store {
                 "INSERT INTO kv (key, value) SELECT ?1, ?2 WHERE EXISTS (
                     SELECT 1 FROM threads WHERE id = ?3
                 ) AND EXISTS (
-                    SELECT 1 FROM kv WHERE key = 'app_settings'
+                    SELECT 1 FROM kv WHERE key = ?4
                     AND json_extract(CASE WHEN json_valid(value) THEN value END,
                                      '$.recover_composer_drafts') = 1
                 ) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value != excluded.value",
-                params![key, value, thread.as_str()],
+                params![key, value, thread.as_str(), APP_SETTINGS_KEY],
             )?;
             Ok(())
         })
@@ -54,7 +55,7 @@ impl Store {
 
     /// Update the app setting and clear recovery data in the same transaction.
     /// A failed cleanup must not leave the user seeing recovery as disabled.
-    pub fn set_setting_and_clear_composer_drafts(&self, key: &str, value: &str) -> Result<()> {
+    pub fn save_settings_without_composer_drafts(&self, value: &str) -> Result<()> {
         self.with_tx(|tx| {
             tx.execute(
                 "DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1",
@@ -63,7 +64,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO kv (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
+                params![APP_SETTINGS_KEY, value],
             )?;
             Ok(())
         })
