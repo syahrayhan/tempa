@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use std::sync::{Arc, OnceLock};
 
-const FLOWCHART: &str = "tempa-inline-flowchart";
+const DIAGRAM: &str = "tempa-inline-diagram";
 const IMAGE_REFERENCE: &str = "tempa-unverified-image";
 // Stable even if the reply grows: cap how far into it diagrams are compiled.
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
@@ -20,10 +20,10 @@ pub(super) fn assistant_markdown(state: &Entity<TextViewState>) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         MarkdownExtensions::default()
-            .parser_revision(1)
+            .parser_revision(2)
             .plugin(InertImage)
-            .block_parser(parse_flowchart)
-            .block_renderer(FLOWCHART, |node, _, cx| {
+            .block_parser(parse_diagram)
+            .block_renderer(DIAGRAM, |node, _, cx| {
                 node.data::<Arc<mermaid::Scene>>()
                     .map(|scene| mermaid::render_inline(scene, theme::palette(cx)))
                     .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
@@ -49,7 +49,7 @@ pub(super) fn assistant_markdown(state: &Entity<TextViewState>) -> TextView {
         })
 }
 
-fn parse_flowchart(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+fn parse_diagram(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let Node::Code(code) = node else { return None };
     if code.lang.as_deref() != Some("mermaid")
         || code.value.len() > mermaid::MAX_BYTES
@@ -65,11 +65,12 @@ fn parse_flowchart(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<Markdow
         return None;
     }
     let compiled = mermaid::compile(&code.value, false).ok()?;
+    let label = compiled.accessibility_label();
     Some(
-        MarkdownNode::new(FLOWCHART, compiled)
+        MarkdownNode::new(DIAGRAM, compiled)
             .text(code.value.clone())
             .markdown(syntax)
-            .accessibility_label("Static Mermaid flowchart"),
+            .accessibility_label(label),
     )
 }
 
@@ -296,7 +297,8 @@ mod tests {
                 }
                 13 => make_item(
                     ItemKind::AssistantMessage,
-                    "```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```".into(),
+                    "```mermaid\nsequenceDiagram\nloop unsupported\nAlice->>Bob: Hello\nend\n```"
+                        .into(),
                     i,
                 ),
                 15 => make_item(
@@ -400,6 +402,88 @@ mod tests {
             w.render_frame(app);
             assert_eq!(list.logical_scroll_top().item_ix, before);
             assert!(w.find("inline-mermaid-diagram").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn narrow_thread_sequence_keeps_reader_position_while_zooming_and_panning(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Sequence fixture", Isolation::ProjectRoot)
+            .unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    "{}",
+                )
+                .unwrap();
+        }
+        let source = format!(
+            "```mermaid\nsequenceDiagram\nactor User\nparticipant API as App\n{}\n```",
+            "User->>API: Request\nAPI-->>User: Reply\n".repeat(20),
+        );
+        for (at, kind, text) in [
+            (0, ItemKind::UserMessage, "Show me the events".to_owned()),
+            (1, ItemKind::AssistantMessage, source),
+        ] {
+            engine
+                .store()
+                .insert_item(&Item {
+                    id: ItemId::generate(),
+                    thread_id: chat.id.clone(),
+                    run_id: None,
+                    run_ordinal: 0,
+                    session_id: None,
+                    kind,
+                    text,
+                    detail: None,
+                    status: ItemStatus::Completed,
+                    run_status: None,
+                    created_at: at,
+                })
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(size(px(820.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            let bounds = window.find("inline-mermaid-diagram").bounds();
+            assert!(bounds.size.width > px(30.));
+            assert!(bounds.size.height <= px(350.));
+            assert!(window.find("inline-mermaid-overview-labels").visible());
+            let scroll = workspace.read(app).transcript_scroll.clone();
+            let before = scroll.logical_scroll_top();
+            window.click("inline-mermaid-expand", app);
+            let fit = window.find("expanded-mermaid-diagram").bounds();
+            window.click("mermaid-zoom-actual", app);
+            let actual = window.find("expanded-mermaid-diagram").bounds();
+            assert!(actual.size.height > fit.size.height);
+            assert_ne!(window.find("mermaid-pan-down").disabled(), Some(true));
+            window.click("mermaid-pan-down", app);
+            assert!(window.find("expanded-mermaid-diagram").bounds().top() < actual.top());
+            window.click("mermaid-zoom-fit", app);
+            assert_eq!(window.find("expanded-mermaid-diagram").bounds(), fit);
+            window.press("escape", app);
+            assert!(!window.has_active_dialog(app));
+            let after = scroll.logical_scroll_top();
+            assert_eq!(after.item_ix, before.item_ix);
+            assert_eq!(after.offset_in_item, before.offset_in_item);
+            assert_eq!(window.find("inline-mermaid-diagram").bounds(), bounds);
         })
         .unwrap();
     }

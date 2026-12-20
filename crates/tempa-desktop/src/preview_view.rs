@@ -1,5 +1,5 @@
 //! A rich preview panel for one file: images, rendered Markdown, offline HTML,
-//! native Mermaid flowcharts, extracted document text (macOS), bounded tables,
+//! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
 mod offline_html;
@@ -1862,7 +1862,10 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let flow = "flowchart TD\nA([Start]) --> B{Ready?}\nB -->|Yes| C[Done]\n";
-        let unsupported = "sequenceDiagram\nAlice->>Bob: Only source\n";
+        let unsupported = "sequenceDiagram\nalt unsupported\nAlice->>Bob: Only source\nend\n";
+        let sequence = "sequenceDiagram\nactor A as Customer\nparticipant B as App\nA->>B: Request\nNote over A,B: Pending\nB-->>A: Ready\n";
+        let sequence_path = folder.path().join("sequence.mmd");
+        std::fs::write(&sequence_path, sequence).unwrap();
         let flow_path = folder.path().join("flow.mmd");
         let source_path = folder.path().join("messages.mermaid");
         std::fs::write(&flow_path, flow).unwrap();
@@ -1918,6 +1921,26 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
             window.click("preview-back", cx);
+            window.click("file-row-sequence.mmd", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-diagram").visible());
+            let actor = window.find("preview-mermaid-node-0");
+            let app = window.find("preview-mermaid-node-1");
+            assert!(actor.visible() && app.visible());
+            assert!(actor.bounds().origin.x < app.bounds().origin.x);
+            assert_eq!(actor.bounds().origin.y, app.bounds().origin.y);
+            let request = window.find("preview-mermaid-edge-0");
+            let note = window.find("preview-mermaid-note-0");
+            let reply = window.find("preview-mermaid-edge-1");
+            assert!(request.visible() && note.visible() && reply.visible());
+            assert!(request.bounds().origin.y < note.bounds().origin.y);
+            assert!(note.bounds().origin.y < reply.bounds().origin.y);
+            window.click("preview-back", cx);
             window.click("file-row-messages.mermaid", cx);
             window.click("file-preview", cx);
         })
@@ -1934,7 +1957,8 @@ mod tests {
         assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&flow_path).unwrap(), flow);
         assert_eq!(std::fs::read_to_string(&source_path).unwrap(), unsupported);
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read_to_string(&sequence_path).unwrap(), sequence);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
     }
 
     #[test]
