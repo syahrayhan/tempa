@@ -74,16 +74,18 @@ fn an_imported_session_comes_back_on_the_first_turn() {
 #[test]
 fn isolated_accounts_do_not_share_imports_native_sessions_or_turn_usage() {
     let fx = Fixture::new();
-    let a = fx.engine.add_provider_account("codex", "A").unwrap();
-    let b = fx.engine.add_provider_account("codex", "B").unwrap();
+    let a = fx.engine.add_provider_account("opencode", "A").unwrap();
+    let b = fx.engine.add_provider_account("opencode", "B").unwrap();
     let choice = |account: Option<&str>| {
         let mut choice = fx
             .engine
             .workspace_agents()
             .into_iter()
-            .find(|c| c.provider == "codex" && c.account_id() == account)
+            .find(|c| c.provider == "opencode" && c.account_id() == account)
             .unwrap();
-        // Use only Tempa's offline ACP fixture; never run an installed Codex CLI.
+        // Exercise per-account persistence with the configurable ACP provider.
+        // Managed launchers reject overrides; do not route a fixture through
+        // a real Codex, Claude or Antigravity executable.
         choice.launch = restorable(&fx.a, "resume").launch;
         choice
     };
@@ -128,7 +130,7 @@ fn isolated_accounts_do_not_share_imports_native_sessions_or_turn_usage() {
     assert_eq!(second.plan.session.account_id.as_ref(), Some(&b.id));
     assert_eq!(second.plan.session.used_tokens, None);
     fx.engine
-        .set_active_provider_account("codex", &b.id)
+        .set_active_provider_account("opencode", &b.id)
         .unwrap();
     driver_a.kill(&ac);
     let resumed_a = driver_a.turn(&thread_a, &ac, "back to A");
@@ -139,8 +141,10 @@ fn isolated_accounts_do_not_share_imports_native_sessions_or_turn_usage() {
         Some(listed_a[0].info.session_id.as_str())
     );
 
-    fx.engine.remove_provider_account("codex", &a.id).unwrap();
-    let replacement = fx.engine.add_provider_account("codex", "A").unwrap();
+    fx.engine
+        .remove_provider_account("opencode", &a.id)
+        .unwrap();
+    let replacement = fx.engine.add_provider_account("opencode", "A").unwrap();
     assert_ne!(a.id, replacement.id);
     assert!(stored(&thread_a, &choice(Some(&replacement.id))).is_none());
     assert!(fx.engine.connect(&ac, &fx.project_dir).is_err());

@@ -47,7 +47,9 @@ pub use auth::{
     AuthMode, AuthStatus, CliCommand, Profile, isolate, login_command, logout, logout_command,
     prepare_profile, status,
 };
-pub use connection::{AgentConnection, ClientOptions, LIST_PAGES, SessionRestore};
+pub use connection::{
+    AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
+};
 pub use error::{AcpError, Result};
 pub use event::{
     AgentEvent, AgentSessionInfo, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec,

@@ -74,3 +74,81 @@ fn late_model_results_stay_with_the_originating_chat_and_login(cx: &mut gpui_kit
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn disconnected_named_chat_requires_an_explicit_pick_after_reload_and_reopen(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(folder.path()).unwrap();
+    let old = engine
+        .create_thread(&project.id, "A history", Isolation::ProjectRoot)
+        .unwrap();
+    let other = engine
+        .create_thread(&project.id, "B chat", Isolation::ProjectRoot)
+        .unwrap();
+    let a = engine.add_provider_account("codex", "A").unwrap();
+    let b = engine.add_provider_account("codex", "B").unwrap();
+    let a_scope = tempa_core::provider_scope("codex", Some(&a.id));
+    let choices = engine.workspace_agents();
+    let pick_a = choices
+        .iter()
+        .find(|choice| choice.account_id() == Some(&a.id))
+        .unwrap();
+    let plan = engine
+        .begin_turn(&old.id, pick_a, "Old fixture history", false)
+        .unwrap();
+    // Create persisted history without starting any vendor process.
+    engine.recorder(&plan).finish_if_needed();
+    for choice in choices {
+        engine
+            .store()
+            .set_setting(
+                &format!("model_cache_v2:catalog:{}", choice.provider_scope()),
+                &serde_json::to_string(&SessionConfig::default()).unwrap(),
+            )
+            .unwrap();
+    }
+    let for_ws = engine.clone();
+    cx.update(gpui_kit::init);
+    let mut workspace = None;
+    let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+        let view = app.new(|cx| Workspace::new(for_ws, data.path().into(), window, cx));
+        workspace = Some(view.clone());
+        Root::new(view, window, app)
+    });
+    cx.update_window(frame.into(), |_, window, app| {
+        workspace.unwrap().update(app, |ws, cx| {
+            ws.open_thread(&old.id, window, cx);
+            assert_eq!(ws.agents[ws.agent_ix].provider_scope(), a_scope);
+            engine.remove_provider_account("codex", &a.id).unwrap();
+            ws.reload_agents();
+            assert_eq!(ws.blocked_named_scope.as_deref(), Some(a_scope.as_str()));
+            assert!(!ws.start_turn("Must not send".to_owned(), Vec::new(), window, cx));
+            assert!(!ws.ask_side_question("Must not send sideways".into(), cx));
+            assert!(
+                ws.agent_for(None).is_none(),
+                "no automated prompt can inherit another agent"
+            );
+            assert!(ws.live.is_empty() && ws.side_chats.is_empty());
+
+            ws.open_thread(&other.id, window, cx);
+            let bi = ws
+                .agents
+                .iter()
+                .position(|c| c.account_id() == Some(&b.id))
+                .unwrap();
+            ws.select_agent(bi, cx);
+            ws.open_thread(&old.id, window, cx);
+            assert_eq!(ws.blocked_named_scope.as_deref(), Some(a_scope.as_str()));
+            assert!(!ws.start_turn("Still no implicit send".to_owned(), Vec::new(), window, cx));
+            assert_eq!(engine.store().list_runs(&old.id).unwrap().len(), 1);
+            ws.select_agent(bi, cx);
+            assert!(ws.blocked_named_scope.is_none());
+            assert_eq!(ws.agents[ws.agent_ix].account_id(), Some(b.id.as_str()));
+        });
+    })
+    .unwrap();
+}

@@ -23,6 +23,7 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
+    pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -267,6 +268,7 @@ impl Engine {
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 account_writes: Mutex::new(()),
+                account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
             }),
@@ -550,6 +552,7 @@ impl Engine {
             .settings()
             .map(|s| s.provider_overrides)
             .unwrap_or_default();
+        let pending = self.pending_supported_profiles();
         for mut preset in tempa_acp::presets() {
             if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
                 if let Some(bin) = over.binary_path.as_deref().map(str::trim)
@@ -572,6 +575,13 @@ impl Engine {
                 Vec::new()
             };
 
+            if crate::supported_named_provider(&preset.id) {
+                accounts.retain(|account| {
+                    pending.as_ref().is_ok_and(|keys| {
+                        !keys.contains(&tempa_core::provider_scope(&preset.id, Some(&account.id)))
+                    })
+                });
+            }
             let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
                 let mut launch = preset.launch.clone();
                 let account_dir = account
@@ -682,11 +692,13 @@ impl Engine {
                     choice.label
                 )));
             }
-            Ok(AgentConnection::spawn(
-                choice.launch.clone(),
-                workdir.to_path_buf(),
-                options,
-            )?)
+            let use_profile = self.use_agent_profile(choice)?;
+            let launch = self.validated_account_launch(choice)?;
+            let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
+            if let Some(lease) = use_profile {
+                lease.track_process(result.0.weak_process());
+            }
+            Ok(result)
         })();
         self.diagnostic_finish(
             watch,

@@ -2660,7 +2660,10 @@ impl Workspace {
             self.composer.read(cx).text().chars(),
         );
         let busy = controls.primary != Primary::Send;
-        let choice = self.agents.get(self.agent_ix);
+        let account_missing = self.blocked_named_scope.is_some();
+        let choice = (!account_missing)
+            .then(|| self.agents.get(self.agent_ix))
+            .flatten();
         let agent_choices: Vec<MenuChoice> = self
             .agents
             .iter()
@@ -2673,7 +2676,7 @@ impl Workspace {
                     format!("{} (not installed)", agent.label)
                 }
                 .into(),
-                checked: ix == self.agent_ix,
+                checked: !account_missing && ix == self.agent_ix,
                 disabled: !agent.available,
             })
             .collect();
@@ -2732,7 +2735,11 @@ impl Workspace {
             disabled: active_model.is_empty(),
         });
 
-        let options = self.option_specs();
+        let options = if account_missing {
+            Vec::new()
+        } else {
+            self.option_specs()
+        };
         let runtime_choices: Vec<MenuChoice> = RuntimeMode::ALL
             .iter()
             .map(|mode| MenuChoice {
@@ -2766,7 +2773,13 @@ impl Workspace {
                 PickerFace::new(
                     choice
                         .map(|choice| choice.label.clone())
-                        .unwrap_or_else(|| "No agent".into()),
+                        .unwrap_or_else(|| {
+                            if account_missing {
+                                "Account disconnected".into()
+                            } else {
+                                "No agent".into()
+                            }
+                        }),
                     "Agent. Switching agents hands the thread's history over",
                 ),
                 agent_choices,
@@ -2779,7 +2792,7 @@ impl Workspace {
                     }
                 },
             ))
-            .child(self.model_picker(model_label, model_choices, busy, cx));
+            .child(self.model_picker(model_label, model_choices, busy || account_missing, cx));
         for spec in options {
             let id = spec.id.clone();
             let choices = spec

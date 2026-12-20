@@ -6,6 +6,8 @@
 //! The terminal account the user already has is never shown, used or signed
 //! out here. Other providers keep using the default (terminal) account.
 
+mod supported_accounts;
+
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -25,7 +27,7 @@ use tempa_acp::{
 };
 use tempa_engine::{
     AgentChoice, CustomProviderConfig, ProviderAccount, ProviderOverride, is_managed_provider,
-    supports_accounts,
+    supported_named_provider, supports_accounts,
 };
 
 use super::{
@@ -434,6 +436,10 @@ impl SettingsView {
         self.probing.insert(key.clone());
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
+        let supported_named =
+            probed_account.is_some() && supported_named_provider(&target.provider);
+        let override_set = supported_named && self.named_override(&target.provider);
+        let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -444,6 +450,27 @@ impl SettingsView {
                                 reason: "the terminal account is not used".to_owned(),
                             },
                         }
+                    } else if let Some(account) =
+                        target.account.as_ref().filter(|_| supported_named)
+                    {
+                        if override_set {
+                            return AuthProbe {
+                                cli: resolve_program(cli_program(&preset, None)),
+                                status: AuthStatus::Unknown {
+                                    reason: "Named accounts require the built-in launcher.".into(),
+                                },
+                            };
+                        }
+                        let Ok(_lease) = engine.use_provider_profile(&target.provider, &account.id)
+                        else {
+                            return AuthProbe {
+                                cli: resolve_program(cli_program(&preset, None)),
+                                status: AuthStatus::Unknown {
+                                    reason: "Named account is being removed.".into(),
+                                },
+                            };
+                        };
+                        probe(&preset, None, &target)
                     } else {
                         probe(&preset, binary.as_deref(), &target)
                     }
@@ -453,6 +480,18 @@ impl SettingsView {
                 this.probing.remove(&insert_key);
                 this.auth_tasks.remove(&insert_key);
                 if let Some(account) = probed_account.as_ref()
+                    && supported_named
+                    && is_signed_in(Some(&result.status))
+                    && this
+                        .engine
+                        .confirm_supported_profile(&account.provider_id, &account.id)
+                        .unwrap_or(false)
+                {
+                    this.refresh_agents();
+                    cx.emit(SettingsEvent::ProvidersChanged);
+                }
+                if let Some(account) = probed_account.as_ref()
+                    && !supported_named
                     && let Some(email) = extract_email(&result.status)
                 {
                     let current_label = this
@@ -488,6 +527,14 @@ impl SettingsView {
 
     /// Adds a Tempa account to managed provider `id` and opens its sign-in.
     fn add_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if supported_named_provider(id) {
+            if id == "codex" {
+                self.choose_codex_method(None, false, window, cx);
+            } else {
+                self.start_supported_login(id, None, false, window, cx);
+            }
+            return;
+        }
         self.confirm_signout = None;
         self.confirm_remove = None;
         let Some(cli) = self.known_cli(id) else {
@@ -672,6 +719,21 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let guarded = target
+            .account
+            .as_ref()
+            .filter(|a| supported_named_provider(&a.provider_id));
+        let profile_use = match guarded {
+            Some(a) => match self.engine.use_provider_profile(&a.provider_id, &a.id) {
+                Ok(lease) => Some(lease),
+                Err(error) => {
+                    self.notice = Some(error.to_string().into());
+                    cx.notify();
+                    return;
+                }
+            },
+            None => None,
+        };
         self.confirm_signout = None;
         self.confirm_remove = None;
         self.usage.close_if(&target.key());
@@ -696,13 +758,26 @@ impl SettingsView {
             terminal
         });
         let probe_target = target.clone();
+        let supported = guarded.is_some();
         let exited = cx.subscribe(&view, move |this, _, event: &TerminalExited, cx| {
-            this.probe_target(probe_target.clone(), cx);
+            if let Some(auth) = &mut this.auth_terminal {
+                auth._profile_use = None;
+            }
+            if !supported || event.0 == Some(0) {
+                this.probe_target(probe_target.clone(), cx);
+            }
             match event.0 {
                 None | Some(0) => {
                     this.auth_terminal = None;
                     this.auth_terminal_target = None;
-                    this.status = Some("Sign-in finished.".into());
+                    this.status = Some(
+                        if supported && event.0.is_none() {
+                            "Sign-in cancelled. You can retry the same account."
+                        } else {
+                            "Sign-in finished."
+                        }
+                        .into(),
+                    );
                 }
                 Some(code) => {
                     if let Some(auth) = this.auth_terminal.as_mut() {
@@ -722,6 +797,7 @@ impl SettingsView {
             _exited: Some(exited),
             _observed: observed,
             exit_error: None,
+            _profile_use: profile_use,
         });
         cx.notify();
     }
@@ -753,6 +829,7 @@ impl SettingsView {
             _exited: None,
             _observed: observed,
             exit_error: None,
+            _profile_use: None,
         });
         cx.notify();
     }
@@ -910,21 +987,26 @@ impl SettingsView {
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(badge)),
             )
-            .when(can_add_now && !confirming, |row| {
-                let id = agent.id.clone();
-                let is_primary = managed && accounts.is_empty();
-                row.child(
-                    Button::new(SharedString::from(format!("add-account-{}", agent.id)))
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("Add account")
-                        .when(is_primary, |b| b.primary())
-                        .when(!is_primary, |b| b.outline())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.add_account(&id, window, cx)
-                        })),
-                )
-            })
+            .when(
+                can_add_now
+                    && !confirming
+                    && (self.sign_in_only || !supported_named_provider(&agent.id)),
+                |row| {
+                    let id = agent.id.clone();
+                    let is_primary = managed && accounts.is_empty();
+                    row.child(
+                        Button::new(SharedString::from(format!("add-account-{}", agent.id)))
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add account")
+                            .when(is_primary, |b| b.primary())
+                            .when(!is_primary, |b| b.outline())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.add_account(&id, window, cx)
+                            })),
+                    )
+                },
+            )
             .when_some(
                 login.filter(|_| show_header_login && !confirming),
                 |row, command| {
@@ -1031,7 +1113,11 @@ impl SettingsView {
                         let active = active_id.as_deref() == Some(account.id.as_str());
                         div()
                             .when(ix > 0, |d| d.border_t_1().border_color(border))
-                            .child(self.render_account_row(account, managed, active, cli, look, cx))
+                            .child(if supported_named_provider(&agent.id) {
+                                self.render_supported_account_row(account, cli, look, cx)
+                            } else {
+                                self.render_account_row(account, managed, active, cli, look, cx)
+                            })
                     })),
             )
             .into_any_element()
@@ -1360,7 +1446,19 @@ impl SettingsView {
             .children(inactive_disclosure)
             .into_any_element();
 
-        section_with_action(&look, Group::Providers.title(), Some(refresh), body)
+        let add = Button::new("guided-add-account")
+            .small()
+            .primary()
+            .icon(IconName::Plus)
+            .label("Add account")
+            .disabled(self.auth_running(cx))
+            .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
+        let actions = h_flex()
+            .gap_1()
+            .when(!self.sign_in_only, |row| row.child(add))
+            .child(refresh)
+            .into_any_element();
+        section_with_action(&look, Group::Providers.title(), Some(actions), body)
     }
 
     /// Guided UI card for an active sign-in flow: opens the browser link, shows
@@ -1997,7 +2095,27 @@ mod tests {
             });
             window.render_frame(app);
             assert!(window.try_find("codex-setup-guide").is_none());
-            assert!(window.try_find("add-account-codex").is_some());
+            assert!(window.try_find("add-account-codex").is_none());
+            window.click("guided-add-account", app);
+            window.render_frame(app);
+            assert!(window.find("guided-provider-codex").visible());
+            assert!(window.find("guided-provider-claude-code").visible());
+            assert!(window.try_find("guided-provider-antigravity").is_none());
+            window.click("guided-provider-codex", app);
+            window.render_frame(app);
+            assert!(window.find("guided-codex-browser").visible());
+            assert!(window.find("guided-codex-device").visible());
+            window.click("guided-codex-back", app);
+            window.render_frame(app);
+            window.click("guided-provider-cancel", app);
+            assert!(
+                view.read(app)
+                    .engine
+                    .provider_accounts("codex")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(view.read(app).auth_terminal.is_none());
         })
         .unwrap();
     }
@@ -2051,6 +2169,64 @@ mod tests {
             command_line(Path::new("/usr/local/bin/claude"), &args),
             "claude auth login"
         );
+    }
+
+    #[gpui_kit::test]
+    fn guided_picker_keeps_legacy_antigravity_add_and_account_controls(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::Engine;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let agy = engine
+            .add_provider_account("antigravity", "Existing")
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1180.), px(840.)), |window, app| {
+            let view = app.new(|cx| {
+                let mut view = SettingsView::new_unprobed(engine, None, window, cx);
+                view.tab = super::super::SettingsTab::Providers;
+                view.refresh_agents();
+                view.agents.retain(|a| a.id == "antigravity");
+                view.agents[0].available = true;
+                view.auth.insert(
+                    "antigravity".into(),
+                    AuthProbe {
+                        cli: Some(PathBuf::from("/mock/agy")),
+                        status: AuthStatus::SignedOut,
+                    },
+                );
+                view.auth.insert(
+                    auth_key("antigravity", Some(&agy.id)),
+                    AuthProbe {
+                        cli: Some(PathBuf::from("/mock/agy")),
+                        status: AuthStatus::SignedIn { detail: None },
+                    },
+                );
+                view
+            });
+            Root::new(view, window, app)
+        });
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.find("add-account-antigravity").visible());
+            let agy_key = auth_key("antigravity", Some(&agy.id));
+            assert!(
+                window
+                    .find(SharedString::from(format!("account-signout-{agy_key}")))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("supported-signout-{agy_key}")))
+                    .is_none()
+            );
+            window.click("guided-add-account", app);
+            window.render_frame(app);
+            assert!(window.try_find("guided-provider-antigravity").is_none());
+        })
+        .unwrap();
     }
 
     #[test]
