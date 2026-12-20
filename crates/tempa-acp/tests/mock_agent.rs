@@ -918,3 +918,96 @@ fn account_quota_handles_signin_timeout_and_newer_empty_snapshot() {
     );
     assert!(h.conn.cached_account_quota().unwrap().pools.is_empty());
 }
+
+fn typed_fixture_harness() -> Harness {
+    let mut h = Harness::start_with(
+        &[
+            ("TEMPA_MOCK_TYPED_IMAGES", "1"),
+            ("TEMPA_MOCK_RESTORE", "both"),
+        ],
+        ClientOptions {
+            assistant_images: true,
+            ..ClientOptions::default()
+        },
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    h
+}
+
+fn received_images(
+    h: &mut Harness,
+    session: &str,
+) -> Vec<Option<tempa_core::assistant_image::Dimensions>> {
+    let mut recorded = Vec::new();
+    loop {
+        match h.next_event() {
+            AgentEvent::AssistantImage {
+                session_id,
+                preview,
+            } => {
+                assert_eq!(session_id, session);
+                if let Some(img) = &preview {
+                    assert_eq!(&img.rgba()[..4], &[41, 83, 124, 255]);
+                    assert!(!format!("{img:?}").contains("41, 83"));
+                }
+                recorded.push(preview.map(|img| img.dimensions()));
+            }
+            AgentEvent::PromptFinished { session_id, .. } => {
+                assert_eq!(session_id, session);
+                return recorded;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn typed_assistant_image_is_scoped_bounded_and_never_loaded_from_a_uri() {
+    let mut h = typed_fixture_harness();
+    let s = h.new_session();
+    h.conn.prompt(&s, "tempa-image-fixture-valid").unwrap();
+    let normal = Some(tempa_core::assistant_image::Dimensions {
+        width: 72,
+        height: 36,
+    });
+    assert_eq!(received_images(&mut h, &s), [normal]);
+    h.conn.prompt(&s, "tempa-image-fixture-invalid").unwrap();
+    assert_eq!(received_images(&mut h, &s), [None, None, None]);
+    h.conn.prompt(&s, "tempa-image-fixture-limit").unwrap();
+    assert_eq!(received_images(&mut h, &s), [normal, normal, normal]);
+}
+
+#[test]
+fn typed_assistant_image_is_suppressed_after_input_and_when_restoring() {
+    let mut h = typed_fixture_harness();
+    let s = h.new_session();
+    h.conn
+        .prompt_blocks(
+            &s,
+            &[
+                PromptBlock::Text("tempa-image-fixture-valid".to_owned()),
+                PromptBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgoAAAANSUhEUgAAAEgAAAAkCAYAAAAq23xmAAAAVElEQVR4nO3QIREAIADAQOqQhzp0hwRoJl7M737MtY/ejd8D9QABAgQIUDhAgAABAhQOECBAgACFAwQIECBA4QABAgQIUDhAgAABAhQOECBAgH52AScZ5f4oWeY6AAAAAElFTkSuQmCC".into(),
+                },
+            ],
+        )
+        .unwrap();
+    assert!(received_images(&mut h, &s).is_empty());
+    h.conn.prompt(&s, "tempa-image-fixture-valid").unwrap();
+    assert!(received_images(&mut h, &s).is_empty());
+
+    let id = "mock-session-noresume-image-fixture";
+    h.conn
+        .restore_session(id, h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .unwrap();
+    loop {
+        match h.next_event() {
+            AgentEvent::SessionStarted { session_id } if session_id == id => break,
+            AgentEvent::AssistantImage { .. } => panic!("replay must not emit a preview"),
+            _ => {}
+        }
+    }
+    h.conn.prompt(id, "tempa-image-fixture-valid").unwrap();
+    assert!(received_images(&mut h, id).is_empty());
+}

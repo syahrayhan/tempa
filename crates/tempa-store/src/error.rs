@@ -18,6 +18,9 @@ pub enum StoreError {
         /// The id that was looked up.
         id: String,
     },
+    /// An image did not match the original message, run and session.
+    #[error("invalid assistant image ownership or dimensions")]
+    InvalidAssistantImage,
     /// The database was written by a newer version of the application.
     #[error("database schema version {found} is newer than the supported version {supported}")]
     SchemaTooNew {

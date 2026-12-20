@@ -366,7 +366,9 @@ fn eligible_messages<'a>(input: &SelectInput<'a>) -> Vec<Msg<'a>> {
     input
         .items
         .iter()
-        .filter(|item| is_handed_off(item.kind))
+        .filter(|item| {
+            is_handed_off(item.kind) && !tempa_core::assistant_image::is_preview_item(item)
+        })
         .filter(|item| item.run_status != Some(RunStatus::RolledBack))
         .filter(|item| !input.already_covered.contains(&item.id))
         .filter(|item| match item.run_ordinal {

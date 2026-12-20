@@ -49,6 +49,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+const FIXTURE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAEgAAAAkCAYAAAAq23xmAAAAVElEQVR4nO3QIREAIADAQOqQhzp0hwRoJl7M737MtY/ejd8D9QABAgQIUDhAgAABAhQOECBAgACFAwQIECBA4QABAgQIUDhAgAABAhQOECBAgH52AScZ5f4oWeY6AAAAAElFTkSuQmCC";
+
 const AUTH_METHOD: &str = "mock-login";
 const AUTH_REQUIRED: i64 = -32000;
 const EDIT_FILE: &str = "TEMPA_MOCK.md";
@@ -563,11 +565,90 @@ impl Mock {
             let text = format!("[env {}] ", report.join(";"));
             self.chunk(&session_id, "agent_message_chunk", &text);
         }
+        if std::env::var_os("TEMPA_MOCK_TYPED_IMAGES").is_some()
+            && text.contains("tempa-image-fixture")
+        {
+            self.typed_image_fixture(&session_id, &text);
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
         match self.script(&session_id, &cwd, &text) {
             Ok(()) => respond(id, json!({"stopReason": "end_turn"})),
             Err(Stop::Cancelled) => respond(id, json!({"stopReason": "cancelled"})),
             Err(Stop::Closed) => std::process::exit(0),
         }
+    }
+
+    // Offline QA only: generated flat-color image bytes, never any user
+    // worktree, upload, clipboard, or real provider output.
+    fn typed_image_fixture(&self, session: &str, prompt: &str) {
+        let fixture_uri = std::env::var("TEMPA_MOCK_TYPED_IMAGE_URI")
+            .unwrap_or_else(|_| "http://127.0.0.1:9/fixture.png".into());
+        let image = |mime: &str, bytes: &str| {
+            json!({
+                "type": "image", "mimeType": mime, "data": bytes,
+                "uri": fixture_uri
+            })
+        };
+        let update = |target, kind, content| {
+            self.update(
+                target,
+                json!({
+                    "sessionUpdate": kind, "content": content
+                }),
+            )
+        };
+        self.chunk(session, "agent_message_chunk", "Before the preview. ");
+        if prompt.contains("tempa-image-fixture-invalid") {
+            let too_long = "A".repeat(1024 * 1024 + 4);
+            for (format, data) in [
+                ("image/svg+xml", FIXTURE_PNG),
+                ("image/png", &FIXTURE_PNG[..20]),
+                ("image/png", &too_long),
+            ] {
+                update(session, "agent_message_chunk", image(format, data));
+            }
+        } else if prompt.contains("tempa-image-fixture-limit") {
+            for _ in 0..4 {
+                update(
+                    session,
+                    "agent_message_chunk",
+                    image("image/png", FIXTURE_PNG),
+                );
+            }
+        } else {
+            update(
+                "wrong-native-session",
+                "agent_message_chunk",
+                image("image/png", FIXTURE_PNG),
+            );
+            update(
+                session,
+                "user_message_chunk",
+                image("image/png", FIXTURE_PNG),
+            );
+            update(
+                session,
+                "agent_thought_chunk",
+                image("image/png", FIXTURE_PNG),
+            );
+            let mut private = image("image/png", FIXTURE_PNG);
+            private["annotations"] = json!({"audience": ["assistant"]});
+            update(session, "agent_message_chunk", private);
+            self.update(
+                session,
+                json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": "typed-image-test",
+                    "content": [{ "type": "content", "content": image("image/png", FIXTURE_PNG) }]
+                }),
+            );
+            update(
+                session,
+                "agent_message_chunk",
+                image("image/png", FIXTURE_PNG),
+            );
+        }
+        self.chunk(session, "agent_message_chunk", "After the preview.");
     }
 
     fn script(&mut self, session_id: &str, cwd: &std::path::Path, text: &str) -> Step {

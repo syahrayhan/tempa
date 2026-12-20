@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub mod assistant_image;
 mod reply;
 mod sent_attachment;
 pub use reply::{

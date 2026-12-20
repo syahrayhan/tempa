@@ -484,7 +484,7 @@ impl Workspace {
                 if result.is_ok()
                     && let Some(recorder) = live.recorder.as_mut()
                 {
-                    recorder.prompt_dispatched();
+                    recorder.prompt_dispatched(native);
                 }
                 result
             }
@@ -538,6 +538,11 @@ impl Workspace {
         else {
             return;
         };
+        if let AgentEvent::AssistantImage { session_id, .. } = &event
+            && (live.native.as_ref() != Some(session_id) || live.stop_requested)
+        {
+            return;
+        }
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and
@@ -595,7 +600,7 @@ impl Workspace {
                     match send_prompt(&live.connection, session_id, &prompt, &images) {
                         Ok(()) => {
                             if let Some(recorder) = live.recorder.as_mut() {
-                                recorder.prompt_dispatched();
+                                recorder.prompt_dispatched(session_id);
                             }
                         }
                         Err(error) => {

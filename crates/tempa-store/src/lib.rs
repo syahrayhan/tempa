@@ -10,6 +10,7 @@
 //! Domain types come from `tempa-core` and are persisted as-is. Item ids,
 //! timestamps and run ordinals are supplied by the caller.
 
+mod assistant_images;
 mod convert;
 mod error;
 mod handoffs;

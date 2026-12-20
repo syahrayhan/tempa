@@ -32,6 +32,8 @@ const AUTH_REQUIRED_CODE: i64 = -32000;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_RPC_LINE: usize = 8 * 1024 * 1024;
+const IMAGE_ATTEMPTS_PER_PROMPT: u8 = 3;
 /// Most `session/list` pages [`AgentConnection::list_sessions`] follows.
 pub const LIST_PAGES: usize = 10;
 /// `session/update` kinds that carry conversation history. While a
@@ -82,6 +84,8 @@ pub struct ClientOptions {
     /// More directories the file requests may reach besides the session cwd,
     /// such as the other repositories of a multi-repo project.
     pub extra_roots: Vec<PathBuf>,
+    /// Permit bounded typed assistant images in the primary recorded chat.
+    pub assistant_images: bool,
 }
 
 impl Default for ClientOptions {
@@ -93,6 +97,7 @@ impl Default for ClientOptions {
             client_name: "tempa".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             extra_roots: Vec::new(),
+            assistant_images: false,
         }
     }
 }
@@ -111,6 +116,7 @@ enum Pending {
     },
     Prompt {
         session_id: String,
+        image_attempts: u8,
     },
     SetModel {
         session_id: String,
@@ -167,6 +173,9 @@ struct State {
     auth_methods: Vec<AuthMethod>,
     /// Sessions whose `session/load` history replay is being dropped.
     replaying: HashSet<String>,
+    /// Fresh native sessions with no outbound image input, never restored
+    /// sessions with unknown provenance. Scope is the live connection only.
+    image_sessions: HashSet<String>,
 }
 
 struct Core {
@@ -206,6 +215,40 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
             Some(String::from_utf8_lossy(&buf).into_owned())
         }
     }
+}
+
+/// Bound memory without treating the remainder of an oversized line as a
+/// fresh JSON-RPC message. Never expose discarded bytes as stderr or logs.
+fn read_rpc_line(reader: &mut impl BufRead, limit: usize) -> Option<String> {
+    let mut line = Vec::new();
+    let mut overflow = false;
+    loop {
+        let chunk = reader.fill_buf().ok()?;
+        if chunk.is_empty() {
+            if line.is_empty() || overflow {
+                return None;
+            }
+            break;
+        }
+        let end = chunk.iter().position(|&c| c == b'\n');
+        let count = end.map_or(chunk.len(), |i| i + 1);
+        if !overflow {
+            if line.len().saturating_add(count) <= limit {
+                line.extend_from_slice(&chunk[..count]);
+            } else {
+                overflow = true;
+                line.clear();
+            }
+        }
+        reader.consume(count);
+        if end.is_some() {
+            break;
+        }
+    }
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+    Some(String::from_utf8_lossy(&line).into_owned())
 }
 
 fn parse_params<T: DeserializeOwned>(params: Option<&Value>) -> Option<T> {
@@ -256,8 +299,12 @@ impl Core {
             "cwd": cwd,
             "mcpServers": mcp_servers_json(mcp_servers),
         });
-        if how == SessionRestore::Loaded {
-            lock(&self.state).replaying.insert(session_id.to_owned());
+        {
+            let mut state = lock(&self.state);
+            state.image_sessions.remove(session_id);
+            if how == SessionRestore::Loaded {
+                state.replaying.insert(session_id.to_owned());
+            }
         }
         let pending = Pending::Restore {
             how,
@@ -379,6 +426,10 @@ impl Core {
 
     fn handle_line(&self, line: &str) {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
+            // A malformed JSON frame may contain private encoded content.
+            if line.trim_start().starts_with(['{', '[']) {
+                return;
+            }
             self.emit(AgentEvent::Stderr {
                 line: line.to_owned(),
             });
@@ -396,6 +447,7 @@ impl Core {
 
     fn handle_notification(&self, method: &str, params: Option<&Value>) {
         if method == "auth/status_update" {
+            lock(&self.state).image_sessions.clear();
             self.clear_account_quota();
             return;
         }
@@ -411,11 +463,82 @@ impl Core {
             if self.is_replayed_history(params) {
                 return;
             }
+            if let Some(params) = params
+                && params
+                    .pointer("/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("agent_message_chunk")
+                && let Some(content) = params.pointer("/update/content")
+                && content.get("type").and_then(Value::as_str) == Some("image")
+            {
+                if let Some(session) = params.get("sessionId").and_then(Value::as_str) {
+                    self.handle_assistant_image(session, content);
+                }
+                return;
+            }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
                 self.emit(event);
             }
         } else {
             log::debug!("ignoring notification `{method}`");
+        }
+    }
+
+    /// Only an actual in-flight prompt in a new, text-only native session
+    /// may produce previews. Tool output, replies for another session,
+    /// user-image echoes and untrusted source locators never reach decoding.
+    fn handle_assistant_image(&self, session: &str, content: &Value) {
+        if !self.options.assistant_images || session.is_empty() || session.len() > 256 {
+            return;
+        }
+        if let Some(annotations) = content.get("annotations").filter(|value| !value.is_null()) {
+            let Some(fields) = annotations.as_object() else {
+                return;
+            };
+            if let Some(audience) = fields.get("audience").filter(|value| !value.is_null())
+                && !audience
+                    .as_array()
+                    .is_some_and(|roles| roles.iter().any(|role| role.as_str() == Some("user")))
+            {
+                return;
+            }
+        }
+        let request_id = {
+            let mut state = lock(&self.state);
+            if !state.image_sessions.contains(session) {
+                return;
+            }
+            let mut prompts = state
+                .pending
+                .iter_mut()
+                .filter_map(|(id, pending)| match pending {
+                    Pending::Prompt {
+                        session_id,
+                        image_attempts,
+                    } if session_id == session => Some((*id, image_attempts)),
+                    _ => None,
+                });
+            let Some((id, attempts)) = prompts.next() else {
+                return;
+            };
+            if prompts.next().is_some() || *attempts == 0 {
+                return;
+            }
+            *attempts -= 1;
+            id
+        };
+        let preview = content
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .zip(content.get("data").and_then(Value::as_str))
+            .and_then(|(mime, data)| tempa_core::assistant_image::normalize_image(mime, data));
+        // The UI may have cancelled or blocked the session during decode.
+        let state = lock(&self.state);
+        if state.image_sessions.contains(session) && state.pending.contains_key(&request_id) {
+            self.emit(AgentEvent::AssistantImage {
+                session_id: session.to_owned(),
+                preview,
+            });
         }
     }
 
@@ -553,7 +676,11 @@ impl Core {
                     Pending::Initialize(_) | Pending::Authenticate { .. }
                 )
             {
-                let methods = lock(&self.state).auth_methods.clone();
+                let methods = {
+                    let mut state = lock(&self.state);
+                    state.image_sessions.clear();
+                    state.auth_methods.clone()
+                };
                 self.emit(AgentEvent::AuthRequired { methods });
             }
             self.fail_pending(pending, format!("{text} (code {code})"));
@@ -572,9 +699,17 @@ impl Core {
             }
             Pending::NewSession { cwd } => match result.get("sessionId").and_then(Value::as_str) {
                 Some(session_id) => {
-                    lock(&self.state)
-                        .session_roots
-                        .insert(session_id.to_owned(), cwd);
+                    {
+                        let mut state = lock(&self.state);
+                        if state
+                            .session_roots
+                            .insert(session_id.to_owned(), cwd)
+                            .is_none()
+                            && self.options.assistant_images
+                        {
+                            state.image_sessions.insert(session_id.to_owned());
+                        }
+                    }
                     self.emit_session_started(session_id.to_owned(), &result);
                 }
                 None => self.emit(AgentEvent::Error {
@@ -626,10 +761,11 @@ impl Core {
                 }
             }
             Pending::Authenticate { method_id } => {
+                lock(&self.state).image_sessions.clear();
                 self.clear_account_quota();
                 self.emit(AgentEvent::Authenticated { method_id });
             }
-            Pending::Prompt { session_id } => {
+            Pending::Prompt { session_id, .. } => {
                 let stop_reason = result
                     .get("stopReason")
                     .and_then(Value::as_str)
@@ -665,7 +801,7 @@ impl Core {
             Pending::ListSessions(done) => {
                 let _ = done.send(Err(message));
             }
-            Pending::Prompt { session_id } => {
+            Pending::Prompt { session_id, .. } => {
                 self.emit(AgentEvent::Error { message });
                 self.emit(AgentEvent::PromptFinished {
                     session_id,
@@ -1267,11 +1403,21 @@ impl AgentConnection {
             })
             .collect();
         let params = json!({"sessionId": session_id, "prompt": prompt});
+        if blocks
+            .iter()
+            .any(|block| matches!(block, PromptBlock::Image { .. }))
+        {
+            // Don't retain input fingerprints or bytes. Once a native
+            // session received image input we cannot establish that a later
+            // image response is new output rather than an input echo.
+            lock(&self.core.state).image_sessions.remove(session_id);
+        }
         self.core.send_request(
             "session/prompt",
             params,
             Pending::Prompt {
                 session_id: session_id.to_owned(),
+                image_attempts: IMAGE_ATTEMPTS_PER_PROMPT,
             },
         )
     }
@@ -1339,6 +1485,9 @@ impl AgentConnection {
     pub fn cancel(&self, session_id: &str) -> Result<()> {
         let open: Vec<Value> = {
             let mut state = lock(&self.core.state);
+            // Drop any in-flight previews as soon as cancellation starts.
+            // Future prompts on this stopped native session stay text-only.
+            state.image_sessions.remove(session_id);
             let ids: Vec<String> = state
                 .permissions
                 .iter()
@@ -1424,7 +1573,7 @@ fn start_threads(
         .name("acp-reader".into())
         .spawn(move || {
             let mut reader = BufReader::new(stdout);
-            while let Some(line) = read_line(&mut reader) {
+            while let Some(line) = read_rpc_line(&mut reader, MAX_RPC_LINE) {
                 if !line.trim().is_empty() {
                     reader_core.handle_line(&line);
                 }
@@ -1457,6 +1606,15 @@ fn mcp_servers_json(servers: &[McpServerSpec]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_rpc_line_consumes_oversize_frame_and_keeps_next_message() {
+        let mut data =
+            BufReader::with_capacity(3, std::io::Cursor::new(b"Long first line\nnext\r\n"));
+        assert_eq!(read_rpc_line(&mut data, 7), Some(String::new()));
+        assert_eq!(read_rpc_line(&mut data, 7).as_deref(), Some("next"));
+        assert_eq!(read_rpc_line(&mut data, 7), None);
+    }
 
     #[test]
     fn handle_is_send_sync_and_clone() {
