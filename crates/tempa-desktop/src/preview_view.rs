@@ -4,6 +4,8 @@
 
 mod rich_data;
 
+mod native;
+
 use crate::motion::Button;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
@@ -51,6 +53,9 @@ pub enum PreviewEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
     Image,
+    Pdf,
+    Audio,
+    Video,
     Markdown,
     Html,
     Mermaid,
@@ -63,6 +68,9 @@ pub enum PreviewKind {
 impl PreviewKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Pdf => "PDF",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
             Self::Image => "Image",
             Self::Markdown => "Markdown",
             Self::Html => "HTML",
@@ -76,6 +84,8 @@ impl PreviewKind {
 
     fn icon(self) -> IconName {
         match self {
+            Self::Pdf => IconName::FileText,
+            Self::Audio | Self::Video => IconName::Play,
             Self::Image => IconName::Image,
             Self::Markdown => IconName::BookOpen,
             Self::Html => IconName::Globe,
@@ -95,7 +105,13 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "md" | "markdown" | "mdx" => PreviewKind::Markdown,
         "html" | "htm" => PreviewKind::Html,
         "mmd" | "mermaid" => PreviewKind::Mermaid,
-        "pdf" | "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
+        "pdf" => PreviewKind::Pdf,
+        "wav" | "aif" | "aiff" | "mp3" | "aac" | "m4a" | "flac" | "ogg" | "oga" | "opus"
+        | "caf" | "weba" => PreviewKind::Audio,
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpeg" | "mpg" | "ogv" | "3gp" => {
+            PreviewKind::Video
+        }
+        "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
         "csv" | "tsv" => PreviewKind::Table,
         "ipynb" => PreviewKind::Notebook,
         _ => PreviewKind::Code,
@@ -121,6 +137,17 @@ struct TextBody {
 enum Content {
     Loading,
     Failed(String),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Pdf {
+        bytes: Arc<Vec<u8>>,
+        image: Arc<Image>,
+        index: usize,
+        count: usize,
+    },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Media {
+        duration: Option<u64>,
+    },
     Image {
         image: Arc<Image>,
         format: &'static str,
@@ -160,6 +187,7 @@ pub struct PreviewView {
     status: Option<String>,
     /// Bumped by every load; older answers are dropped.
     revision: u64,
+    pdf_loading: bool,
     _load_task: Task<()>,
 }
 
@@ -182,6 +210,7 @@ impl PreviewView {
             zoom: None,
             status: None,
             revision: 0,
+            pdf_loading: false,
             _load_task: Task::ready(()),
         };
         if let Some(path) = initial_file {
@@ -205,6 +234,7 @@ impl PreviewView {
         self.file_size = None;
         self.zoom = None;
         self.status = None;
+        self.pdf_loading = false;
         self.revision += 1;
         let revision = self.revision;
         self._load_task = cx.spawn(async move |this, cx| {
@@ -398,6 +428,36 @@ impl PreviewView {
             .border_color(cx.theme().border);
         let facts = self.facts();
         match &self.content {
+            Content::Pdf { index, count, .. } => {
+                bar = bar
+                    .child(
+                        Button::new("pdf-previous")
+                            .small()
+                            .ghost()
+                            .label("Previous")
+                            .disabled(self.pdf_loading || *index <= 1)
+                            .on_click(cx.listener(|this, _, _, cx| this.pdf_step(false, cx))),
+                    )
+                    .child(div().text_sm().child(format!("Page {index} of {count}")))
+                    .child(
+                        Button::new("pdf-next")
+                            .small()
+                            .ghost()
+                            .label("Next")
+                            .disabled(self.pdf_loading || index >= count)
+                            .on_click(cx.listener(|this, _, _, cx| this.pdf_step(true, cx))),
+                    );
+            }
+            Content::Media { .. } => {
+                bar = bar.child(
+                    Button::new("preview-play")
+                        .small()
+                        .primary()
+                        .icon(IconName::Play)
+                        .label("Play in Tempa")
+                        .on_click(cx.listener(|this, _, window, cx| this.play_media(window, cx))),
+                );
+            }
             Content::Image { dims, .. } => {
                 let sized = dims.is_some();
                 let level = match self.zoom {
@@ -572,6 +632,8 @@ impl PreviewView {
     fn facts(&self) -> Option<String> {
         let mut parts = Vec::new();
         match &self.content {
+            Content::Media { duration: Some(s) } => parts.push(format!("{}:{:02}", s / 60, s % 60)),
+            Content::Media { .. } | Content::Pdf { .. } => {}
             Content::Image { format, dims, .. } => {
                 parts.push((*format).to_string());
                 if let Some((w, h)) = dims {
@@ -603,6 +665,15 @@ impl PreviewView {
         match &self.content {
             Content::Loading => centered("Loading\u{2026}", palette),
             Content::Failed(error) => centered(&format!("Can't preview file: {error}"), palette),
+            Content::Pdf { image, .. } => div()
+                .size_full()
+                .p_4()
+                .child(img(image.clone()).size_full())
+                .into_any_element(),
+            Content::Media { .. } => centered(
+                "Play this local file in Tempa to watch, listen, or seek.",
+                palette,
+            ),
             Content::Image { image, dims, .. } => match (self.zoom, dims) {
                 (Some(zoom), Some((w, h))) => h_flex()
                     .min_w_full()
@@ -819,6 +890,7 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
         Err(error) => return (0, Content::Failed(error.to_string())),
     };
     let content = match kind {
+        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
         PreviewKind::Image => load_image(path, size),
         PreviewKind::Markdown => read_text(path).map(|(text, cut)| Content::Markdown {
             body: text_body(&text, cut),
@@ -1434,7 +1506,10 @@ mod tests {
         assert_eq!(kind("a.HTM"), PreviewKind::Html);
         assert_eq!(kind("a.mmd"), PreviewKind::Mermaid);
         assert_eq!(kind("a.mermaid"), PreviewKind::Mermaid);
-        for name in ["a.pdf", "a.docx", "a.rtf", "a.odt", "a.epub"] {
+        assert_eq!(kind("p.PDF"), PreviewKind::Pdf);
+        assert_eq!(kind("tone.WAV"), PreviewKind::Audio);
+        assert_eq!(kind("clip.MP4"), PreviewKind::Video);
+        for name in ["a.docx", "a.rtf", "a.odt", "a.epub"] {
             assert_eq!(kind(name), PreviewKind::Document, "{name}");
         }
         assert_eq!(kind("a.CSV"), PreviewKind::Table);
