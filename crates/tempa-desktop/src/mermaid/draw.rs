@@ -16,6 +16,12 @@ pub(crate) fn render_inline(scene: &Arc<Scene>, palette: Palette) -> AnyElement 
     render_scene(scene, palette, "inline", true)
 }
 
+fn compact_overview(scene: &Scene) -> bool {
+    // Do not paint full-sized words into tiny shapes on long charts. Keep a
+    // readable sample of the labels below the overview, outside the drawing.
+    (720_f32 / scene.width).min(350. / scene.height) < 0.70
+}
+
 fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) -> AnyElement {
     let snapshot = scene.clone();
     let drawing = drawing(scene, palette, id, if inline { None } else { Some(1.) });
@@ -67,6 +73,27 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                 ),
         )
         .child(surface)
+        .when(inline && compact_overview(scene), |this| {
+            let names = scene
+                .nodes
+                .iter()
+                .map(|n| n.node.title.as_str())
+                .collect::<Vec<_>>();
+            let sample = match names.as_slice() {
+                [a, b, .., last] if names.len() > 3 => format!("{a} · {b} · … · {last}"),
+                _ => names.join(" · "),
+            };
+            this.child(
+                div()
+                    .id("inline-mermaid-overview-labels")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .child(div().truncate().child(format!("Nodes: {sample}"))),
+            )
+        })
         .into_any_element()
 }
 
@@ -77,6 +104,7 @@ pub(super) fn drawing(
     scale: Option<f32>,
 ) -> AnyElement {
     let painter = scene.clone();
+    let overview = scale.is_none() && compact_overview(scene);
     div()
         .id(format!("{id}-mermaid-diagram"))
         .test_support()
@@ -121,23 +149,28 @@ pub(super) fn drawing(
                         Shape::Box | Shape::Decision => 3.,
                     } * scale.unwrap_or(1.)));
             }
-            outline.child(
-                div()
-                    .w(relative(match node.node.shape {
-                        Shape::Decision => 0.60,
-                        Shape::Circle => 0.66,
-                        _ => 0.84,
-                    }))
-                    .text_center()
-                    .text_xs()
-                    .when_some(scale, |this, z| {
-                        this.text_size(px(12. * z)).line_height(px(15. * z))
-                    })
-                    .line_clamp(2)
-                    .child(node.node.title.clone()),
-            )
+            outline.overflow_hidden().when(!overview, |outline| {
+                outline.child(
+                    div()
+                        .w(relative(match node.node.shape {
+                            Shape::Decision => 0.60,
+                            Shape::Circle => 0.66,
+                            _ => 0.84,
+                        }))
+                        .text_center()
+                        .text_xs()
+                        .when_some(scale, |this, z| {
+                            this.text_size(px(12. * z)).line_height(px(15. * z))
+                        })
+                        .line_clamp(2)
+                        .child(node.node.title.clone()),
+                )
+            })
         }))
         .children(scene.edges.iter().enumerate().filter_map(|(idx, edge)| {
+            if overview {
+                return None;
+            }
             let label = edge.edge.title.as_ref()?;
             let width = (label.chars().count() as f32 * 7. + 14.).min(184.);
             Some(
