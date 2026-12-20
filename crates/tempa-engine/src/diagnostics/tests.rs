@@ -150,7 +150,8 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
     for line in log.lines() {
         let value: serde_json::Value = serde_json::from_str(line).unwrap();
         let record = value.as_object().unwrap();
-        let keys: Vec<_> = record.keys().map(String::as_str).collect();
+        let mut keys: Vec<_> = record.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             [
