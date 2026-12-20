@@ -473,7 +473,7 @@ mod tests {
             window.click("mermaid-zoom-actual", app);
             let actual = window.find("expanded-mermaid-diagram").bounds();
             assert!(actual.size.height > fit.size.height);
-            assert!(!window.find("mermaid-pan-down").disabled().unwrap());
+            assert_ne!(window.find("mermaid-pan-down").disabled(), Some(true));
             window.click("mermaid-pan-down", app);
             assert!(window.find("expanded-mermaid-diagram").bounds().top() < actual.top());
             window.click("mermaid-zoom-fit", app);
