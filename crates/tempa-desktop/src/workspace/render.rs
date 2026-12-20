@@ -2003,24 +2003,29 @@ impl Workspace {
         let first = steps[0].id.clone();
         let failures = trace_failures(steps);
         let summary = trace_summary(steps);
-        transcript_actions::disclosure(
+        let caption = h_flex()
+            .min_w_0()
+            .gap_1()
+            .text_color(palette.text_secondary)
+            .child(div().min_w_0().truncate().child(summary.clone()))
+            .when(failures > 0, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.removed)
+                        .child(format!("· {failures} failed")),
+                )
+            });
+        transcript_actions::activity_disclosure(
             SharedString::from(format!("trace-run-{first}")),
             if failures == 0 {
-                summary.clone()
+                summary
             } else {
                 format!("{summary} · {failures} failed")
             },
             !folded,
+            caption,
         )
-        .label(summary)
-        .text_color(palette.text_secondary)
-        .when(failures > 0, |this| {
-            this.child(
-                div()
-                    .text_color(palette.removed)
-                    .child(format!("· {failures} failed")),
-            )
-        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(open) = &mut this.open {
                 if let Some(i) = open.items.iter().position(|item| item.id == first) {
@@ -3610,28 +3615,10 @@ impl Workspace {
                 .get(self.agent_ix)
                 .map(|a| format!("Starting {}…", a.label))
                 .unwrap_or_else(|| "Starting agent…".to_owned());
-            rows.push(
-                row(h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Spinner::new().small())
-                    .child(label)
-                    .into_any_element())
-                .into_any_element(),
-            );
+            rows.push(row(transcript_actions::pending_status(label, cx)).into_any_element());
         }
         if open.running.is_some() && open.permission.is_none() {
-            rows.push(
-                row(h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Spinner::new().small())
-                    .child("Working")
-                    .into_any_element())
-                .into_any_element(),
-            );
+            rows.push(row(transcript_actions::pending_status("Working", cx)).into_any_element());
         }
         if let Some(permission) = &open.permission {
             rows.push(row(self.render_permission(permission, cx)).into_any_element());
