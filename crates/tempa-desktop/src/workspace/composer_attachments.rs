@@ -1,8 +1,9 @@
-//! Local previews for attachments that are still in the editor. This module
-//! never uploads data, changes the message, or starts a turn.
+//! One local viewer for composer chips and explicitly selected sent files.
+//! Opening a preview never changes a message, sends a turn or uploads data.
 use super::*;
 use crate::attachment_preview::{
-    Picture, PreviewResult, THUMB_EDGE, VIEW_EDGE, file_size, image_format, read_picture,
+    PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE, file_size,
+    image_format, read_picture, read_sent_preview, record_attachment,
 };
 use gpui_kit::{
     ObjectFit, StyledImage as _, Task,
@@ -11,6 +12,85 @@ use gpui_kit::{
 };
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use tempa_core::{SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments};
+
+pub(super) type AttachmentOrigins = HashMap<String, PickedAttachment>;
+
+pub(super) fn add_attachment(
+    files: &mut Vec<String>,
+    origins: &mut AttachmentOrigins,
+    path: &Path,
+    workdir: &Path,
+    pasted: bool,
+) {
+    let shown = attachment_label(path, workdir);
+    if !files.contains(&shown) {
+        let origin = if pasted {
+            PickedAttachment::pasted(path, workdir)
+        } else {
+            PickedAttachment::local(path, workdir)
+        };
+        if let Some(source) = origin {
+            origins.insert(shown.clone(), source);
+        }
+        files.push(shown);
+    }
+}
+
+/// Copy just the bounded chip selection for background validation; never
+/// tokenize the provider prompt or clone the whole composer draft.
+pub(super) struct AttachmentSelection {
+    entries: Vec<(String, Option<PickedAttachment>)>,
+    more: usize,
+}
+
+impl AttachmentSelection {
+    pub(super) fn from_draft(draft: &ComposerDraft) -> Self {
+        Self {
+            entries: draft
+                .files
+                .iter()
+                .take(SENT_ATTACHMENTS_LIMIT)
+                .map(|file| {
+                    (
+                        safe_label(&file_name(file)),
+                        draft.attachment_origins.get(file).cloned(),
+                    )
+                })
+                .collect(),
+            more: draft.files.len().saturating_sub(SENT_ATTACHMENTS_LIMIT),
+        }
+    }
+
+    pub(super) fn record(self, checkout: &Path) -> (Vec<SentAttachment>, usize) {
+        let entries = self
+            .entries
+            .into_iter()
+            .map(|(name, origin)| SentAttachment {
+                name,
+                locator: origin
+                    .as_ref()
+                    .and_then(|input| record_attachment(input, checkout)),
+            })
+            .collect();
+        (entries, self.more)
+    }
+}
+
+fn safe_label(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(160)
+        .collect();
+    if name.trim().is_empty() {
+        "Attachment".to_owned()
+    } else {
+        name
+    }
+}
 
 const THUMB_LIMIT: usize = 12;
 
@@ -22,20 +102,69 @@ pub(super) struct DraftAttachmentPreviews {
     viewer: Option<ActiveViewer>,
 }
 
-enum FullPreview {
-    Picture(Picture),
-    File { bytes: u64 },
-    Error(&'static str),
-}
-
 struct ViewerState {
     closed: Cell<bool>,
-    content: RefCell<Option<FullPreview>>,
+    content: RefCell<Option<PreviewResult<SentPreview>>>,
+}
+
+enum ViewerSource {
+    Draft { file: String },
+    Sent { item: ItemId, created_at: i64 },
+}
+
+struct ViewerScope {
+    thread: ThreadId,
+    workdir: PathBuf,
+    source: ViewerSource,
+}
+
+impl ViewerScope {
+    fn is_current(&self, workspace: &Workspace) -> bool {
+        let Some(open) = workspace.open.as_ref().filter(|open| {
+            workspace.panel == Panel::Chat
+                && open.thread.id == self.thread
+                && open.workdir == self.workdir
+        }) else {
+            return false;
+        };
+        match &self.source {
+            ViewerSource::Draft { file } => workspace.attached_files.contains(file),
+            ViewerSource::Sent { item, created_at } => {
+                find_sent_item(open, item, *created_at).is_some()
+            }
+        }
+    }
+}
+
+fn find_sent_item<'a>(open: &'a OpenThread, item: &ItemId, created_at: i64) -> Option<&'a Item> {
+    let first = open
+        .items
+        .partition_point(|row| row.created_at < created_at);
+    open.items[first..]
+        .iter()
+        .take_while(|row| row.created_at == created_at)
+        .find(|row| &row.id == item)
+}
+
+enum ViewerLoad {
+    Draft(PathBuf),
+    Sent(SentAttachmentLocator, PathBuf),
+}
+
+impl ViewerLoad {
+    fn read(self) -> PreviewResult<SentPreview> {
+        match self {
+            Self::Draft(path) if image_format(&path).is_some() => {
+                read_picture(&path, VIEW_EDGE).map(SentPreview::Picture)
+            }
+            Self::Draft(path) => file_size(&path).map(|bytes| SentPreview::File { bytes }),
+            Self::Sent(locator, workdir) => read_sent_preview(&locator, &workdir),
+        }
+    }
 }
 
 struct ActiveViewer {
-    thread: ThreadId,
-    file: String,
+    scope: ViewerScope,
     id: DialogId,
     state: Rc<ViewerState>,
     _load: Task<()>,
@@ -60,15 +189,17 @@ fn size_label(bytes: u64) -> String {
 impl Workspace {
     pub(super) fn sync_attachment_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = self.open.as_ref().filter(|_| self.panel == Panel::Chat);
+        let close_viewer = self
+            .attachment_previews
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.state.closed.get() || !viewer.scope.is_current(self));
         let previews = &mut self.attachment_previews;
-        if previews.viewer.as_ref().is_some_and(|viewer| {
-            viewer.state.closed.get()
-                || chat.is_none_or(|open| open.thread.id != viewer.thread)
-                || !self.attached_files.contains(&viewer.file)
-        }) && let Some(viewer) = previews.viewer.take()
-        {
+        if close_viewer && let Some(viewer) = previews.viewer.take() {
             let was_open = !viewer.state.closed.replace(true);
-            if let Some(FullPreview::Picture(picture)) = viewer.state.content.borrow_mut().take() {
+            if let Some(Ok(SentPreview::Picture(picture))) =
+                viewer.state.content.borrow_mut().take()
+            {
                 let _ = window.drop_image(picture.frame);
             }
             if was_open {
@@ -207,6 +338,7 @@ impl Workspace {
                                 .tooltip(format!("Remove {name}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.attached_files.retain(|file| file != &to_remove);
+                                    this.attachment_origins.remove(&to_remove);
                                     cx.notify();
                                 })),
                         )
@@ -215,17 +347,158 @@ impl Workspace {
         )
     }
 
+    pub(super) fn render_sent_attachments(
+        &self,
+        item: &Item,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let row = h_flex().mt_1().gap_1().flex_wrap();
+        let Some(saved) = SentAttachments::from_item(item, &open.thread.id) else {
+            // Old rows contain only a display/prompt string, never sufficient
+            // to authorize opening a file. Ordinary @mentions stay plain.
+            let raw = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
+            if !raw.starts_with('@') {
+                return None;
+            }
+            let bounded = raw.get(..raw.floor_char_boundary(raw.len().min(4096)))?;
+            let (first, _) = bounded.split_once("\n\n")?;
+            let looks_like_files = first.contains(['.', '/', '"']) && only_mentions(first);
+            return looks_like_files.then(|| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "sent-attachments-legacy-{}",
+                            item.id
+                        )))
+                        .test_support()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Original attachment preview unavailable"),
+                )
+                .into_any_element()
+            });
+        };
+        let row = row.children(saved.entries.into_iter().enumerate().map(|(ix, entry)| {
+            let name = safe_label(&entry.name);
+            let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
+            let Some(locator) = entry.locator else {
+                return div()
+                    .id(tag)
+                    .test_support()
+                    .rounded(cx.theme().radius)
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{name} · Preview unavailable"))
+                    .into_any_element();
+            };
+            let icon = if image_format(Path::new(&locator.relative_path)).is_some() {
+                IconName::Image
+            } else {
+                IconName::FileText
+            };
+            let item_id = item.id.clone();
+            let thread = open.thread.id.clone();
+            let created_at = item.created_at;
+            Button::new(tag)
+                .ghost()
+                .small()
+                .icon(icon)
+                .max_w(px(180.))
+                .min_w_0()
+                .accessibility_label(format!("Preview sent attachment {name}"))
+                .tooltip(format!("Preview {name} from this message"))
+                .child(div().min_w_0().truncate().text_xs().child(name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_sent_attachment(&thread, &item_id, created_at, ix, window, cx);
+                }))
+                .into_any_element()
+        }));
+        Some(
+            row.when(saved.more > 0, |row| {
+                row.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{} more · Preview unavailable", saved.more)),
+                )
+            })
+            .into_any_element(),
+        )
+    }
+
     fn open_attachment_preview(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_attachment_previews(window, cx);
         let Some(open) = &self.open else { return };
-        if self.attachment_previews.viewer.is_some()
-            || !self.attached_files.iter().any(|attached| attached == file)
-        {
+        let scope = ViewerScope {
+            thread: open.thread.id.clone(),
+            workdir: open.workdir.clone(),
+            source: ViewerSource::Draft {
+                file: file.to_owned(),
+            },
+        };
+        self.show_attachment_viewer(
+            scope,
+            file_name(file),
+            ViewerLoad::Draft(open.workdir.join(file)),
+            window,
+            cx,
+        );
+    }
+
+    fn open_sent_attachment(
+        &mut self,
+        thread: &ThreadId,
+        item: &ItemId,
+        created_at: i64,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref().filter(|open| &open.thread.id == thread) else {
+            return;
+        };
+        let Some(saved) = find_sent_item(open, item, created_at)
+            .and_then(|item| SentAttachments::from_item(item, thread))
+        else {
+            return;
+        };
+        let Some(entry) = saved.entries.into_iter().nth(ix) else {
+            return;
+        };
+        let Some(locator) = entry.locator else { return };
+        let scope = ViewerScope {
+            thread: thread.clone(),
+            workdir: open.workdir.clone(),
+            source: ViewerSource::Sent {
+                item: item.clone(),
+                created_at,
+            },
+        };
+        self.show_attachment_viewer(
+            scope,
+            safe_label(&entry.name),
+            ViewerLoad::Sent(locator, open.workdir.clone()),
+            window,
+            cx,
+        );
+    }
+
+    fn show_attachment_viewer(
+        &mut self,
+        scope: ViewerScope,
+        name: String,
+        source: ViewerLoad,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_attachment_previews(window, cx);
+        if self.attachment_previews.viewer.is_some() || !scope.is_current(self) {
             return;
         }
-        let path = open.workdir.join(file);
-        let thread = open.thread.id.clone();
-        let name = file_name(file);
+        let sent = matches!(scope.source, ViewerSource::Sent { .. });
         let state = Rc::new(ViewerState {
             closed: Cell::new(false),
             content: RefCell::new(None),
@@ -236,19 +509,23 @@ impl Workspace {
             let width = (size.width - px(64.)).clamp(px(280.), px(860.));
             let height = (size.height - px(188.)).clamp(px(122.), px(570.));
             let content = match &*view.content.borrow() {
-                Some(FullPreview::Picture(picture)) => v_flex().gap_1()
+                Some(Ok(SentPreview::Picture(picture))) => v_flex().gap_1()
                     .child(div().id("attachment-preview-image").test_support().bg(theme::palette(cx).inset)
                         .rounded(cx.theme().radius).w_full().h(height).child(
                             img(picture.frame.clone()).size_full().object_fit(ObjectFit::Contain)))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground)
                         .child(format!("{} × {} px", picture.width, picture.height)))
                     .into_any_element(),
-                Some(FullPreview::File { bytes }) => v_flex().id("attachment-preview-file").test_support().gap_1()
+                Some(Ok(SentPreview::File { bytes })) => v_flex().id("attachment-preview-file").test_support().gap_1()
                     .child(div().text_sm().child(format!("Local file · {}", size_label(*bytes))))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                        .child("This file can be attached. A preview of its contents isn't available here yet."))
+                        .child(if sent {
+                            "This viewer can’t show this file’s contents."
+                        } else {
+                            "This file can be attached. A preview of its contents isn't available here yet."
+                        }))
                     .into_any_element(),
-                Some(FullPreview::Error(error)) => div().id("attachment-preview-error").test_support()
+                Some(Err(error)) => div().id("attachment-preview-error").test_support()
                     .text_sm().child(*error).into_any_element(),
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
             };
@@ -260,32 +537,33 @@ impl Workspace {
             }).footer(
                 Button::new("close-attachment-preview").outline().small().label("Close preview")
                     .on_click(move |_, window, cx| {
-                        dismiss.closed.set(true);
-                        window.close_dialog(cx);
-                        window.refresh();
+                        if !dismiss.closed.replace(true) {
+                            window.close_dialog(cx);
+                            window.refresh();
+                        }
                     })
             )
         });
         let update = state.clone();
-        let load = cx.spawn_in(window, async move |_, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    if image_format(&path).is_some() {
-                        read_picture(&path, VIEW_EDGE).map(FullPreview::Picture)
-                    } else {
-                        file_size(&path).map(|bytes| FullPreview::File { bytes })
-                    }
-                    .unwrap_or_else(FullPreview::Error)
-                })
-                .await;
-            if !update.closed.get() {
-                *update.content.borrow_mut() = Some(result);
-                let _ = cx.update(|window, _| window.refresh());
-            }
+        let load = cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { source.read() }).await;
+            let _ = this.update_in(cx, |this, window, _| {
+                if !update.closed.get()
+                    && this
+                        .attachment_previews
+                        .viewer
+                        .as_ref()
+                        .is_some_and(|viewer| {
+                            Rc::ptr_eq(&viewer.state, &update) && viewer.scope.is_current(this)
+                        })
+                {
+                    *update.content.borrow_mut() = Some(result);
+                    window.refresh();
+                }
+            });
         });
         self.attachment_previews.viewer = Some(ActiveViewer {
-            thread,
-            file: file.to_owned(),
+            scope,
             id,
             state,
             _load: load,
@@ -302,6 +580,274 @@ mod tests {
         size,
         test::{TestQueryExt as _, TestWindowExt as _},
     };
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn sent_previews_use_explicit_selection_and_survive_database_reopen(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+        let checkout = project_dir.path().canonicalize().unwrap();
+        let photo = checkout.join("fixture.png");
+        let notes = checkout.join("notes.txt");
+        let outside = external_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("outside.txt");
+        image::RgbImage::from_pixel(56, 28, image::Rgb([16, 30, 44]))
+            .save(&photo)
+            .unwrap();
+        std::fs::write(&notes, "Synthetic note").unwrap();
+        std::fs::write(&outside, "Unrelated dummy document").unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(&checkout).unwrap();
+        let first = engine
+            .create_thread(&project.id, "First", Isolation::ProjectRoot)
+            .unwrap();
+        let other = engine
+            .create_thread(&project.id, "Other", Isolation::ProjectRoot)
+            .unwrap();
+        let stored = |kind, text: &str, at| Item {
+            id: ItemId::generate(),
+            thread_id: first.id.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind,
+            text: text.into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: at,
+        };
+        let assistant = stored(ItemKind::AssistantMessage, "Original assistant text", 1);
+        let legacy = stored(
+            ItemKind::UserMessage,
+            "@fixture.png\n\nLegacy attachment",
+            2,
+        );
+        engine.store().insert_item(&assistant).unwrap();
+        engine.store().insert_item(&legacy).unwrap();
+        let cache = serde_json::to_string(&SessionConfig::default()).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &cache,
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let first_window = cx.open_window(size(px(1300.), px(900.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(engine.clone(), data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.update_window(first_window.into(), |_, w, app| {
+            workspace.update(app, |ws, cx| {
+                ws.open_thread(&first.id, w, cx);
+                ws.agent_ix = ws
+                    .agents
+                    .iter()
+                    .position(|agent| agent.id == "tempa-demo")
+                    .unwrap();
+                let offline = &mut ws.agents[ws.agent_ix];
+                // The headless scheduler cannot receive callbacks from an
+                // ACP subprocess. Exercise the real Send planner up through
+                // local persistence, with connection failing offline.
+                offline.available = true;
+                offline.launch.program = data.path().join("not-installed").to_string_lossy().into();
+            });
+            w.render_frame(app);
+            assert!(
+                w.find(SharedString::from(format!(
+                    "sent-attachments-legacy-{}",
+                    legacy.id
+                )))
+                .visible()
+            );
+            w.click(
+                SharedString::from(format!("reply-action-{}", assistant.id)),
+                app,
+            );
+            w.click("attach", app);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| {
+            Some(vec![photo.clone(), notes.clone(), outside.clone()])
+        });
+        cx.run_until_parked();
+        cx.update_window(first_window.into(), |_, w, app| {
+            workspace.update(app, |ws, cx| {
+                assert_eq!(ws.attachment_origins.len(), 2);
+                ws.composer.update(cx, |editor, cx| {
+                    editor.set_value("Sent with local fixtures", w, cx)
+                });
+                let draft = ws.current_draft(cx);
+                let queued = ws.queue.push_draft(first.id.clone(), draft.clone());
+                ws.queue.pause(first.id.clone());
+                ws.clear_composer(w, cx);
+                ws.open_thread(&other.id, w, cx);
+                assert!(ws.current_draft(cx).is_empty());
+                ws.open_thread(&first.id, w, cx);
+                ws.edit_queued(queued, w, cx);
+                assert_eq!(ws.current_draft(cx), draft);
+            });
+            w.render_frame(app);
+            assert!(w.find_by_label("Preview fixture.png").visible());
+            assert!(engine.store().list_runs(&first.id).unwrap().is_empty());
+            w.click("send", app);
+        })
+        .unwrap();
+
+        let sent = (0..400)
+            .find_map(|_| {
+                cx.run_until_parked();
+                let result = engine
+                    .store()
+                    .list_items(&first.id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|item| {
+                        item.kind == ItemKind::UserMessage
+                            && item.text.ends_with("Sent with local fixtures")
+                    });
+                let settled = engine
+                    .store()
+                    .list_runs(&first.id)
+                    .unwrap()
+                    .iter()
+                    .any(|run| run.status != tempa_core::RunStatus::Running);
+                if !settled || result.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result
+            })
+            .expect("explicit composer send created a user item");
+        let attachments = SentAttachments::from_item(&sent, &first.id).unwrap();
+        assert!(attachments.entries[0].locator.is_some());
+        assert!(attachments.entries[1].locator.is_some());
+        assert_eq!(attachments.entries[2].name, "outside.txt");
+        assert!(attachments.entries[2].locator.is_none());
+        assert_eq!(
+            tempa_core::ReplyContext::from_detail(sent.detail.as_ref())
+                .unwrap()
+                .source_id,
+            assistant.id
+        );
+        let mut wrong_role = sent.clone();
+        wrong_role.kind = ItemKind::AssistantMessage;
+        assert!(SentAttachments::from_item(&wrong_role, &first.id).is_none());
+
+        let copied = engine
+            .store()
+            .copy_items_for_fork(&first.id, &sent.id, &other.id)
+            .unwrap();
+        let copied_sent = copied.iter().find(|item| item.text == sent.text).unwrap();
+        assert!(SentAttachments::from_item(copied_sent, &other.id).is_none());
+
+        // A different workspace instance reads only SQLite, not the first
+        // window's selected files or thumbnail cache.
+        let restored_engine = Engine::open(data.path()).unwrap();
+        let mut restored = None;
+        let second_window = cx.open_window(size(px(1300.), px(900.)), |window, app| {
+            let entity = app
+                .new(|cx| Workspace::new(restored_engine.clone(), data.path().into(), window, cx));
+            restored = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let restored = restored.unwrap();
+        let photo_chip = format!("sent-attachment-{}-0", sent.id);
+        let metadata_chip = format!("sent-attachment-{}-1", sent.id);
+        let external_chip = format!("sent-attachment-{}-2", sent.id);
+        let sent_marker = SharedString::from(format!("marker-{}", sent.id));
+        let run_count = engine.store().list_runs(&first.id).unwrap().len();
+        cx.update_window(second_window.into(), |_, w, app| {
+            restored.update(app, |ws, cx| {
+                ws.open_thread(&first.id, w, cx);
+                ws.composer
+                    .update(cx, |editor, cx| editor.set_value("Keep editing", w, cx));
+            });
+            w.render_frame(app);
+            // The bundled mock may stream enough output for the sent row to
+            // be above the viewport. Use the real transcript marker to find it.
+            if w.try_find(SharedString::from(photo_chip.clone()))
+                .is_none_or(|el| !el.visible())
+            {
+                w.click(sent_marker.clone(), app);
+            }
+        })
+        .unwrap();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        cx.update_window(second_window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find(SharedString::from(external_chip.clone())).visible());
+            assert!(
+                w.try_find_by_label("Preview sent attachment outside.txt")
+                    .is_none()
+            );
+            assert!(
+                w.find_by_label("Preview sent attachment fixture.png")
+                    .visible()
+            );
+            w.click(SharedString::from(photo_chip.clone()), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(second_window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find("attachment-preview-image").visible());
+            w.press("escape", app);
+            assert!(!w.has_active_dialog(app));
+            assert_eq!(restored.read(app).current_draft(app).text, "Keep editing");
+            assert!(restored.read(app).current_draft(app).files.is_empty());
+            w.click(SharedString::from(metadata_chip.clone()), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(second_window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find("attachment-preview-file").visible());
+            // A pending result or open dialog cannot survive a thread switch.
+            restored.update(app, |ws, cx| ws.open_thread(&other.id, w, cx));
+            w.render_frame(app);
+            assert!(
+                w.try_find_by_label("Preview sent attachment fixture.png")
+                    .is_none()
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::fs::remove_file(&photo).unwrap();
+        cx.update_window(second_window.into(), |_, w, app| {
+            assert!(!w.has_active_dialog(app));
+            restored.update(app, |ws, cx| ws.open_thread(&first.id, w, cx));
+            w.render_frame(app);
+            w.click(SharedString::from(photo_chip.clone()), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(second_window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find("attachment-preview-error").visible());
+            assert!(w.try_find("attachment-preview-image").is_none());
+            assert_eq!(restored.read(app).current_draft(app).text, "Keep editing");
+            assert_eq!(
+                engine.store().list_runs(&first.id).unwrap().len(),
+                run_count
+            );
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn previews_picked_pasted_and_dropped_files_without_sending(cx: &mut gpui_kit::TestAppContext) {
@@ -451,6 +997,11 @@ mod tests {
                     .starts_with("pasted-")
             );
             assert!(workspace.read(app).attachment_previews.thumbnails[&pasted].is_ok());
+            #[cfg(unix)]
+            assert!(
+                record_attachment(&workspace.read(app).attachment_origins[&pasted], &root,)
+                    .is_some()
+            );
             workspace.update(app, |this, cx| {
                 this.open_thread(&other.id, w, cx);
                 assert!(this.current_draft(cx).files.is_empty());

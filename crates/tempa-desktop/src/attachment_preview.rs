@@ -68,10 +68,13 @@ fn local_file(path: &Path) -> PreviewResult<File> {
 
 pub(crate) fn read_picture(path: &Path, edge: u32) -> PreviewResult<Picture> {
     let format = image_format(path).ok_or("This image format can't be previewed.")?;
+    read_open_picture(local_file(path)?, format, edge)
+}
+
+fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
     let _permit = DECODE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let file = local_file(path)?;
     if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
         return Err("Image is too large to preview (limit: 16 MB).");
     }
@@ -119,6 +122,219 @@ pub(crate) fn read_picture(path: &Path, edge: u32) -> PreviewResult<Picture> {
     })
 }
 
+/// Paths recorded by actual attachment controls, never inferred from prompt
+/// text, provider responses, or a persisted absolute pathname.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickedAttachment {
+    checkout: std::path::PathBuf,
+    source: tempa_core::AttachmentRoot,
+    relative: String,
+}
+
+pub(crate) fn pasted_root() -> std::path::PathBuf {
+    std::env::temp_dir().join("tempa-pasted")
+}
+
+fn relative_path(path: &str) -> Option<&Path> {
+    let relative = Path::new(path);
+    (path.len() <= 1024
+        && !relative.has_root()
+        && path.split('/').count() <= 24
+        && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+    .then_some(relative)
+}
+
+impl PickedAttachment {
+    pub(crate) fn local(path: &Path, checkout: &Path) -> Option<Self> {
+        Self::from_path(
+            path,
+            checkout,
+            checkout,
+            tempa_core::AttachmentRoot::Checkout,
+        )
+    }
+
+    pub(crate) fn pasted(path: &Path, checkout: &Path) -> Option<Self> {
+        Self::from_path(
+            path,
+            checkout,
+            &pasted_root(),
+            tempa_core::AttachmentRoot::Pasted,
+        )
+    }
+
+    fn from_path(
+        path: &Path,
+        checkout: &Path,
+        root: &Path,
+        source: tempa_core::AttachmentRoot,
+    ) -> Option<Self> {
+        let relative = path.strip_prefix(root).ok()?.to_str()?;
+        relative_path(relative)?;
+        Some(Self {
+            checkout: checkout.to_owned(),
+            source,
+            relative: relative.to_owned(),
+        })
+    }
+}
+
+pub(crate) enum SentPreview {
+    Picture(Picture),
+    File { bytes: u64 },
+}
+
+pub(crate) use sent_local::{record as record_attachment, view as read_sent_preview};
+
+#[cfg(unix)]
+mod sent_local {
+    use super::*;
+    use rustix::fs::{self as posix, AtFlags, FileType, Mode, OFlags, Stat};
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Component;
+    use tempa_core::{AttachmentRoot, AttachmentVersion, SentAttachmentLocator};
+
+    const MISSING: &str = "The original attachment is no longer available in this chat.";
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    fn directory(path: &Path) -> Option<File> {
+        let fd = posix::open(path, DIRECTORY, Mode::empty()).ok()?;
+        Some(fd.into())
+    }
+
+    fn directory_id(dir: &File) -> Option<(u64, u64)> {
+        let data = dir.metadata().ok()?;
+        Some((data.dev(), data.ino()))
+    }
+
+    fn regular_entry(
+        root: File,
+        relative: &Path,
+    ) -> Option<(File, &std::ffi::OsStr, AttachmentVersion)> {
+        let mut dir = root;
+        let mut parts = relative.components().peekable();
+        let device = dir.metadata().ok()?.dev();
+        while let Some(Component::Normal(name)) = parts.next() {
+            if parts.peek().is_none() {
+                let st = posix::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+                let file_version = version(st)?;
+                return (file_version.device == device).then_some((dir, name, file_version));
+            }
+            dir = posix::openat(&dir, name, DIRECTORY, Mode::empty())
+                .ok()?
+                .into();
+            if dir.metadata().ok()?.dev() != device {
+                return None;
+            }
+        }
+        None
+    }
+
+    // The raw integer widths differ between Unix targets.
+    #[allow(clippy::unnecessary_cast)]
+    fn version(st: Stat) -> Option<AttachmentVersion> {
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || st.st_nlink != 1 {
+            return None;
+        }
+        Some(AttachmentVersion {
+            device: st.st_dev as u64,
+            inode: st.st_ino as u64,
+            bytes: u64::try_from(st.st_size).ok()?,
+            modified: (st.st_mtime as i64, st.st_mtime_nsec as i64),
+            changed: (st.st_ctime as i64, st.st_ctime_nsec as i64),
+        })
+    }
+
+    fn location(root: AttachmentRoot, checkout: File) -> Option<File> {
+        match root {
+            AttachmentRoot::Checkout => Some(checkout),
+            AttachmentRoot::Pasted => directory(&pasted_root()),
+        }
+    }
+
+    pub(crate) fn record(
+        input: &PickedAttachment,
+        workdir: &Path,
+    ) -> Option<SentAttachmentLocator> {
+        if input.checkout != workdir {
+            return None;
+        }
+        let checkout = directory(workdir)?;
+        let checkout_id = directory_id(&checkout)?;
+        let source = location(input.source, checkout)?;
+        let directory_id = directory_id(&source)?;
+        let (_, _, original) = regular_entry(source, relative_path(&input.relative)?)?;
+        Some(SentAttachmentLocator {
+            root: input.source,
+            relative_path: input.relative.clone(),
+            checkout_id,
+            directory_id,
+            original,
+        })
+    }
+
+    pub(crate) fn view(
+        locator: &SentAttachmentLocator,
+        workdir: &Path,
+    ) -> PreviewResult<SentPreview> {
+        // Anchor walks to the same opened directories. Never follow child
+        // symlinks or reopen a pathname after validating its identity.
+        let checkout = directory(workdir).ok_or(MISSING)?;
+        if directory_id(&checkout) != Some(locator.checkout_id) {
+            return Err(MISSING);
+        }
+        let root = location(locator.root, checkout).ok_or(MISSING)?;
+        if directory_id(&root) != Some(locator.directory_id) {
+            return Err(MISSING);
+        }
+        let relative = relative_path(&locator.relative_path).ok_or(MISSING)?;
+        let (parent, name, current) = regular_entry(root, relative).ok_or(MISSING)?;
+        if current != locator.original {
+            return Err(MISSING);
+        }
+        let Some(format) = image_format(relative) else {
+            // Other formats have the same metadata-only viewer as the draft.
+            return Ok(SentPreview::File {
+                bytes: current.bytes,
+            });
+        };
+        let fd = posix::openat(
+            &parent,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| MISSING)?;
+        if posix::fstat(&fd).ok().and_then(version).as_ref() != Some(&locator.original) {
+            return Err(MISSING);
+        }
+        // Drop the decoded result if an in-place edit raced the read.
+        let file: File = fd.into();
+        let result = read_open_picture(file.try_clone().map_err(|_| MISSING)?, format, VIEW_EDGE);
+        if posix::fstat(&file).ok().and_then(version).as_ref() != Some(&locator.original) {
+            return Err(MISSING);
+        }
+        result.map(SentPreview::Picture)
+    }
+}
+
+#[cfg(not(unix))]
+mod sent_local {
+    use super::*;
+    use tempa_core::SentAttachmentLocator;
+
+    pub(crate) fn record(_: &PickedAttachment, _: &Path) -> Option<SentAttachmentLocator> {
+        None
+    }
+
+    pub(crate) fn view(_: &SentAttachmentLocator, _: &Path) -> PreviewResult<SentPreview> {
+        Err("The original attachment is no longer available in this chat.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +363,65 @@ mod tests {
         );
         fs::remove_file(&path).unwrap();
         assert!(read_picture(&path, 80).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sent_preview_checks_original_file_and_both_checkout_boundaries() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let a = root.join("first");
+        let b = root.join("other");
+        let outside = root.join("outside");
+        for path in [&a, &b, &outside] {
+            fs::create_dir(path).unwrap();
+            fs::create_dir(path.join("nested")).unwrap();
+            image::RgbImage::from_pixel(24, 12, image::Rgb([15, 25, 35]))
+                .save(path.join("nested/photo.png"))
+                .unwrap();
+        }
+        let photo = a.join("nested/photo.png");
+        let original = PickedAttachment::local(&photo, &a).unwrap();
+        let recorded = record_attachment(&original, &a).unwrap();
+        assert!(
+            matches!(read_sent_preview(&recorded, &a), Ok(SentPreview::Picture(p))
+            if (p.width, p.height) == (24, 12))
+        );
+        assert!(read_sent_preview(&recorded, &b).is_err());
+        assert!(record_attachment(&original, &b).is_none());
+        assert!(PickedAttachment::local(&outside.join("nested/photo.png"), &a).is_none());
+
+        // A harmless text file has metadata only. Changing it in place
+        // doesn't show a different version under the old message.
+        let notes = a.join("notes.txt");
+        fs::write(&notes, "Notes").unwrap();
+        let notes_recorded =
+            record_attachment(&PickedAttachment::local(&notes, &a).unwrap(), &a).unwrap();
+        assert!(matches!(
+            read_sent_preview(&notes_recorded, &a),
+            Ok(SentPreview::File { bytes: 5 })
+        ));
+        fs::write(&notes, "Revised notes").unwrap();
+        assert!(read_sent_preview(&notes_recorded, &a).is_err());
+
+        // Local links never qualify, including a linked parent directory.
+        let linked = a.join("shortcut.png");
+        std::os::unix::fs::symlink(outside.join("nested/photo.png"), &linked).unwrap();
+        assert!(record_attachment(&PickedAttachment::local(&linked, &a).unwrap(), &a).is_none());
+        let linked_dir = a.join("shortcut");
+        std::os::unix::fs::symlink(outside.join("nested"), &linked_dir).unwrap();
+        assert!(
+            record_attachment(
+                &PickedAttachment::local(&linked_dir.join("photo.png"), &a).unwrap(),
+                &a,
+            )
+            .is_none()
+        );
+        let hardlink = a.join("duplicate.png");
+        fs::hard_link(outside.join("nested/photo.png"), &hardlink).unwrap();
+        assert!(record_attachment(&PickedAttachment::local(&hardlink, &a).unwrap(), &a).is_none());
+        fs::remove_file(photo).unwrap();
+        assert!(read_sent_preview(&recorded, &a).is_err());
     }
 
     #[cfg(unix)]

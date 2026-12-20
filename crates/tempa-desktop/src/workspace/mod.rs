@@ -409,6 +409,7 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
+    attachment_origins: composer_attachments::AttachmentOrigins,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -800,6 +801,7 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
+            attachment_origins: Default::default(),
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
