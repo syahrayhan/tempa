@@ -38,6 +38,7 @@ mod ci_fix;
 mod compare;
 mod conflicts;
 mod demo;
+pub mod diagnostics;
 mod engine;
 mod error;
 pub mod file_log;
