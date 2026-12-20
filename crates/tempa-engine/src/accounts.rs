@@ -308,6 +308,43 @@ impl Engine {
         }
     }
 
+    fn reject_managed_account_override(&self, provider: &str) -> Result<()> {
+        if self.settings()?.provider_overrides.iter().any(|o| {
+            o.provider_id == provider
+                && (o
+                    .binary_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+                    || !o.extra_args.is_empty())
+        }) {
+            return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
+        }
+        Ok(())
+    }
+
+    /// Resolve the built-in vendor CLI again; a stale or overridden caller
+    /// cannot send a logout command into an arbitrary executable.
+    fn managed_logout_cli(&self, provider: &str, supplied: Option<&Path>) -> Result<PathBuf> {
+        self.reject_managed_account_override(provider)?;
+        let preset = tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == provider)
+            .ok_or_else(|| {
+                Error::Invalid("No built-in sign-out command for this provider.".into())
+            })?;
+        let official = tempa_acp::resolve_program(&preset.cli)
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or_else(|| {
+                Error::Invalid(
+                    "The built-in provider CLI is unavailable. The profile was kept.".into(),
+                )
+            })?;
+        if supplied.and_then(|p| p.canonicalize().ok()).as_ref() != Some(&official) {
+            return Err(Error::Invalid("The sign-out command does not match the built-in provider CLI. Refresh Settings and try again.".into()));
+        }
+        Ok(official)
+    }
+
     /// Refuse named managed profiles with nonstandard launch configuration.
     /// Also check the current settings, so an earlier choice cannot outlive a
     /// subsequent override edit. AGY requires a reviewed runtime receipt.
@@ -327,16 +364,7 @@ impl Engine {
             return Ok(launch);
         };
         self.ensure_current_account(choice)?;
-        if self.settings()?.provider_overrides.iter().any(|o| {
-            o.provider_id == choice.provider
-                && (o
-                    .binary_path
-                    .as_deref()
-                    .is_some_and(|p| !p.trim().is_empty())
-                    || !o.extra_args.is_empty())
-        }) {
-            return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
-        }
+        self.reject_managed_account_override(&choice.provider)?;
         let home = self.provider_account_dir(account)?;
         let Some(mut preset) = tempa_acp::presets()
             .into_iter()
@@ -470,6 +498,12 @@ impl Engine {
         cli: Option<&Path>,
         preferred_fallbacks: &[String],
     ) -> Result<()> {
+        // Check before reserving: refusing a custom command must not drain
+        // even the targeted profile's idle processes.
+        let managed = matches!(provider, "codex" | "claude-code");
+        let built_in_cli = managed
+            .then(|| self.managed_logout_cli(provider, cli))
+            .transpose()?;
         let _reservation = self.reserve_disconnect(provider, id)?;
         let book = self.account_book()?;
         let account = book
@@ -489,7 +523,10 @@ impl Engine {
             mode: tempa_acp::AuthMode::OfficialCli,
         };
         // Antigravity only removes its isolated on-disk login, so no binary is needed.
-        let cli = match cli {
+        if managed {
+            self.reject_managed_account_override(provider)?;
+        }
+        let cli = match built_in_cli.as_deref().or(cli) {
             Some(cli) => cli,
             None if provider == "antigravity" => Path::new("agy"),
             None => return Err(Error::Invalid(
@@ -939,33 +976,54 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn named_vendor_logout_failure_leaves_the_profile_and_exact_scope_for_retry() {
+    fn named_vendor_logout_rejects_wrong_binary_and_override_without_touching_other_profiles() {
         use std::os::unix::fs::PermissionsExt as _;
         let (d, engine) = engine();
-        let cli = d.path().join("fake-vendor");
-        std::fs::write(&cli, "#!/bin/sh\ncase ${CODEX_HOME:-$CLAUDE_CONFIG_DIR} in */accounts/*) exit 42;; *) exit 2;; esac\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fake = d.path().join("fake-vendor");
+        let ran = d.path().join("fake-must-not-run");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\n: > '{}'\nexit 0\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
         for provider in ["codex", "claude-code"] {
-            let account = engine.add_provider_account(provider, "Mine").unwrap();
-            let dir = engine.provider_account_dir(&account).unwrap();
+            let first = engine.add_provider_account(provider, "First").unwrap();
+            let other = engine.add_provider_account(provider, "Other").unwrap();
+            let other_use = engine.use_provider_profile(provider, &other.id).unwrap();
+            let first_dir = engine.provider_account_dir(&first).unwrap();
+            let other_dir = engine.provider_account_dir(&other).unwrap();
+            std::fs::write(other_dir.join("fixture-kept"), "unchanged").unwrap();
             assert!(
                 engine
-                    .disconnect_provider_account(provider, &account.id, Some(&cli), &[])
-                    .unwrap_err()
-                    .to_string()
-                    .contains("42")
+                    .disconnect_provider_account(provider, &first.id, Some(&fake), &[])
+                    .is_err()
             );
-            assert_eq!(engine.provider_accounts(provider).unwrap(), [account]);
-            assert!(dir.is_dir());
+            let mut settings = engine.settings().unwrap();
+            settings.provider_overrides.push(crate::ProviderOverride {
+                provider_id: provider.into(),
+                binary_path: Some(fake.to_string_lossy().into_owned()),
+                extra_args: Vec::new(),
+            });
+            engine.save_settings(&settings).unwrap();
+            let error = engine
+                .disconnect_provider_account(provider, &first.id, Some(&fake), &[])
+                .unwrap_err();
+            assert!(error.to_string().contains("overrides"));
+            assert_eq!(engine.provider_accounts(provider).unwrap().len(), 2);
+            assert_eq!(
+                engine.active_provider_account(provider).unwrap().as_ref(),
+                Some(&first)
+            );
+            assert!(first_dir.is_dir());
+            assert_eq!(
+                std::fs::read_to_string(other_dir.join("fixture-kept")).unwrap(),
+                "unchanged"
+            );
+            assert!(engine.provider_profile_busy(provider, &other.id).unwrap());
+            drop(other_use);
         }
-        std::fs::write(&cli, "#!/bin/sh\ncase ${CODEX_HOME:-$CLAUDE_CONFIG_DIR} in */accounts/*) exit 0;; *) exit 2;; esac\n").unwrap();
-        for provider in ["codex", "claude-code"] {
-            let account = engine.provider_accounts(provider).unwrap().pop().unwrap();
-            engine
-                .disconnect_provider_account(provider, &account.id, Some(&cli), &[])
-                .unwrap();
-            assert!(engine.provider_accounts(provider).unwrap().is_empty());
-        }
+        assert!(!ran.exists());
     }
 
     #[test]

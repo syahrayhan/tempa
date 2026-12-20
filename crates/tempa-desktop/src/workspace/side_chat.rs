@@ -44,6 +44,17 @@ impl SideChat {
     fn note(&mut self, text: impl Into<String>) {
         self.entries.push(SideEntry::Note(text.into()));
     }
+
+    fn retire_connection(&mut self) {
+        self.pending = None;
+        self.native = None;
+        self.busy = false;
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(connection) = self.connection.take() {
+            connection.shutdown();
+        }
+        self.profile_use = None;
+    }
 }
 
 type SideStart = (
@@ -378,20 +389,16 @@ impl Workspace {
                 }
             }
             AgentEvent::SessionStarted { .. }
-                if chat
-                    .scoped_origin
-                    .as_ref()
-                    .is_some_and(|o| o.revision != self.quota_profile_revision)
-                    || !self
-                        .providers
-                        .all
-                        .iter()
-                        .any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) =>
+                if !self.providers.all.iter().any(|choice| {
+                    choice.provider_scope() == chat.scope
+                        && self.providers.permits(choice)
+                        && chat.scoped_origin
+                            == ScopedProcessOrigin::of(choice, self.quota_profile_revision)
+                        && (choice.account_id().is_none() || chat.profile_use.is_some())
+                }) =>
             {
-                chat.pending = None;
-                chat.busy = false;
+                chat.retire_connection();
                 chat.note("Provider disconnected before the question was sent.");
-                connection.shutdown();
             }
             AgentEvent::SessionStarted { session_id } => {
                 chat.native = Some(session_id.clone());
@@ -439,9 +446,11 @@ impl Workspace {
                 chat.note(message);
             }
             AgentEvent::AuthRequired { .. } => {
-                chat.busy = false;
+                // Never keep a question from a rejected session for a later
+                // event: this also invalidates that connection's event generation.
+                chat.retire_connection();
                 chat.note(format!(
-                    "{} needs you to sign in. Send a message in the chat first.",
+                    "{} needs you to sign in again in Settings → Providers. No question was sent.",
                     chat.agent_label
                 ));
             }
@@ -665,5 +674,149 @@ fn set_side_mode(connection: &AgentConnection, session_id: &str, config: &Sessio
         && config.current_mode_id.as_deref() != Some(mode.as_str())
     {
         let _ = connection.set_mode(session_id, mode);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use gpui_kit::{base::Root, size};
+
+    #[gpui_kit::test]
+    fn auth_required_retires_side_connection_and_late_session_started_cannot_send(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let project_root = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(project_root.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Side fixture", Isolation::ProjectRoot)
+            .unwrap();
+        let account = engine.add_provider_account("codex", "Fixture").unwrap();
+        let choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|c| c.provider == "codex" && c.account_id() == Some(&account.id))
+            .unwrap();
+        let sent = data.path().join("side-prompt-must-not-be-sent");
+        let spawn = || {
+            let script = r#"IFS= read -r init || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+while IFS= read -r req; do
+  case "$req" in *'"method":"session/prompt"'*) printf '%s\n' 'unexpected' > "$1";; esac
+done"#;
+            AgentConnection::spawn(
+                tempa_acp::AgentLaunch {
+                    name: "offline side fixture".into(),
+                    program: "/bin/sh".into(),
+                    args: vec![
+                        "-c".into(),
+                        script.into(),
+                        "fixture".into(),
+                        sent.to_string_lossy().into_owned(),
+                    ],
+                    ..Default::default()
+                },
+                project_root.path().into(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let (old_conn, _old_events) = spawn();
+        let (other_conn, _other_events) = spawn();
+        cx.update(gpui_kit::init);
+        let for_ws = engine.clone();
+        let mut workspace = None;
+        let frame = cx.open_window(size(px(1080.), px(720.)), |window, app| {
+            let view = app.new(|cx| Workspace::new(for_ws, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        cx.update_window(frame.into(), |_, _, app| {
+            workspace.unwrap().update(app, |ws, cx| {
+                ws.providers
+                    .all
+                    .iter_mut()
+                    .filter(|c| c.provider_scope() == choice.provider_scope())
+                    .for_each(|c| c.available = true);
+                ws.provider_auth_changed(
+                    "codex",
+                    Some(&account.id),
+                    Some(&tempa_acp::AuthStatus::SignedIn { detail: None }),
+                    cx,
+                );
+                assert!(
+                    ws.agents
+                        .iter()
+                        .any(|c| c.provider_scope() == choice.provider_scope())
+                );
+                let mut origin = choice.clone();
+                origin.available = true;
+                let old = 17;
+                let chat = |connection, generation, profile_use| SideChat {
+                    agent_label: "Fixture".into(),
+                    scope: choice.provider_scope(),
+                    scoped_origin: ScopedProcessOrigin::of(&origin, ws.quota_profile_revision),
+                    profile_use,
+                    connection: Some(connection),
+                    generation,
+                    native: None,
+                    pending: Some("old pending synthetic question".into()),
+                    busy: true,
+                    entries: Vec::new(),
+                    tool_kinds: HashMap::new(),
+                    model: None,
+                    scroll: ScrollHandle::new(),
+                };
+                let lease = engine.use_provider_profile("codex", &account.id).unwrap();
+                let first = chat(old_conn, old, Some(lease));
+                let no_lease = chat(other_conn, old + 10, None);
+                ws.side_chats.insert(thread.id.clone(), first);
+                assert!(engine.provider_profile_busy("codex", &account.id).unwrap());
+                ws.on_side_event(
+                    &thread.id,
+                    old,
+                    AgentEvent::AuthRequired {
+                        methods: Vec::new(),
+                    },
+                    cx,
+                );
+                assert!(!engine.provider_profile_busy("codex", &account.id).unwrap());
+                ws.on_side_event(
+                    &thread.id,
+                    old,
+                    AgentEvent::SessionStarted {
+                        session_id: "late native".into(),
+                    },
+                    cx,
+                );
+                let retired = ws.side_chats.get(&thread.id).unwrap();
+                assert!(
+                    retired.connection.is_none()
+                        && retired.pending.is_none()
+                        && retired.native.is_none()
+                );
+                assert_ne!(retired.generation, old);
+
+                ws.side_chats.insert(thread.id.clone(), no_lease);
+                ws.on_side_event(
+                    &thread.id,
+                    old + 10,
+                    AgentEvent::SessionStarted {
+                        session_id: "current but unleased".into(),
+                    },
+                    cx,
+                );
+                let retired = ws.side_chats.get(&thread.id).unwrap();
+                assert!(
+                    retired.connection.is_none()
+                        && retired.pending.is_none()
+                        && retired.native.is_none()
+                );
+            });
+        })
+        .unwrap();
+        assert!(!sent.exists());
     }
 }

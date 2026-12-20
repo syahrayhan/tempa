@@ -948,6 +948,13 @@ impl SettingsView {
             self.editing_account_label = None;
         }
         let cli = self.known_cli(&account.provider_id);
+        if account.provider_id != "antigravity"
+            && let Some(reason) = self.named_profile_blocker(&account.provider_id, cli.as_deref())
+        {
+            self.notice = Some(reason.into());
+            cx.notify();
+            return;
+        }
         let fallback: Vec<_> = self
             .accounts
             .get(&account.provider_id)
@@ -1832,7 +1839,7 @@ impl SettingsView {
             && !signing_out
             && !auth_in_flight
             && !in_use
-            && (cli.is_some() || account.provider_id == "antigravity");
+            && (account.provider_id == "antigravity" || (cli.is_some() && blocker.is_none()));
         let editing = self.editing_account_label.as_ref().is_some_and(|other| {
             other.id == account.id && other.provider_id == account.provider_id
         });
