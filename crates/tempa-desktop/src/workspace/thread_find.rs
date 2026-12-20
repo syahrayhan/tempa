@@ -375,9 +375,19 @@ mod tests {
             w.press(shortcut(), app);
             w.render_frame(app);
             assert!(view.read(app).find_input.focus_handle(app).is_focused(w));
-            let list = view.read(app).transcript_scroll.clone();
             w.input("néedLE", app);
+            assert_eq!(
+                view.read(app).find_input.read(app).value().as_ref(),
+                "néedLE"
+            );
+        })
+        .unwrap();
+        // InputEvent::Change is delivered after the borrowed window update.
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, app| {
             w.render_frame(app);
+            let list = view.read(app).transcript_scroll.clone();
+            assert_eq!(view.read(app).thread_find.as_ref().unwrap().query, "néedle");
             assert_eq!(
                 view.read(app)
                     .thread_find
