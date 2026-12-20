@@ -461,6 +461,8 @@ pub struct AppSettings {
     pub notification_sound: bool,
     pub power_profile: PowerProfile,
     // Integrations
+    /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
+    pub check_provider_releases: bool,
     pub provider_overrides: Vec<ProviderOverride>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
@@ -517,6 +519,7 @@ impl Default for AppSettings {
             desktop_notifications: true,
             notification_sound: true,
             power_profile: PowerProfile::default(),
+            check_provider_releases: false,
             provider_overrides: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
