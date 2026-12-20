@@ -10,6 +10,7 @@
 mod diagnostics;
 mod keyboard;
 mod navigation;
+mod portable;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -52,6 +53,8 @@ use crate::theme;
 pub enum SettingsEvent {
     Close,
     SettingsChanged(Box<AppSettings>),
+    /// Refresh appearance without resetting a running chat's session controls.
+    PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
@@ -421,6 +424,7 @@ pub struct SettingsView {
     _search_changed: Subscription,
     keyboard: keyboard::KeyboardEditor,
     focused_group: Option<Group>,
+    portable: portable::PortablePanel,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -649,6 +653,7 @@ impl SettingsView {
             _search_changed: search_changed,
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
+            portable: portable::PortablePanel::new(window, cx),
             saved_settings: settings.clone(),
             settings,
             custom_providers,

@@ -480,6 +480,18 @@ impl Workspace {
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
                     }
+                    SettingsEvent::PortableAppearanceChanged(settings) => {
+                        this.settings
+                            .theme_preset
+                            .clone_from(&settings.theme_preset);
+                        this.settings.dark_mode = settings.dark_mode;
+                        this.settings.font_size = settings.font_size;
+                        this.settings.mono_font_size = settings.mono_font_size;
+                        this.settings.chat_width = settings.chat_width;
+                        this.settings.always_reduce_motion = settings.always_reduce_motion;
+                        this.settings.default_diff_layout = settings.default_diff_layout;
+                        this.transcript_scroll.remeasure();
+                    }
                     SettingsEvent::KeybindingsChanged(keys) => {
                         crate::keybindings::install(keys, cx);
                         this.settings.keybindings.clone_from(keys);
