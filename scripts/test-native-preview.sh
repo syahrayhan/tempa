@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+out=$(mktemp -d)
+trap 'rm -f "$out/test"; rmdir "$out"' EXIT
+xcrun clang -fobjc-arc -framework AppKit -framework AVKit -framework AVFoundation \
+  -framework CoreGraphics -framework ImageIO -framework CoreMedia \
+  crates/tempa-desktop/src/preview_view/native/mac.m crates/tempa-desktop/tests/native-preview/player-smoke.m -o "$out/test"
+"$out/test" "$PWD/crates/tempa-desktop/src/preview_view/native/tests/fixtures/color.mp4"

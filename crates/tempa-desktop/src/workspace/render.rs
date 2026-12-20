@@ -1,5 +1,6 @@
 //! Rendering of the workspace and its parts.
 
+mod child_threads;
 mod composer_controls;
 #[cfg(test)]
 mod compound_rows_test;
@@ -3567,80 +3568,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A "Subagents (N)" strip of the open thread's child threads.
-    pub(super) fn render_subagents(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let children: Vec<&Thread> = self
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.threads)
-            .filter(|child| child.parent_thread_id.as_ref() == Some(&open.thread.id))
-            .collect();
-        if children.is_empty() {
-            return None;
-        }
-        let palette = theme::palette(cx);
-        let chips = children.into_iter().map(|child| {
-            let (status, color) = match child.status {
-                ThreadStatus::Running => ("Working", cx.theme().muted_foreground),
-                ThreadStatus::NeedsApproval => ("Needs approval", palette.warning),
-                ThreadStatus::Failed => ("Failed", palette.removed),
-                ThreadStatus::Archived => ("Archived", palette.text_faint),
-                ThreadStatus::Idle => ("Idle", palette.added),
-            };
-            let id = child.id.clone();
-            Row::new(
-                h_flex(),
-                SharedString::from(format!("subagent-{}", child.id)),
-                palette.surface,
-                palette.accent_surface,
-            )
-            .flex_none()
-            .max_w(px(260.))
-            .px_2()
-            .py_0p5()
-            .gap_1p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.surface)
-            .cursor_pointer()
-            .child(Icon::new(IconName::Bot).xsmall())
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .child(child.title.clone()),
-            )
-            .child(div().flex_none().text_xs().text_color(color).child(status))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&id, window, cx)))
-        });
-        let count = chips.len();
-        Some(
-            h_flex()
-                .flex_none()
-                .w_full()
-                .px_5()
-                .pt_2()
-                .gap_2()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(palette.text_secondary)
-                        .child(format!("Subagents ({count})")),
-                )
-                .children(chips)
-                .into_any_element(),
-        )
-    }
-
     fn render_transcript_row(
         &self,
         open: &OpenThread,
@@ -3733,7 +3660,7 @@ impl Workspace {
         let empty = open.items.is_empty() && !self.preparing_open();
         let rows = open.transcript.sync(open, &self.transcript_scroll);
 
-        let subagents = self.render_subagents(open, cx);
+        let child_threads = self.render_child_threads(open, cx);
         v_flex()
             .id("chat-drop")
             .size_full()
@@ -3750,7 +3677,7 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .children(subagents)
+            .children(child_threads)
             .child(if empty {
                 self.render_start_screen(open, cx)
             } else {
