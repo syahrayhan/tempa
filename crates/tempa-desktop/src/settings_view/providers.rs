@@ -8,6 +8,7 @@ mod supported_accounts;
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
     input::Input, v_flex,
@@ -991,7 +992,7 @@ impl SettingsView {
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(badge))
                     .when(managed && agent.id == "antigravity" && !unavailable, |card| {
-                        card.child(div().id("antigravity-profile-notice").text_xs().text_color(muted)
+                        card.child(div().id("antigravity-profile-notice").test_support().text_xs().text_color(muted)
                             .child("Antigravity may share a login across profiles. Confirm the active Google account in the CLI before sending."))
                     }),
             )
