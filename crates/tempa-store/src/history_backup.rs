@@ -144,7 +144,10 @@ fn read_history(path: &Path) -> Result<(History, HistoryCounts)> {
 /// provider identity or source/project filesystem path is queried. SQLite's
 /// single read snapshot includes committed WAL content; it is not a live file copy.
 fn snapshot(path: &Path) -> Result<History> {
-    regular_file(path)?;
+    // macOS uses symlinked aliases such as /var for the fixture directory.
+    // Resolve only the parent; keep rejecting a symlink at the database itself.
+    let path = resolved_parent_path(path)?;
+    regular_file(&path)?;
     let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -270,6 +273,15 @@ pub fn inspect(backup: &Path) -> Result<HistoryCounts> {
     Ok(read_history(backup)?.1)
 }
 
+fn resolved_parent_path(path: &Path) -> Result<std::path::PathBuf> {
+    let name = path.file_name().ok_or(HistoryError::Invalid)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(name))
+}
+
 fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut directory = DirBuilder::new();
     #[cfg(unix)]
@@ -285,12 +297,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// checkout from the backup. No app, helper, provider or project is launched.
 pub fn restore(backup: &Path, destination: &Path) -> Result<HistoryCounts> {
     let (history, counts) = read_history(backup)?;
-    let name = destination.file_name().ok_or(HistoryError::Invalid)?;
-    let parent = destination
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let profile = parent.canonicalize()?.join(name);
+    let profile = resolved_parent_path(destination)?;
     if profile.to_str().is_none() {
         return Err(HistoryError::Invalid);
     }
