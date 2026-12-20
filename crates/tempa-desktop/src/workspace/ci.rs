@@ -146,6 +146,7 @@ impl Workspace {
         }
         self.notify_thread(
             thread_id,
+            NoticeKind::Failed,
             "had failing CI; Tempa sent the log to the agent",
             cx,
         );
