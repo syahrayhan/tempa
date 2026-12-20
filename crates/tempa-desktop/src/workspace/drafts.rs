@@ -361,6 +361,11 @@ mod tests {
                 assert_eq!(ws.current_draft(cx).reply.unwrap().source, quoted);
                 ws.open_thread(&b, window, cx);
             });
+            view.update(app, |ws, cx| {
+                ws.open_thread(&a, window, cx);
+            });
+            // Seed a deliberately invalid cross-thread quote only while B is
+            // closed, so a live empty editor cannot replace the fixture.
             first_engine
                 .store()
                 .save_composer_draft(
@@ -371,10 +376,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            view.update(app, |ws, cx| {
-                // Reopen A and type again while saving is still debounced.
-                ws.open_thread(&a, window, cx);
-            });
+            // Type in A and close while saving is still debounced.
             window.render_frame(app);
             view.update(app, |ws, cx| {
                 ws.composer.update(cx, |editor, cx| {
