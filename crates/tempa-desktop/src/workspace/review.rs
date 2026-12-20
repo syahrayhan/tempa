@@ -150,6 +150,7 @@ impl Workspace {
         }
         self.notify_thread(
             thread_id,
+            NoticeKind::Other,
             "got review comments; Tempa sent them to the agent",
             cx,
         );

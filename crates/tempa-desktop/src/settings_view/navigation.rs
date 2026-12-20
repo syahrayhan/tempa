@@ -16,6 +16,7 @@ pub(super) enum Group {
     Login,
     Threads,
     Sidebar,
+    Keybindings,
     Git,
     Titles,
     Rules,
@@ -43,7 +44,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications & System",
-                "desktop notification sound power profile battery performance quit shortcut",
+                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -94,6 +95,11 @@ impl Group {
                 SettingsTab::Workspace,
                 "Sidebar",
                 "density compact comfortable project order recent sort",
+            ),
+            Self::Keybindings => (
+                SettingsTab::Keybindings,
+                "Workspace Keybindings",
+                "keybindings keyboard shortcut hotkey mapping rebind command palette new chat terminal reset unassign",
             ),
             Self::Git => (
                 SettingsTab::Workspace,
@@ -158,6 +164,7 @@ impl Group {
         Self::Login,
         Self::Threads,
         Self::Sidebar,
+        Self::Keybindings,
         Self::Git,
         Self::Titles,
         Self::Rules,

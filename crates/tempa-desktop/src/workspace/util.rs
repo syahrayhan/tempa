@@ -262,30 +262,7 @@ pub(super) fn with_attachments(text: &str, files: &[String]) -> String {
     format!("{}\n\n{text}", refs.join(" "))
 }
 
-/// Whether `line` is made only of `@path` / `@"path with space"` references.
-pub(super) fn only_mentions(line: &str) -> bool {
-    let mut rest = line.trim();
-    if rest.is_empty() {
-        return false;
-    }
-    while !rest.is_empty() {
-        let Some(after) = rest.strip_prefix('@') else {
-            return false;
-        };
-        let (name, tail) = match after.strip_prefix('"') {
-            Some(quoted) => match quoted.split_once('"') {
-                Some(split) => split,
-                None => return false,
-            },
-            None => after.split_once(char::is_whitespace).unwrap_or((after, "")),
-        };
-        if name.is_empty() {
-            return false;
-        }
-        rest = tail.trim_start();
-    }
-    true
-}
+pub(super) use tempa_core::only_attachment_references as only_mentions;
 
 /// The part of a streaming assistant message that `mode` shows.
 pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {

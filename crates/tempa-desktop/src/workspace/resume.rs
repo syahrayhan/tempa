@@ -71,7 +71,12 @@ impl Workspace {
         // Waiting follow-ups would only hit the same limit.
         self.queue.pause(thread_id.clone());
         if !self.settings.resume_after_limit {
-            self.notify_thread(thread_id, "stopped on a usage limit", cx);
+            self.notify_thread(
+                thread_id,
+                NoticeKind::Failed,
+                "stopped on a usage limit",
+                cx,
+            );
             return true;
         }
         let attempt = self
@@ -80,7 +85,12 @@ impl Workspace {
             .map_or(0, |previous| previous.attempt + 1);
         if attempt >= MAX_RESUMES {
             self.resumes.remove(thread_id);
-            self.notify_thread(thread_id, "is still stopped on a usage limit", cx);
+            self.notify_thread(
+                thread_id,
+                NoticeKind::Failed,
+                "is still stopped on a usage limit",
+                cx,
+            );
             self.notice = Some(
                 format!(
                     "Tempa tried to continue {MAX_RESUMES} times; the limit hasn't lifted yet."
@@ -104,6 +114,7 @@ impl Workspace {
         );
         self.notify_thread(
             thread_id,
+            NoticeKind::Other,
             &format!("hit a usage limit; Tempa continues {}", wait_label(delay)),
             cx,
         );
@@ -146,7 +157,12 @@ impl Workspace {
         if on_screen {
             self.dispatch_queued_soon(cx);
         } else {
-            self.notify_thread(thread_id, "can continue: its usage limit has reset", cx);
+            self.notify_thread(
+                thread_id,
+                NoticeKind::Other,
+                "can continue: its usage limit has reset",
+                cx,
+            );
         }
         cx.notify();
     }

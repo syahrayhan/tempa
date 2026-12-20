@@ -7,6 +7,12 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+mod reply;
+pub use reply::{
+    CHAT_REFERENCE_DIVIDER, COMPOSER_PLAN_PREFIX, REPLY_DETAIL_KEY, ReplyContext,
+    only_attachment_references,
+};
+
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*

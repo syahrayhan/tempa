@@ -1,5 +1,5 @@
 //! Application settings surface (`Cmd+,` / `Ctrl+,`): a navigation rail and a
-//! scrollable pane with six tabs.
+//! scrollable pane.
 //! - **General**: composer, agent defaults, notifications, power & quit.
 //! - **Appearance**: colour mode, theme presets, typography, layout, custom colours.
 //! - **Providers**: ACP agents, accounts, registry, binary overrides, custom providers.
@@ -7,8 +7,11 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod keyboard;
 mod navigation;
+mod provider_updates;
 mod provider_usage;
+pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
 mod registry;
 mod tabs;
@@ -48,6 +51,8 @@ use crate::theme;
 pub enum SettingsEvent {
     Close,
     SettingsChanged(Box<AppSettings>),
+    /// A shortcut edit should not reset the active chat’s permission or send mode.
+    KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
@@ -60,17 +65,19 @@ enum SettingsTab {
     General,
     Appearance,
     Providers,
+    Keybindings,
     Workspace,
     Integrations,
     About,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 7] = [
         Self::General,
         Self::Appearance,
         Self::Providers,
         Self::Workspace,
+        Self::Keybindings,
         Self::Integrations,
         Self::About,
     ];
@@ -81,6 +88,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Providers => "Providers",
             Self::Workspace => "Workspace",
+            Self::Keybindings => "Keybindings",
             Self::Integrations => "Integrations",
             Self::About => "About",
         }
@@ -98,6 +106,7 @@ impl SettingsTab {
             Self::Workspace => {
                 "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
             }
+            Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
             Self::Integrations => {
                 "Add tools and workflows, or link the issue trackers used by your team."
             }
@@ -111,6 +120,7 @@ impl SettingsTab {
             Self::Appearance => IconName::Palette,
             Self::Providers => IconName::Bot,
             Self::Workspace => IconName::GitBranch,
+            Self::Keybindings => IconName::SquareTerminal,
             Self::Integrations => IconName::Plug,
             Self::About => IconName::Info,
         }
@@ -406,6 +416,7 @@ pub struct SettingsView {
     tab: SettingsTab,
     search: Entity<InputState>,
     _search_changed: Subscription,
+    keyboard: keyboard::KeyboardEditor,
     focused_group: Option<Group>,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
@@ -415,7 +426,8 @@ pub struct SettingsView {
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
-    usage: provider_usage::UsageInspector,
+    usage: provider_usage::UsageAuthRevision,
+    release_checks: provider_updates::ReleaseChecks,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<InputState>,
@@ -630,6 +642,7 @@ impl SettingsView {
             tab: SettingsTab::General,
             search,
             _search_changed: search_changed,
+            keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
             saved_settings: settings.clone(),
             settings,
@@ -647,7 +660,8 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
-            usage: provider_usage::UsageInspector::default(),
+            usage: provider_usage::UsageAuthRevision::default(),
+            release_checks: Default::default(),
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
@@ -758,6 +772,7 @@ impl SettingsView {
         }
         self.focused_group = None;
         self.usage.close();
+        self.keyboard.pending = None;
         self.tab = tab;
         self.status = None;
         self.confirm_signout = None;
@@ -1033,6 +1048,7 @@ impl Render for SettingsView {
                 SettingsTab::Appearance => self.render_appearance_tab(cx),
                 SettingsTab::Providers => self.render_providers_tab(cx),
                 SettingsTab::Workspace => self.render_workspace_tab(cx),
+                SettingsTab::Keybindings => self.render_keybindings_tab(cx),
                 SettingsTab::Integrations => self.render_integrations_tab(cx),
                 SettingsTab::About => self.render_about_tab(cx),
             };

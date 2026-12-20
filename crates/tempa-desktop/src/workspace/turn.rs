@@ -50,15 +50,22 @@ impl Workspace {
         if prompt.trim().is_empty() {
             return;
         }
+        // A workflow is its own generated prompt, not an implicit send of
+        // the quote selected for an ordinary reply.
+        let reply = self.reply_draft.take();
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.send(window, cx);
+        self.reply_draft = reply;
         cx.notify();
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.current_draft(cx);
-        if draft.text.trim().is_empty() || self.preparing_open() {
+        if draft.text.trim().is_empty()
+            || self.preparing_open()
+            || !self.check_reply_draft(&draft, cx)
+        {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -87,13 +94,14 @@ impl Workspace {
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
-        let (images, _) = split_images(&item.draft.files, &open.workdir);
-        if !self.start_turn(
-            TurnMessage::Composer(item.draft.clone()),
-            images,
-            window,
-            cx,
-        ) {
+        let workdir = open.workdir.clone();
+        if !self.check_reply_draft(&item.draft, cx) {
+            self.queue.put_back(item);
+            self.queue.pause(thread_id);
+            return;
+        }
+        let (images, _) = split_images(&item.draft.files, &workdir);
+        if !self.start_turn(TurnMessage::Queued(item.draft.clone()), images, window, cx) {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
@@ -190,7 +198,16 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let (text, editable) = text.into().into_parts();
+        let (text, editable, follow_on_send) = text.into().into_parts();
+        let mut context = tempa_engine::UserMessageContext::default();
+        if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
+            if reply.thread != thread_id {
+                self.notice = Some("The reply belongs to a different chat.".into());
+                cx.notify();
+                return false;
+            }
+            context = context.with_reply_to(reply.source.clone());
+        }
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
@@ -198,7 +215,7 @@ impl Workspace {
         self.preparing.insert(thread_id.clone());
         // Follow the send now, not when async planning finishes: a later
         // marker click or wheel gesture must win, even as streaming starts.
-        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+        if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
             self.scroll_anim = None;
             self.transcript_scroll
                 .set_follow_mode(gpui_kit::FollowMode::Tail);
@@ -231,7 +248,13 @@ impl Workspace {
                     } else {
                         None
                     };
-                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
+                    let plan = engine.begin_turn_with_context(
+                        &planned,
+                        &turn_choice,
+                        &draft,
+                        native_alive,
+                        context,
+                    )?;
                     let blocks = encode_images(&images);
                     Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota))
                 })
@@ -267,12 +290,19 @@ impl Workspace {
                         this.fail("Couldn't start the turn", error);
                         this.reload_open_thread();
                         this.reload_projects();
+                        this.notify_thread(
+                            &thread_id,
+                            NoticeKind::Failed,
+                            "couldn't start its turn",
+                            cx,
+                        );
                         this.recover_draft(
                             &thread_id,
                             editable.unwrap_or(ComposerDraft {
                                 text,
                                 files: Vec::new(),
                                 references: Vec::new(),
+                                reply: None,
                             }),
                             window,
                             cx,
@@ -377,6 +407,12 @@ impl Workspace {
                 self.fail("Couldn't start the agent", error);
                 self.reload_open_thread();
                 self.reload_projects();
+                self.notify_thread(
+                    &plan.thread_id,
+                    NoticeKind::Failed,
+                    "couldn't start its agent",
+                    cx,
+                );
                 return false;
             }
             None => {}
@@ -391,6 +427,12 @@ impl Workspace {
             );
             self.reload_open_thread();
             self.reload_projects();
+            self.notify_thread(
+                &plan.thread_id,
+                NoticeKind::Failed,
+                "couldn't start its turn",
+                cx,
+            );
             return false;
         };
         live.recorder = Some(recorder);
@@ -436,6 +478,12 @@ impl Workspace {
             }
             self.fail("Couldn't reach the agent", error);
             self.reload_open_thread();
+            self.notify_thread(
+                &plan.thread_id,
+                NoticeKind::Failed,
+                "couldn't reach its agent",
+                cx,
+            );
         } else if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
@@ -639,6 +687,11 @@ impl Workspace {
             }
             _ => {}
         }
+        // Agent shutdown after the person's own Stop is not a failure alert.
+        let notification = (!live.stop_requested)
+            .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
+            .flatten()
+            .and_then(NoticeKind::from_outcome);
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
@@ -715,7 +768,7 @@ impl Workspace {
             approval_changed = true;
         }
         if needs_approval {
-            self.notify_thread(&thread_id, "needs your approval", cx);
+            self.notify_thread(&thread_id, NoticeKind::Approval, "needs your approval", cx);
         }
         if finished {
             self.reload_open_thread();
@@ -732,7 +785,9 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
-            self.notify_thread(&thread_id, "finished", cx);
+            if let Some((kind, what)) = notification {
+                self.notify_thread(&thread_id, kind, what, cx);
+            }
             self.mark_unseen(&thread_id);
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
@@ -752,9 +807,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the user, off the UI thread, that `thread_id` `what`.
-    pub(super) fn notify_thread(&self, thread_id: &ThreadId, what: &str, cx: &mut Context<Self>) {
-        if !self.settings.desktop_notifications {
+    /// Posts an automatic system notification without changing in-app state.
+    pub(super) fn notify_thread(
+        &self,
+        thread_id: &ThreadId,
+        kind: NoticeKind,
+        what: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::notifications::allows_automatic(cx, &self.settings, kind) {
             return;
         }
         let title = self
@@ -765,13 +826,7 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
-        crate::notify_desktop(
-            cx,
-            &self.engine,
-            "Tempa",
-            &body,
-            self.settings.notification_sound,
-        );
+        crate::notifications::post(cx, &self.engine, &self.settings, &body);
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.

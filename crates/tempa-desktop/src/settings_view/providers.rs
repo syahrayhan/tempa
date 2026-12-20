@@ -355,7 +355,7 @@ impl SettingsView {
     }
 
     /// The saved binary override of provider `id`, if any.
-    fn binary_override(&self, id: &str) -> Option<String> {
+    pub(super) fn binary_override(&self, id: &str) -> Option<String> {
         self.settings
             .provider_overrides
             .iter()
@@ -472,7 +472,8 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                 }
-                this.auth.insert(insert_key, result);
+                this.auth.insert(insert_key.clone(), result);
+                this.maybe_check_release(&insert_key, cx);
                 cx.notify();
             });
         });
@@ -909,11 +910,6 @@ impl SettingsView {
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(badge)),
             )
-            .children(
-                (!managed && !agent.offline && !confirming)
-                    .then(|| self.usage_button(&target, cx))
-                    .flatten(),
-            )
             .when(can_add_now && !confirming, |row| {
                 let id = agent.id.clone();
                 let is_primary = managed && accounts.is_empty();
@@ -1001,7 +997,7 @@ impl SettingsView {
             );
 
         let header = v_flex().child(header)
-            .children(self.usage_details(&target, look, cx))
+            .children(self.release_controls(&agent.id, look, cx))
             .when(codex, |col| {
             let hint = if unavailable && cli.is_some() {
                 "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
@@ -1128,7 +1124,6 @@ impl SettingsView {
                 )
                 .when(!confirming_any, |row| {
                     row.child(div().text_xs().text_color(color).child(badge))
-                        .children(self.usage_button(&target, cx))
                 })
                 .when(
                     managed && !active && is_signed_in(status) && !confirming_any,
@@ -1255,10 +1250,7 @@ impl SettingsView {
                             })),
                     )
                 });
-        v_flex()
-            .child(row)
-            .children(self.usage_details(&target, look, cx))
-            .into_any_element()
+        v_flex().child(row).into_any_element()
     }
 
     /// The "Agents" section: each installed provider in its own clean card,
@@ -1342,6 +1334,7 @@ impl SettingsView {
         let no_installed_agents = !self.sign_in_only && installed == 0;
         let body = v_flex()
             .gap_3()
+            .when(!self.sign_in_only, |col| col.child(self.auto_release_control(&look, cx)))
             .when(!self.sign_in_only && installed > 0, |col| col.child(
                 v_flex().px_0p5().gap_1()
                     .child(div().text_sm().font_medium().child(format!(
