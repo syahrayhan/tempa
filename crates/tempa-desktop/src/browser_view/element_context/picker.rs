@@ -7,7 +7,6 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use tempa_core::ThreadId;
 
 #[derive(Default)]
 pub(in crate::browser_view) enum ElementPick {
@@ -58,20 +57,6 @@ impl ElementPick {
 }
 
 impl BrowserView {
-    /// The active thread's Tempa-configured preview scope. A typed address
-    /// does not opt a page in, and switching threads clears any pending pick.
-    pub(crate) fn set_element_scope(
-        &mut self,
-        scope: Option<(ThreadId, String)>,
-        cx: &mut Context<Self>,
-    ) {
-        if scope != self.element_scope {
-            self.reset_element_pick(cx);
-            self.element_scope = scope;
-            cx.notify();
-        }
-    }
-
     pub(in crate::browser_view) fn reset_element_pick(&mut self, cx: &mut Context<Self>) {
         if let ElementPick::Waiting { request, page } = std::mem::take(&mut self.element_pick)
             && let (Some(native), Some(origin)) = (&self.page, origin(page.as_str()))
@@ -84,7 +69,7 @@ impl BrowserView {
         if !self.shown || self.loading || self.phase != Phase::Showing {
             return None;
         }
-        let (_, scope_origin) = self.element_scope.as_ref()?;
+        let scope_origin = &self.preview_scope.as_ref()?.origin;
         // Check both the requested page and the actual WebKit page. Neither an
         // address edit nor an unreported redirect may arm the picker.
         if origin(self.url.as_deref()?).as_ref() != Some(scope_origin) {
@@ -100,13 +85,13 @@ impl BrowserView {
             return;
         };
         let Some(native) = &self.page else { return };
-        let Some((_, origin)) = &self.element_scope else {
+        let Some(scope) = &self.preview_scope else {
             return;
         };
         self.element_request = self.element_request.wrapping_add(1);
         let request = self.element_request;
         let messages = self.messages.clone();
-        if pick(native.read(cx).raw(), origin, request, move |text| {
+        if pick(native.read(cx).raw(), &scope.origin, request, move |text| {
             let _ = messages.try_send(PageMessage::ElementPicked { request, text });
         }) {
             self.element_pick = ElementPick::Waiting { request, page };
@@ -120,11 +105,11 @@ impl BrowserView {
     fn insert_element_pick(&mut self, cx: &mut Context<Self>) {
         if let ElementPick::Review { page, text } = std::mem::take(&mut self.element_pick)
             && Some(page) == self.eligible_element_page(cx)
-            && let Some((thread, origin)) = &self.element_scope
+            && let Some(scope) = &self.preview_scope
         {
             cx.emit(BrowserEvent::InsertElementContext {
-                thread: thread.clone(),
-                origin: origin.clone(),
+                thread: scope.thread.clone(),
+                origin: scope.origin.clone(),
                 text,
             });
         }
