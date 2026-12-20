@@ -24,7 +24,7 @@ use tempa_engine::{Engine, SearchHit};
 use crate::theme;
 use crate::workspace::{
     KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance, ToggleBrowser, ToggleFileExplorer,
-    ToggleSidebar, ToggleTerminal,
+    ToggleSideChat, ToggleSidebar, ToggleTerminal,
 };
 
 const PALETTE_CONTEXT: &str = "TempaCommandPalette";
@@ -50,6 +50,7 @@ pub enum PaletteEvent {
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
+    ToggleSideChat,
     ToggleSidebar,
     OpenReview,
     OpenPrs,
@@ -70,6 +71,7 @@ impl PaletteEvent {
             Self::ToggleFileExplorer => Some(&ToggleFileExplorer),
             Self::ToggleTerminal => Some(&ToggleTerminal),
             Self::ToggleBrowser => Some(&ToggleBrowser),
+            Self::ToggleSideChat => Some(&ToggleSideChat),
             Self::ToggleSidebar => Some(&ToggleSidebar),
             Self::OpenSettings => Some(&OpenSettings),
             Self::ToggleAppearance => Some(&ToggleAppearance),
@@ -350,6 +352,11 @@ impl CommandPaletteView {
                 label: "Toggle Browser",
                 icon: IconName::Globe,
                 event: PaletteEvent::ToggleBrowser,
+            },
+            PaletteEntry::Command {
+                label: "Toggle Side Chat",
+                icon: IconName::MessageSquare,
+                event: PaletteEvent::ToggleSideChat,
             },
             PaletteEntry::Command {
                 label: "Open Diff Review",

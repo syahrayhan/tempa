@@ -1575,6 +1575,7 @@ impl Workspace {
                     .bg(palette.accent_surface)
                     .shadow_xs()
                     .text_sm()
+                    .children(self.render_sent_reply(item, open, cx))
                     .child(item.text.clone());
                 // Rewind and edit sit under the bubble while it is hovered.
                 let hover_key = SharedString::from(format!("user-{}", item.id));
@@ -1648,6 +1649,7 @@ impl Workspace {
                             .into_any_element()
                     });
                 let retry = self.retry_prompt_button(item, cx);
+                let reply = self.reply_action(item, cx);
                 let used = memories_used(item);
                 if used.is_empty() {
                     return v_flex()
@@ -1663,6 +1665,7 @@ impl Workspace {
                                 .h(px(24.))
                                 .items_center()
                                 .justify_end()
+                                .children(reply)
                                 .children(retry)
                                 .children(actions),
                         )
@@ -1755,6 +1758,7 @@ impl Workspace {
                             .px_1()
                             .gap_2()
                             .child(pill)
+                            .children(reply)
                             .children(retry)
                             .children(actions),
                     )
@@ -1796,15 +1800,19 @@ impl Workspace {
                     })
                     .when(!streaming && !text.is_empty(), |this| {
                         this.child(
-                            h_flex().justify_end().child(
-                                gpui_kit::component::clipboard::Clipboard::new(element_id(
-                                    "copy-reply",
-                                ))
-                                .label("Copy")
-                                .accessibility_label("Copy reply")
-                                .tooltip("Copy the original reply as Markdown")
-                                .value(text),
-                            ),
+                            h_flex()
+                                .justify_end()
+                                .gap_1()
+                                .children(self.reply_action(item, cx))
+                                .child(
+                                    gpui_kit::component::clipboard::Clipboard::new(element_id(
+                                        "copy-reply",
+                                    ))
+                                    .label("Copy")
+                                    .accessibility_label("Copy reply")
+                                    .tooltip("Copy the original reply as Markdown")
+                                    .value(text),
+                                ),
                         )
                     })
                     .into_any_element()
@@ -2919,6 +2927,7 @@ impl Workspace {
             .when_some(self.render_pending_attachments(cx), |this, attachments| {
                 this.child(attachments)
             })
+            .children(self.render_reply_draft(cx))
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(panel)
             })

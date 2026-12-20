@@ -7,6 +7,7 @@ pub mod browser_view;
 pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
+mod keybindings;
 mod motion;
 mod notifications;
 pub mod onboarding;
