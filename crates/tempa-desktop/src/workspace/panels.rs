@@ -495,15 +495,23 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
-        let current = self
-            .agents
-            .get(self.agent_ix)
-            .map(AgentChoice::provider_scope);
+        let current = self.blocked_named_scope.clone().or_else(|| {
+            self.agents
+                .get(self.agent_ix)
+                .map(AgentChoice::provider_scope)
+        });
         let current_provider = self
             .agents
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
         self.agents = self.engine.workspace_agents();
+        self.blocked_named_scope = current.clone().filter(|scope| {
+            guarded_named_scope(scope)
+                && !self
+                    .agents
+                    .iter()
+                    .any(|candidate| candidate.provider_scope() == *scope)
+        });
         self.agent_ix = current
             .as_ref()
             .and_then(|id| {
@@ -520,6 +528,9 @@ impl Workspace {
             })
             .or_else(|| self.agents.iter().position(|agent| agent.available))
             .unwrap_or(0);
+        if self.blocked_named_scope.is_some() {
+            self.agent_ix = usize::MAX;
+        }
         if self
             .agents
             .get(self.agent_ix)

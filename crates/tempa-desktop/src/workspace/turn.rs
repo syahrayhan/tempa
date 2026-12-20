@@ -132,6 +132,14 @@ impl Workspace {
         let Some(open) = &self.open else {
             return false;
         };
+        if self.blocked_named_scope.is_some() {
+            self.notice = Some(
+                "This chat’s named account is disconnected. Choose an account before sending."
+                    .into(),
+            );
+            cx.notify();
+            return false;
+        }
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return false;
         };
@@ -973,6 +981,9 @@ impl Workspace {
     /// turn: from the store, else by asking the agent once in the background.
     /// Only agents whose preset has no models of its own are asked.
     pub(super) fn ensure_model_list(&mut self, cx: &mut Context<Self>) {
+        if self.blocked_named_scope.is_some() {
+            return;
+        }
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return;
         };
@@ -1101,7 +1112,11 @@ impl Workspace {
     }
 
     pub(super) fn select_agent(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix != self.agent_ix {
+        if self.agents.get(ix).is_none() {
+            return;
+        }
+        let was_blocked = self.blocked_named_scope.take().is_some();
+        if was_blocked || ix != self.agent_ix {
             // Model ids and option values belong to one provider.
             self.agent_ix = ix;
             self.selected_model = None;
