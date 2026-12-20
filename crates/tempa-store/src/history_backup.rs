@@ -173,7 +173,11 @@ fn snapshot(path: &Path) -> Result<History> {
          ORDER BY p.created_at, p.id, t.created_at, t.id, i.created_at, i.seq
          LIMIT ?3",
     )?;
-    let mut rows = statement.query(params![TITLE_LIMIT, MESSAGE_LIMIT, MESSAGE_COUNT + 1])?;
+    let mut rows = statement.query(params![
+        TITLE_LIMIT as i64,
+        MESSAGE_LIMIT as i64,
+        MESSAGE_COUNT as i64 + 1
+    ])?;
     let mut history = History {
         format: FORMAT.into(),
         version: VERSION,

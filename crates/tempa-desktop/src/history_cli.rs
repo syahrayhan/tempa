@@ -15,7 +15,7 @@ They can contain secrets. Save it somewhere private. File paths, attachments,
 tool logs, accounts, providers, sessions, and settings are not restored.
 Inspect validates the file and prints counts only. Restore creates a new,
 detached profile outside the current and default profile directories.
-It never starts Tempa or an agent and cannot overwrite an existing path.";
+It never opens the desktop or starts an agent and cannot overwrite an existing path.";
 
 fn new_path(path: &Path) -> std::io::Result<PathBuf> {
     let name = path
@@ -41,6 +41,36 @@ fn resolved_base(path: &Path) -> PathBuf {
             .unwrap_or_else(|_| path.into()),
         _ => path.into(),
     }
+}
+
+fn inside_profile(path: &Path, base: &Path) -> bool {
+    let base = resolved_base(base);
+    if path.starts_with(&base) {
+        return true;
+    }
+    // Account for alternate spelling on case-insensitive volumes, including a
+    // default profile that hasn't been created. Conservatively reject an ASCII
+    // case-only variant even on case-sensitive volumes in this explicit CLI.
+    if cfg!(any(target_os = "macos", windows))
+        && path.ancestors().any(|p| {
+            p.to_string_lossy()
+                .eq_ignore_ascii_case(&base.to_string_lossy())
+        })
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        // When the profile exists, compare identity, not just spelling (for
+        // example a case/decomposition alias on an APFS volume).
+        if let Ok(base) = std::fs::metadata(&base) {
+            return path.ancestors().any(|p| {
+                std::fs::metadata(p).is_ok_and(|m| m.dev() == base.dev() && m.ino() == base.ino())
+            });
+        }
+    }
+    false
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -77,9 +107,7 @@ fn command(
         ),
         ("history-restore", [archive, dest]) => {
             let dest = new_path(Path::new(dest))?;
-            if dest.starts_with(resolved_base(data_dir))
-                || dest.starts_with(resolved_base(default_dir))
-            {
+            if inside_profile(&dest, data_dir) || inside_profile(&dest, default_dir) {
                 anyhow::bail!("choose a new folder outside the current and default Tempa profiles");
             }
             let counts = history_backup::restore(Path::new(archive), &dest)?;
@@ -141,7 +169,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let current = temp.path().join("current");
         let default = temp.path().join("default");
-        for destination in [&current, &default] {
+        std::fs::create_dir(&current).unwrap();
+        let nested = current.join("nested");
+        for destination in [&current, &default, &nested] {
             let args = [
                 OsString::from("history-restore"),
                 OsString::from("missing.json"),
@@ -149,7 +179,26 @@ mod tests {
             ];
             let error = command(&args, &current, &default).unwrap_err();
             assert!(error.to_string().contains("outside"));
-            assert!(!destination.exists());
         }
+        assert!(!nested.exists());
+        assert!(!default.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_import_rejects_symlinked_parent_into_live_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let current = temp.path().join("current");
+        std::fs::create_dir(&current).unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&current, &alias).unwrap();
+        let args = [
+            OsString::from("history-restore"),
+            OsString::from("missing.json"),
+            alias.join("new-profile").into_os_string(),
+        ];
+        let error = command(&args, &current, &current).unwrap_err();
+        assert!(error.to_string().contains("outside"));
+        assert!(!current.join("new-profile").exists());
     }
 }
