@@ -45,7 +45,7 @@ pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-fn insert_item_row(conn: &Connection, item: &Item) -> Result<()> {
+pub(crate) fn insert_item_row(conn: &Connection, item: &Item) -> Result<()> {
     let detail = item
         .detail
         .as_ref()
@@ -246,6 +246,8 @@ impl Store {
                  WHERE i.thread_id = ?1
                    AND i.run_ordinal BETWEEN ?2 AND ?3
                    AND i.kind IN {HANDOFF_KINDS}
+                   AND NOT (i.kind = 'assistant_message' AND i.text = ''
+                            AND json_type(i.detail, '$.assistant_image') IS NOT NULL)
                    AND (r.status IS NULL OR r.status != 'rolled_back')
                  {ITEM_ORDER}"
             ))?;

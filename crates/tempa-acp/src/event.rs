@@ -329,6 +329,13 @@ pub enum AgentEvent {
         /// Text to append.
         text: String,
     },
+    /// An image in the active native session's assistant message. Only
+    /// sanitized preview pixels cross the transport/UI boundary. A rejected
+    /// image is represented without its source, MIME, URI or encoded data.
+    AssistantImage {
+        session_id: String,
+        preview: Option<tempa_core::assistant_image::PreviewPixels>,
+    },
     /// A chunk of the agent's reasoning text.
     ThoughtChunk {
         /// Session the chunk belongs to.

@@ -1793,6 +1793,7 @@ impl Workspace {
                     .border_color(cx.theme().border)
                     .bg(palette.surface)
                     .text_sm()
+                    .children(self.render_assistant_image(item, open, window, cx))
                     .when(!text.is_empty(), |this| {
                         // Large replacements parse after the first layout. Keep
                         // their placeholder height provisional so a cold message

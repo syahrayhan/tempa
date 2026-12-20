@@ -99,7 +99,7 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
         .unwrap();
     assert!(plan.prompt_text.contains("PROMPT_CANARY"));
     let mut recorder = engine.recorder(&plan);
-    recorder.prompt_dispatched();
+    recorder.prompt_dispatched("diagnostics-test");
     recorder.apply(&AgentEvent::SessionStarted {
         session_id: "NATIVE_ID_CANARY".into(),
     });

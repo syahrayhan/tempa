@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Agent Client Protocol (ACP) client for Tempa: launches a coding agent CLI and speaks JSON-RPC over its stdio."
 
 [dependencies]
+tempa-core = { workspace = true, features = ["image-normalization"] }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

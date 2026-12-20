@@ -261,6 +261,7 @@ impl Engine {
         // The project's other repositories are open to the agent's file
         // requests too.
         let options = ClientOptions {
+            assistant_images: true,
             extra_roots: thread
                 .as_ref()
                 .ok()

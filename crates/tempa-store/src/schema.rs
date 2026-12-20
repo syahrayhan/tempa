@@ -4,7 +4,13 @@
 
 /// Migration `n` (1-based) moves the database from `user_version = n - 1` to
 /// `n`.
-pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+];
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -177,4 +183,19 @@ WHERE provider IN ('claude-code','antigravity','codex','opencode','kiro','gemini
 DROP INDEX provider_sessions_by_thread;
 CREATE INDEX provider_sessions_by_thread
     ON provider_sessions(thread_id, provider, model, account_id, created_at);
+"#;
+
+/// Local, capped RGBA previews. Do not put these in item detail, FTS, replay
+/// data or any file that can be picked for a new prompt.
+const MIGRATION_5: &str = r#"
+CREATE TABLE assistant_image_previews (
+    item_id     TEXT NOT NULL PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    thread_id   TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    run_id      TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    session_id  TEXT NOT NULL REFERENCES provider_sessions(id) ON DELETE CASCADE,
+    width       INTEGER NOT NULL CHECK (width BETWEEN 1 AND 512),
+    height      INTEGER NOT NULL CHECK (height BETWEEN 1 AND 512),
+    rgba        BLOB NOT NULL CHECK (typeof(rgba) = 'blob' AND length(rgba) = width * height * 4)
+);
+CREATE INDEX assistant_images_by_thread ON assistant_image_previews(thread_id);
 "#;

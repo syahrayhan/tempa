@@ -90,6 +90,7 @@ pub struct TurnRecorder {
     workdir: PathBuf,
     tracked: Vec<Tracked>,
     current_message: Option<usize>,
+    dispatched_native: Option<String>,
     current_thought: Option<usize>,
     plan_index: Option<usize>,
     tools: HashMap<String, usize>,
@@ -118,6 +119,7 @@ impl TurnRecorder {
             workdir,
             tracked: Vec::new(),
             current_message: None,
+            dispatched_native: None,
             current_thought: None,
             plan_index: None,
             tools: HashMap::new(),
@@ -131,7 +133,8 @@ impl TurnRecorder {
     }
 
     /// Start timings once the prompt is dispatched, not while the caller is opening a session.
-    pub fn prompt_dispatched(&mut self) {
+    pub fn prompt_dispatched(&mut self, native_session: &str) {
+        self.dispatched_native = Some(native_session.to_owned());
         self.diagnostic_turn = self.engine.diagnostic_start();
         self.diagnostic_response = self.diagnostic_turn;
     }
@@ -196,6 +199,14 @@ impl TurnRecorder {
                     );
                 }
                 self.stream_chunk(ItemKind::AssistantMessage, text, &mut changes);
+            }
+            AgentEvent::AssistantImage {
+                session_id,
+                preview,
+            } => {
+                if self.dispatched_native.as_ref() == Some(session_id) {
+                    self.assistant_image(preview.as_ref(), &mut changes);
+                }
             }
             AgentEvent::ThoughtChunk { text, .. } => {
                 self.stream_chunk(ItemKind::Reasoning, text, &mut changes);
@@ -345,6 +356,41 @@ impl TurnRecorder {
         tracked.dirty = true;
         self.persist(idx, false);
         changes.push(self.change(idx, created));
+    }
+
+    fn assistant_image(
+        &mut self,
+        preview: Option<&tempa_core::assistant_image::PreviewPixels>,
+        changes: &mut Vec<ItemChange>,
+    ) {
+        use tempa_core::assistant_image::{DETAIL_KEY, OwnedAssistantImage, PreviewPixels};
+
+        self.close_streaming(changes);
+        let mut item = self.new_item(
+            ItemKind::AssistantMessage,
+            String::new(),
+            None,
+            ItemStatus::Completed,
+        );
+        let Some(owner) =
+            OwnedAssistantImage::for_item(&item, preview.map(PreviewPixels::dimensions))
+        else {
+            return;
+        };
+        item.detail = Some(serde_json::json!({ (DETAIL_KEY): owner }));
+        if let Err(error) = self.engine.store().insert_assistant_image(&item, preview) {
+            log::warn!("could not store local image preview {}: {error}", item.id);
+            return;
+        }
+        // The store already committed both metadata and pixels together.
+        let idx = self.push(item, true, None);
+        self.tracked[idx].persisted = true;
+        self.engine.diagnostic_finish(
+            self.diagnostic_response.take(),
+            Operation::FirstResponse,
+            Outcome::Success,
+        );
+        changes.push(self.change(idx, true));
     }
 
     /// Ends the streaming message and thought (a tool call, error or the end

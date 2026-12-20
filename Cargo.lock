@@ -7958,6 +7958,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "tempa-core",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -7966,6 +7967,8 @@ dependencies = [
 name = "tempa-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "image",
  "serde",
  "serde_json",
  "uuid",
