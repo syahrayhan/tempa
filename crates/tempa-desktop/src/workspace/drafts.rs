@@ -383,6 +383,12 @@ mod tests {
                 });
             });
             window.input(" Still A", app);
+            view.update(app, |ws, _| {
+                // A follow-up which was queued before shutdown is not a draft.
+                ws.queue
+                    .push(b.clone(), "Do not resume this queued turn".into());
+                assert!(ws.queue.has(&b));
+            });
         })
         .unwrap();
         let dropped = view.downgrade();
