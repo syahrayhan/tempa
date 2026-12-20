@@ -1,6 +1,7 @@
-//! Offline allowlisted flowcharts: source produces only native shapes, lines and plain text.
+//! Offline allowlisted diagrams: source produces only native shapes, lines and plain text.
 mod camera;
 mod draw;
+mod sequence;
 mod viewer;
 
 pub(crate) use draw::{render, render_inline};
@@ -20,6 +21,7 @@ const MAX_CANVAS: f32 = 4_096.;
 pub(crate) enum Problem {
     UnsupportedDiagram,
     Syntax(usize),
+    SequenceSyntax(usize),
     Limits,
     Empty,
 }
@@ -27,10 +29,18 @@ pub(crate) enum Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedDiagram => f.write_str("Only basic Mermaid flowcharts render here."),
+            Self::UnsupportedDiagram => {
+                f.write_str("Only basic Mermaid flowcharts and sequence diagrams render here.")
+            }
             Self::Syntax(line) => write!(f, "Not in the supported flowchart subset (line {line})."),
-            Self::Limits => f.write_str("This flowchart exceeds a preview limit (input, labels, nodes, links, or layout size)."),
-            Self::Empty => f.write_str("This flowchart has no nodes."),
+            Self::SequenceSyntax(line) => write!(
+                f,
+                "Not in the supported sequence diagram subset (line {line})."
+            ),
+            Self::Limits => f.write_str(
+                "This diagram exceeds a preview limit (input, labels, elements, or layout size).",
+            ),
+            Self::Empty => f.write_str("This diagram has no nodes or participants."),
         }
     }
 }
@@ -42,6 +52,7 @@ enum Shape {
     Decision,
     Circle,
     Stadium,
+    Actor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +60,7 @@ enum Link {
     Arrow,
     Line,
     Dashed,
+    DottedLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,12 +111,30 @@ struct PlacedEdge {
     label_at: XY,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SceneKind {
+    Flowchart,
+    Sequence,
+}
+
 #[derive(Debug)]
 pub(crate) struct Scene {
+    kind: SceneKind,
     width: f32,
     height: f32,
     nodes: Vec<PlacedNode>,
     edges: Vec<PlacedEdge>,
+    lifelines: Vec<[XY; 2]>,
+    notes: Vec<sequence::Note>,
+}
+
+impl Scene {
+    pub(crate) fn accessibility_label(&self) -> &'static str {
+        match self.kind {
+            SceneKind::Flowchart => "Static Mermaid flowchart",
+            SceneKind::Sequence => "Static Mermaid sequence diagram",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -118,11 +148,19 @@ pub(crate) fn compile(source: &str, truncated: bool) -> Result<Arc<Scene>, Probl
     if truncated || source.len() > MAX_BYTES {
         return Err(Problem::Limits);
     }
+    let source = source.trim_start_matches('\u{feff}');
+    let mut lines = source.lines().enumerate();
+    if lines
+        .find(|(_, line)| !ignorable(line.trim()))
+        .is_some_and(|(_, line)| line.trim() == "sequenceDiagram")
+    {
+        return sequence::compile(lines).map(Arc::new);
+    }
     let mut direction = None;
     let mut graph = Graph::default();
-    for (ix, line) in source.trim_start_matches('\u{feff}').lines().enumerate() {
+    for (ix, line) in source.lines().enumerate() {
         let line = line.trim();
-        if line.is_empty() || (line.starts_with("%%") && !line.starts_with("%%{")) {
+        if ignorable(line) {
             continue;
         }
         let line_no = ix + 1;
@@ -156,6 +194,10 @@ pub(crate) fn compile(source: &str, truncated: bool) -> Result<Arc<Scene>, Probl
         return Err(Problem::Empty);
     }
     Ok(Arc::new(layout(graph, direction)?))
+}
+
+fn ignorable(line: &str) -> bool {
+    line.is_empty() || (line.starts_with("%%") && !line.starts_with("%%{"))
 }
 
 /// Split same-line statements only outside labels, including quoted Unicode text.
@@ -497,10 +539,13 @@ fn layout(graph: Graph<'_>, direction: Direction) -> Result<Scene, Problem> {
         .collect();
     let dimensions = point(main_max, cross_max);
     Ok(Scene {
+        kind: SceneKind::Flowchart,
         width: dimensions.x,
         height: dimensions.y,
         nodes,
         edges,
+        lifelines: Vec::new(),
+        notes: Vec::new(),
     })
 }
 
@@ -549,7 +594,7 @@ mod tests {
     fn rejects_unrecognized_diagrams_directives_and_actionable_syntax() {
         for source in [
             "---\nconfig: {}\n---\nflowchart TD\nA-->B",
-            "sequenceDiagram\nA->>B: message",
+            "classDiagram\nA --> B",
             "%%{init: {'theme': 'dark'}}%%\nflowchart TD\nA-->B",
             "flowchart TD\nA-->B\nclick A \"https://example.invalid\"",
             "flowchart TD\nA@{img: \"file:///irrelevant\"}",
