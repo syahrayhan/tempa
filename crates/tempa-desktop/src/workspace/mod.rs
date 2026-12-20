@@ -305,6 +305,7 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
     memory_text: Entity<InputState>,
@@ -734,6 +735,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
             memory_text,
@@ -896,12 +898,26 @@ impl Workspace {
                         }
                     })
                     .collect();
+                if self.panel == Panel::Board {
+                    self.refresh_board_failures();
+                }
             }
             Err(error) => self.fail("Couldn't read projects", error),
         }
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_thread_inner(thread_id, true, window, cx);
+    }
+
+    /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
+    fn open_thread_inner(
+        &mut self,
+        thread_id: &ThreadId,
+        dispatch_queue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.unseen.remove(thread_id);
         // A chat is never shown in both halves of the split.
         self.drop_split(|split| split == thread_id);
@@ -1118,11 +1134,12 @@ impl Workspace {
         self.refresh_side_data(cx);
         self.start_auto_fetch(cx);
         self.scroll_anim = None;
-        // A follow-up queued for this thread waits for it to be on screen.
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.running.is_none() && self.queue.has(&open.thread.id))
+        // A follow-up waits for an ordinary visit; an inspection is read-only.
+        if dispatch_queue
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.running.is_none() && self.queue.has(&open.thread.id))
         {
             self.dispatch_queued(window, cx);
         }
