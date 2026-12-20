@@ -5,8 +5,7 @@ use gpui_kit::{App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, 
 use tempa_desktop::workspace::{self, Workspace};
 use tempa_engine::Engine;
 
-#[cfg(any(target_os = "macos", test))]
-mod motion_preference;
+use tempa_desktop::motion_preference;
 
 /// Where Tempa keeps its database and worktrees. `TEMPA_DATA_DIR` overrides it.
 fn data_dir() -> PathBuf {
@@ -133,8 +132,7 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        #[cfg(target_os = "macos")]
-        motion_preference::macos::install(cx);
+        motion_preference::install(settings.always_reduce_motion, cx);
         workspace::init_with_settings(&settings, cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
         #[cfg(not(target_os = "macos"))]

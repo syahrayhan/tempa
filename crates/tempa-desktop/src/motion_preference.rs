@@ -1,18 +1,63 @@
 //! Forward the platform accessibility setting to existing GPUI motion consumers.
 
-use gpui_kit::{App, Task};
+#[cfg(any(target_os = "macos", test))]
+use gpui_kit::Task;
+use gpui_kit::{
+    App, Global,
+    base::{ReduceMotionPreference, set_reduce_motion_preference},
+};
+
+#[derive(Default)]
+struct MotionState {
+    system: Option<bool>,
+    forced: bool,
+}
+impl Global for MotionState {}
+
+/// Apply a local preference, never writing the operating system setting.
+pub(super) fn choose(forced: bool, cx: &mut App) {
+    let initial = cx.reduce_motion();
+    let state = cx.default_global::<MotionState>();
+    state.forced = forced;
+    // Preserve GPUI's original value when no platform source is available.
+    let system = *state.system.get_or_insert(initial);
+    if forced {
+        set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
+    } else {
+        cx.set_reduce_motion(system);
+        // Also releases explicit ownership for live system updates (e.g. Linux).
+        set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn system_changed(value: bool, cx: &mut App) {
+    let state = cx.default_global::<MotionState>();
+    state.system = Some(value);
+    if !state.forced {
+        cx.set_reduce_motion(value);
+    }
+}
+
+/// Initialize before opening any Tempa windows.
+pub fn install(forced: bool, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    macos::install(cx);
+    choose(forced, cx);
+}
 
 /// Synchronize before the first window renders. Notifications carry no value:
 /// read the source on the foreground thread so a burst uses the latest value.
+#[cfg(any(target_os = "macos", test))]
 fn follow(
     cx: &mut App,
     changed: async_channel::Receiver<()>,
     read: impl Fn() -> bool + 'static,
 ) -> Task<()> {
-    cx.set_reduce_motion(read());
+    system_changed(read(), cx);
     cx.spawn(async move |cx| {
         while changed.recv().await.is_ok() {
-            cx.update(|cx| cx.set_reduce_motion(read()));
+            cx.update(|cx| system_changed(read(), cx));
         }
     })
 }
@@ -130,6 +175,23 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn forcing_reduced_motion_ignores_changes_until_follow_system_is_restored(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            system_changed(true, cx);
+            // Explicitly choosing the already-current value must still win later.
+            choose(true, cx);
+            system_changed(false, cx);
+            assert!(cx.reduce_motion());
+            choose(false, cx);
+            assert!(!cx.reduce_motion());
+            system_changed(true, cx);
+            assert!(cx.reduce_motion());
+        });
+    }
 
     #[gpui_kit::test]
     fn initializes_and_updates_gpui_without_writing_the_source(cx: &mut TestAppContext) {
