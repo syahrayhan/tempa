@@ -95,60 +95,33 @@ const REVEAL_LABEL: &str = "Reveal in Finder";
 #[cfg(not(target_os = "macos"))]
 const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
-const PLAN_PREFIX: &str = "[Plan mode: propose a step-by-step plan before making edits.]\n\n";
+const PLAN_PREFIX: &str = tempa_core::COMPOSER_PLAN_PREFIX;
 /// Config option ids or categories shown as the effort / thinking selector.
 const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"];
 
 /// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
 const QUIT_CONFIRM: Duration = Duration::from_secs(2);
 
-/// Registers the window's keyboard shortcuts. Call once at startup.
+/// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
+    init_with_settings(&AppSettings::default(), cx);
+}
+
+/// Registers workspace shortcuts and native menus at application startup.
+pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
-    #[cfg(target_os = "macos")]
-    let keys = [
-        "cmd-j",
-        "cmd-n",
-        "cmd-shift-l",
-        "cmd-b",
-        "cmd-k",
-        "cmd-,",
-        "cmd-\\",
-        "cmd-q",
-        "cmd-shift-b",
-        "cmd-;",
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let keys = [
-        "ctrl-j",
-        "ctrl-n",
-        "ctrl-shift-l",
-        "ctrl-b",
-        "ctrl-k",
-        "ctrl-,",
-        "ctrl-\\",
-        "ctrl-q",
-        "ctrl-shift-b",
-        "ctrl-;",
-    ];
-    cx.bind_keys([
-        KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[1], NewChat, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[2], ToggleAppearance, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[3], ToggleFileExplorer, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[4], OpenCommandPalette, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[5], OpenSettings, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[9], ToggleSideChat, Some(KEY_CONTEXT)),
-    ]);
-    // The usual macOS window keys; the Window menu shows them too.
+    cx.bind_keys([KeyBinding::new(
+        crate::keybindings::quit_key(),
+        QuitApp,
+        Some(KEY_CONTEXT),
+    )]);
+    // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-w", CloseWindow, Some(KEY_CONTEXT)),
     ]);
+    crate::keybindings::install(&settings.keybindings, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -406,6 +379,7 @@ pub struct Workspace {
     live: HashMap<String, Live>,
     generation: u64,
     quota_profile_revision: u64,
+    usage_overview: usage_overview::UsageOverview,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
     /// Chats being archived because their pull request merged.
@@ -424,7 +398,9 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
+    attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
+    reply_draft: Option<reply::ReplyDraft>,
     reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
@@ -491,6 +467,7 @@ mod browser;
 mod checks;
 mod ci;
 mod compare;
+mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod drafts;
@@ -507,6 +484,7 @@ mod plan;
 mod queue;
 mod references;
 mod render;
+mod reply;
 mod repos;
 mod resume;
 mod review;
@@ -521,6 +499,7 @@ mod spotlight;
 mod threads;
 mod transcript;
 mod turn;
+mod usage_overview;
 mod util;
 mod view_position;
 
@@ -801,6 +780,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
+            usage_overview: Default::default(),
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,
@@ -808,7 +788,9 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
+            attachment_previews: Default::default(),
             attached_references: Vec::new(),
+            reply_draft: None,
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
@@ -1027,13 +1009,7 @@ impl Workspace {
             self.ensure_explorer(window, cx);
         }
         self.sync_browser(cx);
-        self.reference_picker = None;
-        self.attached_files = draft.files;
-        self.attached_references = draft.references;
-        self.composer.update(cx, |state, cx| {
-            state.set_value(draft.text, window, cx);
-            state.focus(window, cx);
-        });
+        self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
         self.start_auto_fetch(cx);
         self.scroll_anim = None;

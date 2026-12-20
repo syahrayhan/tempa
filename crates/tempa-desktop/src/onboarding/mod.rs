@@ -1,33 +1,29 @@
-//! First-run onboarding: what Tempa is, how a task flows through it, the
-//! permissions it asks for, signing in to providers, look, safety and the
-//! first project. Every step has an animated illustration (see [`art`]) that
-//! stays still when the system asks for reduced motion.
-//!
-//! Choices apply and persist live, so the user sees the app change as they
-//! go. The wizard opens on first run and can be reopened from the command
-//! palette or Settings → Storage & About.
+//! Optional first run: open a project, try the offline demo, or connect an agent.
+//! Permissions stay opt-in; the local setup controls are available on demand.
 
 mod access;
 mod art;
+#[cfg(test)]
+mod tests;
 
-use crate::motion::Button;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::ButtonVariants as _, h_flex, switch::Switch, v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,
-    Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{AgentChoice, AppSettings, Engine, RuntimeMode};
 
+use crate::motion::Button;
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::theme::{self, ThemePreset};
+use crate::theme;
 use access::{FolderAccess, GUARDED_FOLDERS, TOOLS};
 
 /// Events emitted by [`OnboardingView`].
@@ -45,127 +41,18 @@ pub enum OnboardingEvent {
     ProvidersChanged,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Welcome,
-    HowItWorks,
-    Permissions,
+    Start,
     SignIn,
-    Look,
-    Safety,
-    Ready,
 }
 
-impl Step {
-    const ALL: [Step; 7] = [
-        Self::Welcome,
-        Self::HowItWorks,
-        Self::Permissions,
-        Self::SignIn,
-        Self::Look,
-        Self::Safety,
-        Self::Ready,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Welcome => "Welcome",
-            Self::HowItWorks => "How it works",
-            Self::Permissions => "Permissions",
-            Self::SignIn => "Sign in",
-            Self::Look => "Look",
-            Self::Safety => "Safety",
-            Self::Ready => "Ready",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Welcome => IconName::Anvil,
-            Self::HowItWorks => IconName::Workflow,
-            Self::Permissions => IconName::ShieldCheck,
-            Self::SignIn => IconName::KeyRound,
-            Self::Look => IconName::Palette,
-            Self::Safety => IconName::Shield,
-            Self::Ready => IconName::Rocket,
-        }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
-    }
-
-    fn next(self) -> Option<Step> {
-        Self::ALL.get(self.index() + 1).copied()
-    }
-
-    fn prev(self) -> Option<Step> {
-        self.index().checked_sub(1).map(|i| Self::ALL[i])
-    }
-}
-
-const FONT_SIZES: [u16; 3] = [12, 13, 14];
-
-const SHORTCUTS: [(&str, &str); 6] = [
-    ("⌘K", "Command Palette"),
-    ("⌘B", "File Explorer"),
-    ("⌘J", "Terminal"),
-    ("⌘N", "New Chat"),
-    ("⌘,", "Settings"),
-    ("/", "Slash Commands"),
-];
-
-const FEATURES: [(IconName, &str, &str); 3] = [
-    (
-        IconName::Bot,
-        "Many agents, one workspace",
-        "Run Claude Code, Antigravity, Codex, OpenCode or any ACP agent, and hand a thread from one to another.",
-    ),
-    (
-        IconName::GitBranch,
-        "Safe by default",
-        "Each chat works in its own git worktree and branch, so your checkout stays clean until you merge.",
-    ),
-    (
-        IconName::SquareTerminal,
-        "Everything at hand",
-        "Diffs, checkpoints, pull requests, a real terminal, a file explorer and memory anchored to your code.",
-    ),
-];
-
-const GOOD_TO_KNOW: [(IconName, &str, &str); 4] = [
-    (
-        IconName::Plug,
-        "Agents are apps you install",
-        "Tempa starts the agent CLIs on your machine and talks to them over the Agent Client Protocol (ACP).",
-    ),
-    (
-        IconName::GitBranch,
-        "A worktree per chat",
-        "Changes land on a tempa/… branch in a separate folder. Projects without git are edited in place.",
-    ),
-    (
-        IconName::RotateCcw,
-        "Checkpoints and review",
-        "Tempa checkpoints the work, so you can read the diff, roll back or open a pull request.",
-    ),
-    (
-        IconName::Brain,
-        "Memory that follows the code",
-        "Notes stick to the files and lines they describe and are offered to the agent when they matter.",
-    ),
-];
-
-/// Colours and metrics shared by every card.
-pub(crate) struct Look {
-    foreground: Hsla,
+struct Look {
     secondary: Hsla,
     muted: Hsla,
-    faint: Hsla,
     border: Hsla,
     surface: Hsla,
     inset: Hsla,
-    hover: Hsla,
     accent: Hsla,
     accent_surface: Hsla,
     added: Hsla,
@@ -174,7 +61,6 @@ pub(crate) struct Look {
     warning: Hsla,
     warning_surface: Hsla,
     radius: Pixels,
-    mono: SharedString,
 }
 
 impl Look {
@@ -182,14 +68,11 @@ impl Look {
         let palette = theme::palette(cx);
         let theme = cx.theme();
         Self {
-            foreground: theme.foreground,
             secondary: palette.text_secondary,
             muted: theme.muted_foreground,
-            faint: palette.text_faint,
             border: theme.border,
             surface: palette.surface,
             inset: palette.inset,
-            hover: theme.list_hover,
             accent: palette.accent,
             accent_surface: palette.accent_surface,
             added: palette.added,
@@ -198,12 +81,10 @@ impl Look {
             warning: palette.warning,
             warning_surface: palette.warning_surface,
             radius: theme.radius_lg,
-            mono: theme.mono_font_family.clone(),
         }
     }
 }
 
-/// A clickable card: accent border and wash when selected, hover tint otherwise.
 /// What to tell the user after a test notification, for this platform.
 fn test_notification_status() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -222,22 +103,6 @@ fn other_platform_notification_hint() -> &'static str {
     } else {
         "Shown through notify-send on Linux."
     }
-}
-
-fn selectable(id: SharedString, look: &Look, selected: bool) -> Stateful<Div> {
-    let hover = look.hover;
-    div()
-        .id(id)
-        .cursor_pointer()
-        .rounded(look.radius)
-        .border_1()
-        .border_color(if selected { look.accent } else { look.border })
-        .bg(if selected {
-            look.accent_surface
-        } else {
-            look.surface
-        })
-        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
 }
 
 /// A rounded square holding one icon.
@@ -327,64 +192,12 @@ fn row(
         .into_any_element()
 }
 
-fn keycap(look: &Look, key: &'static str) -> Div {
-    h_flex()
-        .min_w(px(28.))
-        .flex_none()
-        .px_2()
-        .py_0p5()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(look.border)
-        .bg(look.inset)
-        .text_xs()
-        .font_family(look.mono.clone())
-        .text_color(look.foreground)
-        .child(key)
-}
-
-/// A step's heading: animated icon, title and one line of context.
-fn heading(look: &Look, step: Step, title: &'static str, subtitle: &'static str) -> AnyElement {
-    h_flex()
-        .gap_3()
-        .items_center()
-        .child(art::heading_icon(
-            &format!("heading-{}", step.index()),
-            look,
-            step.icon(),
-        ))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(div().text_xl().font_semibold().child(title))
-                .child(div().text_sm().text_color(look.secondary).child(subtitle)),
-        )
-        .into_any_element()
-}
-
-/// Fades `child` in after `delay_ms`, so a list can arrive one item at a time.
-fn stagger(key: ElementId, delay_ms: u64, child: impl IntoElement) -> impl IntoElement {
-    div().relative().w_full().child(child).with_animations(
-        key,
-        vec![
-            Animation::new(std::time::Duration::from_millis(delay_ms.max(1))),
-            art::once(420),
-        ],
-        |d, ix, t| {
-            let t = if ix == 0 { 0. } else { t };
-            d.top(px(12. * (1. - t))).opacity(t)
-        },
-    )
-}
-
 /// The first-run wizard.
 pub struct OnboardingView {
     engine: Engine,
     step: Step,
+    show_access: bool,
+    animate_mark: bool,
     settings: AppSettings,
     agents: Vec<AgentChoice>,
     /// Error text, shown in the error colour.
@@ -401,6 +214,8 @@ pub struct OnboardingView {
     /// The provider sign-in, shared with Settings → Providers. Built when
     /// the sign-in step first opens.
     sign_in: Option<(Entity<SettingsView>, Subscription)>,
+    #[cfg(test)]
+    skip_provider_probes: bool,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -420,7 +235,9 @@ impl OnboardingView {
         });
         Self {
             engine,
-            step: Step::Welcome,
+            step: Step::Start,
+            show_access: false,
+            animate_mark: true,
             settings,
             agents,
             notice: None,
@@ -430,16 +247,19 @@ impl OnboardingView {
             tools: vec![None; TOOLS.len()],
             _tools_task: tools_task,
             sign_in: None,
+            #[cfg(test)]
+            skip_provider_probes: false,
         }
     }
 
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.step = step;
+        self.animate_mark = false;
         self.status = None;
-        if matches!(step, Step::SignIn | Step::Safety) {
+        if step == Step::SignIn {
             self.agents = self.engine.agents();
         }
-        if step == Step::SignIn && self.sign_in.is_none() {
+        if step == Step::SignIn && self.sign_in.is_none() && self.can_probe_providers() {
             let view = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
             let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
                 match event {
@@ -460,84 +280,70 @@ impl OnboardingView {
         cx.notify();
     }
 
-    /// Persists `self.settings` and tells the workspace.
-    fn save(&mut self, cx: &mut Context<Self>) {
-        match self.engine.save_settings(&self.settings) {
-            Ok(()) => {
+    fn can_probe_providers(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.skip_provider_probes
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
+    fn publish_settings(
+        &mut self,
+        result: tempa_engine::Result<AppSettings>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match result {
+            Ok(settings) => {
                 self.notice = None;
+                self.settings = settings;
                 cx.emit(OnboardingEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
                 )));
+                cx.notify();
+                true
             }
             Err(error) => {
-                self.notice = Some(format!("Couldn't save settings: {error}").into());
+                self.notice = Some(format!("Couldn’t save settings: {error}").into());
+                cx.notify();
+                false
             }
         }
-        cx.notify();
     }
 
-    /// Marks onboarding done, persists, then emits `event`.
+    fn change_settings(&mut self, f: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
+        // Only the field just changed belongs to this view. Keep concurrent preferences.
+        let result = self.engine.settings().and_then(|mut latest| {
+            f(&mut latest);
+            self.engine.save_settings(&latest)?;
+            Ok(latest)
+        });
+        self.publish_settings(result, cx);
+    }
+
     fn leave(&mut self, event: OnboardingEvent, cx: &mut Context<Self>) {
-        // Another view may have changed settings meanwhile; keep its changes.
-        if let Ok(latest) = self.engine.settings() {
-            self.settings = AppSettings {
-                theme_preset: self.settings.theme_preset.clone(),
-                dark_mode: self.settings.dark_mode,
-                font_size: self.settings.font_size,
-                default_provider_id: self.settings.default_provider_id.clone(),
-                runtime_mode: self.settings.runtime_mode,
-                desktop_notifications: self.settings.desktop_notifications,
-                notification_sound: self.settings.notification_sound,
-                ..latest
-            };
-        }
-        self.settings.onboarding_completed = true;
-        self.save(cx);
-        if self.notice.is_none() {
+        if self.publish_settings(self.engine.complete_onboarding(), cx) {
             cx.emit(event);
         }
     }
 
-    fn pick_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let preset = ThemePreset::from_id(&self.settings.theme_preset);
-        theme::apply_preset(preset, mode, Some(window), cx);
-        // Single-mode presets ignore `mode`; record what is really on screen.
-        self.settings.dark_mode = cx.theme().is_dark();
-        self.save(cx);
-    }
-
-    fn pick_preset(&mut self, preset: ThemePreset, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = preset.default_mode();
-        self.settings.theme_preset = preset.id().to_owned();
-        self.settings.dark_mode = mode.is_dark();
-        theme::apply_preset(preset, mode, Some(window), cx);
-        self.save(cx);
-    }
-
-    fn pick_font_size(&mut self, size: u16, cx: &mut Context<Self>) {
-        self.settings.font_size = size;
-        theme::apply_typography(size, self.settings.mono_font_size, cx);
-        self.save(cx);
-    }
-
     fn pick_agent(&mut self, id: String, cx: &mut Context<Self>) {
-        self.settings.default_provider_id = Some(id);
-        self.save(cx);
+        self.change_settings(|s| s.default_provider_id = Some(id), cx);
     }
 
     fn pick_runtime(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
-        self.settings.runtime_mode = mode;
-        self.save(cx);
+        self.change_settings(|s| s.runtime_mode = mode, cx);
     }
 
     fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.desktop_notifications = on;
-        self.save(cx);
+        self.change_settings(|s| s.desktop_notifications = on, cx);
     }
 
     fn set_sound(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.notification_sound = on;
-        self.save(cx);
+        self.change_settings(|s| s.notification_sound = on, cx);
     }
 
     /// Sends a notification the same way finished turns do, so macOS asks
@@ -577,291 +383,7 @@ impl OnboardingView {
         cx.notify();
     }
 
-    // ----- Chrome ------------------------------------------------------------
-
-    fn render_stepper(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let current_ix = self.step.index();
-        let dot = 30.;
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .justify_center()
-            .items_start()
-            .children(Step::ALL.iter().map(|&step| {
-                let ix = step.index();
-                let current = ix == current_ix;
-                let done = ix < current_ix;
-                let marker = div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .size(px(dot))
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if current || done {
-                        look.accent
-                    } else {
-                        look.border
-                    })
-                    .bg(if done {
-                        look.accent
-                    } else if current {
-                        look.accent_surface
-                    } else {
-                        look.surface
-                    })
-                    .when(current, |d| {
-                        d.child(art::step_pulse("step-pulse", look.accent, dot))
-                            .child(Icon::new(step.icon()).size(px(14.)).text_color(look.accent))
-                    })
-                    .when(done, |d| {
-                        d.child(art::pop_check(
-                            SharedString::from(format!("step-done-{ix}")).into(),
-                            cx.theme().primary_foreground,
-                            14.,
-                        ))
-                    })
-                    .when(!current && !done, |d| {
-                        d.child(Icon::new(step.icon()).size(px(14.)).text_color(look.faint))
-                    });
-                let connector = (ix + 1 < Step::ALL.len()).then(|| {
-                    div()
-                        .mt(px(dot / 2.))
-                        .w(px(18.))
-                        .h(px(2.))
-                        .rounded(px(1.))
-                        .bg(if done { look.accent } else { look.border })
-                });
-                h_flex()
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .id(SharedString::from(format!("step-{ix}")))
-                            .w(px(78.))
-                            .items_center()
-                            .gap_1()
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.go(step, window, cx)),
-                            )
-                            .child(marker)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .whitespace_nowrap()
-                                    .when(current, |d| d.font_semibold())
-                                    .text_color(if current { look.foreground } else { look.muted })
-                                    .child(step.label()),
-                            ),
-                    )
-                    .children(connector)
-            }))
-            .into_any_element()
-    }
-
-    fn render_top_bar(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .px_6()
-            .pt_4()
-            .pb_3()
-            .gap_3()
-            .items_center()
-            .child(
-                h_flex()
-                    .w(px(120.))
-                    .flex_none()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        img(theme::logo_image())
-                            .size(px(20.))
-                            .flex_none()
-                            .rounded(px(5.)),
-                    )
-                    .child(div().text_sm().font_semibold().child("Tempa")),
-            )
-            .child(self.render_stepper(look, cx))
-            .child(
-                h_flex().w(px(120.)).flex_none().justify_end().child(
-                    Button::new("onboarding-skip")
-                        .small()
-                        .ghost()
-                        .label("Skip setup")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.leave(OnboardingEvent::Finish, cx);
-                        })),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn render_footer(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let prev = self.step.prev();
-        let next = self.step.next();
-        h_flex()
-            .px_6()
-            .py_3()
-            .gap_3()
-            .items_center()
-            .border_t_1()
-            .border_color(look.border)
-            .child(
-                Button::new("onboarding-back")
-                    .small()
-                    .outline()
-                    .icon(IconName::ArrowLeft)
-                    .label("Back")
-                    .disabled(prev.is_none())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(step) = prev {
-                            this.go(step, window, cx);
-                        }
-                    })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .text_center()
-                    .child(format!(
-                        "Step {} of {} · You can reopen this from the command palette",
-                        self.step.index() + 1,
-                        Step::ALL.len()
-                    )),
-            )
-            .child(match next {
-                Some(step) => Button::new("onboarding-next")
-                    .small()
-                    .primary()
-                    .icon(IconName::ArrowRight)
-                    .label(if self.step == Step::Welcome {
-                        "Get started"
-                    } else {
-                        "Next"
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.go(step, window, cx)))
-                    .into_any_element(),
-                // The last step has its own action buttons.
-                None => div().w(px(72.)).into_any_element(),
-            })
-            .into_any_element()
-    }
-
-    // ----- Step 1: Welcome ---------------------------------------------------
-
-    fn render_welcome(&self, look: &Look) -> AnyElement {
-        v_flex()
-            .gap_5()
-            .items_center()
-            .child(art::forge(look))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_semibold()
-                            .child("Welcome to Tempa"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(560.))
-                            .text_sm()
-                            .text_color(look.secondary)
-                            .text_center()
-                            .child(
-                                "A native workspace where AI coding agents work on your code \
-                                 side by side, each in its own git worktree, while you stay in charge.",
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .items_stretch()
-                    .children(FEATURES.iter().enumerate().map(|(ix, &(icon, title, desc))| {
-                        div().flex_1().min_w_0().child(stagger(
-                            SharedString::from(format!("feature-{ix}")).into(),
-                            150 + 120 * ix as u64,
-                            v_flex()
-                                .h_full()
-                                .p_4()
-                                .gap_2()
-                                .rounded(look.radius)
-                                .border_1()
-                                .border_color(look.border)
-                                .bg(look.surface)
-                                .child(icon_tile(look, icon))
-                                .child(div().text_sm().font_semibold().child(title))
-                                .child(div().text_xs().text_color(look.secondary).child(desc)),
-                        ))
-                    })),
-            )
-            .into_any_element()
-    }
-
-    // ----- Step 2: How it works ----------------------------------------------
-
-    fn render_how(&self, look: &Look) -> AnyElement {
-        v_flex()
-            .gap_5()
-            .child(heading(
-                look,
-                Step::HowItWorks,
-                "How Tempa works",
-                "You ask, an agent does the work somewhere safe, and nothing reaches your branch until you say so.",
-            ))
-            .child(div().flex().justify_center().child(art::pipeline(look)))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .children(GOOD_TO_KNOW.chunks(2).enumerate().map(|(r, pair)| {
-                        h_flex().gap_2().children(pair.iter().enumerate().map(
-                            move |(c, &(icon, title, desc))| {
-                                let ix = r * 2 + c;
-                                div().flex_1().min_w_0().child(stagger(
-                                    SharedString::from(format!("know-{ix}")).into(),
-                                    200 + 90 * ix as u64,
-                                    h_flex()
-                                        .p_3()
-                                        .gap_3()
-                                        .items_start()
-                                        .rounded(look.radius)
-                                        .border_1()
-                                        .border_color(look.border)
-                                        .bg(look.surface)
-                                        .child(icon_tile(look, icon))
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_0p5()
-                                                .child(
-                                                    div().text_sm().font_semibold().child(title),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(look.secondary)
-                                                        .child(desc),
-                                                ),
-                                        ),
-                                ))
-                            },
-                        ))
-                    })),
-            )
-            .into_any_element()
-    }
-
-    // ----- Step 3: Permissions -----------------------------------------------
-
-    fn render_permissions(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn render_access(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let mac = cfg!(target_os = "macos");
         let s = &self.settings;
 
@@ -912,7 +434,7 @@ impl OnboardingView {
                     look,
                     IconName::Bell,
                     "Desktop notifications",
-                    "Tells you when an agent finishes or needs your approval while you're in another app.",
+                    "Know when a task finishes or needs approval.",
                     notify_switch,
                 ),
                 row(
@@ -938,16 +460,11 @@ impl OnboardingView {
                     }
                     _ => (look.muted, look.inset),
                 };
-                let status = h_flex()
-                    .gap_2()
-                    .items_center()
-                    .when(*state == FolderAccess::Asking, |d| {
-                        d.child(art::busy_dot(
-                            SharedString::from(format!("folder-busy-{ix}")).into(),
-                            look.accent,
-                        ))
-                    })
-                    .child(badge(state.label().to_owned(), color, bg));
+                let status = h_flex().gap_2().items_center().child(badge(
+                    state.label().to_owned(),
+                    color,
+                    bg,
+                ));
                 let action = match state {
                     FolderAccess::NotAsked | FolderAccess::Failed(_) => Some(
                         Button::new(SharedString::from(format!("folder-allow-{ix}")))
@@ -1020,26 +537,14 @@ impl OnboardingView {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .when(checking, |d| {
-                            d.child(art::busy_dot(
-                                SharedString::from(format!("tool-busy-{ix}")).into(),
-                                look.accent,
-                            ))
-                        })
                         .child(badge(label, color, bg)),
                 )
             })
             .collect();
 
         v_flex()
-            .gap_5()
-            .child(heading(
-                look,
-                Step::Permissions,
-                "A few permissions",
-                "Tempa asks for very little. Here is what it uses and why; you can change all of it later.",
-            ))
-            .child(div().flex().justify_center().child(art::shield(look)))
+            .gap_4()
+            .child(self.render_approvals(look, cx))
             .child(section(
                 look,
                 "Notifications",
@@ -1050,7 +555,7 @@ impl OnboardingView {
                 look,
                 "Project folders",
                 Some(if mac {
-                    "macOS asks once before an app reads Desktop, Documents or Downloads. If your code lives there, allow it now so agents and git aren't interrupted."
+                    "Only select Allow for folders you use. macOS handles the permission prompt."
                 } else {
                     "Checks that Tempa can read the folders your projects usually live in."
                 }),
@@ -1070,380 +575,196 @@ impl OnboardingView {
                     .text_color(look.muted)
                     .child(Icon::new(IconName::Info).size(px(14.)))
                     .child(
-                        "Agents run as you, with your user's permissions. Tempa never asks for an administrator password.",
+                        "Agents run with your user permissions. Tempa never asks for an administrator password.",
                     ),
             )
             .into_any_element()
     }
 
-    // ----- Step 4: Sign in ---------------------------------------------------
+    fn header(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .px_6()
+            .py_3()
+            .justify_between()
+            .items_center()
+            .border_b_1()
+            .border_color(look.border)
+            .child(div().text_sm().font_medium().child("Tempa setup"))
+            .child(
+                Button::new("onboarding-skip")
+                    .ghost()
+                    .small()
+                    .label("Skip setup")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::Finish, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
 
-    fn render_sign_in(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let selected_id = self.settings.default_provider_id.as_deref();
-        let chips = h_flex()
-            .gap_2()
+    fn project_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
             .flex_wrap()
-            .children(self.agents.iter().filter(|a| a.available).map(|agent| {
-                let selected = selected_id == Some(agent.id.as_str());
-                let id = agent.id.clone();
-                let note = if agent.offline {
-                    Some("demo")
-                } else if agent.needs_account {
-                    Some("needs an account")
-                } else {
-                    None
-                };
-                selectable(
-                    SharedString::from(format!("default-agent-{}", agent.id)),
-                    look,
-                    selected,
-                )
-                .px_3()
-                .py_1p5()
-                .flex()
-                .items_center()
-                .gap_2()
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_agent(id.clone(), cx)))
-                .child(
-                    Icon::new(if selected {
-                        IconName::CircleCheck
-                    } else {
-                        IconName::Bot
-                    })
-                    .size(px(14.))
-                    .text_color(if selected {
-                        look.accent
-                    } else {
-                        look.muted
-                    }),
-                )
-                .child(div().text_sm().child(agent.label.clone()))
-                .when_some(note, |d, note| {
-                    d.child(div().text_xs().text_color(look.muted).child(note))
-                })
-            }))
-            .into_any_element();
-
-        v_flex()
-            .gap_5()
-            .child(heading(
-                look,
-                Step::SignIn,
-                "Sign in to your agents",
-                "Claude Code and Antigravity run on accounts that belong to Tempa, separate from your terminal login. Add one and sign in below.",
-            ))
-            .child(div().flex().justify_center().child(art::keys(look)))
-            .children(self.sign_in.as_ref().map(|(view, _)| view.clone()))
-            .child(section(
-                look,
-                "Default agent for new chats",
-                Some("You can pick a different one in any chat."),
-                chips,
-            ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(IconName::Info).size(px(14.)))
-                            .child(
-                                "Other agents, such as Codex and OpenCode, use the login you already have in your terminal.",
-                            ),
-                    )
-                    .when(cfg!(target_os = "macos"), |d| {
-                        d.child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(Icon::new(IconName::KeyRound).size(px(14.)))
-                                .child(
-                                    "Claude Code keeps each account's sign-in in your Keychain. If macOS asks, allow it.",
-                                ),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    // ----- Step 5: Look ------------------------------------------------------
-
-    fn render_look(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let dark = cx.theme().is_dark();
-        let active = ThemePreset::from_id(&self.settings.theme_preset);
-
-        let mode_buttons = h_flex()
-            .gap_2()
-            .child(
-                Button::new("mode-light")
-                    .small()
-                    .icon(IconName::Sun)
-                    .label("Light")
-                    .when(!dark, |b| b.primary())
-                    .when(dark, |b| b.outline())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_mode(ThemeMode::Light, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("mode-dark")
-                    .small()
-                    .icon(IconName::Moon)
-                    .label("Dark")
-                    .when(dark, |b| b.primary())
-                    .when(!dark, |b| b.outline())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_mode(ThemeMode::Dark, window, cx)
-                    })),
-            )
-            .into_any_element();
-
-        let presets = h_flex()
-            .gap_3()
-            .flex_wrap()
-            .children(ThemePreset::all().iter().map(|&preset| {
-                let selected = preset == active;
-                let swatches = theme::swatches(preset);
-                selectable(
-                    SharedString::from(format!("preset-{}", preset.id())),
-                    look,
-                    selected,
-                )
-                .w(px(220.))
-                .p_3()
-                .gap_2()
-                .flex()
-                .flex_col()
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.pick_preset(preset, window, cx)),
-                )
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .children(swatches.into_iter().map(|color| {
-                            div()
-                                .size(px(18.))
-                                .rounded(px(999.))
-                                .border_1()
-                                .border_color(look.border)
-                                .bg(color)
-                        }))
-                        .child(div().flex_1())
-                        .when(selected, |d| {
-                            d.child(Icon::new(IconName::Check).small().text_color(look.accent))
-                        }),
-                )
-                .child(
-                    v_flex()
-                        .gap_0p5()
-                        .child(div().text_sm().font_medium().child(preset.label()))
-                        .child(div().text_xs().text_color(look.muted).child(
-                            if preset.default_mode().is_dark() {
-                                "Dark"
-                            } else {
-                                "Light"
-                            },
-                        )),
-                )
-            }))
-            .into_any_element();
-
-        let font_sizes = h_flex()
-            .gap_2()
-            .children(FONT_SIZES.iter().map(|&size| {
-                let selected = self.settings.font_size == size;
-                Button::new(SharedString::from(format!("font-{size}")))
-                    .small()
-                    .label(format!("{size}px"))
-                    .when(selected, |b| b.primary())
-                    .when(!selected, |b| b.outline())
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_font_size(size, cx)))
-            }))
-            .into_any_element();
-
-        v_flex()
-            .gap_5()
-            .child(heading(
-                look,
-                Step::Look,
-                "Make it yours",
-                "Everything applies instantly. Tempa Forge is the house theme.",
-            ))
-            .child(section(
-                look,
-                "Color mode",
-                Some("Dark-only presets such as Tempa Forge keep their own mode."),
-                mode_buttons,
-            ))
-            .child(section(
-                look,
-                "Theme",
-                Some("Change it any time in Settings → Appearance."),
-                presets,
-            ))
-            .child(section(look, "Interface font size", None, font_sizes))
-            .into_any_element()
-    }
-
-    // ----- Step 6: Safety ----------------------------------------------------
-
-    fn render_safety(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let current_mode = self.settings.runtime_mode;
-        let modes = v_flex()
-            .gap_2()
-            .children(RuntimeMode::ALL.iter().enumerate().map(|(ix, &mode)| {
-                let selected = mode == current_mode;
-                let icon = match mode {
-                    RuntimeMode::ApprovalRequired => IconName::Hand,
-                    RuntimeMode::AutoAcceptEdits => IconName::FilePen,
-                    RuntimeMode::Auto => IconName::WandSparkles,
-                    RuntimeMode::FullAccess => IconName::Zap,
-                };
-                stagger(
-                    SharedString::from(format!("mode-{ix}")).into(),
-                    80 + 70 * ix as u64,
-                    selectable(
-                        SharedString::from(format!("runtime-{}", mode.id())),
-                        look,
-                        selected,
-                    )
-                    .px_3()
-                    .py_2()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_runtime(mode, cx)))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(icon_tile(look, icon))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(div().text_sm().font_medium().child(mode.label()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(look.muted)
-                                            .child(mode.description()),
-                                    ),
-                            )
-                            .when(mode == RuntimeMode::FullAccess, |d| {
-                                d.child(badge("Use with care", look.warning, look.warning_surface))
-                            })
-                            .child(div().w(px(16.)).flex_none().when(selected, |d| {
-                                d.child(Icon::new(IconName::Check).small().text_color(look.accent))
-                            })),
-                    ),
-                )
-            }))
-            .into_any_element();
-
-        v_flex()
-            .gap_5()
-            .child(heading(
-                look,
-                Step::Safety,
-                "How much may agents do on their own?",
-                "This is the default for new chats. You can switch it per chat from the composer at any time.",
-            ))
-            .child(modes)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child(Icon::new(IconName::Info).size(px(14.)))
-                    .child(
-                        "Whatever you pick, work stays in the chat's worktree and checkpoints let you roll it back.",
-                    ),
-            )
-            .into_any_element()
-    }
-
-    // ----- Step 7: Ready -----------------------------------------------------
-
-    fn render_ready(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let shortcut_rows = v_flex()
-            .gap_2()
-            .children(SHORTCUTS.chunks(2).map(|pair| {
-                h_flex().gap_2().children(pair.iter().map(|&(key, label)| {
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .px_3()
-                        .py_2()
-                        .gap_3()
-                        .items_center()
-                        .rounded(look.radius)
-                        .border_1()
-                        .border_color(look.border)
-                        .bg(look.surface)
-                        .child(keycap(look, key))
-                        .child(div().text_sm().child(label))
-                }))
-            }))
-            .into_any_element();
-
-        let actions = h_flex()
             .gap_2()
             .child(
                 Button::new("open-folder")
                     .primary()
-                    .flex_1()
                     .icon(IconName::FolderOpen)
-                    .label("Open Project Folder…")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.leave(OnboardingEvent::OpenFolder, cx);
-                    })),
+                    .label("Open a project…")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::OpenFolder, cx)),
+                    ),
             )
             .child(
                 Button::new("open-demo")
                     .outline()
-                    .flex_1()
                     .icon(IconName::Play)
-                    .label("Try the Demo Project")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.leave(OnboardingEvent::OpenDemo, cx);
-                    })),
+                    .label("Try offline demo")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::OpenDemo, cx)),
+                    ),
             )
-            .child(
-                Button::new("finish")
-                    .ghost()
-                    .label("Start using Tempa")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.leave(OnboardingEvent::Finish, cx);
-                    })),
-            )
-            .into_any_element();
+            .when(self.step == Step::Start, |d| {
+                d.child(
+                    Button::new("onboarding-connect")
+                        .ghost()
+                        .icon(IconName::Plug)
+                        .label("Connect an agent")
+                        .on_click(cx.listener(|this, _, w, cx| this.go(Step::SignIn, w, cx))),
+                )
+            })
+            .into_any_element()
+    }
 
+    fn render_start(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let expanded = self.show_access;
+        let access = Button::new("onboarding-access")
+            .w_full()
+            .ghost()
+            .h_auto()
+            .px_3()
+            .py_2()
+            .aria_expanded(expanded)
+            .icon(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label("Access and approvals (optional)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_access = !this.show_access;
+                cx.notify();
+            }));
         v_flex()
             .gap_5()
-            .items_center()
-            .child(art::launch(look))
+            .child(art::heat_bend(self.animate_mark && !cx.reduce_motion()))
             .child(
                 v_flex()
                     .gap_1()
-                    .items_center()
-                    .child(div().text_2xl().font_semibold().child("You're ready"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(look.secondary)
-                            .child("Open a project, or try the offline demo agent first. No account needed for the demo."),
-                    ),
+                    .child(div().text_2xl().font_semibold().child("Start working in Tempa"))
+                    .child(div().text_sm().text_color(look.secondary).child(
+                        "Open a project to get started, or try the demo without an account.",
+                    )),
             )
-            .child(div().w_full().child(actions))
+            .child(self.project_actions(cx))
             .child(
-                div()
-                    .w_full()
-                    .child(section(look, "Keyboard shortcuts", None, shortcut_rows)),
+                v_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(look.muted)
+                    .child("Git chats can use isolated worktrees. Without Git, files are edited in place.")
+                    .child(format!("Agent mode: {}. You can change it per chat.", self.settings.runtime_mode.label())),
             )
+            .child(
+                v_flex()
+                    .rounded(look.radius)
+                    .border_1()
+                    .border_color(look.border)
+                    .bg(look.surface)
+                    .child(access)
+                    .when(expanded, |d| {
+                        d.child(div().p_3().border_t_1().border_color(look.border)
+                            .child(self.render_access(look, cx)))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_approvals(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        section(
+            look,
+            "Default agent approval mode",
+            Some("You can change this in Settings or in the chat composer."),
+            card(
+                look,
+                RuntimeMode::ALL
+                    .iter()
+                    .map(|&mode| {
+                        let selected = mode == self.settings.runtime_mode;
+                        let description = if mode == RuntimeMode::FullAccess {
+                            "Use with care. Agents can use tools without Tempa asking first."
+                        } else {
+                            mode.description()
+                        };
+                        row(
+                            look,
+                            IconName::Shield,
+                            mode.label(),
+                            description,
+                            Button::new(SharedString::from(format!(
+                                "onboarding-runtime-{}",
+                                mode.id()
+                            )))
+                            .outline()
+                            .small()
+                            .label(if selected { "Selected" } else { "Choose" })
+                            .disabled(selected)
+                            .accessibility_label(format!("{} mode", mode.label()))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.pick_runtime(mode, cx)),
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
+        )
+    }
+
+    fn render_sign_in(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.settings.default_provider_id.as_deref();
+        let defaults = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .children(
+                self.agents
+                    .iter()
+                    .filter(|a| a.available && !a.needs_account)
+                    .map(|agent| {
+                        let id = agent.id.clone();
+                        let active = selected == Some(id.as_str());
+                        Button::new(SharedString::from(format!("default-agent-{id}")))
+                            .small()
+                            .when(active, |b| b.primary().icon(IconName::Check))
+                            .when(!active, |b| b.outline())
+                            .label(agent.label.clone())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.pick_agent(id.clone(), cx)),
+                            )
+                    }),
+            )
+            .into_any_element();
+        v_flex().gap_4()
+            .child(Button::new("onboarding-back").ghost().small().icon(IconName::ArrowLeft).label("Back")
+                .on_click(cx.listener(|this, _, window, cx| this.go(Step::Start, window, cx))))
+            .child(v_flex().gap_1()
+                .child(div().text_2xl().font_semibold().child("Connect an agent"))
+                .child(div().text_sm().text_color(look.secondary).child("Optional. Add a local coding agent now, or find these same controls in Settings → Providers.")))
+            .child(self.project_actions(cx))
+            .child(v_flex().gap_1().text_xs().text_color(look.muted)
+                .child("Claude Code and Antigravity use separate Tempa accounts. Codex can use a named ChatGPT account or your terminal login; OpenCode uses its configured providers.")
+                .when(cfg!(target_os="macos"), |d| d.child("Claude Code can ask for Keychain access during sign-in.")))
+            .children(self.sign_in.as_ref().map(|(view,_)| view.clone()))
+            .when(self.agents.iter().any(|a| a.available && !a.needs_account), |d| d.child(section(look,"Default agent for new chats",Some("You can pick a different agent in any chat."),defaults)))
             .into_any_element()
     }
 }
@@ -1452,25 +773,39 @@ impl Render for OnboardingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::new(cx);
         let body = match self.step {
-            Step::Welcome => self.render_welcome(&look),
-            Step::HowItWorks => self.render_how(&look),
-            Step::Permissions => self.render_permissions(&look, cx),
+            Step::Start => self.render_start(&look, cx),
             Step::SignIn => self.render_sign_in(&look, cx),
-            Step::Look => self.render_look(&look, cx),
-            Step::Safety => self.render_safety(&look, cx),
-            Step::Ready => self.render_ready(&look, cx),
         };
-        let step_ix = self.step.index();
-
         v_flex()
+            .id("onboarding")
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .text_color(look.foreground)
-            .child(self.render_top_bar(&look, cx))
+            .text_color(cx.theme().foreground)
+            .child(self.header(&look, cx))
+            .when_some(self.notice.clone(), |d, notice| {
+                d.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .text_sm()
+                        .text_color(look.removed)
+                        .child(notice),
+                )
+            })
+            .when_some(self.status.clone(), |d, status| {
+                d.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .text_sm()
+                        .text_color(look.muted)
+                        .child(status),
+                )
+            })
             .child(
                 div()
-                    .id("onboarding-scroll")
+                    .id(("onboarding-scroll", self.step as usize))
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -1478,47 +813,12 @@ impl Render for OnboardingView {
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(760.))
+                            .max_w(px(780.))
                             .mx_auto()
                             .px_6()
-                            .py_4()
-                            .gap_4()
-                            .when_some(self.notice.clone(), |d, notice| {
-                                d.child(div().text_xs().text_color(look.removed).child(notice))
-                            })
-                            .when_some(self.status.clone(), |d, status| {
-                                d.child(div().text_xs().text_color(look.muted).child(status))
-                            })
-                            .child(art::enter(
-                                SharedString::from(format!("enter-{step_ix}")).into(),
-                                body,
-                            )),
+                            .py_6()
+                            .child(body),
                     ),
             )
-            .child(self.render_footer(&look, cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_navigate_within_bounds() {
-        assert_eq!(Step::Welcome.prev(), None);
-        assert_eq!(Step::Welcome.next(), Some(Step::HowItWorks));
-        assert_eq!(Step::Ready.next(), None);
-        assert_eq!(Step::Ready.prev(), Some(Step::Safety));
-        for (ix, step) in Step::ALL.iter().enumerate() {
-            assert_eq!(step.index(), ix);
-            assert!(!step.label().is_empty());
-        }
-    }
-
-    #[test]
-    fn sign_in_comes_after_permissions_and_before_safety() {
-        let order = |s: Step| s.index();
-        assert!(order(Step::Permissions) < order(Step::SignIn));
-        assert!(order(Step::SignIn) < order(Step::Safety));
     }
 }

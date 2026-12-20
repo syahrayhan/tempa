@@ -1,4 +1,4 @@
-//! What the permissions step checks: the folders macOS guards behind a
+//! Optional access checks: the folders macOS guards behind a
 //! consent prompt, and the command-line tools Tempa runs.
 //!
 //! Every check here blocks (a folder read can wait on the macOS prompt, a tool

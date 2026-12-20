@@ -1,16 +1,8 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::input as edit;
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{
-    App, AppContext as _, Menu, MenuItem, OsAction, TaskExt as _, WindowBounds, WindowOptions, px,
-    size,
-};
-use tempa_desktop::workspace::{
-    self, CloseWindow, MinimizeWindow, NewChat, OpenCommandPalette, OpenSettings, QuitApp,
-    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSidebar, ToggleTerminal, Workspace,
-    ZoomWindow,
-};
+use gpui_kit::{App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use tempa_desktop::workspace::{self, Workspace};
 use tempa_engine::Engine;
 
 #[cfg(any(target_os = "macos", test))]
@@ -142,7 +134,7 @@ fn main() {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         motion_preference::macos::install(cx);
-        workspace::init(cx);
+        workspace::init_with_settings(&settings, cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx, _| {
@@ -151,39 +143,6 @@ fn main() {
             }
         })
         .detach();
-        cx.set_menus(vec![
-            Menu::new("Tempa").items([
-                MenuItem::action("Settings…", OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("Quit Tempa", QuitApp),
-            ]),
-            Menu::new("File").items([
-                MenuItem::action("New Chat", NewChat),
-                MenuItem::separator(),
-                MenuItem::action("Close Window", CloseWindow),
-            ]),
-            Menu::new("Edit").items([
-                MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
-                MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
-                MenuItem::separator(),
-                MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
-            ]),
-            Menu::new("View").items([
-                MenuItem::action("Toggle Sidebar", ToggleSidebar),
-                MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
-                MenuItem::action("Toggle Terminal", ToggleTerminal),
-                MenuItem::action("Toggle Browser", ToggleBrowser),
-                MenuItem::action("Command Palette", OpenCommandPalette),
-                MenuItem::action("Toggle Appearance", ToggleAppearance),
-            ]),
-            Menu::new("Window").items([
-                MenuItem::action("Minimize", MinimizeWindow),
-                MenuItem::action("Zoom", ZoomWindow),
-            ]),
-        ]);
         tempa_desktop::theme::apply_preset(
             tempa_desktop::theme::ThemePreset::from_id(&settings.theme_preset),
             mode,

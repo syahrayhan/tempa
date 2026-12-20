@@ -1,6 +1,8 @@
 //! A rich preview panel for one file: images, rendered Markdown, HTML and
 //! Mermaid sources with a browser hand-off, extracted document text (macOS),
-//! and plain code. The owner decides what to do with `MentionFile` and `Close`.
+//! bounded tables and static notebooks, and plain code. The owner decides what to do with `MentionFile` and `Close`.
+
+mod rich_data;
 
 use crate::motion::Button;
 use std::collections::HashSet;
@@ -53,6 +55,8 @@ pub enum PreviewKind {
     Html,
     Mermaid,
     Document,
+    Table,
+    Notebook,
     Code,
 }
 
@@ -64,6 +68,8 @@ impl PreviewKind {
             Self::Html => "HTML",
             Self::Mermaid => "Mermaid",
             Self::Document => "Document",
+            Self::Table => "Table",
+            Self::Notebook => "Notebook",
             Self::Code => "Code",
         }
     }
@@ -75,6 +81,8 @@ impl PreviewKind {
             Self::Html => IconName::Globe,
             Self::Mermaid => IconName::Network,
             Self::Document => IconName::FileText,
+            Self::Table => IconName::Columns2,
+            Self::Notebook => IconName::BookOpen,
             Self::Code => IconName::Code,
         }
     }
@@ -88,6 +96,8 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "html" | "htm" => PreviewKind::Html,
         "mmd" | "mermaid" => PreviewKind::Mermaid,
         "pdf" | "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
+        "csv" | "tsv" => PreviewKind::Table,
+        "ipynb" => PreviewKind::Notebook,
         _ => PreviewKind::Code,
     }
 }
@@ -131,6 +141,8 @@ enum Content {
         meta: Vec<(String, String)>,
         note: Option<String>,
     },
+    Table(rich_data::Table),
+    Notebook(rich_data::Notebook),
     Code(TextBody),
 }
 
@@ -354,16 +366,21 @@ impl PreviewView {
                         }
                     })),
             )
-            .child(
-                Button::new("preview-external")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ExternalLink)
-                    .label("Open externally")
-                    .disabled(!has_file)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_system("Opened with the system viewer", cx)
-                    })),
+            .when(
+                !matches!(self.kind, PreviewKind::Table | PreviewKind::Notebook),
+                |header| {
+                    header.child(
+                        Button::new("preview-external")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .label("Open externally")
+                            .disabled(!has_file)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_system("Opened with the system viewer", cx)
+                            })),
+                    )
+                },
             )
             .into_any_element()
     }
@@ -508,12 +525,20 @@ impl PreviewView {
                         })),
                 );
             }
-            Content::Code(_) | Content::Loading | Content::Failed(_) => {}
+            Content::Table(_)
+            | Content::Notebook(_)
+            | Content::Code(_)
+            | Content::Loading
+            | Content::Failed(_) => {}
         }
         let status = self.status.clone();
         let has_buttons = !matches!(
             self.content,
-            Content::Code(_) | Content::Loading | Content::Failed(_)
+            Content::Table(_)
+                | Content::Notebook(_)
+                | Content::Code(_)
+                | Content::Loading
+                | Content::Failed(_)
         );
         if !has_buttons && facts.is_none() && status.is_none() {
             return None;
@@ -557,6 +582,14 @@ impl PreviewView {
             | Content::Html(body)
             | Content::Mermaid { body, .. }
             | Content::Code(body) => parts.push(line_count(body)),
+            Content::Table(table) => {
+                parts.push(format!(
+                    "{} rows · {} columns",
+                    table.rows.len(),
+                    table.columns
+                ));
+            }
+            Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Document { .. } | Content::Loading | Content::Failed(_) => {}
         }
         if !matches!(self.content, Content::Loading | Content::Failed(_)) {
@@ -622,6 +655,8 @@ impl PreviewView {
                 )
                 .child(render_lines(body, palette, mono))
                 .into_any_element(),
+            Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
+            Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Document { body, meta, note } => v_flex()
                 .p_6()
                 .gap_3()
@@ -798,6 +833,11 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
             source: text,
         }),
         PreviewKind::Document => Ok(load_document(path)),
+        PreviewKind::Table => {
+            rich_data::load_table(path, if extension(path) == "tsv" { '\t' } else { ',' })
+                .map(Content::Table)
+        }
+        PreviewKind::Notebook => rich_data::load_notebook(path).map(Content::Notebook),
         PreviewKind::Code => {
             read_text(path).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }
@@ -1311,6 +1351,77 @@ mod tests {
         detect_preview_kind(Path::new(name))
     }
 
+    #[gpui_kit::test]
+    fn files_open_both_data_formats_in_the_native_rich_preview(cx: &mut gpui_kit::TestAppContext) {
+        use crate::workspace::Workspace;
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::{Engine, Isolation};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let csv = "name,expression\nAlice,=1+1\n";
+        let notebook = r#"{"nbformat":4,"cells":[{"cell_type":"code","source":"<script>literal</script>","outputs":[{"output_type":"stream","text":"saved text"},{"output_type":"display_data","data":{"text/html":"<img src='https://example.invalid/private'>"}}]}]}"#;
+        std::fs::write(folder.path().join("example.csv"), csv).unwrap();
+        std::fs::write(folder.path().join("example.ipynb"), notebook).unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Data preview fixture", Isolation::ProjectRoot)
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.default_provider_id = Some("tempa-demo".into());
+        engine.save_settings(&settings).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    "{}",
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let checked = engine.clone();
+        let frame = cx.open_window(size(px(1320.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            Root::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.click("toggle-explorer", cx);
+            window.click("file-row-example.csv", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-data-table").visible());
+            assert!(window.try_find("preview-external").is_none());
+            window.click("preview-back", cx);
+            window.click("file-row-example.ipynb", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-data-notebook").visible());
+            assert!(window.try_find("preview-external").is_none());
+            assert!(window.try_find("preview-html-browser").is_none());
+        })
+        .unwrap();
+        assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("example.csv")).unwrap(),
+            csv
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("example.ipynb")).unwrap(),
+            notebook
+        );
+    }
+
     #[test]
     fn detects_kinds_by_extension() {
         for name in ["a.png", "a.jpg", "a.JPEG", "dir/a.gif", "a.webp", "a.BMP"] {
@@ -1326,6 +1437,9 @@ mod tests {
         for name in ["a.pdf", "a.docx", "a.rtf", "a.odt", "a.epub"] {
             assert_eq!(kind(name), PreviewKind::Document, "{name}");
         }
+        assert_eq!(kind("a.CSV"), PreviewKind::Table);
+        assert_eq!(kind("a.tsv"), PreviewKind::Table);
+        assert_eq!(kind("lab.ipynb"), PreviewKind::Notebook);
         for name in ["main.rs", "Makefile", ".gitignore", "a.svg", "a.tar.gz"] {
             assert_eq!(kind(name), PreviewKind::Code, "{name}");
         }
