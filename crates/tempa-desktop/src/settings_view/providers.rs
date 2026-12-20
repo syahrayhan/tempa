@@ -1,10 +1,8 @@
 //! Providers tab: ACP agents, Tempa accounts, sign-in terminal, binary
 //! overrides, custom providers.
 //!
-//! Claude Code and Antigravity run only on Tempa's own accounts: each one is a
-//! private config home that the vendor CLI signs in to from Tempa's terminal.
-//! The terminal account the user already has is never shown, used or signed
-//! out here. Other providers keep using the default (terminal) account.
+//! Tempa can supply named profile directories to CLIs. A signed-in probe alone
+//! does not establish that a vendor isolates its credentials across profiles.
 
 mod supported_accounts;
 
@@ -15,8 +13,8 @@ use gpui_kit::component::{
     input::Input, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -991,7 +989,11 @@ impl SettingsView {
                                     .child(installation),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).truncate().child(badge)),
+                    .child(div().text_xs().text_color(muted).truncate().child(badge))
+                    .when(managed && agent.id == "antigravity" && !unavailable, |card| {
+                        card.child(div().id("antigravity-profile-notice").text_xs().text_color(muted)
+                            .child("Antigravity may share a login across profiles. Confirm the active Google account in the CLI before sending."))
+                    }),
             )
             .when(
                 can_add_now
@@ -1129,7 +1131,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// One Tempa account under a provider that supports isolated accounts.
+    /// One Tempa account under a provider that supports named accounts.
     fn render_account_row(
         &self,
         account: &ProviderAccount,
@@ -2217,6 +2219,7 @@ mod tests {
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.find("add-account-antigravity").visible());
+            assert!(window.find("antigravity-profile-notice").visible());
             let agy_key = auth_key("antigravity", Some(&agy.id));
             assert!(
                 window
