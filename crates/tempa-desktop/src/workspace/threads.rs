@@ -76,17 +76,33 @@ impl Workspace {
                         Some(_) => engine.worktree_scripts(&thread).ok(),
                         None => None,
                     };
-                    Ok::<_, tempa_engine::Error>((thread, scripts, carried))
+                    let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
+                    Ok::<_, tempa_engine::Error>((thread, scripts, carried, defaults_error))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok((thread, scripts, carried)) => {
+                    Ok((thread, scripts, carried, defaults_error)) => {
+                        if defaults_error.is_some() {
+                            // Fail closed on a storage error. Do not pick a global
+                            // login after the project default could not be saved.
+                            this.thread_models.insert(
+                                thread.id.clone(),
+                                ChatModelChoice {
+                                    agent_id: "\0unresolved-history".into(),
+                                    model: None,
+                                    options: Default::default(),
+                                },
+                            );
+                        }
                         this.open_thread(&thread.id, window, cx);
                         if let Some(carried) = carried {
                             this.notice = Some(carried_notice(carried, &thread).into());
+                        }
+                        if let Some(error) = defaults_error {
+                            this.fail("Couldn't apply chat defaults", error);
                         }
                         if let Some(scripts) = &scripts {
                             this.start_setup(scripts, window, cx);

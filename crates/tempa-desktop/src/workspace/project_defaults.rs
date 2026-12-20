@@ -1,0 +1,438 @@
+//! Project-local preferences. These controls never start an agent or a shell.
+
+use super::*;
+use gpui_kit::component::WindowExt as _;
+use tempa_engine::{ProjectChatDefault, ProjectDefaults, ProjectShell};
+
+struct Editor {
+    owner: WeakEntity<Workspace>,
+    project: Project,
+    saved: ProjectDefaults,
+    draft: ProjectDefaults,
+    error: Option<String>,
+}
+
+impl Editor {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let ws = owner.read(cx);
+        if self.draft.chat != self.saved.chat
+            && let Some(default) = &self.draft.chat
+        {
+            let Some(choice) = ws.providers.project_choices().find(|choice| {
+                choice.provider == default.provider
+                    && choice.account_id() == Some(default.account_id.as_str())
+            }) else {
+                self.error = Some("This named account is no longer signed in. Choose another account or inherit global settings.".into());
+                cx.notify();
+                return;
+            };
+            if default.model.as_ref().is_some_and(|id| {
+                !ws.project_models(choice)
+                    .iter()
+                    .any(|(model, _)| model == id)
+            }) {
+                self.error = Some("That model is no longer listed for this account. Choose another model or use the account default.".into());
+                cx.notify();
+                return;
+            }
+        }
+        match ws
+            .engine
+            .save_project_defaults(&self.project.id, &self.draft)
+        {
+            Ok(()) => window.close_dialog(cx),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn open_project_defaults(
+        &mut self,
+        project: &Project,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = match self.engine.project_defaults(&project.id) {
+            Ok(defaults) => defaults,
+            Err(error) => {
+                self.fail("Couldn't read project defaults", error);
+                cx.notify();
+                return;
+            }
+        };
+        let project = project.clone();
+        let owner = cx.entity().downgrade();
+        let editor = cx.new(|_| Editor {
+            owner,
+            project,
+            draft: saved.clone(),
+            saved,
+            error: None,
+        });
+        window.open_dialog(cx, move |dialog, window, _| {
+            dialog
+                .title("Project defaults")
+                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(510.)))
+                .child(editor.clone())
+        });
+    }
+}
+
+fn account_label(choice: &AgentChoice) -> String {
+    let Some(account) = &choice.account else {
+        return choice.label.clone();
+    };
+    let suffix = format!(" ({})", account.label);
+    if choice.label.ends_with(&suffix) {
+        choice.label.clone()
+    } else {
+        format!("{}{suffix}", choice.label)
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            return div().into_any_element();
+        };
+        let ws = owner.read(cx);
+        let accounts: Vec<_> = ws.providers.project_choices().cloned().collect();
+        let selected = self.draft.chat.as_ref().and_then(|d| {
+            accounts
+                .iter()
+                .find(|c| c.provider == d.provider && c.account_id() == Some(d.account_id.as_str()))
+        });
+        let selected_account_label = match (&self.draft.chat, selected) {
+            (None, _) => "Use global account and model".into(),
+            (Some(_), None) => "Saved account unavailable".into(),
+            (_, Some(c)) => account_label(c),
+        };
+        let global_label = ws
+            .settings
+            .default_provider_id
+            .as_ref()
+            .and_then(|scope| {
+                ws.providers
+                    .all
+                    .iter()
+                    .find(|c| c.provider_scope() == *scope)
+                    .map(account_label)
+            })
+            .unwrap_or_else(|| "App default".into());
+        let global_model = ws
+            .settings
+            .default_model_id
+            .as_deref()
+            .map(model_label)
+            .unwrap_or_else(|| "Account default".into());
+        let can_pick_model = selected.is_some();
+        let models = selected.map(|c| ws.project_models(c)).unwrap_or_default();
+        let model_label = match self.draft.chat.as_ref().and_then(|d| d.model.as_ref()) {
+            Some(id) => models
+                .iter()
+                .find(|(model, _)| model == id)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| "Saved model unavailable".into()),
+            None if self.draft.chat.is_some() => "Use the account's default model".into(),
+            None => "Use global model".into(),
+        };
+        let shell_label = self
+            .draft
+            .shell
+            .map(ProjectShell::label)
+            .unwrap_or("Use system login shell");
+        let (account_owner, model_owner, shell_owner) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
+        let muted = cx.theme().muted_foreground;
+        let options = v_flex()
+            .gap_3()
+            .child(div().text_xs().text_color(muted)
+                .child("Account and model apply only to newly created chats. Shell applies only to new terminal tabs."))
+            .child(div().text_sm().truncate().child(self.project.name.clone()))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().font_medium().child("Account"))
+                .child(div().text_xs().text_color(muted)
+                    .child(format!("Global: {global_label} · {global_model}")))
+                .child(Button::new("project-defaults-account").outline().label(selected_account_label)
+                    .accessibility_label("Project account")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        let inherit = account_owner.clone();
+                        let menu = menu.scrollable(true).item(PopupMenuItem::new("Use global account and model")
+                            .on_click(move |_, _, cx| {
+                                let _ = inherit.update(cx, |editor, cx| {
+                                    editor.draft.chat = None;
+                                    editor.error = None;
+                                    cx.notify();
+                                });
+                            }));
+                        accounts.iter().fold(menu, |menu, choice| {
+                            let Some(account_id) = choice.account_id() else { return menu };
+                            let update = account_owner.clone();
+                            let provider = choice.provider.clone();
+                            let account_id = account_id.to_owned();
+                            menu.item(PopupMenuItem::new(account_label(choice)).on_click(move |_, _, cx| {
+                                let _ = update.update(cx, |editor, cx| {
+                                    if !editor.draft.chat.as_ref().is_some_and(|d| d.provider == provider && d.account_id == account_id) {
+                                        editor.draft.chat = Some(ProjectChatDefault {
+                                            provider: provider.clone(),
+                                            account_id: account_id.clone(),
+                                            model: None,
+                                        });
+                                    }
+                                    editor.error = None;
+                                    cx.notify();
+                                });
+                            }))
+                        })
+                    })))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().font_medium().child("Model"))
+                .child(Button::new("project-defaults-model").outline().label(model_label)
+                    .accessibility_label("Project model")
+                    .icon(IconName::ChevronDown)
+                    .disabled(!can_pick_model)
+                    .dropdown_menu(move |menu, _, _| {
+                        let default = model_owner.clone();
+                        let menu = menu.scrollable(true).item(PopupMenuItem::new("Use the account's default model")
+                            .on_click(move |_, _, cx| {
+                                let _ = default.update(cx, |editor, cx| {
+                                    if let Some(chat) = &mut editor.draft.chat {
+                                        chat.model = None;
+                                    }
+                                    editor.error = None;
+                                    cx.notify();
+                                });
+                            }));
+                        models.iter().fold(menu, |menu, (id, label)| {
+                            let id = id.clone();
+                            let update = model_owner.clone();
+                            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                                let _ = update.update(cx, |editor, cx| {
+                                    if let Some(chat) = &mut editor.draft.chat {
+                                        chat.model = Some(id.clone());
+                                    }
+                                    editor.error = None;
+                                    cx.notify();
+                                });
+                            }))
+                        })
+                    })))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().font_medium().child("Interactive terminal shell"))
+                .child(Button::new("project-defaults-shell").outline().label(shell_label)
+                    .accessibility_label("Project terminal shell")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        std::iter::once(None)
+                            .chain(ProjectShell::CHOICES.into_iter().filter(|shell| shell.available()).map(Some))
+                            .fold(menu, |menu, shell| {
+                                let update = shell_owner.clone();
+                                menu.item(PopupMenuItem::new(shell.map(ProjectShell::label).unwrap_or("Use system login shell"))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = update.update(cx, |editor, cx| {
+                                            editor.draft.shell = shell;
+                                            editor.error = None;
+                                            cx.notify();
+                                        });
+                                    }))
+                            })
+                    })))
+            .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
+
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .id("project-defaults-fields")
+                    .max_h((window.viewport_size().height - px(132.)).clamp(px(108.), px(401.)))
+                    .overflow_y_scroll()
+                    .child(options),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-project-defaults")
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("save-project-defaults")
+                            .primary()
+                            .label("Save defaults")
+                            .disabled(self.saved == self.draft)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+    use tempa_acp::{AuthStatus, ModelOption};
+
+    fn choose_menu_item(window: &mut Window, label: &str, app: &mut App) {
+        let origin = window.find("popup-menu").bounds().origin;
+        let item = window.within("popup-menu").find_by_label(label);
+        assert!(item.visible());
+        let center = item.bounds().center();
+        window.click_at(
+            "popup-menu",
+            gpui_kit::point(center.x - origin.x, center.y - origin.y),
+            app,
+        );
+    }
+
+    #[gpui_kit::test]
+    fn project_menu_saves_a_scoped_default_without_starting_an_agent_or_shell(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let another = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let other_project = engine.add_project(another.path()).unwrap();
+        let historical = engine
+            .create_thread(&project.id, "Earlier chat", Isolation::ProjectRoot)
+            .unwrap();
+        let a = engine.add_pending_provider_account("codex").unwrap();
+        let b = engine.add_pending_provider_account("codex").unwrap();
+        engine
+            .rename_provider_account("codex", &a.id, "Verified fixture")
+            .unwrap();
+        engine
+            .rename_provider_account("codex", &b.id, "Unverified fixture")
+            .unwrap();
+        let default_scope = tempa_core::provider_scope("codex", Some(&a.id));
+        let mut workspace = None;
+        cx.update(gpui_kit::init);
+        let for_window = engine.clone();
+        let frame = cx.open_window(size(px(1160.), px(700.)), |window, app| {
+            let view = app.new(|cx| Workspace::new(for_window, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let project_menu = SharedString::from(format!("project-menu-{}", project.id));
+        cx.update_window(frame.into(), |_, window, app| {
+            workspace.update(app, |ws, cx| {
+                let catalog = SessionConfig {
+                    available_models: vec![ModelOption {
+                        id: "mock-verified-model".into(),
+                        name: "Verified model fixture".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                ws.providers
+                    .all
+                    .iter_mut()
+                    .filter(|p| p.provider == "codex")
+                    .for_each(|p| {
+                        p.available = true;
+                    });
+                ws.known_configs
+                    .insert(format!("catalog:{default_scope}"), catalog);
+                ws.provider_auth_changed(
+                    "codex",
+                    Some(&a.id),
+                    Some(&AuthStatus::SignedIn { detail: None }),
+                    cx,
+                );
+                ws.provider_auth_changed("codex", Some(&b.id), Some(&AuthStatus::SignedOut), cx);
+            });
+            window.render_frame(app);
+            window.click(project_menu.clone(), app);
+            choose_menu_item(window, "Project defaults…", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.find("project-defaults-shell").visible());
+            assert_eq!(window.find("project-defaults-model").disabled(), Some(true));
+            window.click("project-defaults-account", app);
+            choose_menu_item(window, "Codex (Verified fixture)", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert_ne!(window.find("project-defaults-model").disabled(), Some(true));
+            window.click("project-defaults-model", app);
+            choose_menu_item(window, "Verified model fixture", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("project-defaults-shell", app);
+            choose_menu_item(window, "POSIX sh", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("save-project-defaults", app);
+            assert!(!window.has_active_dialog(app));
+            let ws = workspace.read(app);
+            assert!(ws.live.is_empty());
+            assert!(ws.terminals.is_empty());
+        })
+        .unwrap();
+        let defaults = engine.project_defaults(&project.id).unwrap();
+        assert_eq!(defaults.shell, Some(ProjectShell::Sh));
+        assert_eq!(defaults.chat.as_ref().unwrap().scope(), default_scope);
+        assert_eq!(
+            defaults.chat.as_ref().unwrap().model.as_deref(),
+            Some("mock-verified-model")
+        );
+        assert_eq!(
+            engine.project_defaults(&other_project.id).unwrap(),
+            ProjectDefaults::default()
+        );
+        assert_eq!(
+            engine.new_chat_project_default(&historical.id).unwrap(),
+            None
+        );
+        assert_eq!(engine.settings().unwrap().default_provider_id, None);
+
+        let new_chat = engine
+            .create_thread(&project.id, "Newly created", Isolation::ProjectRoot)
+            .unwrap();
+        engine.snapshot_new_chat_project_default(&new_chat).unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            workspace.update(app, |ws, cx| {
+                ws.open_thread(&new_chat.id, window, cx);
+                assert_eq!(ws.bound_scope.as_deref(), Some(default_scope.as_str()));
+                assert_eq!(ws.selected_model.as_deref(), Some("mock-verified-model"));
+                ws.provider_auth_changed("codex", Some(&a.id), Some(&AuthStatus::SignedOut), cx);
+                assert!(
+                    ws.agents.get(ws.agent_ix).is_none(),
+                    "the named account never falls back"
+                );
+                assert_eq!(ws.bound_scope.as_deref(), Some(default_scope.as_str()));
+                assert!(ws.live.is_empty());
+            });
+        })
+        .unwrap();
+    }
+}

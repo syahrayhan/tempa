@@ -511,6 +511,7 @@ mod multitask;
 mod needs_you;
 mod panels;
 mod plan;
+mod project_defaults;
 mod provider_picker;
 mod queue;
 mod references;
@@ -949,6 +950,7 @@ impl Workspace {
                 },
             );
         }
+        let mut inherit_global_model = false;
         if let Some(choice) = self.thread_models.get(thread_id).cloned() {
             self.bound_scope = (!choice.agent_id.is_empty()).then_some(choice.agent_id);
             self.selected_model = choice.model;
@@ -964,6 +966,19 @@ impl Workspace {
             });
             self.selected_model = session.map(|s| s.model.clone());
             self.selected_options.clear();
+            if self.bound_scope.is_none() && view.items.is_empty() {
+                match self.engine.new_chat_project_default(thread_id) {
+                    Ok(Some(default)) => {
+                        self.bound_scope = Some(default.scope());
+                        self.selected_model = default.model;
+                    }
+                    Ok(None) => inherit_global_model = true,
+                    Err(error) => {
+                        self.fail("Couldn't restore the selected account", error);
+                        self.bound_scope = Some("\0unresolved-history".into());
+                    }
+                }
+            }
         }
         let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
         self.revision += 1;
@@ -989,6 +1004,13 @@ impl Workspace {
             scripts: None,
         });
         self.refresh_picker();
+        if inherit_global_model
+            && self.agents.get(self.agent_ix).is_some_and(|a| {
+                self.settings.default_provider_id.as_deref() == Some(a.provider_scope().as_str())
+            })
+        {
+            self.selected_model = self.settings.default_model_id.clone();
+        }
         self.restore_view_position();
         self.ensure_model_list(cx);
         self.panel = Panel::Chat;

@@ -86,6 +86,17 @@ impl Catalog {
                 || self.signed_in.contains(&choice.provider_scope()))
     }
 
+    /// Personal defaults can only name an exact, already verified named login.
+    /// Opening this local settings pane never runs a status probe.
+    pub(super) fn project_choices(&self) -> impl Iterator<Item = &AgentChoice> {
+        self.all.iter().filter(|choice| {
+            choice.account.is_some()
+                && !choice.offline
+                && self.signed_in.contains(&choice.provider_scope())
+                && self.permits(choice)
+        })
+    }
+
     fn choices(&self, demo: bool, bound: Option<&str>) -> Vec<AgentChoice> {
         self.all
             .iter()
