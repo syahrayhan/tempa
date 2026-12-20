@@ -1,0 +1,238 @@
+use super::*;
+use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+fn offline_choice() -> AgentChoice {
+    AgentChoice {
+        id: "board-fixture".into(),
+        provider: "board-fixture".into(),
+        label: "Board fixture".into(),
+        model: "offline".into(),
+        launch: tempa_acp::AgentLaunch {
+            program: "never-launch-real-provider".into(),
+            ..Default::default()
+        },
+        available: false,
+        offline: true,
+        account: None,
+        needs_account: false,
+        models: vec![],
+        options: vec![],
+    }
+}
+
+fn cache_models(engine: &Engine) {
+    for a in engine.workspace_agents() {
+        engine
+            .store()
+            .set_setting(
+                &format!("model_cache_v2:catalog:{}", a.provider_scope()),
+                &serde_json::to_string(&SessionConfig::default()).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn failed_event_links_to_exact_record_without_sending_queue_or_redirecting_to_old_failures(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Two failures", Isolation::ProjectRoot)
+        .unwrap();
+    let other = engine
+        .create_thread(&project.id, "Other thread", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    let choice = offline_choice();
+    for prompt in ["earlier run", "latest run"] {
+        let plan = engine.begin_turn(&t.id, &choice, prompt, false).unwrap();
+        let mut rec = engine.recorder(&plan);
+        rec.finish_if_needed();
+    }
+    let targets = engine.store().board_failure_targets().unwrap();
+    let (run, event) = targets.get(&t.id).unwrap().clone();
+    assert_eq!(engine.store().latest_run(&t.id).unwrap().unwrap().id, run);
+    // Plenty of synthetic rows after the failure. Merely going to the bottom cannot pass.
+    let history = engine.thread_view(&t.id).unwrap().items;
+    let at = history.iter().position(|i| i.id == event).unwrap();
+    let last = history.last().unwrap().created_at;
+    for ix in 1..=80 {
+        engine
+            .store()
+            .insert_item(&Item {
+                id: ItemId::generate(),
+                thread_id: t.id.clone(),
+                run_id: None,
+                run_ordinal: 0,
+                session_id: None,
+                kind: ItemKind::AssistantMessage,
+                text: "A later offline message.".repeat(12),
+                detail: None,
+                status: ItemStatus::Completed,
+                run_status: None,
+                created_at: last + ix,
+            })
+            .unwrap();
+    }
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1150.), px(680.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, w, app| {
+        owner.update(app, |ws, cx| {
+            ws.open_thread(&other.id, w, cx);
+            ws.queue.push(t.id.clone(), "Do not send on inspect".into());
+            ws.toggle_board(cx);
+        });
+        w.render_frame(app);
+        w.click(SharedString::from(format!("board-{}", t.id)), app);
+        w.render_frame(app);
+        let ws = owner.read(app);
+        assert!(ws.panel == Panel::Chat);
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, t.id);
+        assert_eq!(ws.transcript_scroll.logical_scroll_top().item_ix, at);
+        assert!(!ws.transcript_scroll.is_following_tail());
+        assert!(ws.queue.has(&t.id));
+        assert!(!ws.preparing.contains(&t.id));
+        assert_eq!(engine.store().list_runs(&t.id).unwrap().len(), 2);
+
+        // A card captured before a new run started must not silently jump to
+        // another run's error. Leave the desktop looking at the currently open chat.
+        let new = engine
+            .begin_turn(&t.id, &choice, "newer synthetic run", false)
+            .unwrap();
+        engine.recorder(&new).finish_if_needed();
+        owner.update(app, |ws, cx| {
+            ws.open_activity(
+                &t.id,
+                Some(&BoardTarget::Failure {
+                    run: run.clone(),
+                    item: event.clone(),
+                }),
+                w,
+                cx,
+            );
+            assert!(ws.notice.as_ref().unwrap().contains("no longer available"));
+            assert!(ws.queue.has(&t.id));
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn pending_approval_board_card_reveals_prompt_without_answering_it(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Permission needed", Isolation::ProjectRoot)
+        .unwrap();
+    let other = engine
+        .create_thread(&project.id, "Other", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    let choice = offline_choice();
+    let plan = engine
+        .begin_turn(&t.id, &choice, "Fixture only", false)
+        .unwrap();
+    let mut rec = engine.recorder(&plan);
+    let session = "offline-session";
+    let request = "offline-approval";
+    rec.prompt_dispatched(session);
+    rec.apply(&AgentEvent::SessionStarted {
+        session_id: session.into(),
+    });
+    rec.apply(&AgentEvent::PermissionRequest {
+        session_id: session.into(),
+        request_id: request.into(),
+        tool_call_id: "one".into(),
+        title: "Fixture permission".into(),
+        options: vec![],
+    });
+    let (conn,_events)=AgentConnection::spawn(tempa_acp::AgentLaunch{
+        name:"offline-test".into(),program:"/bin/sh".into(),args:vec!["-c".into(),
+        "IFS= read -r init || exit 1; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}'; while IFS= read -r line; do exit 1; done".into()],..Default::default()},
+        dir.path().into(),Default::default()).unwrap();
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, w, app| {
+        let key = turn::live_key(&t.id, &choice);
+        owner.update(app, |ws, cx| {
+            ws.open_thread(&other.id, w, cx);
+            ws.live.insert(
+                key.clone(),
+                Live {
+                    quota: None,
+                    connection: conn,
+                    generation: 7,
+                    thread_id: t.id.clone(),
+                    native: Some(session.into()),
+                    recorder: Some(rec),
+                    stop_requested: false,
+                    pending_prompt: None,
+                    submitted_draft: None,
+                    pending_images: vec![],
+                    answered: Default::default(),
+                    tool_kinds: Default::default(),
+                    tool_subjects: Default::default(),
+                    workdir: dir.path().into(),
+                    session_config: None,
+                    model: None,
+                    options: vec![],
+                },
+            );
+            ws.toggle_board(cx);
+        });
+        w.render_frame(app);
+        w.click(SharedString::from(format!("board-{}", t.id)), app);
+        w.render_frame(app);
+        assert!(w.try_find("permission-cancel").is_some());
+        assert!(w.find("permission-cancel").focused() != Some(true));
+        owner.update(app, |ws, cx| {
+            let target = ws.approval_target(&t.id).unwrap();
+            assert_eq!(
+                ws.open
+                    .as_ref()
+                    .unwrap()
+                    .permission
+                    .as_ref()
+                    .unwrap()
+                    .request_id,
+                request
+            );
+            assert!(ws.live[&key].answered.is_empty());
+            assert!(!ws.transcript_scroll.is_following_tail());
+            ws.live.get_mut(&key).unwrap().generation += 1;
+            ws.open_activity(&t.id, Some(&target), w, cx);
+            assert!(ws.notice.as_ref().unwrap().contains("no longer available"));
+            assert!(ws.live[&key].answered.is_empty());
+        });
+    })
+    .unwrap();
+}
