@@ -299,7 +299,7 @@ mod tests {
                 .iter()
                 .map(AgentChoice::provider_scope)
                 .collect::<Vec<_>>(),
-            [aa.clone()]
+            std::slice::from_ref(&aa)
         );
         catalog.observed.insert(aa.clone());
         catalog.set_status(&aa, None);

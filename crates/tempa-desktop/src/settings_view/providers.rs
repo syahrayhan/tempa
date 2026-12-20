@@ -1868,20 +1868,22 @@ impl SettingsView {
         row = row
             .child(div().text_xs().text_color(look.muted).child(badge))
             .when(local_login, |row| row.child(edit));
-        if !local_login && !signing_out && !probing {
-            if let Some(cli) = cli {
-                let (cli, target) = (cli.to_path_buf(), target.clone());
-                row = row.child(
-                    Button::new(SharedString::from(format!("account-signin-{key}")))
-                        .primary()
-                        .small()
-                        .label("Finish sign-in")
-                        .disabled(self.auth_terminal_running(cx))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sign_in(target.clone(), &cli, window, cx)
-                        })),
-                );
-            }
+        if !local_login
+            && !signing_out
+            && !probing
+            && let Some(cli) = cli
+        {
+            let (cli, target) = (cli.to_path_buf(), target.clone());
+            row = row.child(
+                Button::new(SharedString::from(format!("account-signin-{key}")))
+                    .primary()
+                    .small()
+                    .label("Finish sign-in")
+                    .disabled(self.auth_terminal_running(cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.sign_in(target.clone(), &cli, window, cx)
+                    })),
+            );
         }
         if in_use && !probing && !signing_out && !auth_in_flight {
             row = row.child(
