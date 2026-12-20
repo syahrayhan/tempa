@@ -102,53 +102,26 @@ const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"
 /// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
 const QUIT_CONFIRM: Duration = Duration::from_secs(2);
 
-/// Registers the window's keyboard shortcuts. Call once at startup.
+/// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
+    init_with_settings(&AppSettings::default(), cx);
+}
+
+/// Registers workspace shortcuts and native menus at application startup.
+pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
-    #[cfg(target_os = "macos")]
-    let keys = [
-        "cmd-j",
-        "cmd-n",
-        "cmd-shift-l",
-        "cmd-b",
-        "cmd-k",
-        "cmd-,",
-        "cmd-\\",
-        "cmd-q",
-        "cmd-shift-b",
-        "cmd-;",
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let keys = [
-        "ctrl-j",
-        "ctrl-n",
-        "ctrl-shift-l",
-        "ctrl-b",
-        "ctrl-k",
-        "ctrl-,",
-        "ctrl-\\",
-        "ctrl-q",
-        "ctrl-shift-b",
-        "ctrl-;",
-    ];
-    cx.bind_keys([
-        KeyBinding::new(keys[0], ToggleTerminal, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[1], NewChat, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[2], ToggleAppearance, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[3], ToggleFileExplorer, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[4], OpenCommandPalette, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[5], OpenSettings, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[6], ToggleSidebar, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[7], QuitApp, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[8], ToggleBrowser, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys[9], ToggleSideChat, Some(KEY_CONTEXT)),
-    ]);
-    // The usual macOS window keys; the Window menu shows them too.
+    cx.bind_keys([KeyBinding::new(
+        crate::keybindings::quit_key(),
+        QuitApp,
+        Some(KEY_CONTEXT),
+    )]);
+    // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-w", CloseWindow, Some(KEY_CONTEXT)),
     ]);
+    crate::keybindings::install(&settings.keybindings, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
