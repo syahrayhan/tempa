@@ -43,6 +43,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 - **Desktop notifications**: Filter completed, approval-needed, and failed events in **Settings → General → Notifications & System**, or receive automatic alerts only while Tempa runs in the background. System alerts are separate from in-app approval prompts.
 - **Portable Context Handoff** (`tempa-handoff`): Switch providers or models mid-conversation with budgeted, lossless history handoff—no summarization drift.
 - **Activity Board**: A card marked **View approval request** or **View failure** opens the exact pending prompt or recorded failure in that thread. Opening an event does not approve, retry, or send a queued message.
+- **Find in thread**: Press **Cmd+F** (Windows/Linux: **Ctrl+F**) in the chat, or choose **Thread actions → Find in thread**. Search finished user and assistant messages in this conversation without moving your place. Enter / Shift+Enter jumps to the next / previous matching message; Esc returns to your draft.
 - **Reply to a message**: Choose **Reply** beneath a completed user or assistant message. Review or cancel the excerpt above the composer; nothing is sent until you send normally. Click the quote on the sent message to return to its source in this chat. If the source is missing, the saved excerpt remains visible without a jump. The draft stays with its chat while Tempa is open.
 - **Reference another chat**: Right-click a chat in the sidebar and choose **Copy thread ID**. Paste the ID on its own in another chat in the same project, preview recent messages, then select and attach only the excerpts you want to share. Attaching does not send a message or grant access to other chats.
 - **Provider usage**: Open the gauge in the sidebar footer for one overview of account quota. Refresh checks existing verified logins and bound agents only, without starting a model turn or signing in. Units and windows stay separate, and unavailable or old readings are labeled.
@@ -111,6 +112,7 @@ tempa
 
 | Shortcut (macOS) | Shortcut (Linux/Win) | Action |
 |---|---|---|
+| `Cmd+F` | `Ctrl+F` | Find messages in the active chat |
 | `Cmd+N` | `Ctrl+N` | New chat (reuses existing empty chat) |
 | `Cmd+K` | `Ctrl+K` | Command Palette & Global Search |
 | `Cmd+\` | `Ctrl+\` | Toggle Sidebar |
