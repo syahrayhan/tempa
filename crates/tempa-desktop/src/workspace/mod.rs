@@ -95,7 +95,7 @@ const REVEAL_LABEL: &str = "Reveal in Finder";
 #[cfg(not(target_os = "macos"))]
 const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
-const PLAN_PREFIX: &str = "[Plan mode: propose a step-by-step plan before making edits.]\n\n";
+const PLAN_PREFIX: &str = tempa_core::COMPOSER_PLAN_PREFIX;
 /// Config option ids or categories shown as the effort / thinking selector.
 const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"];
 
@@ -427,6 +427,7 @@ pub struct Workspace {
     attached_files: Vec<String>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
+    reply_draft: Option<reply::ReplyDraft>,
     reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
@@ -510,6 +511,7 @@ mod plan;
 mod queue;
 mod references;
 mod render;
+mod reply;
 mod repos;
 mod resume;
 mod review;
@@ -815,6 +817,7 @@ impl Workspace {
             attached_files: Vec::new(),
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
+            reply_draft: None,
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
@@ -1033,13 +1036,7 @@ impl Workspace {
             self.ensure_explorer(window, cx);
         }
         self.sync_browser(cx);
-        self.reference_picker = None;
-        self.attached_files = draft.files;
-        self.attached_references = draft.references;
-        self.composer.update(cx, |state, cx| {
-            state.set_value(draft.text, window, cx);
-            state.focus(window, cx);
-        });
+        self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
         self.start_auto_fetch(cx);
         self.scroll_anim = None;

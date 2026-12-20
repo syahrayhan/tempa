@@ -20,8 +20,8 @@ pub(super) struct DeferredUpwardWheel {
     frame_ticket: Rc<()>,
 }
 
-/// The prompt is a history item, not a list row: folding a trace can change
-/// its row while the animation is in flight.
+/// Navigation targets history items, not cached list rows: folding a trace
+/// can move a message while the animation is in flight.
 #[derive(Clone)]
 pub(super) enum Destination {
     Tail,
@@ -29,6 +29,10 @@ pub(super) enum Destination {
         ordinal: usize,
         id: ItemId,
         created_at: i64,
+    },
+    Message {
+        thread: ThreadId,
+        source: tempa_core::ReplyContext,
     },
 }
 
@@ -60,6 +64,16 @@ impl Destination {
             .take_while(|&&i| open.items[i].created_at == *created_at)
             .position(|&i| open.items[i].id == *id)
             .map(|n| first + n)
+    }
+
+    fn item(&self, open: &OpenThread, rows: &transcript::Rows) -> Option<usize> {
+        match self {
+            Self::Prompt { .. } => self.marker(open, rows).map(|marker| rows.markers[marker]),
+            Self::Message { thread, source } if thread == &open.thread.id => {
+                source.resolve(thread, &open.items)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -299,13 +313,12 @@ impl Workspace {
                 return true;
             }
             Destination::Tail => -bottom,
-            Destination::Prompt { .. } => {
+            Destination::Prompt { .. } | Destination::Message { .. } => {
                 let Some(open) = &self.open else { return false };
                 let rows = open.transcript.sync(open, list);
-                let Some(marker) = target.marker(open, &rows) else {
+                let Some(item) = target.item(open, &rows) else {
                     return false;
                 };
-                let item = rows.markers[marker];
                 let at = gpui_kit::ListOffset {
                     item_ix: rows.row_for(item),
                     offset_in_item: px(0.),
