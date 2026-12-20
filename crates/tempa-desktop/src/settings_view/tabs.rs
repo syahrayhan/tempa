@@ -11,9 +11,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -305,37 +304,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn diagnostics_text(&self) -> String {
-        let installed: Vec<&str> = self
-            .agents
-            .iter()
-            .filter(|a| a.available && !a.offline)
-            .map(|a| a.label.as_str())
-            .collect();
-        let storage = match &self.stats {
-            Some(s) => format!(
-                "tempa.db {}, {} worktree(s) {}",
-                format_bytes(s.db_bytes),
-                s.worktree_count,
-                format_bytes(s.worktrees_bytes)
-            ),
-            None => "unavailable".to_owned(),
-        };
-        format!(
-            "Tempa {}\nOS: {} ({})\nInstalled agents: {}\nStorage: {}\nData dir: {}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            if installed.is_empty() {
-                "none".to_owned()
-            } else {
-                installed.join(", ")
-            },
-            storage,
-            self.engine.data_dir().display(),
-        )
-    }
-
     pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = Look::new(cx);
         let s = &self.settings;
@@ -470,6 +438,34 @@ impl SettingsView {
                 |s, v| s.desktop_notifications = v,
                 cx,
             ));
+        let completed = self.toggle(
+            "notify-completed",
+            "Completed",
+            s.notify_on_completed,
+            |s, v| s.notify_on_completed = v,
+            cx,
+        );
+        let approval = self.toggle(
+            "notify-approval",
+            "Approval needed",
+            s.notify_on_approval,
+            |s, v| s.notify_on_approval = v,
+            cx,
+        );
+        let failed = self.toggle(
+            "notify-failed",
+            "Failed",
+            s.notify_on_failed,
+            |s, v| s.notify_on_failed = v,
+            cx,
+        );
+        let background = self.toggle(
+            "notify-background-only",
+            "Only when Tempa is in the background",
+            s.notify_only_in_background,
+            |s, v| s.notify_only_in_background = v,
+            cx,
+        );
         let sound = self.toggle(
             "notify-sound",
             "Notification sound",
@@ -584,8 +580,17 @@ impl SettingsView {
                     setting_row(
                         &look,
                         "Desktop notifications",
-                        Some("Notify when a turn finishes or needs approval".into()),
+                        Some("Controls system alerts. In-app status and approval prompts are always shown.".into()),
                         desktop,
+                    ),
+                    setting_row(&look, "Completed", None, completed),
+                    setting_row(&look, "Approval needed", None, approval),
+                    setting_row(&look, "Failed", None, failed),
+                    setting_row(
+                        &look,
+                        "Only when Tempa is in the background",
+                        Some("Mutes automatic alerts while Tempa is in front. Does not apply to Test.".into()),
+                        background,
                     ),
                     setting_row(&look, "Notification sound", None, sound),
                     setting_row(&look, "Power profile", None, power),
@@ -1516,33 +1521,17 @@ impl SettingsView {
                     ))),
             )
             .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(
-                        Button::new("setup-wizard")
-                            .outline()
-                            .small()
-                            .icon(IconName::Rocket)
-                            .label("Open setup wizard")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.engine.reset_onboarding();
-                                cx.emit(SettingsEvent::OpenOnboarding);
-                            })),
-                    )
-                    .child(
-                        Button::new("copy-diagnostics")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label("Copy diagnostics")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    this.diagnostics_text(),
-                                ));
-                                this.status = Some("Diagnostics copied.".into());
-                                cx.notify();
-                            })),
-                    ),
+                h_flex().gap_1p5().child(
+                    Button::new("setup-wizard")
+                        .outline()
+                        .small()
+                        .icon(IconName::Rocket)
+                        .label("Open setup wizard")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.engine.reset_onboarding();
+                            cx.emit(SettingsEvent::OpenOnboarding);
+                        })),
+                ),
             )
             .into_any_element();
 
@@ -1616,6 +1605,58 @@ impl SettingsView {
                     .child(maintenance)
                     .into_any_element(),
             );
-        vec![(Group::About, about), (Group::Storage, section_storage)]
+        vec![
+            (Group::About, about),
+            (Group::Diagnostics, self.render_diagnostics(&look, cx)),
+            (Group::Storage, section_storage),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use gpui_kit::{base::Root, test::TestWindowExt as _};
+    use tempa_engine::Engine;
+
+    #[gpui_kit::test]
+    fn notification_switches_save_independently_without_posting(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut settings = None;
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(1050.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                view.open_group(Group::System, window, cx);
+                view
+            });
+            settings = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let settings = settings.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            for id in [
+                "notify-completed",
+                "notify-approval",
+                "notify-failed",
+                "notify-background-only",
+            ] {
+                window.click(id, app);
+                window.render_frame(app);
+            }
+            let prefs = engine.settings().unwrap();
+            assert!(prefs.desktop_notifications && prefs.notification_sound);
+            assert!(
+                !prefs.notify_on_completed && !prefs.notify_on_approval && !prefs.notify_on_failed
+            );
+            assert!(prefs.notify_only_in_background);
+            window.click("notify-desktop", app);
+            assert!(!engine.settings().unwrap().desktop_notifications);
+            assert!(settings.read(app).settings.notify_only_in_background);
+        })
+        .unwrap();
     }
 }

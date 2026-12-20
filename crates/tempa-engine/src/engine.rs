@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_channel::Receiver;
 use tempa_acp::{
@@ -20,6 +20,7 @@ pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
     /// Root for data owned by the engine; worktrees live below it.
     pub(crate) data_dir: PathBuf,
+    pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
@@ -264,6 +265,7 @@ impl Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
+                diagnostics: OnceLock::new(),
                 account_writes: Mutex::new(()),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
@@ -670,18 +672,32 @@ impl Engine {
         workdir: &Path,
         options: ClientOptions,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.ensure_current_account(choice)?;
-        if choice.needs_account {
-            return Err(Error::Invalid(format!(
-                "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
-                choice.label
-            )));
-        }
-        Ok(AgentConnection::spawn(
-            choice.launch.clone(),
-            workdir.to_path_buf(),
-            options,
-        )?)
+        use crate::diagnostics::{Operation, Outcome};
+        let watch = self.diagnostic_start();
+        let result = (|| {
+            self.ensure_current_account(choice)?;
+            if choice.needs_account {
+                return Err(Error::Invalid(format!(
+                    "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
+                    choice.label
+                )));
+            }
+            Ok(AgentConnection::spawn(
+                choice.launch.clone(),
+                workdir.to_path_buf(),
+                options,
+            )?)
+        })();
+        self.diagnostic_finish(
+            watch,
+            Operation::AgentConnect,
+            if result.is_ok() {
+                Outcome::Success
+            } else {
+                Outcome::Failed
+            },
+        );
+        result
     }
 
     // ---- change review -----------------------------------------------------

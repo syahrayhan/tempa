@@ -20,5 +20,8 @@ async-channel.workspace = true
 jiff.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 tempfile.workspace = true

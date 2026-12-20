@@ -290,6 +290,12 @@ impl Workspace {
                         this.fail("Couldn't start the turn", error);
                         this.reload_open_thread();
                         this.reload_projects();
+                        this.notify_thread(
+                            &thread_id,
+                            NoticeKind::Failed,
+                            "couldn't start its turn",
+                            cx,
+                        );
                         this.recover_draft(
                             &thread_id,
                             editable.unwrap_or(ComposerDraft {
@@ -401,6 +407,12 @@ impl Workspace {
                 self.fail("Couldn't start the agent", error);
                 self.reload_open_thread();
                 self.reload_projects();
+                self.notify_thread(
+                    &plan.thread_id,
+                    NoticeKind::Failed,
+                    "couldn't start its agent",
+                    cx,
+                );
                 return false;
             }
             None => {}
@@ -415,6 +427,12 @@ impl Workspace {
             );
             self.reload_open_thread();
             self.reload_projects();
+            self.notify_thread(
+                &plan.thread_id,
+                NoticeKind::Failed,
+                "couldn't start its turn",
+                cx,
+            );
             return false;
         };
         live.recorder = Some(recorder);
@@ -441,7 +459,13 @@ impl Workspace {
         };
         let sent = match (&live.native, plan.needs_new_native_session) {
             (Some(native), false) => {
-                send_prompt(&live.connection, native, &plan.prompt_text, &images)
+                let result = send_prompt(&live.connection, native, &plan.prompt_text, &images);
+                if result.is_ok()
+                    && let Some(recorder) = live.recorder.as_mut()
+                {
+                    recorder.prompt_dispatched();
+                }
+                result
             }
             _ => {
                 live.native = None;
@@ -460,6 +484,12 @@ impl Workspace {
             }
             self.fail("Couldn't reach the agent", error);
             self.reload_open_thread();
+            self.notify_thread(
+                &plan.thread_id,
+                NoticeKind::Failed,
+                "couldn't reach its agent",
+                cx,
+            );
         } else if let Some(open) = &mut self.open
             && open.thread.id == plan.thread_id
         {
@@ -540,14 +570,21 @@ impl Workspace {
         match &event {
             AgentEvent::SessionStarted { session_id } => {
                 let images = std::mem::take(&mut live.pending_images);
-                if let Some(prompt) = live.pending_prompt.take()
-                    && let Err(error) = send_prompt(&live.connection, session_id, &prompt, &images)
-                {
-                    unsent = live.submitted_draft.take();
-                    notice = Some(format!("Couldn't reach the agent: {error}"));
-                    if let Some(recorder) = live.recorder.as_mut() {
-                        recorder.finish_if_needed();
-                        finished = true;
+                if let Some(prompt) = live.pending_prompt.take() {
+                    match send_prompt(&live.connection, session_id, &prompt, &images) {
+                        Ok(()) => {
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.prompt_dispatched();
+                            }
+                        }
+                        Err(error) => {
+                            unsent = live.submitted_draft.take();
+                            notice = Some(format!("Couldn't reach the agent: {error}"));
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.finish_if_needed();
+                                finished = true;
+                            }
+                        }
                     }
                 }
             }
@@ -663,6 +700,11 @@ impl Workspace {
             }
             _ => {}
         }
+        // Agent shutdown after the person's own Stop is not a failure alert.
+        let notification = (!live.stop_requested)
+            .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
+            .flatten()
+            .and_then(NoticeKind::from_outcome);
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
@@ -739,7 +781,7 @@ impl Workspace {
             approval_changed = true;
         }
         if needs_approval {
-            self.notify_thread(&thread_id, "needs your approval", cx);
+            self.notify_thread(&thread_id, NoticeKind::Approval, "needs your approval", cx);
         }
         if finished {
             self.reload_open_thread();
@@ -756,7 +798,9 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
-            self.notify_thread(&thread_id, "finished", cx);
+            if let Some((kind, what)) = notification {
+                self.notify_thread(&thread_id, kind, what, cx);
+            }
             self.mark_unseen(&thread_id);
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
@@ -776,9 +820,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the user, off the UI thread, that `thread_id` `what`.
-    pub(super) fn notify_thread(&self, thread_id: &ThreadId, what: &str, cx: &mut Context<Self>) {
-        if !self.settings.desktop_notifications {
+    /// Posts an automatic system notification without changing in-app state.
+    pub(super) fn notify_thread(
+        &self,
+        thread_id: &ThreadId,
+        kind: NoticeKind,
+        what: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::notifications::allows_automatic(cx, &self.settings, kind) {
             return;
         }
         let title = self
@@ -789,13 +839,7 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
-        crate::notify_desktop(
-            cx,
-            &self.engine,
-            "Tempa",
-            &body,
-            self.settings.notification_sound,
-        );
+        crate::notifications::post(cx, &self.engine, &self.settings, &body);
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.

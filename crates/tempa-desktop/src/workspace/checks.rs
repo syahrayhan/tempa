@@ -179,7 +179,7 @@ impl Workspace {
             match goal_step(outcome.passed, goal.round) {
                 GoalStep::Reached => {
                     self.goals.remove(thread_id);
-                    self.notify_thread(thread_id, "reached its goal", cx);
+                    self.notify_thread(thread_id, NoticeKind::Completed, "reached its goal", cx);
                 }
                 GoalStep::Retry(round) => {
                     goal.round = round;
@@ -189,7 +189,12 @@ impl Workspace {
                 }
                 GoalStep::GiveUp => {
                     self.goals.remove(thread_id);
-                    self.notify_thread(thread_id, "stopped its goal: the check still fails", cx);
+                    self.notify_thread(
+                        thread_id,
+                        NoticeKind::Failed,
+                        "stopped its goal: the check still fails",
+                        cx,
+                    );
                     self.notice = Some(
                         format!("Goal mode stopped after {GOAL_ROUNDS} fix rounds; the check still fails.")
                             .into(),
@@ -197,7 +202,12 @@ impl Workspace {
                 }
             }
         } else if !outcome.passed {
-            self.notify_thread(thread_id, "finished, but its check fails", cx);
+            self.notify_thread(
+                thread_id,
+                NoticeKind::Failed,
+                "finished, but its check fails",
+                cx,
+            );
         }
         cx.notify();
     }
