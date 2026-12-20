@@ -1,7 +1,7 @@
 use gpui_kit::{
     AnyElement, Bounds, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    PathBuilder, Pixels, Point, Styled as _, Window, base::TestSupportExt as _, canvas, div, point,
-    prelude::FluentBuilder as _, px, relative,
+    PathBuilder, Pixels, Point, StatefulInteractiveElement as _, Styled as _, Window,
+    base::TestSupportExt as _, canvas, div, point, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::{Link, Scene, Shape, XY};
@@ -17,20 +17,71 @@ pub(crate) fn render_inline(scene: &Arc<Scene>, palette: Palette) -> AnyElement 
 }
 
 fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) -> AnyElement {
-    let painter = scene.clone();
+    let snapshot = scene.clone();
+    let drawing = drawing(scene, palette, id, if inline { None } else { Some(1.) });
     // Fit inside the chat without a nested scroller. Preserve the diagram's
     // geometry on narrow split panes and cap its effect on transcript height.
     let inline_width = scene.width.min(720.).min(scene.width * 350. / scene.height);
-    let drawing = div()
+    let tap = scene.clone();
+    let surface = div()
+        .id(format!("{id}-mermaid-open-surface"))
+        .cursor_pointer()
+        .on_click(move |_, w, cx| super::viewer::open(tap.clone(), w, cx))
+        .bg(palette.inset)
+        .rounded(px(8.))
+        .when(inline, |this| {
+            this.w_full().min_w_0().max_w(px(inline_width))
+        })
+        .child(drawing);
+    div()
+        .when(inline, |this| this.w_full().min_w_0())
+        .p_4()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_3()
+        .child(
+            div()
+                .text_xs()
+                .text_color(palette.text_secondary)
+                .child(format!(
+                    "Static flowchart · {} nodes · {} links",
+                    scene.nodes.len(),
+                    scene.edges.len()
+                )),
+        )
+        .child(surface)
+        .child(
+            crate::motion::Button::new(format!("{id}-mermaid-expand"))
+                .outline()
+                .label("Expand diagram")
+                .accessibility_label("Expand Mermaid diagram")
+                .on_click(move |_, window, cx| {
+                    super::viewer::open(snapshot.clone(), window, cx);
+                }),
+        )
+        .into_any_element()
+}
+
+pub(super) fn drawing(
+    scene: &Arc<Scene>,
+    palette: Palette,
+    id: &str,
+    scale: Option<f32>,
+) -> AnyElement {
+    let painter = scene.clone();
+    div()
         .id(format!("{id}-mermaid-diagram"))
         .test_support()
         .relative()
-        .when(inline, |this| {
+        .when(scale.is_none(), |this| {
             this.w_full()
                 .min_w_0()
                 .aspect_ratio(scene.width / scene.height)
         })
-        .when(!inline, |this| this.w(px(scene.width)).h(px(scene.height)))
+        .when_some(scale, |this, z| {
+            this.w(px(scene.width * z)).h(px(scene.height * z))
+        })
         .flex_none()
         .child(
             canvas(
@@ -61,7 +112,7 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                         Shape::Circle | Shape::Stadium => node.height / 2.,
                         Shape::Rounded => 13.,
                         Shape::Box | Shape::Decision => 3.,
-                    }));
+                    } * scale.unwrap_or(1.)));
             }
             outline.child(
                 div()
@@ -72,6 +123,9 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                     }))
                     .text_center()
                     .text_xs()
+                    .when_some(scale, |this, z| {
+                        this.text_size(px(12. * z)).line_height(px(15. * z))
+                    })
                     .line_clamp(2)
                     .child(node.node.title.clone()),
             )
@@ -97,38 +151,15 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                     .bg(palette.inset)
                     .rounded(px(6.))
                     .text_xs()
+                    .when_some(scale, |this, z| {
+                        this.text_size(px(12. * z)).line_height(px(15. * z))
+                    })
                     .text_color(palette.text_secondary)
                     .child(div().truncate().child(label.clone())),
             )
-        }));
-    let surface = div()
-        .bg(palette.inset)
-        .rounded(px(8.))
-        .when(inline, |this| {
-            this.w_full().min_w_0().max_w(px(inline_width))
-        })
-        .child(drawing);
-    div()
-        .when(inline, |this| this.w_full().min_w_0())
-        .p_4()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap_3()
-        .child(
-            div()
-                .text_xs()
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Static flowchart · {} nodes · {} links",
-                    scene.nodes.len(),
-                    scene.edges.len()
-                )),
-        )
-        .child(surface)
+        }))
         .into_any_element()
 }
-
 fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut Window) {
     let sx = f32::from(bounds.size.width) / scene.width;
     let sy = f32::from(bounds.size.height) / scene.height;
