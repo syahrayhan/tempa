@@ -80,6 +80,8 @@ type PendingMarkdown = Rc<RefCell<HashMap<usize, WeakEntity<TextViewState>>>>;
 pub(super) struct Index {
     rows: RefCell<Option<Rc<Rows>>>,
     dirty_from: Cell<Option<usize>>,
+    /// Independent of GPUI layout; a new search always indexes the whole history.
+    find_dirty_from: Cell<Option<usize>>,
     // Only provisional rows are tracked; the window owns the actual text state.
     pending_markdown: PendingMarkdown,
     // A row can be laid out just above the viewport, then skipped for a
@@ -121,7 +123,14 @@ impl Index {
         }
     }
 
+    pub fn take_find_dirty_from(&self) -> Option<usize> {
+        self.find_dirty_from.take()
+    }
+
     pub fn changed(&self, item: usize) {
+        self.find_dirty_from.set(Some(
+            self.find_dirty_from.get().map_or(item, |old| old.min(item)),
+        ));
         self.dirty_from.set(Some(
             self.dirty_from.get().map_or(item, |old| old.min(item)),
         ));

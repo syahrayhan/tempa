@@ -131,6 +131,7 @@ impl Workspace {
                 )
             })
             .when(self.open.is_some(), |this| {
+                let find_owner = owner.clone();
                 let review_owner = owner.clone();
                 let preview_owner = owner.clone();
                 let fork_owner = owner.clone();
@@ -152,9 +153,17 @@ impl Workspace {
                         .dropdown_menu_with_anchor(
                             gpui_kit::Anchor::TopRight,
                             move |mut menu, _, _| {
+                                let find_owner = find_owner.clone();
                                 let review_owner = review_owner.clone();
                                 let preview_owner = preview_owner.clone();
                                 menu = menu
+                                    .item(PopupMenuItem::new("Find in thread").on_click(
+                                        move |_, window, cx| {
+                                            let _ = find_owner.update(cx, |ws, cx| {
+                                                ws.open_thread_find(window, cx)
+                                            });
+                                        },
+                                    ))
                                     .item(PopupMenuItem::new(review_label.clone()).on_click(
                                         move |_, window, cx| {
                                             let _ = review_owner.update(cx, |this, cx| {
@@ -3602,7 +3611,10 @@ impl Workspace {
             return div()
                 .w_full()
                 .when(ix != 0, |row| row.pt(gap))
-                .child(column(el))
+                .child(column(el).when(
+                    self.is_find_selection(&open.thread.id, &open.items[row.item()].id),
+                    |row| row.bg(theme::palette(cx).accent_surface),
+                ))
                 .into_any_element();
         }
 
@@ -3645,6 +3657,7 @@ impl Workspace {
         let child_threads = self.render_child_threads(open, cx);
         v_flex()
             .id("chat-drop")
+            .key_context("TempaChat")
             .size_full()
             .min_h_0()
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
@@ -3663,6 +3676,7 @@ impl Workspace {
                 cx.notify();
             }))
             .children(child_threads)
+            .children(self.render_thread_find(open, cx))
             .child(if empty {
                 self.render_start_screen(open, cx)
             } else {
@@ -4417,6 +4431,19 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
+                if this.focus_handle.is_focused(window)
+                    && this.panel == Panel::Chat
+                    && this.palette.is_none()
+                {
+                    this.open_thread_find(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
+                this.open_thread_find(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
             }))
