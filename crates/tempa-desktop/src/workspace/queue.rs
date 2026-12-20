@@ -48,6 +48,7 @@ impl FollowUpQueue {
                 text,
                 files: Vec::new(),
                 references: Vec::new(),
+                reply: None,
             },
         )
     }
@@ -160,11 +161,7 @@ impl Workspace {
                 .or_default()
                 .push_back(current);
         }
-        self.attached_files = item.draft.files;
-        self.composer.update(cx, |state, cx| {
-            state.set_value(item.draft.text, window, cx);
-            state.focus(window, cx);
-        });
+        self.apply_composer_draft(item.draft, true, window, cx);
         cx.notify();
     }
 
@@ -188,6 +185,9 @@ impl Workspace {
     /// words as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.current_draft(cx);
+        if !self.check_reply_draft(&draft, cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         if draft.text.trim().is_empty() || open.running.is_none() {
             return;
@@ -430,6 +430,7 @@ mod tests {
             text: "  retry this  ".into(),
             files: vec!["photo.png".into(), "main.rs".into()],
             references: Vec::new(),
+            reply: None,
         };
         let id = queue.push_draft(chat.clone(), draft.clone());
         let item = queue.pop_next(&chat).unwrap();
@@ -447,6 +448,7 @@ mod tests {
                 text: "\n\n  fix the test  \nmore".into(),
                 files: Vec::new(),
                 references: Vec::new(),
+                reply: None,
             },
         };
         assert_eq!(item.preview(), "fix the test");

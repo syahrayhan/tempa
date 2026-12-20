@@ -135,7 +135,7 @@ pub use spotlight::Spotlight;
 pub use tempa_store::SearchHit;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tour::tour_prompt;
-pub use turn::TurnPlan;
+pub use turn::{TurnPlan, UserMessageContext};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,
