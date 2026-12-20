@@ -43,7 +43,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications & System",
-                "desktop notification sound power profile battery performance quit shortcut",
+                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,

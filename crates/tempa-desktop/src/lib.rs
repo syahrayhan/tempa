@@ -8,6 +8,7 @@ pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
 mod motion;
+mod notifications;
 pub mod onboarding;
 pub mod pr_view;
 pub mod preview_view;
@@ -36,7 +37,9 @@ pub(crate) fn notify_desktop(
             body: body.into(),
             actions: Vec::new(),
         });
-        if sound {
+        // GPUI captures test notifications in memory. Never fork a sound
+        // process from the test binary into the real session.
+        if sound && !cfg!(test) {
             let _ = std::process::Command::new("afplay")
                 .arg("/System/Library/Sounds/Glass.aiff")
                 .spawn();
