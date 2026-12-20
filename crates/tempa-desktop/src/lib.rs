@@ -10,6 +10,7 @@ pub mod file_explorer;
 mod keybindings;
 mod mermaid;
 mod motion;
+pub mod motion_preference;
 mod notifications;
 pub mod onboarding;
 pub mod pr_view;
