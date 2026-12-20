@@ -50,15 +50,22 @@ impl Workspace {
         if prompt.trim().is_empty() {
             return;
         }
+        // A workflow is its own generated prompt, not an implicit send of
+        // the quote selected for an ordinary reply.
+        let reply = self.reply_draft.take();
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.send(window, cx);
+        self.reply_draft = reply;
         cx.notify();
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.current_draft(cx);
-        if draft.text.trim().is_empty() || self.preparing_open() {
+        if draft.text.trim().is_empty()
+            || self.preparing_open()
+            || !self.check_reply_draft(&draft, cx)
+        {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -87,13 +94,14 @@ impl Workspace {
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
-        let (images, _) = split_images(&item.draft.files, &open.workdir);
-        if !self.start_turn(
-            TurnMessage::Composer(item.draft.clone()),
-            images,
-            window,
-            cx,
-        ) {
+        let workdir = open.workdir.clone();
+        if !self.check_reply_draft(&item.draft, cx) {
+            self.queue.put_back(item);
+            self.queue.pause(thread_id);
+            return;
+        }
+        let (images, _) = split_images(&item.draft.files, &workdir);
+        if !self.start_turn(TurnMessage::Queued(item.draft.clone()), images, window, cx) {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
@@ -200,7 +208,16 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let (text, editable) = text.into().into_parts();
+        let (text, editable, follow_on_send) = text.into().into_parts();
+        let mut context = tempa_engine::UserMessageContext::default();
+        if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
+            if reply.thread != thread_id {
+                self.notice = Some("The reply belongs to a different chat.".into());
+                cx.notify();
+                return false;
+            }
+            context = context.with_reply_to(reply.source.clone());
+        }
         let prompt = with_plan_prefix(&text, self.interaction_mode);
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
@@ -208,7 +225,7 @@ impl Workspace {
         self.preparing.insert(thread_id.clone());
         // Follow the send now, not when async planning finishes: a later
         // marker click or wheel gesture must win, even as streaming starts.
-        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+        if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
             self.scroll_anim = None;
             self.transcript_scroll
                 .set_follow_mode(gpui_kit::FollowMode::Tail);
@@ -244,7 +261,13 @@ impl Workspace {
                     } else {
                         None
                     };
-                    let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
+                    let plan = engine.begin_turn_with_context(
+                        &planned,
+                        &turn_choice,
+                        &draft,
+                        native_alive,
+                        context,
+                    )?;
                     let blocks = encode_images(&images);
                     Ok::<_, tempa_engine::Error>(Some((plan, connection, blocks, bound_quota)))
                 })
@@ -311,6 +334,7 @@ impl Workspace {
                                 text,
                                 files: Vec::new(),
                                 references: Vec::new(),
+                                reply: None,
                             }),
                             window,
                             cx,

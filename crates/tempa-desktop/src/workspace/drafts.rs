@@ -8,11 +8,15 @@ pub(super) struct ComposerDraft {
     pub(super) text: String,
     pub(super) files: Vec<String>,
     pub(super) references: Vec<references::ChatReference>,
+    pub(super) reply: Option<reply::ReplyDraft>,
 }
 
 impl ComposerDraft {
     pub(super) fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.files.is_empty() && self.references.is_empty()
+        self.text.is_empty()
+            && self.files.is_empty()
+            && self.references.is_empty()
+            && self.reply.is_none()
     }
 
     pub(super) fn prompt(&self) -> String {
@@ -28,6 +32,9 @@ impl ComposerDraft {
 pub(super) enum TurnMessage {
     Text(String),
     Composer(ComposerDraft),
+    /// The user decided to send earlier, but automatic dispatch is not a fresh
+    /// scroll gesture and must not move a reader who has since navigated.
+    Queued(ComposerDraft),
 }
 
 impl From<String> for TurnMessage {
@@ -37,26 +44,40 @@ impl From<String> for TurnMessage {
 }
 
 impl TurnMessage {
-    pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>) {
+    pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
         match self {
-            Self::Text(text) => (text, None),
-            Self::Composer(draft) => (draft.prompt(), Some(draft)),
+            Self::Text(text) => (text, None, true),
+            Self::Composer(draft) => (draft.prompt(), Some(draft), true),
+            Self::Queued(draft) => (draft.prompt(), Some(draft), false),
         }
     }
 }
 
 impl Workspace {
+    pub(super) fn composer_has_draft(&self, cx: &App) -> bool {
+        self.composer.read(cx).text().chars().next().is_some()
+            || !self.attached_files.is_empty()
+            || !self.attached_references.is_empty()
+            || self.reply_draft.is_some()
+    }
+
     pub(super) fn current_draft(&self, cx: &App) -> ComposerDraft {
         ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
             files: self.attached_files.clone(),
             references: self.attached_references.clone(),
+            reply: self.reply_draft.clone().filter(|reply| {
+                self.open
+                    .as_ref()
+                    .is_some_and(|open| open.thread.id == reply.thread)
+            }),
         }
     }
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.attached_files.clear();
         self.attached_references.clear();
+        self.reply_draft = None;
         self.reference_picker = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -71,6 +92,10 @@ impl Workspace {
             text: self.composer.read(cx).value().to_string(),
             files: std::mem::take(&mut self.attached_files),
             references: std::mem::take(&mut self.attached_references),
+            reply: self
+                .reply_draft
+                .take()
+                .filter(|reply| reply.thread == open.thread.id),
         };
         if !draft.is_empty() {
             self.drafts.insert(open.thread.id.clone(), draft);
@@ -86,10 +111,7 @@ impl Workspace {
     ) {
         if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
             if self.current_draft(cx).is_empty() {
-                self.attached_files = draft.files;
-                self.attached_references = draft.references;
-                self.composer
-                    .update(cx, |state, cx| state.set_value(draft.text, window, cx));
+                self.apply_composer_draft(draft, false, window, cx);
                 cx.notify();
                 return;
             }
@@ -125,14 +147,32 @@ impl Workspace {
         if drafts.is_empty() {
             self.spare_drafts.remove(id);
         }
-        self.attached_files = next.files;
-        self.attached_references = next.references;
-        self.reference_picker = None;
-        self.composer.update(cx, |state, cx| {
-            state.set_value(next.text, window, cx);
-            state.focus(window, cx);
-        });
+        self.apply_composer_draft(next, true, window, cx);
         cx.notify();
+    }
+
+    /// Restores one whole draft rather than mixing it with the current editor.
+    pub(super) fn apply_composer_draft(
+        &mut self,
+        draft: ComposerDraft,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attached_files = draft.files;
+        self.attached_references = draft.references;
+        self.reply_draft = draft.reply.filter(|reply| {
+            self.open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == reply.thread)
+        });
+        self.reference_picker = None;
+        self.composer.update(cx, |editor, cx| {
+            editor.set_value(draft.text, window, cx);
+            if focus {
+                editor.focus(window, cx);
+            }
+        });
     }
 
     pub(super) fn render_spare_draft(
@@ -212,6 +252,7 @@ mod tests {
                         text: "Only in B".into(),
                         files: vec![],
                         references: Vec::new(),
+                        reply: None,
                     }
                 );
                 this.open_thread(&a, window, cx);
@@ -221,6 +262,7 @@ mod tests {
                         text: "".into(),
                         files: vec!["first.txt".into()],
                         references: Vec::new(),
+                        reply: None,
                     }
                 );
                 // The picker is independent of agent availability. To exercise a
@@ -275,6 +317,7 @@ mod tests {
                     text: "  first send  ".into(),
                     files: vec!["first.txt".into()],
                     references: Vec::new(),
+                    reply: None,
                 }
             );
             window.click("restore-unsent-draft", app);
@@ -284,6 +327,7 @@ mod tests {
                     text: "next draft".into(),
                     files: vec!["next.txt".into()],
                     references: Vec::new(),
+                    reply: None,
                 }
             );
             assert!(!ws.read(app).queue.has(&a));

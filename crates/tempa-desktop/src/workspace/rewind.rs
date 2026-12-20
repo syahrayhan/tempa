@@ -80,6 +80,15 @@ impl Workspace {
             return;
         }
         let thread_id = open.thread.id.clone();
+        let reply = open
+            .items
+            .iter()
+            .find(|item| &item.id == item_id)
+            .and_then(|item| tempa_core::ReplyContext::from_detail(item.detail.as_ref()))
+            .map(|source| reply::ReplyDraft {
+                thread: thread_id.clone(),
+                source,
+            });
         let rewind = match self
             .engine
             .rewind_thread(&thread_id, item_id, restore_files)
@@ -104,6 +113,7 @@ impl Workspace {
             }
         }
         self.reload_open_thread();
+        self.reply_draft = reply;
         let text = rewind
             .text
             .strip_prefix(PLAN_PREFIX)
