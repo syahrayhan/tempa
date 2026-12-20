@@ -27,15 +27,20 @@ impl ReplyContext {
         eligible(item) && !item.text.is_empty()
     }
 
-    pub fn from_source(item: &Item) -> Option<Self> {
+    /// The complete visible body, without plan, attachment and cross-chat prompt scaffolding.
+    pub fn visible_body(item: &Item) -> Option<&str> {
         if !Self::can_reply_to(item) {
             return None;
         }
-        let visible = if item.kind == ItemKind::UserMessage {
+        Some(if item.kind == ItemKind::UserMessage {
             visible_user_text(&item.text)
         } else {
             &item.text
-        };
+        })
+    }
+
+    pub fn from_source(item: &Item) -> Option<Self> {
+        let visible = Self::visible_body(item)?;
         // Collapse whitespace without materializing all of a long response;
         // skip controls so the single-line preview can't impersonate its label.
         let mut was_space = true;

@@ -71,6 +71,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
+        OpenThreadFind,
+        OpenRootThreadFind,
         OpenSettings,
         ToggleSidebar,
         ToggleBrowser,
@@ -111,6 +113,7 @@ pub fn init(cx: &mut App) {
 /// Registers workspace shortcuts and native menus at application startup.
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
+    thread_find::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -305,6 +308,7 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
     memory_text: Entity<InputState>,
@@ -413,6 +417,8 @@ pub struct Workspace {
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
+    find_input: Entity<InputState>,
+    thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
@@ -511,6 +517,7 @@ mod side_chat;
 mod spec;
 mod split;
 mod spotlight;
+mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
@@ -564,6 +571,7 @@ impl Workspace {
         });
         let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
@@ -591,6 +599,18 @@ impl Workspace {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &find_input,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(find) = &mut this.thread_find
+                    {
+                        find.set_query(state.read(cx).value().as_ref());
+                        cx.notify();
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -734,6 +754,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
             memory_text,
@@ -808,6 +829,8 @@ impl Workspace {
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
+            find_input,
+            thread_find: None,
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
@@ -896,12 +919,26 @@ impl Workspace {
                         }
                     })
                     .collect();
+                if self.panel == Panel::Board {
+                    self.refresh_board_failures();
+                }
             }
             Err(error) => self.fail("Couldn't read projects", error),
         }
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_thread_inner(thread_id, true, window, cx);
+    }
+
+    /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
+    fn open_thread_inner(
+        &mut self,
+        thread_id: &ThreadId,
+        dispatch_queue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.unseen.remove(thread_id);
         // A chat is never shown in both halves of the split.
         self.drop_split(|split| split == thread_id);
@@ -913,6 +950,8 @@ impl Workspace {
                 return;
             }
         };
+        // Find is transient; never carry selection/cache across a replaced transcript.
+        self.thread_find = None;
         let workdir = self
             .engine
             .workdir(&view.thread)
@@ -1118,11 +1157,12 @@ impl Workspace {
         self.refresh_side_data(cx);
         self.start_auto_fetch(cx);
         self.scroll_anim = None;
-        // A follow-up queued for this thread waits for it to be on screen.
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.running.is_none() && self.queue.has(&open.thread.id))
+        // A follow-up waits for an ordinary visit; an inspection is read-only.
+        if dispatch_queue
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.running.is_none() && self.queue.has(&open.thread.id))
         {
             self.dispatch_queued(window, cx);
         }
@@ -1213,5 +1253,18 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+fn cache_agents_for_test(engine: &Engine) {
+    for agent in engine.workspace_agents() {
+        engine
+            .store()
+            .set_setting(
+                &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                &serde_json::to_string(&SessionConfig::default()).unwrap(),
+            )
+            .unwrap();
     }
 }
