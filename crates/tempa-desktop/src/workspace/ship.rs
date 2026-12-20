@@ -219,14 +219,24 @@ impl Workspace {
                 }
             }
             ShipStep::Merged { pr_number, .. } => {
-                self.notify_thread(thread_id, &format!("shipped: PR #{pr_number} merged"), cx);
+                self.notify_thread(
+                    thread_id,
+                    NoticeKind::Completed,
+                    &format!("shipped: PR #{pr_number} merged"),
+                    cx,
+                );
                 self.notice = Some(
                     format!("Shipped \u{201c}{title}\u{201d}: PR #{pr_number} merged.").into(),
                 );
                 self.reload_projects();
             }
             ShipStep::Stopped(why) => {
-                self.notify_thread(thread_id, "stopped shipping and needs you", cx);
+                self.notify_thread(
+                    thread_id,
+                    NoticeKind::Failed,
+                    "stopped shipping and needs you",
+                    cx,
+                );
                 self.notice =
                     Some(format!("Stopped shipping \u{201c}{title}\u{201d}: {why}").into());
             }

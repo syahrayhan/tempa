@@ -141,6 +141,11 @@ impl TurnRecorder {
         self.finished
     }
 
+    /// The recorded outcome, once the turn ends.
+    pub fn outcome(&self) -> Option<RunStatus> {
+        self.is_finished().then_some(self.run.status)
+    }
+
     /// The permission request the agent is waiting on, if any. It stays until
     /// the next event arrives, which means the caller answered.
     pub fn pending_permission(&self) -> Option<&PendingPermission> {

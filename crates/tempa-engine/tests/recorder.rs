@@ -315,8 +315,30 @@ fn usage_updates_the_session() {
 }
 
 #[test]
+fn recorder_status_distinguishes_failed_completed_and_interrupted_fixture_events() {
+    for (event, expected) in [
+        (finished("end_turn"), RunStatus::Completed),
+        (finished("error"), RunStatus::Failed),
+        (finished("cancelled"), RunStatus::Interrupted),
+        (AgentEvent::Exited { code: Some(42) }, RunStatus::Failed),
+    ] {
+        let mut s = setup();
+        assert_eq!(s.recorder.outcome(), None);
+        s.recorder.apply(&event);
+        assert_eq!(s.recorder.outcome(), Some(expected));
+    }
+    let mut s = setup();
+    s.recorder.finish_if_needed();
+    assert_eq!(s.recorder.outcome(), Some(RunStatus::Failed));
+}
+
+#[test]
 fn a_permission_request_pauses_the_thread_until_the_next_event() {
     let mut s = setup();
+    let mut settings = s.fx.engine.settings().unwrap();
+    settings.desktop_notifications = false;
+    settings.notify_on_approval = false;
+    s.fx.engine.save_settings(&settings).unwrap();
     assert_eq!(thread_status(&s), ThreadStatus::Running);
     s.recorder.apply(&chunk("I need to edit a file."));
     s.recorder.apply(&AgentEvent::PermissionRequest {
