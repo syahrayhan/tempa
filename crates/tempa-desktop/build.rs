@@ -35,6 +35,7 @@ fn main() {
             "AppKit",
             "AVKit",
             "AVFoundation",
+            "AVFAudio",
             "CoreGraphics",
             "ImageIO",
             "CoreMedia",
