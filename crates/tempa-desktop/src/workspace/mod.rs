@@ -1238,3 +1238,16 @@ impl Workspace {
         .detach();
     }
 }
+
+#[cfg(test)]
+fn cache_agents_for_test(engine: &Engine) {
+    for agent in engine.workspace_agents() {
+        engine
+            .store()
+            .set_setting(
+                &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                &serde_json::to_string(&SessionConfig::default()).unwrap(),
+            )
+            .unwrap();
+    }
+}
