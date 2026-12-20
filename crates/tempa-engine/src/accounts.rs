@@ -419,7 +419,7 @@ impl Engine {
 
     /// Refuse named managed profiles with nonstandard launch configuration.
     /// Also check the current settings, so an earlier choice cannot outlive a
-    /// subsequent override edit. AGY requires a reviewed runtime receipt.
+    /// subsequent override edit. Only named Codex and Claude use this gate.
     pub fn validated_account_launch(
         &self,
         choice: &crate::AgentChoice,
