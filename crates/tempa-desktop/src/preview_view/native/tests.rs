@@ -113,3 +113,34 @@ fn oversized_pdf_is_not_read() {
             .contains("64 MiB")
     );
 }
+
+#[test]
+fn attachment_wav_native_decoder_prepares_pcm_without_starting_playback() {
+    let bytes = super::super::wav::fixture();
+    let player = mac::WavPlayer::new(&bytes).expect("native PCM decoder");
+    drop(bytes);
+    let (start, duration, playing) = player.state();
+    assert_eq!(start, 0.);
+    assert!((duration - 1.).abs() < 0.01);
+    assert!(!playing);
+    player.seek(0.5);
+    assert!((player.state().0 - 0.5).abs() < 0.01);
+    assert!(!player.state().2);
+    // The fixture is silent; measure the native player's clock rather than
+    // claiming play works just because the decoder constructed an object.
+    assert!(
+        player.play(),
+        "AVAudioPlayer did not start the in-memory WAV"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while player.state().0 <= 0.52 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        player.state().0 > 0.52,
+        "native playback clock did not advance"
+    );
+    player.pause();
+    assert!(!player.state().2);
+    assert!(mac::WavPlayer::new(&[0; 100]).is_none());
+}

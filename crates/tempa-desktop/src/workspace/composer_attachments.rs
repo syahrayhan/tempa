@@ -206,6 +206,10 @@ impl Workspace {
         let previews = &mut self.attachment_previews;
         if close_viewer && let Some(viewer) = previews.viewer.take() {
             let was_open = !viewer.state.closed.replace(true);
+            #[cfg(target_os = "macos")]
+            if let Some(view) = viewer.state.rich.borrow().as_ref() {
+                view.update(cx, PreviewView::stop_attachment_audio);
+            }
             viewer.state.rich.borrow_mut().take();
             if let Some(Ok(SentPreview::Picture(picture))) =
                 viewer.state.content.borrow_mut().take()
@@ -550,13 +554,23 @@ impl Workspace {
             }};
             let close = view.clone();
             let dismiss = view.clone();
-            dialog.title(name.clone()).w(width).child(content).on_close(move |_, window, _| {
+            dialog.title(name.clone()).w(width).child(content).on_close(move |_, window, cx| {
                 close.closed.set(true);
+                #[cfg(target_os = "macos")]
+                if let Some(view) = close.rich.borrow().as_ref() {
+                    view.update(cx, PreviewView::stop_attachment_audio);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = cx;
                 window.refresh();
             }).footer(
                 Button::new("close-attachment-preview").outline().small().label("Close preview")
                     .on_click(move |_, window, cx| {
                         if !dismiss.closed.replace(true) {
+                            #[cfg(target_os = "macos")]
+                            if let Some(view) = dismiss.rich.borrow().as_ref() {
+                                view.update(cx, PreviewView::stop_attachment_audio);
+                            }
                             window.close_dialog(cx);
                             window.refresh();
                         }
@@ -611,6 +625,143 @@ mod tests {
         size,
         test::{TestQueryExt as _, TestWindowExt as _},
     };
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn verified_wav_preview_draft_and_sent_without_autoplay(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let checkout = project_dir.path().canonicalize().unwrap();
+        let local = checkout.join("voice.wav");
+        let changed = checkout.join("old.wav");
+        let linked = checkout.join("link.wav");
+        std::fs::write(&local, crate::preview_view::sample_wav()).unwrap();
+        std::fs::write(&changed, crate::preview_view::sample_wav()).unwrap();
+        std::os::unix::fs::symlink(&local, &linked).unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(&checkout).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "WAV preview", Isolation::ProjectRoot)
+            .unwrap();
+        let other = engine
+            .create_thread(&project.id, "Other", Isolation::ProjectRoot)
+            .unwrap();
+        let item = |name: &str, at| {
+            let locator = PickedAttachment::local(&checkout.join(name), &checkout)
+                .and_then(|picked| record_attachment(&picked, &checkout));
+            let id = ItemId::generate();
+            let detail = serde_json::json!({
+                (tempa_core::SENT_ATTACHMENTS_DETAIL_KEY): SentAttachments {
+                    thread_id: thread.id.clone(),
+                    message_id: id.clone(),
+                    entries: vec![SentAttachment { name: name.into(), locator }],
+                    more: 0,
+                }
+            });
+            Item {
+                id,
+                thread_id: thread.id.clone(),
+                run_id: None,
+                run_ordinal: 0,
+                session_id: None,
+                kind: ItemKind::UserMessage,
+                text: "Audio fixture".into(),
+                status: ItemStatus::Completed,
+                detail: Some(detail),
+                run_status: None,
+                created_at: at,
+            }
+        };
+        let old = item("old.wav", 1);
+        let sent = item("voice.wav", 2);
+        engine.store().insert_item(&old).unwrap();
+        engine.store().insert_item(&sent).unwrap();
+        std::fs::write(&changed, "not the attached WAV anymore").unwrap();
+        let cache = serde_json::to_string(&SessionConfig::default()).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &cache,
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(1300.), px(900.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(engine.clone(), data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |ws, cx| ws.open_thread(&thread.id, w, cx));
+            w.render_frame(app);
+            w.click("attach", app);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![local.clone(), linked]));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            w.click("preview-attachment-0", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find_by_label("Play WAV").visible());
+            assert_eq!(w.find("attachment-wav-forward").disabled(), Some(true));
+            assert!(w.try_find("preview-external").is_none());
+            assert!(w.try_find("preview-play").is_none());
+            w.press("escape", app);
+            w.render_frame(app);
+            w.click("preview-attachment-1", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.try_find("attachment-wav-toggle").is_none());
+            w.press("escape", app);
+            w.render_frame(app);
+            w.click(
+                SharedString::from(format!("sent-attachment-{}-0", old.id)),
+                app,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find("attachment-preview-error").visible());
+            assert!(w.try_find("attachment-wav-toggle").is_none());
+            w.press("escape", app);
+            w.render_frame(app);
+            w.click(
+                SharedString::from(format!("sent-attachment-{}-0", sent.id)),
+                app,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(w.find_by_label("Play WAV").visible());
+            assert!(w.try_find("preview-external").is_none());
+            workspace.update(app, |ws, cx| ws.open_thread(&other.id, w, cx));
+            w.render_frame(app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            assert!(!w.has_active_dialog(app));
+            assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+        })
+        .unwrap();
+    }
 
     #[cfg(unix)]
     #[gpui_kit::test]

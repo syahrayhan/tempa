@@ -2,6 +2,7 @@
 // attached to the GPUI window and file contents are never sent to a provider.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <AVFAudio/AVFAudio.h>
 #import <AVKit/AVKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
@@ -123,4 +124,42 @@ int tempa_media_sheet(void *parentView, const char *path) {
     }];
     [player play];
     return 1;
+}
+
+// The attachment-only route receives canonical PCM bytes, never a pathname.
+// The retained player owns an immutable copy independent of the source file.
+void *tempa_wav_make(const unsigned char *bytes, size_t length) {
+    @autoreleasepool {
+        if (!bytes || length < 44 || length > 16 * 1024 * 1024) return NULL;
+        NSData *data = [NSData dataWithBytes:bytes length:length];
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data error:NULL];
+        if (!player || !isfinite(player.duration) || player.duration <= 0 || ![player prepareToPlay])
+            return NULL;
+        return (__bridge_retained void *)player;
+    }
+}
+
+int tempa_wav_play(void *ptr) {
+    return [(__bridge AVAudioPlayer *)ptr play];
+}
+
+void tempa_wav_pause(void *ptr) {
+    [(__bridge AVAudioPlayer *)ptr pause];
+}
+
+void tempa_wav_seek(void *ptr, double seconds) {
+    AVAudioPlayer *player = (__bridge AVAudioPlayer *)ptr;
+    if (isfinite(seconds)) player.currentTime = fmax(0, fmin(player.duration, seconds));
+}
+
+void tempa_wav_state(void *ptr, double *position, double *duration, int *playing) {
+    AVAudioPlayer *player = (__bridge AVAudioPlayer *)ptr;
+    *position = player.currentTime;
+    *duration = player.duration;
+    *playing = player.playing;
+}
+
+void tempa_wav_drop(void *ptr) {
+    AVAudioPlayer *player = (__bridge_transfer AVAudioPlayer *)ptr;
+    [player stop];
 }

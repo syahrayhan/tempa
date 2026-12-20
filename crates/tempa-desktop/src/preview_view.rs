@@ -8,6 +8,12 @@ mod static_svg;
 mod zip_directory;
 
 mod native;
+#[cfg(target_os = "macos")]
+mod wav;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn sample_wav() -> Vec<u8> {
+    wav::fixture()
+}
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use native::sample_pdf;
 
@@ -156,6 +162,8 @@ enum Content {
     Media {
         duration: Option<u64>,
     },
+    #[cfg(target_os = "macos")]
+    Wav(wav::Wav),
     Image {
         image: Arc<Image>,
         format: &'static str,
@@ -208,6 +216,10 @@ pub struct PreviewView {
     revision: u64,
     pdf_loading: bool,
     _load_task: Task<()>,
+    #[cfg(target_os = "macos")]
+    player: Option<native::WavPlayer>,
+    #[cfg(target_os = "macos")]
+    player_clock: Option<Task<()>>,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewView {}
@@ -233,6 +245,10 @@ impl PreviewView {
             revision: 0,
             pdf_loading: false,
             _load_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            player: None,
+            #[cfg(target_os = "macos")]
+            player_clock: None,
         };
         if let Some(path) = initial_file {
             this.open_file(path, cx);
@@ -256,12 +272,77 @@ impl PreviewView {
             revision: 0,
             pdf_loading: false,
             _load_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            player: None,
+            #[cfg(target_os = "macos")]
+            player_clock: None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn stop_attachment_audio(&mut self, cx: &mut Context<Self>) {
+        self.player_clock = None;
+        if self.player.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn toggle_wav(&mut self, cx: &mut Context<Self>) {
+        let Content::Wav(wav) = &self.content else {
+            return;
+        };
+        let player = match &self.player {
+            Some(player) => player,
+            None => {
+                let Some(player) = native::WavPlayer::new(&wav.bytes) else {
+                    self.status = Some("macOS could not prepare this local WAV.".into());
+                    cx.notify();
+                    return;
+                };
+                self.player.insert(player)
+            }
+        };
+        if player.state().2 {
+            player.pause();
+            self.player_clock = None;
+        } else if player.play() {
+            self.status = None;
+            self.player_clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(250))
+                        .await;
+                    let active = this
+                        .update(cx, |this, cx| {
+                            cx.notify();
+                            this.player.as_ref().is_some_and(|player| player.state().2)
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        break;
+                    }
+                }
+            }));
+        } else {
+            self.status = Some("macOS could not start playback.".into());
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn seek_wav(&mut self, offset: f64, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.seek(player.state().0 + offset);
+            cx.notify();
         }
     }
 
     /// Previews `path` (relative paths resolve against the root). The file is read on
     /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.stop_attachment_audio(cx);
         let path = if path.is_relative() {
             self.root.join(path)
         } else {
@@ -493,6 +574,48 @@ impl PreviewView {
                             .on_click(cx.listener(|this, _, _, cx| this.pdf_step(true, cx))),
                     );
             }
+            #[cfg(target_os = "macos")]
+            Content::Wav(wav) => {
+                let (position, duration, playing) = self
+                    .player
+                    .as_ref()
+                    .map_or((0., wav.duration, false), native::WavPlayer::state);
+                let clock = |seconds: f64| {
+                    let seconds = seconds.max(0.) as u64;
+                    format!("{}:{:02}", seconds / 60, seconds % 60)
+                };
+                bar = bar
+                    .child(
+                        Button::new("attachment-wav-toggle")
+                            .small()
+                            .primary()
+                            .label(if playing { "Pause" } else { "Play WAV" })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_wav(cx))),
+                    )
+                    .child(
+                        Button::new("attachment-wav-back")
+                            .small()
+                            .ghost()
+                            .label("−5 s")
+                            .accessibility_label("Skip backward five seconds")
+                            .disabled(self.player.is_none() || position <= 0.)
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_wav(-5., cx))),
+                    )
+                    .child(div().text_sm().child(format!(
+                        "{} / {}",
+                        clock(position),
+                        clock(duration)
+                    )))
+                    .child(
+                        Button::new("attachment-wav-forward")
+                            .small()
+                            .ghost()
+                            .label("+5 s")
+                            .accessibility_label("Skip forward five seconds")
+                            .disabled(self.player.is_none() || position >= duration)
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_wav(5., cx))),
+                    );
+            }
             Content::Media { .. } => {
                 bar = bar.child(
                     Button::new("preview-play")
@@ -681,6 +804,8 @@ impl PreviewView {
         match &self.content {
             Content::Media { duration: Some(s) } => parts.push(format!("{}:{:02}", s / 60, s % 60)),
             Content::Media { .. } | Content::Pdf { .. } => {}
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => {}
             Content::Image { format, dims, .. } => {
                 parts.push((*format).to_string());
                 if let Some((w, h)) = dims {
@@ -726,6 +851,11 @@ impl PreviewView {
                 .p_4()
                 .child(img(image.clone()).size_full())
                 .into_any_element(),
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => centered(
+                "16-bit PCM WAV · Plays locally only when you choose Play WAV.",
+                palette,
+            ),
             Content::Media { .. } => centered(
                 "Play this local file in Tempa to watch, listen, or seek.",
                 palette,
@@ -1067,6 +1197,8 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
 #[cfg(unix)]
 pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
     match detect_preview_kind(path) {
+        #[cfg(target_os = "macos")]
+        PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
         PreviewKind::Image | PreviewKind::Audio | PreviewKind::Video | PreviewKind::Document => {
             None
         }
@@ -1095,6 +1227,10 @@ fn load_bound(
 ) -> Result<Content, String> {
     match kind {
         PreviewKind::Pdf => native::pdf_from(file),
+        #[cfg(target_os = "macos")]
+        PreviewKind::Audio if attachment && extension(name) == "wav" => {
+            wav::load(file).map(Content::Wav)
+        }
         // Never resolve images or links from attached Markdown. Keep attached
         // Mermaid inert, too: its rich viewer would stack another chat modal.
         PreviewKind::Markdown | PreviewKind::Mermaid if attachment => {
