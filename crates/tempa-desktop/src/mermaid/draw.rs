@@ -4,7 +4,7 @@ use gpui_kit::{
     base::TestSupportExt as _, canvas, div, point, prelude::FluentBuilder as _, px, relative,
 };
 
-use super::{Link, Scene, Shape, XY};
+use super::{Link, Scene, SceneKind, Shape, XY, sequence};
 use crate::theme::Palette;
 use std::sync::Arc;
 
@@ -24,6 +24,20 @@ fn compact_overview(scene: &Scene) -> bool {
 
 fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) -> AnyElement {
     let snapshot = scene.clone();
+    let sequence = scene.kind == SceneKind::Sequence;
+    let summary = if sequence {
+        format!(
+            "Static sequence · {} participants · {} messages",
+            scene.nodes.len(),
+            scene.edges.len()
+        )
+    } else {
+        format!(
+            "Static flowchart · {} nodes · {} links",
+            scene.nodes.len(),
+            scene.edges.len()
+        )
+    };
     let drawing = drawing(scene, palette, id, if inline { None } else { Some(1.) });
     // Fit inside the chat without a nested scroller. Preserve the diagram's
     // geometry on narrow split panes and cap its effect on transcript height.
@@ -56,11 +70,7 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                     div()
                         .text_xs()
                         .text_color(palette.text_secondary)
-                        .child(format!(
-                            "Static flowchart · {} nodes · {} links",
-                            scene.nodes.len(),
-                            scene.edges.len()
-                        )),
+                        .child(summary),
                 )
                 .child(
                     crate::motion::Button::new(format!("{id}-mermaid-expand"))
@@ -91,7 +101,10 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
                     .min_w_0()
                     .text_xs()
                     .text_color(palette.text_secondary)
-                    .child(div().truncate().child(format!("Nodes: {sample}"))),
+                    .child(div().truncate().child(format!(
+                        "{}: {sample}",
+                        if sequence { "Participants" } else { "Nodes" }
+                    ))),
             )
         })
         .into_any_element()
@@ -127,6 +140,7 @@ pub(super) fn drawing(
         )
         .children(scene.nodes.iter().enumerate().map(|(idx, node)| {
             let decision = node.node.shape == Shape::Decision;
+            let actor = node.node.shape == Shape::Actor;
             let mut outline = div()
                 .id(format!("{id}-mermaid-node-{idx}"))
                 .test_support()
@@ -138,7 +152,7 @@ pub(super) fn drawing(
                 .flex()
                 .items_center()
                 .justify_center();
-            if !decision {
+            if !decision && !actor {
                 outline = outline
                     .border_1()
                     .border_color(palette.accent.opacity(0.85))
@@ -146,33 +160,43 @@ pub(super) fn drawing(
                     .rounded(px(match node.node.shape {
                         Shape::Circle | Shape::Stadium => node.height / 2.,
                         Shape::Rounded => 13.,
-                        Shape::Box | Shape::Decision => 3.,
+                        Shape::Box | Shape::Decision | Shape::Actor => 3.,
                     } * scale.unwrap_or(1.)));
             }
-            outline.overflow_hidden().when(!overview, |outline| {
-                outline.child(
-                    div()
-                        .w(relative(match node.node.shape {
-                            Shape::Decision => 0.60,
-                            Shape::Circle => 0.66,
-                            _ => 0.84,
-                        }))
-                        .text_center()
-                        .text_xs()
-                        .when_some(scale, |this, z| {
-                            this.text_size(px(12. * z)).line_height(px(15. * z))
-                        })
-                        .line_clamp(2)
-                        .child(node.node.title.clone()),
-                )
-            })
+            outline
+                .when(actor, |outline| outline.flex_col().justify_end())
+                .overflow_hidden()
+                .when(!overview, |outline| {
+                    outline.child(
+                        div()
+                            .w(relative(match node.node.shape {
+                                Shape::Decision => 0.60,
+                                Shape::Circle => 0.66,
+                                _ => 0.84,
+                            }))
+                            .text_center()
+                            .text_xs()
+                            .when_some(scale, |this, z| {
+                                this.text_size(px(12. * z)).line_height(px(15. * z))
+                            })
+                            .line_clamp(2)
+                            .when(actor, |label| label.h(relative(0.45)))
+                            .child(node.node.title.clone()),
+                    )
+                })
         }))
         .children(scene.edges.iter().enumerate().filter_map(|(idx, edge)| {
             if overview {
                 return None;
             }
             let label = edge.edge.title.as_ref()?;
-            let width = (label.chars().count() as f32 * 7. + 14.).min(184.);
+            let sequence = scene.kind == SceneKind::Sequence;
+            let width = if sequence {
+                sequence::caption_width(label)
+            } else {
+                (label.chars().count() as f32 * 7. + 14.).min(184.)
+            };
+            let height = if sequence { 32. } else { 22. };
             Some(
                 div()
                     .id(format!("{id}-mermaid-edge-{idx}"))
@@ -182,9 +206,11 @@ pub(super) fn drawing(
                         (edge.label_at.x - width / 2.).clamp(3., scene.width - width - 3.)
                             / scene.width,
                     ))
-                    .top(relative((edge.label_at.y - 12.).max(0.) / scene.height))
+                    .top(relative(
+                        (edge.label_at.y - (height / 2. + 1.)).max(0.) / scene.height,
+                    ))
                     .w(relative(width / scene.width))
-                    .h(relative(22. / scene.height))
+                    .h(relative(height / scene.height))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -195,9 +221,51 @@ pub(super) fn drawing(
                         this.text_size(px(12. * z)).line_height(px(15. * z))
                     })
                     .text_color(palette.text_secondary)
-                    .child(div().truncate().child(label.clone())),
+                    .child(
+                        div()
+                            .max_w_full()
+                            .when(sequence, |label| label.text_center().line_clamp(2))
+                            .when(!sequence, |label| label.truncate())
+                            .child(label.clone()),
+                    ),
             )
         }))
+        .children(
+            scene
+                .notes
+                .iter()
+                .enumerate()
+                .filter(|_| !overview)
+                .map(|(idx, note)| {
+                    div()
+                        .id(format!("{id}-mermaid-note-{idx}"))
+                        .test_support()
+                        .absolute()
+                        .left(relative((note.center.x - note.width / 2.) / scene.width))
+                        .top(relative((note.center.y - 19.) / scene.height))
+                        .w(relative(note.width / scene.width))
+                        .h(relative(38. / scene.height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(palette.accent.opacity(0.55))
+                        .bg(palette.surface)
+                        .text_xs()
+                        .when_some(scale, |this, z| {
+                            this.text_size(px(12. * z)).line_height(px(15. * z))
+                        })
+                        .child(
+                            div()
+                                .w(relative(0.92))
+                                .text_center()
+                                .line_clamp(2)
+                                .child(note.text.clone()),
+                        )
+                }),
+        )
         .into_any_element()
 }
 fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -209,39 +277,57 @@ fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut W
             bounds.origin.y + px(p.y * sy),
         )
     };
+    for lifeline in &scene.lifelines {
+        paint_line(
+            lifeline,
+            &at,
+            px(1.),
+            true,
+            palette.text_secondary.opacity(0.55),
+            window,
+        );
+    }
     for step in &scene.edges {
-        let color = palette.text_secondary;
-        let mut line = PathBuilder::stroke(px(1.5));
-        if step.edge.link == Link::Dashed {
-            for pair in step.path.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                let (dx, dy) = (b.x - a.x, b.y - a.y);
-                let distance = dx.hypot(dy);
-                if distance <= 0. {
-                    continue;
-                }
-                let along = |offset: f32| {
-                    let t = offset / distance;
-                    at(XY::new(a.x + dx * t, a.y + dy * t))
-                };
-                let mut offset = 0.;
-                while offset < distance {
-                    line.move_to(along(offset));
-                    line.line_to(along((offset + 4.).min(distance)));
-                    offset += 8.;
-                }
-            }
-        } else {
-            let vertices: Vec<_> = step.path.iter().copied().map(at).collect();
-            line.add_polygon(&vertices, false);
-        }
-        if let Ok(line) = line.build() {
-            window.paint_path(line, color);
-        }
-        if step.edge.link != Link::Line
+        paint_line(
+            &step.path,
+            &at,
+            px(1.5),
+            matches!(step.edge.link, Link::Dashed | Link::DottedLine),
+            palette.text_secondary,
+            window,
+        );
+        if matches!(step.edge.link, Link::Arrow | Link::Dashed)
             && let Some(arrow) = arrowhead(&step.path)
         {
             paint_polygon(&arrow.map(at), palette.text_secondary, window);
+        }
+    }
+    for placed in scene
+        .nodes
+        .iter()
+        .filter(|node| node.node.shape == Shape::Actor)
+    {
+        let x = placed.center.x;
+        let y = placed.center.y - 25.;
+        let color = palette.accent;
+        let mut head = PathBuilder::stroke(px(1.25));
+        let circle: Vec<_> = (0..12)
+            .map(|i| {
+                let angle = i as f32 * std::f32::consts::TAU / 12.;
+                at(XY::new(x + angle.cos() * 5., y + angle.sin() * 5.))
+            })
+            .collect();
+        head.add_polygon(&circle, true);
+        if let Ok(path) = head.build() {
+            window.paint_path(path, color);
+        }
+        for segment in [
+            [XY::new(x, y + 5.), XY::new(x, y + 17.)],
+            [XY::new(x - 10., y + 10.), XY::new(x + 10., y + 10.)],
+            [XY::new(x - 8., y + 26.), XY::new(x, y + 17.)],
+            [XY::new(x, y + 17.), XY::new(x + 8., y + 26.)],
+        ] {
+            paint_line(&segment, &at, px(1.25), false, color, window);
         }
     }
     // Decision nodes have a real rhombus, not a rotated text label.
@@ -263,6 +349,43 @@ fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut W
         if let Ok(border) = border.build() {
             window.paint_path(border, palette.accent);
         }
+    }
+}
+
+fn paint_line(
+    path: &[XY],
+    at: &impl Fn(XY) -> Point<Pixels>,
+    width: Pixels,
+    dotted: bool,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let mut line = PathBuilder::stroke(width);
+    if dotted {
+        for pair in path.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let distance = dx.hypot(dy);
+            if distance <= 0. {
+                continue;
+            }
+            let along = |offset: f32| {
+                let t = offset / distance;
+                at(XY::new(a.x + dx * t, a.y + dy * t))
+            };
+            let mut offset = 0.;
+            while offset < distance {
+                line.move_to(along(offset));
+                line.line_to(along((offset + 4.).min(distance)));
+                offset += 8.;
+            }
+        }
+    } else {
+        let vertices: Vec<_> = path.iter().copied().map(at).collect();
+        line.add_polygon(&vertices, false);
+    }
+    if let Ok(line) = line.build() {
+        window.paint_path(line, color);
     }
 }
 
