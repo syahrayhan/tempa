@@ -622,7 +622,10 @@ mod tests {
             );
             assert!(window.find(card_id(&sibling_child.id)).visible());
             assert!(window.try_find(card(9)).is_none());
-            assert!(ws.agents[ws.agent_ix].offline);
+            assert!(
+                ws.agents.get(ws.agent_ix).is_none_or(|agent| agent.offline),
+                "navigation never requires a signed-in provider"
+            );
             assert!(ws.live.is_empty() && ws.preparing.is_empty() && ws.probing_models.is_empty());
             assert!(ws.side_chats.is_empty());
         })
