@@ -1,0 +1,385 @@
+//! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
+//! is read; neither diagrams nor image syntax grant file or URL access.
+use crate::{mermaid, theme};
+use gpui_kit::component::text::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
+    TextViewState, markdown_ast::Node,
+};
+use gpui_kit::{
+    App, Entity, ImageSource, IntoElement, ParentElement as _, RenderImage, Styled as _, Window,
+    div,
+};
+use std::sync::{Arc, OnceLock};
+
+const FLOWCHART: &str = "tempa-inline-flowchart";
+const IMAGE_REFERENCE: &str = "tempa-unverified-image";
+// Stable even if the reply grows: cap how far into it diagrams are compiled.
+const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
+
+pub(super) fn assistant_markdown(state: &Entity<TextViewState>) -> TextView {
+    static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
+    let extensions = EXTENSIONS.get_or_init(|| {
+        MarkdownExtensions::default()
+            .parser_revision(1)
+            .plugin(InertImage)
+            .block_parser(parse_flowchart)
+            .block_renderer(FLOWCHART, |node, _, cx| {
+                node.data::<Arc<mermaid::Scene>>()
+                    .map(|scene| mermaid::render_inline(scene, theme::palette(cx)))
+                    .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
+            })
+    });
+    TextView::new(state)
+        .selectable(true)
+        .markdown_extensions(extensions.clone())
+        // Defence in depth for image forms converted internally by the HTML
+        // renderer. This is authoritative even when sizing the image; the
+        // original URI is never consulted. Leave ordinary text links alone.
+        .image_source(|_| {
+            static BLANK: OnceLock<Arc<RenderImage>> = OnceLock::new();
+            ImageSource::Render(
+                BLANK
+                    .get_or_init(|| {
+                        Arc::new(RenderImage::new([image::Frame::new(
+                            image::RgbaImage::new(1, 1),
+                        )]))
+                    })
+                    .clone(),
+            )
+        })
+}
+
+fn parse_flowchart(node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+    let Node::Code(code) = node else { return None };
+    if code.lang.as_deref() != Some("mermaid")
+        || code.value.len() > mermaid::MAX_BYTES
+        || cx
+            .offset()
+            .saturating_add(code.position.as_ref()?.start.offset)
+            >= MARKDOWN_PREVIEW_PREFIX
+    {
+        return None;
+    }
+    let syntax = cx.node_source(node)?;
+    if !closed_mermaid_fence(syntax) {
+        return None;
+    }
+    let compiled = mermaid::compile(&code.value, false).ok()?;
+    Some(
+        MarkdownNode::new(FLOWCHART, compiled)
+            .text(code.value.clone())
+            .markdown(syntax)
+            .accessibility_label("Static Mermaid flowchart"),
+    )
+}
+
+fn closed_mermaid_fence(source: &str) -> bool {
+    let Some((first, rest)) = source.split_once('\n') else {
+        return false;
+    };
+    let first = first.trim_start();
+    let Some(marker @ (b'`' | b'~')) = first.bytes().next() else {
+        return false;
+    };
+    let width = first.bytes().take_while(|&byte| byte == marker).count();
+    let Some(last) = rest.lines().last() else {
+        return false;
+    };
+    let last = last.trim();
+    width >= 3
+        && first[width..].trim() == "mermaid"
+        && last.len() >= width
+        && last.bytes().all(|byte| byte == marker)
+}
+
+/// A navigable Markdown link is different from an image resource. Only
+/// image/image-reference syntax, or links wrapping one, are replaced.
+struct InertImage;
+
+impl MarkdownPlugin for InertImage {
+    fn name(&self) -> &str {
+        IMAGE_REFERENCE
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let alt = image_alt(node)?.trim();
+        let label: String = alt
+            .chars()
+            .take(200)
+            .filter(|c| {
+                !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(100)
+            .collect();
+        let caption = if label.is_empty() {
+            "Image preview unavailable".to_string()
+        } else {
+            format!("Image preview unavailable: {label}")
+        };
+        let mut result = MarkdownNode::new(self.name(), ()).text(caption.clone());
+        if let Some(source) = cx.node_source(node) {
+            // Preserve source-based copying, with no second URI interpretation.
+            result = result.markdown(if source.len() <= 1024 {
+                source
+            } else {
+                &caption
+            });
+        }
+        Some(result)
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .text_xs()
+            .px_1()
+            .rounded_sm()
+            .text_color(theme::palette(cx).text_secondary)
+            .child(node.as_text().to_owned())
+    }
+}
+
+fn image_alt(node: &Node) -> Option<&str> {
+    match node {
+        Node::Image(image) => Some(&image.alt),
+        Node::ImageReference(image) => Some(&image.alt),
+        Node::Html(html)
+            if html
+                .value
+                .trim_start()
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(b"<img")) =>
+        {
+            Some("")
+        }
+        Node::Link(_) | Node::LinkReference(_) => {
+            node.children()?.iter().find_map(nested_image_alt)
+        }
+        _ => None,
+    }
+}
+
+fn nested_image_alt(node: &Node) -> Option<&str> {
+    match node {
+        Node::Emphasis(_) | Node::Strong(_) | Node::Delete(_) => {
+            node.children()?.iter().find_map(nested_image_alt)
+        }
+        _ => image_alt(node),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::*;
+    use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+    #[test]
+    fn only_closed_mermaid_fences_can_render() {
+        assert!(closed_mermaid_fence("```mermaid\nflowchart TD\nA-->B\n```"));
+        assert!(closed_mermaid_fence(
+            "~~~~mermaid\r\nflowchart RL\r\nA --> B\r\n~~~~\r\n"
+        ));
+        assert!(!closed_mermaid_fence("```mermaid\nflowchart TD\nA-->B"));
+        assert!(!closed_mermaid_fence(
+            "````mermaid\nflowchart TD\nA-->B\n```"
+        ));
+        assert!(!closed_mermaid_fence("```text\nflowchart TD\nA-->B\n```"));
+        assert!(!closed_mermaid_fence(
+            "```mermaid\nflowchart TD\nA-->B\n```still typing"
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn linked_image_is_inert_but_ordinary_markdown_link_works(cx: &mut gpui_kit::TestAppContext) {
+        struct Fixture(Entity<TextViewState>);
+        impl gpui_kit::Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).child(assistant_markdown(&self.0))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let ordinary = "https://example.invalid/release";
+        let (image, view) = cx.add_window_view(|_, cx| {
+            Fixture(cx.new(|cx| {
+                TextViewState::markdown(
+                    "[![Diagram badge][asset]](https://example.invalid/image)
+
+[asset]: http://127.0.0.1:9/example.png",
+                    cx,
+                )
+            }))
+        });
+        view.simulate_click(
+            gpui_kit::point(px(16.), px(10.)),
+            gpui_kit::Modifiers::default(),
+        );
+        assert!(view.opened_url().is_none());
+        view.update(|_, app| {
+            assert!(
+                image
+                    .read(app)
+                    .0
+                    .read(app)
+                    .rendered_text()
+                    .as_str()
+                    .contains("Image preview unavailable: Diagram badge")
+            );
+        });
+        let (_, view) = cx.add_window_view(|_, cx| {
+            Fixture(
+                cx.new(|cx| TextViewState::markdown(&format!("[Release notes]({ordinary})"), cx)),
+            )
+        });
+        view.simulate_click(
+            gpui_kit::point(px(16.), px(10.)),
+            gpui_kit::Modifiers::default(),
+        );
+        assert_eq!(view.opened_url().as_deref(), Some(ordinary));
+    }
+
+    #[gpui_kit::test]
+    fn assistant_only_inline_mermaid_keeps_markdown_and_reader_position(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(
+                &project.id,
+                "Native inline diagrams",
+                Isolation::ProjectRoot,
+            )
+            .unwrap();
+        let cache = serde_json::to_string(&SessionConfig::default()).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &cache,
+                )
+                .unwrap();
+        }
+        let graph = "```mermaid\nflowchart LR\nA[Draft] --> B[Review]\n```";
+        let reply =
+            format!("Design sketch\n\n{graph}\n\n[Release notes](https://example.invalid/notes)");
+        let make_item = |kind, text, at| Item {
+            id: ItemId::generate(),
+            thread_id: chat.id.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind,
+            text,
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: at,
+        };
+        let mut marker = None;
+        let mut message = None;
+        for i in 0..120 {
+            let item = match i {
+                10 => {
+                    // The same exact fence in user text is not assistant output.
+                    let item = make_item(ItemKind::UserMessage, graph.into(), i);
+                    marker = Some(item.id.clone());
+                    item
+                }
+                11 => {
+                    let item = make_item(ItemKind::AssistantMessage, reply.clone(), i);
+                    message = Some(item.id.clone());
+                    item
+                }
+                13 => make_item(
+                    ItemKind::AssistantMessage,
+                    "```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```".into(),
+                    i,
+                ),
+                15 => make_item(
+                    ItemKind::AssistantMessage,
+                    "```mermaid\nflowchart TD\nA-->B".into(),
+                    i,
+                ),
+                _ => make_item(
+                    if i % 2 == 0 {
+                        ItemKind::UserMessage
+                    } else {
+                        ItemKind::AssistantMessage
+                    },
+                    format!(
+                        "Ordinary transcript fixture {i} {}",
+                        "more context. ".repeat(i as usize % 7)
+                    ),
+                    i,
+                ),
+            };
+            engine.store().insert_item(&item).unwrap();
+        }
+        let marker = SharedString::from(format!("marker-{}", marker.unwrap()));
+        let copy = SharedString::from(format!("copy-reply-{}", message.unwrap()));
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(1240.), px(820.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let list = cx
+            .update_window(window.into(), |_, w, app| {
+                w.render_frame(app);
+                assert!(w.try_find("inline-mermaid-diagram").is_none());
+                let list = workspace.read(app).transcript_scroll.clone();
+                assert!(list.logical_scroll_top().item_ix > 90);
+                w.click(marker, app);
+                list
+            })
+            .unwrap();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            assert_eq!(
+                w.find_all("inline-mermaid-diagram")
+                    .iter()
+                    .filter(|el| el.visible())
+                    .count(),
+                1
+            );
+            let bounds = w.find("inline-mermaid-diagram").bounds();
+            assert!(
+                bounds.size.width > px(80.) && bounds.size.height > px(50.),
+                "{bounds:?}"
+            );
+            assert!(bounds.size.height <= px(350.));
+            assert!(w.find("inline-mermaid-node-0").visible());
+            assert!(!list.is_following_tail());
+            w.click(copy, app);
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some(reply.as_str())
+            );
+
+            let before = list.logical_scroll_top().item_ix;
+            workspace.update(app, |this, cx| {
+                let open = this.open.as_mut().unwrap();
+                let changed = upsert(
+                    &mut open.items,
+                    make_item(ItemKind::AssistantMessage, "New output below".into(), 200),
+                );
+                open.transcript.changed(changed);
+                cx.notify();
+            });
+            w.render_frame(app);
+            assert_eq!(list.logical_scroll_top().item_ix, before);
+            assert!(w.find("inline-mermaid-diagram").visible());
+        })
+        .unwrap();
+    }
+}
