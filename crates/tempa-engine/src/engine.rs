@@ -679,7 +679,8 @@ impl Engine {
                 choice.label
             )));
         }
-        let result = AgentConnection::spawn(choice.launch.clone(), workdir.to_path_buf(), options)?;
+        let launch = self.validated_account_launch(choice)?;
+        let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
         if let Some(account_use) = account_use {
             account_use.track_process(result.0.weak_process());
         }

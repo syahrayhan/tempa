@@ -203,6 +203,19 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
+        let scoped_origin = ScopedProcessOrigin::of(&choice, self.quota_profile_revision);
+        if let Some(live) = self.live.get(&key)
+            && (live.scoped_origin != scoped_origin || choice.provider == "antigravity")
+        {
+            if live.recorder.is_some() {
+                self.notice =
+                    Some("Finish the current turn before using the updated account.".into());
+                cx.notify();
+                return false;
+            }
+            live.connection.shutdown();
+            self.live.remove(&key);
+        }
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
@@ -285,7 +298,11 @@ impl Workspace {
                 });
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota)) => {
-                        if !this.providers.permits(&choice) {
+                        if !this.providers.permits(&choice)
+                            || scoped_origin.as_ref().is_some_and(|origin| {
+                                origin.revision != this.quota_profile_revision
+                            })
+                        {
                             if let Some(Ok((conn, _))) = &connection {
                                 conn.shutdown();
                             }
@@ -316,6 +333,7 @@ impl Workspace {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
+                            live.scoped_origin = scoped_origin;
                             if let Some(bound) = bound_quota
                                 && this.quota_profile_revision == quota_revision
                             {
@@ -401,6 +419,7 @@ impl Workspace {
                     key.clone(),
                     Live {
                         quota: None,
+                        scoped_origin: None,
                         connection,
                         generation,
                         thread_id: plan.thread_id.clone(),
@@ -578,9 +597,13 @@ impl Workspace {
         match &event {
             AgentEvent::SessionStarted { .. }
                 if live.pending_prompt.is_some()
-                    && !self.providers.all.iter().any(|a| {
-                        live_key(&live.thread_id, a) == key && self.providers.permits(a)
-                    }) =>
+                    && (live
+                        .scoped_origin
+                        .as_ref()
+                        .is_some_and(|origin| origin.revision != self.quota_profile_revision)
+                        || !self.providers.all.iter().any(|a| {
+                            live_key(&live.thread_id, a) == key && self.providers.permits(a)
+                        })) =>
             {
                 live.pending_prompt = None;
                 unsent = live.submitted_draft.take();

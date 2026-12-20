@@ -152,6 +152,7 @@ pub(super) enum RightDockTab {
 /// A running agent process and the turn it is working on, if any.
 struct Live {
     quota: Option<account_quota::LiveQuota>,
+    scoped_origin: Option<ScopedProcessOrigin>,
     connection: AgentConnection,
     /// Distinguishes this process from an earlier one under the same key.
     generation: u64,
@@ -181,6 +182,21 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedProcessOrigin {
+    revision: u64,
+    launch: tempa_acp::AgentLaunch,
+}
+
+impl ScopedProcessOrigin {
+    fn of(choice: &AgentChoice, revision: u64) -> Option<Self> {
+        choice.account.as_ref().map(|_| Self {
+            revision,
+            launch: choice.launch.clone(),
+        })
+    }
 }
 
 impl Live {

@@ -52,7 +52,9 @@ impl Catalog {
         matches!(
             choice.provider.as_str(),
             "claude-code" | "codex" | "kiro" | "cursor"
-        ) || (choice.provider == "antigravity" && choice.account.is_some())
+        ) || (choice.provider == "antigravity"
+            && choice.account.is_some()
+            && tempa_acp::antigravity_profile_contracts_available())
     }
 
     fn set_status(&mut self, scope: &str, status: Option<&AuthStatus>) {
@@ -72,6 +74,8 @@ impl Catalog {
 
     pub(super) fn permits(&self, choice: &AgentChoice) -> bool {
         choice.available
+            && (choice.provider != "antigravity"
+                || tempa_acp::antigravity_profile_contracts_available())
             && !self.auth_required.contains(&choice.provider_scope())
             && !choice.needs_account
             && self.all.iter().any(|current| {
@@ -140,6 +144,9 @@ impl Probe {
     /// One bounded, read-only check before starting a named provider. An old
     /// positive in the picker cannot send a message after external CLI logout.
     pub(super) fn ready_for_send(engine: &Engine, choice: &AgentChoice) -> bool {
+        if engine.validated_account_launch(choice).is_err() {
+            return false;
+        }
         !Catalog::verifiable(choice)
             || Self::new(engine, choice)
                 .is_some_and(|probe| matches!(probe.read(), AuthStatus::SignedIn { .. }))
@@ -194,6 +201,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let scope = tempa_core::provider_scope(provider, account);
+        if account.is_some() {
+            self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
+            if !matches!(status, Some(AuthStatus::SignedIn { .. })) {
+                self.live.retain(|key, live| {
+                    if key.split_once(':').is_some_and(|(_, bound)| bound == scope)
+                        && live.recorder.is_none()
+                    {
+                        live.connection.shutdown();
+                        return false;
+                    }
+                    true
+                });
+                self.retire_disconnected_side_scope(&scope);
+            }
+        }
         if self
             .agents
             .get(self.agent_ix)

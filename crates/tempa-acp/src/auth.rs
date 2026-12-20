@@ -11,22 +11,20 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::antigravity_scope;
 use crate::launch::AgentLaunch;
 use crate::shell_env::{login_path, run_with_timeout};
 
 /// How long [`logout`] waits for the CLI.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Antigravity's app data directory name, relative to its `--gemini-dir`.
-const AGY_APP_DATA: &str = "antigravity-acp";
-/// Antigravity's token file inside the app data directory.
-const AGY_TOKEN_FILES: [&str; 2] = ["acp_token.json", "antigravity-oauth-token"];
-/// Tempa tracks completion of the exact vendor CLI invocation, without reading credentials.
-const AGY_LOGIN_MARKER: &str = ".tempa-local-login-completed";
+pub(crate) const AGY_APP_DATA: &str = "antigravity-acp";
+pub(crate) const AGY_PROFILE_SETTINGS: &str = "{\"auth\":{\"type\":\"oauth-personal\"}}\n";
 
 /// Variables that leak the host session into a child agent.
 const SESSION_VARS: [&str; 2] = ["CLAUDECODE", "ELECTRON_RUN_AS_NODE"];
@@ -35,7 +33,7 @@ const SESSION_PREFIX: &str = "CLAUDE_CODE_";
 /// Credential variables that would override the CLI's own sign-in.
 // Named personal Google profiles must not inherit an enterprise/project, API
 // key or application-default authorization that would pick a different login.
-const AGY_ALTERNATE_AUTH_VARS: [&str; 11] = [
+pub(crate) const AGY_ALTERNATE_AUTH_VARS: [&str; 11] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -159,14 +157,9 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
     match provider {
         "claude-code" => (vec![pair("CLAUDE_CONFIG_DIR", &d)], Vec::new()),
         "antigravity" => (
-            vec![
-                pair("GEMINI_HOME", &d),
-                pair("AGY_ACP_FORCE_FILE_STORAGE", "1"),
-                // The ACP-only flag is not sufficient for some CLI versions:
-                // sign-in could otherwise use the single system keychain.
-                pair("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
-                pair("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-            ],
+            std::iter::once(pair("GEMINI_HOME", &d))
+                .chain(antigravity_scope::STORAGE_ENV.map(|(key, value)| pair(key, value)))
+                .collect(),
             ["--gemini-dir", &d, "--app-data-dir", AGY_APP_DATA]
                 .map(str::to_owned)
                 .to_vec(),
@@ -261,7 +254,7 @@ pub fn prepare_profile(provider: &str, dir: &Path, _mode: AuthMode) -> io::Resul
             create_private_dir(&dir.join(AGY_APP_DATA))?;
             write_if_missing(
                 &dir.join(AGY_APP_DATA).join("settings.json"),
-                "{\"auth\":{\"type\":\"oauth-personal\"}}\n",
+                AGY_PROFILE_SETTINGS,
             )
         }
         "codex" => write_if_missing(
@@ -338,7 +331,11 @@ pub fn login_command_with_method(
         args.push("--device-auth".into());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    Some(cli_command(provider, cli, &args, profile))
+    let command = cli_command(provider, cli, &args, profile);
+    if let ("antigravity", Some(dir)) = (provider, profile.dir) {
+        return antigravity_scope::scoped_login_command(dir, command).ok();
+    }
+    Some(command)
 }
 
 fn to_process(cmd: &CliCommand) -> Command {
@@ -465,96 +462,15 @@ fn parse_opencode(stdout: &str) -> AuthStatus {
     }
 }
 
-/// Metadata only; this never opens the vendor's credential or copies its contents.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct AgTokenStamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-}
-type AgTokenStamps = [Option<AgTokenStamp>; AGY_TOKEN_FILES.len()];
-
-fn agy_token_stamps(profile: &Path) -> AgTokenStamps {
-    let app = profile.join(AGY_APP_DATA);
-    if !std::fs::symlink_metadata(profile).is_ok_and(|m| m.is_dir())
-        || !std::fs::symlink_metadata(&app).is_ok_and(|m| m.is_dir())
-    {
-        return [None; AGY_TOKEN_FILES.len()];
-    }
-    AGY_TOKEN_FILES.map(|name| {
-        let meta = std::fs::symlink_metadata(app.join(name)).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
-            return None;
-        }
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            if meta.nlink() != 1 {
-                return None;
-            }
-            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-        };
-        Some(AgTokenStamp {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            identity,
-        })
-    })
-}
-
-/// Evidence to check after the successfully exited official CLI for this one profile.
-pub struct AntigravityLoginAttempt {
-    dir: PathBuf,
-    before: AgTokenStamps,
-}
-
-impl AntigravityLoginAttempt {
-    /// Snapshot metadata before launching the official CLI.
-    pub fn begin(profile: &Profile<'_>) -> Option<Self> {
-        let dir = profile.dir?.to_path_buf();
-        let before = agy_token_stamps(&dir);
-        Some(Self { dir, before })
-    }
-
-    /// Call only after the official CLI reports successful completion. A
-    /// leftover file from a previous attempt cannot establish a new login.
-    pub fn record_success(&self) -> io::Result<bool> {
-        if !agy_token_stamps(&self.dir)
-            .into_iter()
-            .zip(self.before)
-            .any(|(after, before)| after.is_some() && after != before)
-        {
-            return Ok(false);
-        }
-        let marker = self.dir.join(AGY_LOGIN_MARKER);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker)
-        {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                Ok(std::fs::symlink_metadata(marker).is_ok_and(|m| m.is_file()))
-            }
-            Err(e) => Err(e),
-        }
-    }
-}
-
 /// Ask the vendor CLI who is signed in. Runs at most `timeout`.
 /// Named Antigravity never queries the terminal-wide status. It needs both a
 /// prior successful scoped sign-in and a remaining scoped login artifact. This
 /// is local evidence only; the vendor validates access on the actual session.
 pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Duration) -> AuthStatus {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        return if !agy_token_stamps(dir).iter().any(Option::is_some) {
-            AuthStatus::SignedOut
-        } else if std::fs::symlink_metadata(dir.join(AGY_LOGIN_MARKER)).is_ok_and(|m| m.is_file()) {
-            AuthStatus::SignedIn { detail: None }
-        } else {
-            unknown("isolated Google sign-in has not been confirmed by Tempa")
+        return match antigravity_scope::scoped_status(cli, dir) {
+            Ok(()) => AuthStatus::SignedIn { detail: None },
+            Err(reason) => unknown(reason),
         };
     }
     let args: &[&str] = match provider {
@@ -610,18 +526,7 @@ pub fn logout_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Opti
 /// run [`logout_command`] there instead.
 pub fn logout(provider: &str, cli: &Path, profile: &Profile<'_>) -> io::Result<()> {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        for path in AGY_TOKEN_FILES
-            .iter()
-            .map(|name| dir.join(AGY_APP_DATA).join(name))
-            .chain(std::iter::once(dir.join(AGY_LOGIN_MARKER)))
-        {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
-        return Ok(());
+        return antigravity_scope::erase_scoped_login(dir);
     }
     if provider == "opencode" {
         return Err(io::Error::new(
@@ -854,19 +759,7 @@ mod tests {
     fn login_commands_isolated() {
         let cli = Path::new("/bin/cli");
         let dir = Path::new("/p/acct");
-        let agy = login_command("antigravity", cli, &isolated(dir)).unwrap();
-        assert_eq!(
-            agy.args,
-            [
-                "acp",
-                "--gemini-dir",
-                "/p/acct",
-                "--app-data-dir",
-                "antigravity-acp",
-                "--login"
-            ]
-        );
-        assert_eq!(env_of(&agy.env, "GEMINI_HOME"), Some("/p/acct"));
+        assert!(login_command("antigravity", cli, &isolated(dir)).is_none());
         let claude = login_command("claude-code", cli, &isolated(dir)).unwrap();
         assert_eq!(claude.args, ["auth", "login"]);
         assert_eq!(env_of(&claude.env, "CLAUDE_CONFIG_DIR"), Some("/p/acct"));
@@ -1015,45 +908,6 @@ mod tests {
             Duration::from_secs(1),
         );
         assert!(matches!(s, AuthStatus::Unknown { .. }), "{s:?}");
-    }
-
-    #[test]
-    fn antigravity_needs_scoped_success_and_a_local_login_artifact() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = isolated(dir.path());
-        let cli = Path::new("/nonexistent");
-        let timeout = Duration::from_secs(1);
-        assert_eq!(
-            status("antigravity", cli, &profile, timeout),
-            AuthStatus::SignedOut
-        );
-
-        prepare_profile("antigravity", dir.path(), AuthMode::OfficialCli).unwrap();
-        let token = dir.path().join("antigravity-acp").join("acp_token.json");
-        std::fs::write(&token, "").unwrap();
-        assert_eq!(
-            status("antigravity", cli, &profile, timeout),
-            AuthStatus::SignedOut
-        );
-        std::fs::write(&token, "{}").unwrap();
-        assert!(matches!(
-            status("antigravity", cli, &profile, timeout),
-            AuthStatus::Unknown { .. }
-        ));
-        let login = AntigravityLoginAttempt::begin(&profile).unwrap();
-        assert!(
-            !login.record_success().unwrap(),
-            "a stale artifact stays unconfirmed"
-        );
-        std::fs::write(&token, "new test artifact").unwrap();
-        assert!(login.record_success().unwrap());
-        assert_eq!(
-            status("antigravity", cli, &profile, timeout),
-            AuthStatus::SignedIn { detail: None }
-        );
-        logout("antigravity", cli, &profile).unwrap();
-        assert!(!token.exists());
-        logout("antigravity", cli, &profile).unwrap();
     }
 
     #[test]

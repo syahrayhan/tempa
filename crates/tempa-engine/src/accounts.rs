@@ -308,6 +308,100 @@ impl Engine {
         }
     }
 
+    /// Refuse named managed profiles with nonstandard launch configuration.
+    /// Also check the current settings, so an earlier choice cannot outlive a
+    /// subsequent override edit. AGY requires a reviewed runtime receipt.
+    pub fn validated_account_launch(
+        &self,
+        choice: &crate::AgentChoice,
+    ) -> Result<tempa_acp::AgentLaunch> {
+        let mut launch = choice.launch.clone();
+        let managed = matches!(
+            choice.provider.as_str(),
+            "antigravity" | "claude-code" | "codex"
+        );
+        let Some(account) = choice.account.as_ref().filter(|_| managed) else {
+            if choice.provider == "antigravity" {
+                return Err(Error::Invalid(tempa_acp::ISOLATION_UNAVAILABLE.into()));
+            }
+            return Ok(launch);
+        };
+        self.ensure_current_account(choice)?;
+        if self.settings()?.provider_overrides.iter().any(|o| {
+            o.provider_id == choice.provider
+                && (o
+                    .binary_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+                    || !o.extra_args.is_empty())
+        }) {
+            return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
+        }
+        let home = self.provider_account_dir(account)?;
+        let Some(mut preset) = tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == choice.provider)
+        else {
+            return Err(Error::Invalid(
+                "This named provider has no managed launcher.".into(),
+            ));
+        };
+        tempa_acp::isolate(
+            &choice.provider,
+            &mut preset.launch,
+            &tempa_acp::Profile {
+                dir: Some(&home),
+                mode: tempa_acp::AuthMode::OfficialCli,
+            },
+        );
+        let worktree_var = |key: &str| {
+            matches!(
+                key,
+                "TEMPA_PORT"
+                    | "TEMPA_BRANCH"
+                    | "TEMPA_ROOT_PATH"
+                    | "TEMPA_WORKSPACE_PATH"
+                    | "TEMPA_WORKSPACE_NAME"
+            )
+        };
+        if launch.program != preset.launch.program
+            || launch.args != preset.launch.args
+            || !launch.env_remove.iter().all(|name| !name.is_empty())
+            || !preset
+                .launch
+                .env_remove
+                .iter()
+                .all(|name| launch.env_remove.contains(name))
+            || !launch.env.iter().all(|(key, _)| {
+                worktree_var(key)
+                    || preset
+                        .launch
+                        .env
+                        .iter()
+                        .any(|(expected, _)| expected == key)
+            })
+            || !preset.launch.env.iter().all(|expected| {
+                launch
+                    .env
+                    .iter()
+                    .filter(|(key, _)| key == &expected.0)
+                    .eq(std::iter::once(expected))
+            })
+        {
+            return Err(Error::Invalid(
+                "The managed profile’s launcher no longer matches its approved configuration."
+                    .into(),
+            ));
+        }
+        if choice.provider == "antigravity" {
+            launch.program = tempa_acp::verified_antigravity_launch(&home, &launch)
+                .map_err(|reason| Error::Invalid(reason.into()))?
+                .to_string_lossy()
+                .into_owned();
+        }
+        Ok(launch)
+    }
+
     /// A live turn or handshake blocks destructive account actions. Idle
     /// connections are drained during sign-out instead of blocking it.
     pub fn provider_profile_busy(&self, provider: &str, id: &str) -> Result<bool> {
@@ -739,8 +833,50 @@ mod tests {
                 .is_err()
         );
         drop(launch);
-        let _plan = engine
-            .begin_turn(&thread.id, choice, "Keep this message", false)
+        // Simulate history from the previous version without letting the
+        // unsupported AGY runtime create a session or start a turn today.
+        let now = tempa_core::now_ms();
+        let session = tempa_core::ProviderSession {
+            id: tempa_core::ProviderSessionId::generate(),
+            thread_id: thread.id.clone(),
+            provider: first.provider_id.clone(),
+            account_id: Some(first.id.clone()),
+            model: "former-model".into(),
+            native_session_id: None,
+            last_completed_run_ordinal: 0,
+            context_window: None,
+            used_tokens: None,
+            cost_micros: None,
+            native_cost_micros: None,
+            cost_currency: None,
+            created_at: now,
+        };
+        engine.store().upsert_session(&session).unwrap();
+        let run = tempa_core::Run {
+            id: tempa_core::RunId::generate(),
+            thread_id: thread.id.clone(),
+            ordinal: 1,
+            session_id: session.id.clone(),
+            status: tempa_core::RunStatus::Running,
+            started_at: now,
+            finished_at: None,
+        };
+        engine.store().insert_run(&run).unwrap();
+        engine
+            .store()
+            .insert_item(&tempa_core::Item {
+                id: tempa_core::ItemId::generate(),
+                thread_id: thread.id.clone(),
+                run_id: Some(run.id),
+                run_ordinal: 1,
+                session_id: Some(session.id),
+                kind: tempa_core::ItemKind::UserMessage,
+                text: "Keep this message".into(),
+                detail: None,
+                status: tempa_core::ItemStatus::Completed,
+                run_status: Some(tempa_core::RunStatus::Running),
+                created_at: now,
+            })
             .unwrap();
         assert!(
             engine
@@ -832,106 +968,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn named_account_launchers_reject_overrides_and_mutated_args_or_environment() {
+        let (_d, engine) = engine();
+        let account = engine.add_pending_provider_account("codex").unwrap();
+        let choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|c| c.account_id() == Some(&account.id))
+            .unwrap();
+        assert!(engine.validated_account_launch(&choice).is_ok());
+        let mut changed = choice.clone();
+        changed.launch.args.push("--unsupported-override".into());
+        assert!(engine.validated_account_launch(&changed).is_err());
+        let mut changed = choice.clone();
+        changed.launch.env.push((
+            "OPENAI_API_KEY".into(),
+            "synthetic-invalid-credential".into(),
+        ));
+        assert!(engine.validated_account_launch(&changed).is_err());
+        let mut settings = engine.settings().unwrap();
+        settings.provider_overrides.push(crate::ProviderOverride {
+            provider_id: "codex".into(),
+            binary_path: None,
+            extra_args: vec!["--unsupported-override".into()],
+        });
+        engine.save_settings(&settings).unwrap();
+        assert!(
+            engine.validated_account_launch(&choice).is_err(),
+            "stale choice cannot avoid a newly saved override"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
-    fn five_antigravity_logins_share_one_runtime_but_not_auth_outcomes() {
+    fn unapproved_antigravity_runtime_cannot_start_a_managed_chat_or_login() {
         use std::os::unix::fs::PermissionsExt as _;
-        use tempa_acp::{AuthMode, AuthStatus, Profile};
         let (d, engine) = engine();
-        let cli = d.path().join("mock-agy");
-        std::fs::write(&cli, r#"#!/bin/sh
-set -eu
-[ "$#" -eq 6 ] && [ "$1" = acp ] && [ "$2" = --gemini-dir ] && [ "$3" = "$GEMINI_HOME" ] && [ "$4" = --app-data-dir ] && [ "$5" = antigravity-acp ] && [ "$6" = --login ]
-[ "${AGY_ACP_FORCE_FILE_STORAGE:-}" = 1 ]
-[ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ]
-[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]
-case "$GEMINI_HOME" in */accounts/antigravity/*) ;; *) exit 8;; esac
-printf 'synthetic login marker' > "$GEMINI_HOME/antigravity-acp/acp_token.json"
-test ! -e "$GEMINI_HOME/fail-this-login"
-"#).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let accounts: Vec<_> = (0..5)
-            .map(|_| engine.add_pending_provider_account("antigravity").unwrap())
-            .collect();
+        let one = engine.add_pending_provider_account("antigravity").unwrap();
+        let other = engine.add_pending_provider_account("antigravity").unwrap();
+        let project = engine.add_project(d.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Fixture", crate::Isolation::ProjectRoot)
+            .unwrap();
+        for account in [&one, &other] {
+            let dir = engine.provider_account_dir(account).unwrap();
+            std::fs::write(dir.join("antigravity-acp/acp_token.json"), "synthetic").unwrap();
+            std::fs::write(dir.join(".tempa-local-login-completed"), "").unwrap();
+        }
+        let fixture = d.path().join("mock-agy");
+        let ran = d.path().join("mock-should-never-run");
+        std::fs::write(&fixture, format!("#!/bin/sh\n: > '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for account in [&one, &other] {
+            let dir = engine.provider_account_dir(account).unwrap();
+            let profile = tempa_acp::Profile {
+                dir: Some(&dir),
+                mode: tempa_acp::AuthMode::OfficialCli,
+            };
+            assert!(tempa_acp::login_command("antigravity", &fixture, &profile).is_none());
+            let choice = engine
+                .workspace_agents()
+                .into_iter()
+                .find(|c| c.account_id() == Some(&account.id))
+                .unwrap();
+            let error = match engine.connect(&choice, d.path()) {
+                Ok(_) => panic!("a managed profile unexpectedly launched"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("no verified support"));
+            assert!(
+                engine
+                    .begin_turn(&thread.id, &choice, "Offline fixture", false)
+                    .is_err()
+            );
+            assert!(
+                engine
+                    .connect_side_chat(&thread.id, &choice, d.path())
+                    .is_err()
+            );
+        }
+        assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+        assert!(engine.store().list_items(&thread.id).unwrap().is_empty());
+
+        // An alternate on-disk command can't bypass that check either.
+        let mut choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|c| c.account_id() == Some(&one.id))
+            .unwrap();
+        choice.launch.program = fixture.to_string_lossy().into_owned();
+        assert!(engine.connect(&choice, d.path()).is_err());
+        assert!(!ran.exists());
         assert!(
             engine
-                .active_provider_account("antigravity")
+                .provider_account_dir(&other)
                 .unwrap()
-                .is_none()
-        );
-        for (index, account) in accounts.iter().enumerate() {
-            engine
-                .rename_provider_account("antigravity", &account.id, &format!("Team {}", index + 1))
-                .unwrap();
-            let dir = engine.provider_account_dir(account).unwrap();
-            let profile = Profile {
-                dir: Some(&dir),
-                mode: AuthMode::OfficialCli,
-            };
-            if index == 2 {
-                std::fs::write(dir.join("fail-this-login"), "fixture").unwrap();
-            }
-            let attempt = tempa_acp::AntigravityLoginAttempt::begin(&profile).unwrap();
-            let command = tempa_acp::login_command("antigravity", &cli, &profile).unwrap();
-            assert_eq!(command.program, cli);
-            let mut process = std::process::Command::new(&command.program);
-            process.args(&command.args).env_clear().env(
-                "GOOGLE_APPLICATION_CREDENTIALS",
-                "synthetic-terminal-account",
-            );
-            for key in command.env_remove {
-                process.env_remove(key);
-            }
-            process.envs(command.env);
-            let complete = process.status().unwrap().success();
-            assert_eq!(complete, index != 2);
-            // Files alone cannot make a newly configured account selectable.
-            assert!(matches!(
-                tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
-                AuthStatus::Unknown { .. }
-            ));
-            if complete {
-                assert!(attempt.record_success().unwrap());
-                assert!(matches!(
-                    tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
-                    AuthStatus::SignedIn { .. }
-                ));
-            }
-        }
-        engine
-            .set_active_provider_account("antigravity", &accounts[0].id)
-            .unwrap();
-        engine
-            .disconnect_provider_account(
-                "antigravity",
-                &accounts[0].id,
-                None,
-                std::slice::from_ref(&accounts[1].id),
-            )
-            .unwrap();
-        assert_eq!(engine.provider_accounts("antigravity").unwrap().len(), 4);
-        assert!(!engine.provider_account_dir(&accounts[0]).unwrap().exists());
-        for (index, account) in accounts.iter().enumerate().skip(1) {
-            let dir = engine.provider_account_dir(account).unwrap();
-            let profile = Profile {
-                dir: Some(&dir),
-                mode: AuthMode::OfficialCli,
-            };
-            assert_eq!(
-                matches!(
-                    tempa_acp::status("antigravity", &cli, &profile, Duration::from_secs(1)),
-                    AuthStatus::SignedIn { .. }
-                ),
-                index != 2
-            );
-        }
-        assert_eq!(
-            engine
-                .active_provider_account("antigravity")
-                .unwrap()
-                .unwrap()
-                .id,
-            accounts[1].id
+                .join("antigravity-acp/acp_token.json")
+                .is_file()
         );
     }
 

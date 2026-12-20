@@ -20,6 +20,7 @@ pub(super) struct SideChat {
     /// The agent answering, as the panel names it.
     agent_label: String,
     scope: String,
+    scoped_origin: Option<ScopedProcessOrigin>,
     /// The side agent; `None` until it starts and after it exits.
     connection: Option<AgentConnection>,
     /// Tells this process's events from an earlier one's.
@@ -86,6 +87,33 @@ impl Workspace {
             .is_some_and(|chat| chat.busy)
     }
 
+    pub(super) fn retire_idle_scoped_side_chats(&mut self) {
+        for chat in self
+            .side_chats
+            .values_mut()
+            .filter(|c| c.scoped_origin.is_some() && !c.busy)
+        {
+            if let Some(connection) = chat.connection.take() {
+                connection.shutdown();
+            }
+            chat.native = None;
+        }
+    }
+
+    pub(super) fn retire_disconnected_side_scope(&mut self, scope: &str) {
+        for chat in self
+            .side_chats
+            .values_mut()
+            .filter(|c| c.scope == scope && !c.busy)
+        {
+            if let Some(connection) = chat.connection.take() {
+                connection.shutdown();
+            }
+            chat.native = None;
+            chat.pending = None;
+        }
+    }
+
     /// Asks `question` in the open thread's side chat, starting the side agent
     /// with the thread's context when it isn't running. Returns whether the
     /// question went out.
@@ -107,24 +135,80 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        // A running side agent answers follow-ups in the same session.
+        // If this side chat already has an account, never adopt the
+        // currently selected main-chat account under the same panel.
+        let choice = self
+            .side_chats
+            .get(&thread_id)
+            .and_then(|chat| {
+                self.agents
+                    .iter()
+                    .find(|a| a.provider_scope() == chat.scope)
+            })
+            .or_else(|| self.agents.get(self.agent_ix))
+            .cloned();
+        let Some(choice) = choice else { return false };
+        let scoped_origin = ScopedProcessOrigin::of(&choice, self.quota_profile_revision);
         if let Some(chat) = self.side_chats.get_mut(&thread_id)
             && let (Some(connection), Some(native)) = (&chat.connection, &chat.native)
         {
-            chat.entries.push(SideEntry::Question(question.clone()));
-            chat.busy = true;
-            if let Err(error) = connection.prompt(native, &question) {
-                chat.busy = false;
-                chat.note(format!("Couldn't reach the side agent: {error}"));
+            if chat.scoped_origin != scoped_origin || choice.provider == "antigravity" {
+                connection.shutdown();
+                chat.connection = None;
+                chat.native = None;
+                chat.note("The account configuration changed. Starting a fresh connection.");
+            } else {
+                // Re-check the exact account off-thread before reusing it.
+                let connection = connection.clone();
+                let native = native.clone();
+                let generation = chat.generation;
+                chat.busy = true;
+                let engine = self.engine.clone();
+                cx.spawn(async move |this, cx| {
+                    let checked = choice.clone();
+                    let ready = cx
+                        .background_spawn(async move {
+                            provider_picker::Probe::ready_for_send(&engine, &checked)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        let still_ready = ready
+                            && this.providers.permits(&choice)
+                            && scoped_origin
+                                .as_ref()
+                                .is_none_or(|o| o.revision == this.quota_profile_revision);
+                        let Some(chat) = this
+                            .side_chats
+                            .get_mut(&thread_id)
+                            .filter(|c| c.generation == generation && c.connection.is_some())
+                        else {
+                            return;
+                        };
+                        if still_ready {
+                            chat.entries.push(SideEntry::Question(question.clone()));
+                            if let Err(error) = connection.prompt(&native, &question) {
+                                chat.busy = false;
+                                chat.note(format!("Couldn't reach the side agent: {error}"));
+                            }
+                        } else {
+                            connection.shutdown();
+                            chat.connection = None;
+                            chat.native = None;
+                            chat.busy = false;
+                            chat.note(
+                                "The side chat account was unavailable. No question was sent.",
+                            );
+                        }
+                        chat.scroll.scroll_to_bottom();
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+                return true;
             }
-            chat.scroll.scroll_to_bottom();
-            cx.notify();
-            return true;
         }
 
-        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
-            return false;
-        };
         if !choice.available || choice.needs_account {
             self.notice = Some(
                 format!(
@@ -144,6 +228,7 @@ impl Workspace {
             .or_insert_with(|| SideChat {
                 agent_label: choice.label.clone(),
                 scope: choice.provider_scope(),
+                scoped_origin: None,
                 connection: None,
                 generation: 0,
                 native: None,
@@ -155,6 +240,7 @@ impl Workspace {
                 scroll: ScrollHandle::new(),
             });
         chat.scope = choice.provider_scope();
+        chat.scoped_origin = scoped_origin;
         chat.agent_label = choice.label.clone();
         chat.model = model;
         chat.entries.push(SideEntry::Question(question.clone()));
@@ -167,6 +253,11 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
+                    if !provider_picker::Probe::ready_for_send(&engine, &choice) {
+                        return Err(tempa_engine::Error::Invalid(
+                            "The side chat account is unavailable.".into(),
+                        ));
+                    }
                     // The thread as it is now, the running turn included.
                     let prompt = engine.side_chat_prompt(&planned, &question)?;
                     let (connection, events) =
@@ -260,11 +351,15 @@ impl Workspace {
                 }
             }
             AgentEvent::SessionStarted { .. }
-                if !self
-                    .providers
-                    .all
-                    .iter()
-                    .any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) =>
+                if chat
+                    .scoped_origin
+                    .as_ref()
+                    .is_some_and(|o| o.revision != self.quota_profile_revision)
+                    || !self
+                        .providers
+                        .all
+                        .iter()
+                        .any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) =>
             {
                 chat.pending = None;
                 chat.busy = false;

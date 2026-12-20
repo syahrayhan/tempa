@@ -777,7 +777,7 @@ impl OnboardingView {
                 .child(div().text_sm().text_color(look.secondary).child("Optional. Add a local coding agent now, or find these same controls in Settings → Providers.")))
             .child(self.project_actions(cx))
             .child(v_flex().gap_1().text_xs().text_color(look.muted)
-                .child("Claude Code and Antigravity use separate Tempa accounts. Codex can use a named ChatGPT account or your terminal login; OpenCode uses its configured providers.")
+                .child("Claude Code uses a separate Tempa account. Codex can use a named ChatGPT account or your terminal login. Antigravity is unavailable until isolated login is verified.")
                 .when(cfg!(target_os="macos"), |d| d.child("Claude Code can ask for Keychain access during sign-in.")))
             .children(self.sign_in.as_ref().map(|(view,_)| view.clone()))
             .when(self.agents.iter().any(|a| a.available && !a.needs_account), |d| d.child(section(look,"Default agent for new chats",Some("You can pick a different agent in any chat."),defaults)))

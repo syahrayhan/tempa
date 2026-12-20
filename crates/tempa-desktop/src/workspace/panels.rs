@@ -521,10 +521,16 @@ impl Workspace {
         // A sign-in, removal, or replacement invalidates old account readings and
         // any profile handle captured by a turn still being prepared.
         self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
-        for live in self.live.values_mut() {
+        self.live.retain(|_, live| {
+            if live.scoped_origin.is_some() && live.recorder.is_none() {
+                live.connection.shutdown();
+                return false;
+            }
             live.quota = None;
             live.connection.forget_account_quota();
-        }
+            true
+        });
+        self.retire_idle_scoped_side_chats();
         if self.bound_scope.is_none() {
             self.bound_scope = self
                 .agents

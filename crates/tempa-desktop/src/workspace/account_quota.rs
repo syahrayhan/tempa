@@ -401,6 +401,7 @@ while IFS= read -r more; do exit 1; done"#;
                 w.live.insert(
                     key,
                     Live {
+                        scoped_origin: None,
                         quota: Some(binding),
                         connection: conn.clone(),
                         generation: 1,

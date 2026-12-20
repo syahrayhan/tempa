@@ -33,7 +33,8 @@ mod account_quota;
 pub use account_quota::{
     AccountQuotaError, AccountQuotaMeter, AccountQuotaPool, AccountQuotaSnapshot,
 };
-pub mod auth;
+pub mod antigravity_scope;
+mod auth;
 mod connection;
 mod error;
 mod event;
@@ -43,9 +44,14 @@ pub mod provider_release;
 mod shell_env;
 mod wire;
 
+pub use antigravity_scope::{
+    AntigravityLoginAttempt, ISOLATION_REAUTH_REQUIRED, ISOLATION_UNAVAILABLE,
+    antigravity_profile_contracts_available, antigravity_profile_supported,
+    verified_antigravity_launch,
+};
 pub use auth::{
-    AntigravityLoginAttempt, AuthMode, AuthStatus, CliCommand, CliLoginMethod, Profile, isolate,
-    login_command, login_command_with_method, logout, logout_command, prepare_profile, status,
+    AuthMode, AuthStatus, CliCommand, CliLoginMethod, Profile, isolate, login_command,
+    login_command_with_method, logout, logout_command, prepare_profile, status,
 };
 pub use connection::{
     AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
