@@ -8,6 +8,7 @@
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
 mod navigation;
+mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
@@ -417,6 +418,7 @@ pub struct SettingsView {
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
+    release_checks: provider_updates::ReleaseChecks,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<InputState>,
@@ -649,6 +651,7 @@ impl SettingsView {
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
             usage: provider_usage::UsageAuthRevision::default(),
+            release_checks: Default::default(),
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
