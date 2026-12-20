@@ -8,6 +8,8 @@ mod static_svg;
 mod zip_directory;
 
 mod native;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use native::sample_pdf;
 
 use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
@@ -180,7 +182,16 @@ enum Content {
     Code(TextBody),
 }
 
+/// Parsed from an explicitly attached, identity-checked file descriptor.
+#[cfg(unix)]
+pub(crate) struct AttachmentContent {
+    kind: PreviewKind,
+    body: Content,
+    size: u64,
+}
+
 pub struct PreviewView {
+    attachment: bool,
     root: PathBuf,
     path: Option<PathBuf>,
     kind: PreviewKind,
@@ -209,6 +220,7 @@ impl PreviewView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
+            attachment: false,
             root,
             path: None,
             kind: PreviewKind::Code,
@@ -226,6 +238,25 @@ impl PreviewView {
             this.open_file(path, cx);
         }
         this
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn for_attachment(loaded: AttachmentContent) -> Self {
+        Self {
+            attachment: true,
+            root: PathBuf::new(),
+            path: None,
+            kind: loaded.kind,
+            content: loaded.body,
+            file_size: Some(loaded.size),
+            markdown_source: true,
+            mermaid_source: false,
+            zoom: None,
+            status: None,
+            revision: 0,
+            pdf_loading: false,
+            _load_task: Task::ready(()),
+        }
     }
 
     /// Previews `path` (relative paths resolve against the root). The file is read on
@@ -682,8 +713,15 @@ impl PreviewView {
         let mono = cx.theme().mono_font_family.clone();
         match &self.content {
             Content::Loading => centered("Loading\u{2026}", palette),
-            Content::Failed(error) => centered(&format!("Can't preview file: {error}"), palette),
+            Content::Failed(error) => div()
+                .id("attachment-viewer-load-error")
+                .test_support()
+                .size_full()
+                .child(centered(&format!("Can't preview file: {error}"), palette))
+                .into_any_element(),
             Content::Pdf { image, .. } => div()
+                .id("preview-pdf-rendered")
+                .test_support()
                 .size_full()
                 .p_4()
                 .child(img(image.clone()).size_full())
@@ -725,7 +763,11 @@ impl PreviewView {
                 }
             }
             Content::Html(html) => html.render(palette, cx),
-            Content::Code(body) => render_lines(body, palette, mono),
+            Content::Code(body) => div()
+                .id("preview-code-lines")
+                .test_support()
+                .child(render_lines(body, palette, mono))
+                .into_any_element(),
             Content::Mermaid {
                 diagram,
                 summary,
@@ -814,14 +856,14 @@ impl PreviewView {
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let header = self.render_header(palette, cx);
+        let header = (!self.attachment).then(|| self.render_header(palette, cx));
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
         v_flex()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .child(header)
+            .children(header)
             .children(toolbar)
             .child(
                 div()
@@ -1012,42 +1054,84 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
         Err(error) => return (0, Content::Failed(error.to_string())),
     };
     let content = match kind {
-        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
+        PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
         PreviewKind::Image => load_image(path, size),
-        PreviewKind::Markdown => read_text(path).map(|(text, cut)| Content::Markdown {
-            body: text_body(&text, cut),
-            source: text.into(),
-        }),
-        PreviewKind::Html => {
-            read_text(path).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
-        }
-        PreviewKind::Mermaid => read_text(path).map(|(text, cut)| Content::Mermaid {
-            diagram: mermaid::compile(&text, cut),
-            summary: mermaid_summary(&text),
-            body: text_body(&text, cut),
-        }),
         PreviewKind::Document => Ok(load_document(path)),
-        PreviewKind::Table => {
-            rich_data::load_table(path, if extension(path) == "tsv" { '\t' } else { ',' })
-                .map(Content::Table)
-        }
-        PreviewKind::Notebook => rich_data::load_notebook(path).map(Content::Notebook),
-        PreviewKind::Svg => static_svg::load(path).map(|(image, dims)| Content::Image {
-            image,
-            format: "Static SVG",
-            dims: Some(dims),
-        }),
-        PreviewKind::Archive => zip_directory::load(path).map(Content::Archive),
-        PreviewKind::Code => {
-            read_text(path).map(|(text, cut)| Content::Code(text_body(&text, cut)))
-        }
+        _ => File::open(path)
+            .map_err(|error| error.to_string())
+            .and_then(|file| load_bound(file, path, kind, false)),
     };
     (size, content.unwrap_or_else(Content::Failed))
 }
 
-/// Up to [`TEXT_BYTES`] of `path` as text, and whether the byte cap cut it short.
-fn read_text(path: &Path) -> Result<(String, bool), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+#[cfg(unix)]
+pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
+    match detect_preview_kind(path) {
+        PreviewKind::Image | PreviewKind::Audio | PreviewKind::Video | PreviewKind::Document => {
+            None
+        }
+        kind => Some(kind),
+    }
+}
+
+/// Only the verified descriptor can supply bytes. `name` selects a format
+/// and is never reopened or passed to an external system handler.
+#[cfg(unix)]
+pub(crate) fn load_attachment(
+    file: File,
+    name: &Path,
+    kind: PreviewKind,
+    size: u64,
+) -> AttachmentContent {
+    let body = load_bound(file, name, kind, true).unwrap_or_else(Content::Failed);
+    AttachmentContent { kind, body, size }
+}
+
+fn load_bound(
+    file: File,
+    name: &Path,
+    kind: PreviewKind,
+    attachment: bool,
+) -> Result<Content, String> {
+    match kind {
+        PreviewKind::Pdf => native::pdf_from(file),
+        // Never resolve images or links from attached Markdown. Keep attached
+        // Mermaid inert, too: its rich viewer would stack another chat modal.
+        PreviewKind::Markdown | PreviewKind::Mermaid if attachment => {
+            read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
+        }
+        PreviewKind::Markdown => read_text(file).map(|(text, cut)| Content::Markdown {
+            body: text_body(&text, cut),
+            source: text.into(),
+        }),
+        PreviewKind::Html => {
+            read_text(file).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
+        }
+        PreviewKind::Mermaid => read_text(file).map(|(text, cut)| Content::Mermaid {
+            diagram: mermaid::compile(&text, cut),
+            summary: mermaid_summary(&text),
+            body: text_body(&text, cut),
+        }),
+        PreviewKind::Table => {
+            rich_data::load_table_from(file, if extension(name) == "tsv" { '\t' } else { ',' })
+                .map(Content::Table)
+        }
+        PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
+        PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
+            image,
+            format: "Static SVG",
+            dims: Some(dims),
+        }),
+        PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Code => {
+            read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
+        }
+        _ => Err("This file type needs a separate viewer.".into()),
+    }
+}
+
+/// Up to [`TEXT_BYTES`] from the opened file as text.
+fn read_text(file: File) -> Result<(String, bool), String> {
     let total = file.metadata().map_err(|e| e.to_string())?.len();
     let mut buf = Vec::new();
     file.take(TEXT_BYTES)

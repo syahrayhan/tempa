@@ -1,7 +1,9 @@
 //! Bounded, inert data for the File Explorer's rich preview. This module does
 //! not interpret formulas, Markdown, HTML or notebook MIME bundles.
 
-use std::{fs::File, io::Read as _, path::Path};
+use std::io::Read;
+#[cfg(test)]
+use std::{fs::File, path::Path};
 
 use serde_json::Value;
 
@@ -36,11 +38,9 @@ pub(super) struct Cell {
     pub omitted_outputs: usize,
 }
 
-fn read_prefix(path: &Path, cap: usize) -> Result<(Vec<u8>, bool), String> {
+fn read_prefix(file: impl Read, cap: usize) -> Result<(Vec<u8>, bool), String> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(cap as u64 + 1)
+    file.take(cap as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     let cut = bytes.len() > cap;
@@ -52,8 +52,12 @@ fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
-pub(super) fn load_table(path: &Path, delimiter: char) -> Result<Table, String> {
-    let (bytes, cut) = read_prefix(path, TABLE_BYTES)?;
+#[cfg(test)]
+fn load_table(path: &Path, delimiter: char) -> Result<Table, String> {
+    load_table_from(File::open(path).map_err(|e| e.to_string())?, delimiter)
+}
+pub(super) fn load_table_from(file: impl Read, delimiter: char) -> Result<Table, String> {
+    let (bytes, cut) = read_prefix(file, TABLE_BYTES)?;
     let bytes = without_bom(&bytes);
     let valid = match std::str::from_utf8(bytes) {
         Ok(text) => text,
@@ -181,8 +185,12 @@ fn printable(ch: char) -> char {
     }
 }
 
-pub(super) fn load_notebook(path: &Path) -> Result<Notebook, String> {
-    let (bytes, cut) = read_prefix(path, NOTEBOOK_BYTES)?;
+#[cfg(test)]
+fn load_notebook(path: &Path) -> Result<Notebook, String> {
+    load_notebook_from(File::open(path).map_err(|e| e.to_string())?)
+}
+pub(super) fn load_notebook_from(file: impl Read) -> Result<Notebook, String> {
+    let (bytes, cut) = read_prefix(file, NOTEBOOK_BYTES)?;
     if cut {
         return Err("Notebook exceeds the 1 MiB static preview limit.".into());
     }

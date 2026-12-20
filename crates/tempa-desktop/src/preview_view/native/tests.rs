@@ -1,7 +1,7 @@
 use super::*;
 use std::{fs, io::Write};
 
-fn sample_pdf() -> Vec<u8> {
+pub(super) fn sample_pdf() -> Vec<u8> {
     let mut v = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in [
@@ -107,5 +107,9 @@ fn media_checks_real_tracks_and_fails_gracefully() {
 fn oversized_pdf_is_not_read() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     tmp.as_file().set_len(64 * 1024 * 1024 + 1).unwrap();
-    assert!(mac::pdf(tmp.path()).unwrap_err().contains("64 MiB"));
+    assert!(
+        mac::pdf(std::fs::File::open(tmp.path()).unwrap())
+            .unwrap_err()
+            .contains("64 MiB")
+    );
 }
