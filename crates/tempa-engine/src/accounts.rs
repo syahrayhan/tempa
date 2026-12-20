@@ -12,6 +12,9 @@
 //! agent connection of that provider runs on it.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tempa_acp::WeakAgentProcess;
 
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +145,74 @@ pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Opti
     })
 }
 
+#[derive(Default)]
+pub(crate) struct AccountRuntime {
+    in_use: usize,
+    disconnecting: bool,
+    processes: Vec<WeakAgentProcess>,
+}
+
+/// Keeps a profile in use for a short operation such as an auth probe, a
+/// handshake or turn setup. The persisted running turn takes over afterward.
+pub struct ProviderProfileUse {
+    engine: Engine,
+    key: String,
+    exclusive: bool,
+}
+
+impl ProviderProfileUse {
+    pub(crate) fn track_process(&self, process: WeakAgentProcess) {
+        let mut runtime = self
+            .engine
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = runtime.get_mut(&self.key) {
+            state.processes.retain(WeakAgentProcess::is_running);
+            state.processes.push(process);
+        }
+    }
+}
+
+impl Drop for ProviderProfileUse {
+    fn drop(&mut self) {
+        let mut runtime = self
+            .engine
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = runtime.get_mut(&self.key) {
+            if self.exclusive {
+                state.disconnecting = false;
+            } else {
+                state.in_use -= 1;
+            }
+            state.processes.retain(WeakAgentProcess::is_running);
+            if state.in_use == 0 && !state.disconnecting && state.processes.is_empty() {
+                runtime.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn sign_out_blocked() -> Error {
+    Error::Invalid(
+        "This account is in use. Wait for its active chats and connection checks to finish.".into(),
+    )
+}
+
+fn isolated_directory(path: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::other(
+            "the profile path is not a private directory",
+        ));
+    }
+    Ok(())
+}
+
 impl Engine {
     fn account_write(&self) -> std::sync::MutexGuard<'_, ()> {
         self.inner
@@ -194,6 +265,146 @@ impl Engine {
         Ok(())
     }
 
+    /// Acquire a short lease on a registered isolated profile. A sign-out
+    /// reservation rejects further engine or Settings operations on that profile.
+    pub fn use_provider_profile(&self, provider: &str, id: &str) -> Result<ProviderProfileUse> {
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let mut runtime = self
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if runtime.get(&key).is_some_and(|state| state.disconnecting) {
+            return Err(sign_out_blocked());
+        }
+        if self.account_book()?.find(provider, id).is_none() {
+            return Err(Error::not_found("provider account", id));
+        }
+        runtime.entry(key.clone()).or_default().in_use += 1;
+        Ok(ProviderProfileUse {
+            engine: self.clone(),
+            key,
+            exclusive: false,
+        })
+    }
+
+    pub(crate) fn use_agent_profile(
+        &self,
+        choice: &crate::AgentChoice,
+    ) -> Result<Option<ProviderProfileUse>> {
+        match &choice.account {
+            Some(account) if account.provider_id == choice.provider => self
+                .use_provider_profile(&choice.provider, &account.id)
+                .map(Some),
+            Some(account) => Err(Error::not_found("provider account", &account.id)),
+            None => Ok(None),
+        }
+    }
+
+    /// A live turn or handshake blocks destructive account actions. Idle
+    /// connections are drained during sign-out instead of blocking it.
+    pub fn provider_profile_busy(&self, provider: &str, id: &str) -> Result<bool> {
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let runtime = self
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Ok(runtime
+            .get(&key)
+            .is_some_and(|s| s.disconnecting || s.in_use > 0)
+            || self
+                .inner
+                .store
+                .provider_account_has_running_turn(provider, id)?)
+    }
+
+    fn reserve_disconnect(&self, provider: &str, id: &str) -> Result<ProviderProfileUse> {
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let processes = {
+            let mut runtime = self
+                .inner
+                .account_runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if runtime
+                .get(&key)
+                .is_some_and(|s| s.in_use > 0 || s.disconnecting)
+                || self
+                    .inner
+                    .store
+                    .provider_account_has_running_turn(provider, id)?
+            {
+                return Err(sign_out_blocked());
+            }
+            if self.account_book()?.find(provider, id).is_none() {
+                return Err(Error::not_found("provider account", id));
+            }
+            let state = runtime.entry(key.clone()).or_default();
+            state.disconnecting = true;
+            state.processes.clone()
+        };
+        let lease = ProviderProfileUse {
+            engine: self.clone(),
+            key,
+            exclusive: true,
+        };
+        for process in processes {
+            if !process.stop_and_wait(Duration::from_secs(5)) {
+                return Err(Error::Invalid(
+                    "An idle agent has not shut down yet. Try signing out again.".into(),
+                ));
+            }
+        }
+        Ok(lease)
+    }
+
+    /// Disconnect just this named profile through the vendor CLI (or
+    /// Antigravity's isolated file-backed logout). Never use a default login.
+    /// If logout fails, retain the account so the user can retry.
+    pub fn disconnect_provider_account(
+        &self,
+        provider: &str,
+        id: &str,
+        cli: Option<&Path>,
+        preferred_fallbacks: &[String],
+    ) -> Result<()> {
+        let _reservation = self.reserve_disconnect(provider, id)?;
+        let book = self.account_book()?;
+        let account = book
+            .find(provider, id)
+            .ok_or_else(|| Error::not_found("provider account", id))?;
+        let dir = self.provider_account_dir(account)?;
+        for path in [
+            &self.inner.data_dir.join(ACCOUNTS_DIR),
+            &self.inner.data_dir.join(ACCOUNTS_DIR).join(provider),
+            &dir,
+        ] {
+            isolated_directory(path)
+                .map_err(|e| Error::io("checking the isolated account directory", e))?;
+        }
+        let profile = tempa_acp::Profile {
+            dir: Some(&dir),
+            mode: tempa_acp::AuthMode::OfficialCli,
+        };
+        // Antigravity only removes its isolated on-disk login, so no binary is needed.
+        let cli = match cli {
+            Some(cli) => cli,
+            None if provider == "antigravity" => Path::new("agy"),
+            None => return Err(Error::Invalid(
+                "The provider CLI is not available. Install it or refresh Settings, then retry."
+                    .into(),
+            )),
+        };
+        if provider == "antigravity" {
+            isolated_directory(&dir.join("antigravity-acp"))
+                .map_err(|e| Error::io("checking the isolated Antigravity data directory", e))?;
+        }
+        tempa_acp::logout(provider, cli, &profile)
+            .map_err(|e| Error::io("signing out the isolated provider account", e))?;
+        self.finish_removing_provider_account(provider, id, Some(preferred_fallbacks))
+    }
+
     /// The Tempa accounts of `provider`, in the order they were added.
     pub fn provider_accounts(&self, provider: &str) -> Result<Vec<ProviderAccount>> {
         Ok(self
@@ -223,6 +434,21 @@ impl Engine {
     /// An empty `label` becomes `Account N`. The first account of a provider
     /// becomes its active one. The account still has to sign in.
     pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
+        self.add_profile(provider, label, true)
+    }
+
+    /// Prepare a profile for the browser login, but don't make an unfinished
+    /// attempt the default.
+    pub fn add_pending_provider_account(&self, provider: &str) -> Result<ProviderAccount> {
+        self.add_profile(provider, "", false)
+    }
+
+    fn add_profile(
+        &self,
+        provider: &str,
+        label: &str,
+        activate_if_first: bool,
+    ) -> Result<ProviderAccount> {
         ensure_supports_accounts(provider)?;
         let _write = self.account_write();
         let mut book = self.account_book()?;
@@ -241,10 +467,15 @@ impl Engine {
         tempa_acp::prepare_profile(provider, &dir, tempa_acp::AuthMode::OfficialCli)
             .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
         book.accounts.push(account.clone());
-        if book.active_id(provider).is_none() {
+        if activate_if_first && book.active_id(provider).is_none() {
             book.set_active(provider, Some(&account.id));
         }
-        self.save_account_book(&book)?;
+        if let Err(error) = self.save_account_book(&book) {
+            if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
+                log::warn!("could not clean up a new unsigned provider profile: {cleanup}");
+            }
+            return Err(error);
+        }
         Ok(account)
     }
 
@@ -265,6 +496,21 @@ impl Engine {
         self.save_account_book(&book)
     }
 
+    /// Use the first completed sign-in without changing a chosen default.
+    pub fn activate_provider_account_if_unset(&self, provider: &str, id: &str) -> Result<bool> {
+        let _write = self.account_write();
+        let mut book = self.account_book()?;
+        if book.find(provider, id).is_none() {
+            return Err(Error::not_found("account", id));
+        }
+        if book.active_id(provider).is_some() {
+            return Ok(false);
+        }
+        book.set_active(provider, Some(id));
+        self.save_account_book(&book)?;
+        Ok(true)
+    }
+
     /// Makes account `id` the one new connections of `provider` run on.
     pub fn set_active_provider_account(&self, provider: &str, id: &str) -> Result<()> {
         let _write = self.account_write();
@@ -281,6 +527,16 @@ impl Engine {
     /// the Keychain, outside the folder. Another account becomes active when
     /// the removed one was.
     pub fn remove_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        let _reservation = self.reserve_disconnect(provider, id)?;
+        self.finish_removing_provider_account(provider, id, None)
+    }
+
+    fn finish_removing_provider_account(
+        &self,
+        provider: &str,
+        id: &str,
+        preferred_fallbacks: Option<&[String]>,
+    ) -> Result<()> {
         let _write = self.account_write();
         let mut book = self.account_book()?;
         let account = book
@@ -288,23 +544,48 @@ impl Engine {
             .cloned()
             .ok_or_else(|| Error::not_found("account", id))?;
         let dir = self.provider_account_dir(&account)?;
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Error::io(format!("removing {}", dir.display()), e));
+        // Move the profile out of service before updating the registry. If
+        // the registry write fails we can restore its now signed-out profile.
+        let retired = dir.with_file_name(format!("removing-{}", account.id));
+        let staged = match std::fs::rename(&dir, &retired) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(Error::io(
+                    "staging the isolated provider profile for removal",
+                    e,
+                ));
             }
-            _ => {}
-        }
+        };
+        let was_active = book.active_id(provider) == Some(id);
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
-        if book.active_id(provider).is_none() {
-            let next = book
-                .accounts
-                .iter()
-                .find(|a| a.provider_id == provider)
-                .map(|a| a.id.clone());
+        if was_active {
+            let next = match preferred_fallbacks {
+                Some(preferred) => preferred
+                    .iter()
+                    .find(|id| book.find(provider, id).is_some())
+                    .cloned(),
+                None => book
+                    .accounts
+                    .iter()
+                    .find(|a| a.provider_id == provider)
+                    .map(|a| a.id.clone()),
+            };
             book.set_active(provider, next.as_deref());
         }
-        self.save_account_book(&book)
+        if let Err(err) = self.save_account_book(&book) {
+            if staged && let Err(rollback) = std::fs::rename(&retired, &dir) {
+                log::warn!(
+                    "restoring an isolated profile after a registry write failure: {rollback}"
+                );
+            }
+            return Err(err);
+        }
+        if staged && let Err(err) = std::fs::remove_dir_all(&retired) {
+            log::warn!("could not clean up a signed-out isolated profile: {err}");
+        }
+        Ok(())
     }
 }
 
@@ -392,6 +673,156 @@ mod tests {
             engine.active_provider_account("codex").unwrap().as_ref(),
             accounts.first()
         );
+    }
+
+    #[test]
+    fn named_disconnect_removes_one_of_twelve_keeps_history_and_uses_connected_fallback() {
+        let (_d, engine) = engine();
+        let incomplete = engine.add_pending_provider_account("antigravity").unwrap();
+        let accounts: Vec<_> = (0..12)
+            .map(|i| {
+                engine
+                    .add_provider_account("antigravity", &format!("Google {i}"))
+                    .unwrap()
+            })
+            .collect();
+        let first = &accounts[0];
+        let second = &accounts[1];
+        let first_dir = engine.provider_account_dir(first).unwrap();
+        let second_dir = engine.provider_account_dir(second).unwrap();
+        std::fs::write(
+            first_dir.join("antigravity-acp/acp_token.json"),
+            "dummy one",
+        )
+        .unwrap();
+        std::fs::write(
+            second_dir.join("antigravity-acp/acp_token.json"),
+            "dummy two",
+        )
+        .unwrap();
+        let claude = engine
+            .add_provider_account("claude-code", "Claude team")
+            .unwrap();
+        let codex = engine
+            .add_provider_account("codex", "ChatGPT work")
+            .unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = engine.add_project(work.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Keep me", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let agents = engine.workspace_agents();
+        let choice = agents
+            .iter()
+            .find(|agent| agent.account_id() == Some(&first.id))
+            .unwrap();
+
+        // Both setup/connection work and a running turn reject sign-out.
+        let launch = engine
+            .use_provider_profile("antigravity", &first.id)
+            .unwrap();
+        assert!(
+            engine
+                .disconnect_provider_account(
+                    "antigravity",
+                    &first.id,
+                    None,
+                    std::slice::from_ref(&second.id)
+                )
+                .is_err()
+        );
+        drop(launch);
+        let _plan = engine
+            .begin_turn(&thread.id, choice, "Keep this message", false)
+            .unwrap();
+        assert!(
+            engine
+                .disconnect_provider_account(
+                    "antigravity",
+                    &first.id,
+                    None,
+                    std::slice::from_ref(&second.id)
+                )
+                .is_err()
+        );
+        assert!(first_dir.join("antigravity-acp/acp_token.json").is_file());
+        let run = engine.store().latest_run(&thread.id).unwrap().unwrap();
+        engine
+            .store()
+            .finish_run(
+                &run.id,
+                tempa_core::RunStatus::Completed,
+                tempa_core::now_ms(),
+            )
+            .unwrap();
+
+        // Never pick the pending profile, even though it was the first one added.
+        engine
+            .disconnect_provider_account(
+                "antigravity",
+                &first.id,
+                None,
+                std::slice::from_ref(&second.id),
+            )
+            .unwrap();
+        assert!(!first_dir.exists());
+        assert!(second_dir.join("antigravity-acp/acp_token.json").is_file());
+        assert_eq!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .as_ref(),
+            Some(second)
+        );
+        assert!(engine.provider_account_dir(&incomplete).unwrap().exists());
+        assert!(engine.provider_account_dir(&claude).unwrap().exists());
+        assert!(engine.provider_account_dir(&codex).unwrap().exists());
+        assert_eq!(engine.provider_accounts("antigravity").unwrap().len(), 12);
+        assert_eq!(engine.thread_of(&thread.id).unwrap().title, "Keep me");
+        assert!(
+            engine
+                .store()
+                .list_items(&thread.id)
+                .unwrap()
+                .iter()
+                .any(|item| item.text == "Keep this message")
+        );
+        assert!(
+            engine
+                .begin_turn(&thread.id, choice, "stale choice", true)
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_vendor_logout_failure_leaves_the_profile_and_exact_scope_for_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (d, engine) = engine();
+        let cli = d.path().join("fake-vendor");
+        std::fs::write(&cli, "#!/bin/sh\ncase ${CODEX_HOME:-$CLAUDE_CONFIG_DIR} in */accounts/*) exit 42;; *) exit 2;; esac\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for provider in ["codex", "claude-code"] {
+            let account = engine.add_provider_account(provider, "Mine").unwrap();
+            let dir = engine.provider_account_dir(&account).unwrap();
+            assert!(
+                engine
+                    .disconnect_provider_account(provider, &account.id, Some(&cli), &[])
+                    .unwrap_err()
+                    .to_string()
+                    .contains("42")
+            );
+            assert_eq!(engine.provider_accounts(provider).unwrap(), [account]);
+            assert!(dir.is_dir());
+        }
+        std::fs::write(&cli, "#!/bin/sh\ncase ${CODEX_HOME:-$CLAUDE_CONFIG_DIR} in */accounts/*) exit 0;; *) exit 2;; esac\n").unwrap();
+        for provider in ["codex", "claude-code"] {
+            let account = engine.provider_accounts(provider).unwrap().pop().unwrap();
+            engine
+                .disconnect_provider_account(provider, &account.id, Some(&cli), &[])
+                .unwrap();
+            assert!(engine.provider_accounts(provider).unwrap().is_empty());
+        }
     }
 
     #[test]

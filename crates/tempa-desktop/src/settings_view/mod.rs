@@ -51,6 +51,11 @@ pub enum SettingsEvent {
     Close,
     SettingsChanged(Box<AppSettings>),
     ProvidersChanged,
+    ProviderAuthChanged {
+        provider: String,
+        account_id: Option<String>,
+        status: Option<AuthStatus>,
+    },
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
@@ -400,6 +405,9 @@ struct AuthTerminal {
     _observed: Subscription,
     /// Non-zero exit code if the CLI failed before finishing sign-in.
     exit_error: Option<i32>,
+    // Keep sign-out from racing a browser login tied to this profile.
+    _profile_use: Option<tempa_engine::ProviderProfileUse>,
+    cancelling: bool,
 }
 
 /// Settings view rendered inside the main workspace area.
@@ -443,6 +451,9 @@ pub struct SettingsView {
     confirm_signout: Option<String>,
     /// Tempa's own accounts per managed provider id.
     accounts: HashMap<String, Vec<ProviderAccount>>,
+    account_label_input: Entity<InputState>,
+    editing_account_label: Option<ProviderAccount>,
+    _account_label_enter: Subscription,
     /// Auth key of the account whose removal awaits confirmation.
     confirm_remove: Option<String>,
     /// Target of the active CLI auth terminal, if any.
@@ -565,6 +576,16 @@ impl SettingsView {
                 }
             },
         );
+        let account_label_input = new_input(window, cx, "Account name", "");
+        let account_label_enter = cx.subscribe_in(
+            &account_label_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_account_label(cx);
+                }
+            },
+        );
         let registry_search = new_input(window, cx, "Search the registry (name, author, …)", "");
         let registry_search_changed = cx.subscribe_in(
             &registry_search,
@@ -657,6 +678,9 @@ impl SettingsView {
             probing: HashSet::new(),
             confirm_signout: None,
             accounts: HashMap::new(),
+            account_label_input,
+            editing_account_label: None,
+            _account_label_enter: account_label_enter,
             confirm_remove: None,
             auth_terminal_target: None,
             registry: registry::RegistryState::default(),

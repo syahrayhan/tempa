@@ -300,6 +300,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.auth_terminal_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
+
         let Some(choice) = self.agents.iter().find(|a| a.id == provider_id).cloned() else {
             return;
         };
@@ -347,6 +353,8 @@ impl SettingsView {
                 _exited: Some(exited),
                 _observed: observed,
                 exit_error: None,
+                _profile_use: None,
+                cancelling: false,
             });
             let note = if dropped.is_empty() {
                 format!("Finish {} in the terminal below.", method.name)

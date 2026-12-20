@@ -263,6 +263,7 @@ impl OnboardingView {
             let view = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
             let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
                 match event {
+                    SettingsEvent::ProviderAuthChanged { .. } => {}
                     SettingsEvent::ProvidersChanged => {
                         this.agents = this.engine.agents();
                         cx.emit(OnboardingEvent::ProvidersChanged);

@@ -447,6 +447,13 @@ impl Workspace {
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
                     }
+                    SettingsEvent::ProviderAuthChanged {
+                        provider: _,
+                        account_id: _,
+                        status: _,
+                    } => {
+                        cx.notify();
+                    }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),

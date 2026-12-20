@@ -91,7 +91,7 @@ impl Engine {
         user_text: &str,
         native_alive: bool,
     ) -> Result<TurnPlan> {
-        self.ensure_current_account(choice)?;
+        let _account_use = self.use_agent_profile(choice)?;
         let before = self.thread_of(thread_id)?.status;
         let since = now_ms();
         let plan = self

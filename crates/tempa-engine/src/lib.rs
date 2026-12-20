@@ -74,8 +74,8 @@ mod worktree_setup;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 pub use accounts::{
-    MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, is_managed_provider,
-    supports_accounts,
+    MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,
+    is_managed_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};

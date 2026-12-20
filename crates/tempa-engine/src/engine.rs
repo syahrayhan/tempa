@@ -22,6 +22,7 @@ pub(crate) struct Inner {
     pub(crate) data_dir: PathBuf,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
+    pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -265,6 +266,7 @@ impl Engine {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
                 account_writes: Mutex::new(()),
+                account_runtime: Mutex::new(HashMap::new()),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
             }),
@@ -670,18 +672,18 @@ impl Engine {
         workdir: &Path,
         options: ClientOptions,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.ensure_current_account(choice)?;
+        let account_use = self.use_agent_profile(choice)?;
         if choice.needs_account {
             return Err(Error::Invalid(format!(
                 "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",
                 choice.label
             )));
         }
-        Ok(AgentConnection::spawn(
-            choice.launch.clone(),
-            workdir.to_path_buf(),
-            options,
-        )?)
+        let result = AgentConnection::spawn(choice.launch.clone(), workdir.to_path_buf(), options)?;
+        if let Some(account_use) = account_use {
+            account_use.track_process(result.0.weak_process());
+        }
+        Ok(result)
     }
 
     // ---- change review -----------------------------------------------------
