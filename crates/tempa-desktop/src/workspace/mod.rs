@@ -71,6 +71,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
+        OpenThreadFind,
+        OpenRootThreadFind,
         OpenSettings,
         ToggleSidebar,
         ToggleBrowser,
@@ -111,6 +113,7 @@ pub fn init(cx: &mut App) {
 /// Registers workspace shortcuts and native menus at application startup.
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
+    thread_find::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -413,6 +416,8 @@ pub struct Workspace {
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
+    find_input: Entity<InputState>,
+    thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
@@ -511,6 +516,7 @@ mod side_chat;
 mod spec;
 mod split;
 mod spotlight;
+mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
@@ -564,6 +570,7 @@ impl Workspace {
         });
         let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
@@ -591,6 +598,18 @@ impl Workspace {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &find_input,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(find) = &mut this.thread_find
+                    {
+                        find.set_query(state.read(cx).value().as_ref());
+                        cx.notify();
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -808,6 +827,8 @@ impl Workspace {
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
+            find_input,
+            thread_find: None,
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
@@ -913,6 +934,8 @@ impl Workspace {
                 return;
             }
         };
+        // Find is transient; never carry selection/cache across a replaced transcript.
+        self.thread_find = None;
         let workdir = self
             .engine
             .workdir(&view.thread)
