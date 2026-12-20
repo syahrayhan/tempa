@@ -855,6 +855,35 @@ impl SettingsView {
                 ],
             ),
         );
+        let motion = self.segmented(
+            "motion-mode",
+            &[("Follow system", false), ("Always reduce", true)],
+            self.settings.always_reduce_motion,
+            |this, forced, _, cx| {
+                let old = this.settings.always_reduce_motion;
+                this.settings.always_reduce_motion = forced;
+                if this.try_save_settings(cx) {
+                    crate::motion_preference::choose(this.settings.always_reduce_motion, cx);
+                } else {
+                    this.settings.always_reduce_motion = old;
+                }
+            },
+            cx,
+        );
+        let section_motion = section_with_action(
+            &look,
+            Group::Motion.title(),
+            None,
+            card(
+                &look,
+                vec![setting_row(
+                    &look,
+                    "Reduced motion",
+                    Some("Use your system setting or reduce animations in Tempa only.".into()),
+                    motion,
+                )],
+            ),
+        );
         let section_type = section_with_action(
             &look,
             Group::Type.title(),
@@ -871,6 +900,7 @@ impl SettingsView {
         );
         vec![
             (Group::Theme, section_theme),
+            (Group::Motion, section_motion),
             (Group::Type, section_type),
             (Group::Colors, custom_colors_disclosure),
         ]
@@ -1610,6 +1640,47 @@ impl SettingsView {
             (Group::Diagnostics, self.render_diagnostics(&look, cx)),
             (Group::Storage, section_storage),
         ]
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+    use gpui_kit::{base::Root, test::TestWindowExt as _};
+    use tempa_engine::Engine;
+
+    #[gpui_kit::test]
+    fn appearance_motion_choice_applies_and_survives_reopen(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(720.)), |window, app| {
+            let view = app.new(|cx| {
+                let mut v = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                v.open_group(Group::Motion, window, cx);
+                v
+            });
+            Root::new(view, window, app)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, app| {
+            w.render_frame(app);
+            assert!(!engine.settings().unwrap().always_reduce_motion);
+            w.click("motion-mode-1", app);
+            assert!(app.reduce_motion());
+            assert!(
+                Engine::open(data.path())
+                    .unwrap()
+                    .settings()
+                    .unwrap()
+                    .always_reduce_motion
+            );
+            w.render_frame(app);
+            w.click("motion-mode-0", app);
+            assert!(!engine.settings().unwrap().always_reduce_motion);
+            assert!(!app.reduce_motion());
+        })
+        .unwrap();
     }
 }
 
