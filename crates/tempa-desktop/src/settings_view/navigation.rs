@@ -23,6 +23,7 @@ pub(super) enum Group {
     Workflows,
     Trackers,
     About,
+    Diagnostics,
     Storage,
 }
 
@@ -127,8 +128,13 @@ impl Group {
             ),
             Self::About => (
                 SettingsTab::About,
-                "App & Diagnostics",
-                "tempa version setup wizard onboarding system report clipboard copy",
+                "App Information",
+                "tempa version setup wizard onboarding system",
+            ),
+            Self::Diagnostics => (
+                SettingsTab::About,
+                "Diagnostics & Privacy",
+                "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
             Self::Storage => (
                 SettingsTab::About,
@@ -165,6 +171,7 @@ impl Group {
         Self::Workflows,
         Self::Trackers,
         Self::About,
+        Self::Diagnostics,
         Self::Storage,
     ];
 
@@ -203,13 +210,13 @@ mod tests {
         ] {
             assert_eq!(Group::search(query), [Group::Providers]);
         }
-        assert_eq!(Group::search("copy diagnostics"), [Group::About]);
+        assert_eq!(Group::search("copy diagnostics"), [Group::Diagnostics]);
         assert!(Group::search("workflow gitlab").is_empty());
         assert!(Group::search("  ").is_empty());
     }
 
     #[test]
-    fn all_six_categories_and_their_sections_are_reachable() {
+    fn all_categories_and_their_sections_are_reachable() {
         for tab in SettingsTab::ALL {
             let results = Group::search(tab.label());
             assert!(results.iter().any(|g| g.tab() == tab));

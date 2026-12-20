@@ -417,7 +417,13 @@ impl Workspace {
         };
         let sent = match (&live.native, plan.needs_new_native_session) {
             (Some(native), false) => {
-                send_prompt(&live.connection, native, &plan.prompt_text, &images)
+                let result = send_prompt(&live.connection, native, &plan.prompt_text, &images);
+                if result.is_ok()
+                    && let Some(recorder) = live.recorder.as_mut()
+                {
+                    recorder.prompt_dispatched();
+                }
+                result
             }
             _ => {
                 live.native = None;
@@ -516,14 +522,21 @@ impl Workspace {
         match &event {
             AgentEvent::SessionStarted { session_id } => {
                 let images = std::mem::take(&mut live.pending_images);
-                if let Some(prompt) = live.pending_prompt.take()
-                    && let Err(error) = send_prompt(&live.connection, session_id, &prompt, &images)
-                {
-                    unsent = live.submitted_draft.take();
-                    notice = Some(format!("Couldn't reach the agent: {error}"));
-                    if let Some(recorder) = live.recorder.as_mut() {
-                        recorder.finish_if_needed();
-                        finished = true;
+                if let Some(prompt) = live.pending_prompt.take() {
+                    match send_prompt(&live.connection, session_id, &prompt, &images) {
+                        Ok(()) => {
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.prompt_dispatched();
+                            }
+                        }
+                        Err(error) => {
+                            unsent = live.submitted_draft.take();
+                            notice = Some(format!("Couldn't reach the agent: {error}"));
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.finish_if_needed();
+                                finished = true;
+                            }
+                        }
                     }
                 }
             }

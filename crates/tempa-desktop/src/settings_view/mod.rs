@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod diagnostics;
 mod navigation;
 mod provider_updates;
 mod provider_usage;
@@ -482,6 +483,7 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently signing out or being removed.
@@ -686,6 +688,7 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
             notice: None,
@@ -778,6 +781,7 @@ impl SettingsView {
         }
         if tab == SettingsTab::About {
             self.refresh_stats(cx);
+            self.diagnostic_request(tempa_engine::diagnostics::DiagnosticControl::Preview, cx);
         }
         cx.notify();
     }

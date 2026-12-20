@@ -11,9 +11,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -303,37 +302,6 @@ impl SettingsView {
             });
         });
         cx.notify();
-    }
-
-    fn diagnostics_text(&self) -> String {
-        let installed: Vec<&str> = self
-            .agents
-            .iter()
-            .filter(|a| a.available && !a.offline)
-            .map(|a| a.label.as_str())
-            .collect();
-        let storage = match &self.stats {
-            Some(s) => format!(
-                "tempa.db {}, {} worktree(s) {}",
-                format_bytes(s.db_bytes),
-                s.worktree_count,
-                format_bytes(s.worktrees_bytes)
-            ),
-            None => "unavailable".to_owned(),
-        };
-        format!(
-            "Tempa {}\nOS: {} ({})\nInstalled agents: {}\nStorage: {}\nData dir: {}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            if installed.is_empty() {
-                "none".to_owned()
-            } else {
-                installed.join(", ")
-            },
-            storage,
-            self.engine.data_dir().display(),
-        )
     }
 
     pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> Sections {
@@ -1516,33 +1484,17 @@ impl SettingsView {
                     ))),
             )
             .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(
-                        Button::new("setup-wizard")
-                            .outline()
-                            .small()
-                            .icon(IconName::Rocket)
-                            .label("Open setup wizard")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.engine.reset_onboarding();
-                                cx.emit(SettingsEvent::OpenOnboarding);
-                            })),
-                    )
-                    .child(
-                        Button::new("copy-diagnostics")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label("Copy diagnostics")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    this.diagnostics_text(),
-                                ));
-                                this.status = Some("Diagnostics copied.".into());
-                                cx.notify();
-                            })),
-                    ),
+                h_flex().gap_1p5().child(
+                    Button::new("setup-wizard")
+                        .outline()
+                        .small()
+                        .icon(IconName::Rocket)
+                        .label("Open setup wizard")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.engine.reset_onboarding();
+                            cx.emit(SettingsEvent::OpenOnboarding);
+                        })),
+                ),
             )
             .into_any_element();
 
@@ -1616,6 +1568,10 @@ impl SettingsView {
                     .child(maintenance)
                     .into_any_element(),
             );
-        vec![(Group::About, about), (Group::Storage, section_storage)]
+        vec![
+            (Group::About, about),
+            (Group::Diagnostics, self.render_diagnostics(&look, cx)),
+            (Group::Storage, section_storage),
+        ]
     }
 }

@@ -113,6 +113,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    engine.start_local_diagnostics();
     engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
     let settings = engine.settings().unwrap_or_default();
     // Start the login shell now so the first agent spawn does not wait for it.
