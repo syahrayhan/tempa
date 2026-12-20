@@ -488,6 +488,19 @@ mod tests {
             engine.snapshot_new_chat_project_default(chat).unwrap();
         }
 
+        #[cfg(unix)]
+        let sent_chat = engine
+            .create_thread(
+                &project.id,
+                "Scoped attachment chat",
+                Isolation::ProjectRoot,
+            )
+            .unwrap();
+        #[cfg(unix)]
+        engine
+            .snapshot_new_chat_project_default(&sent_chat)
+            .unwrap();
+
         cx.update_window(frame.into(), |_, window, app| {
             workspace.update(app, |ws, cx| {
                 let no_send =
@@ -529,6 +542,74 @@ mod tests {
                     Some(default_scope.as_str())
                 );
                 assert!(ws.selected_model.is_none());
+
+                #[cfg(unix)]
+                {
+                    use crate::attachment_preview::{SentPreview, read_sent_preview};
+                    use tempa_core::SentAttachments;
+
+                    let name = "profile-scoped.txt";
+                    ws.open_thread(&sent_chat.id, window, cx);
+                    let checkout = ws.open.as_ref().unwrap().workdir.clone();
+                    let other_checkout = another.path().canonicalize().unwrap();
+                    let local = checkout.join(name);
+                    std::fs::write(&local, b"left fixture").unwrap();
+                    std::fs::write(other_checkout.join(name), b"right fixture").unwrap();
+                    composer_attachments::add_attachment(
+                        &mut ws.attached_files,
+                        &mut ws.attachment_origins,
+                        &local,
+                        &checkout,
+                        false,
+                    );
+                    ws.open_thread(&inherited.id, window, cx);
+                    assert!(ws.current_draft(cx).files.is_empty());
+                    ws.open_thread(&sent_chat.id, window, cx);
+                    let draft = ws.current_draft(cx);
+                    assert_eq!(draft.files, [name]);
+                    let (files, more) =
+                        composer_attachments::AttachmentSelection::from_draft(&draft)
+                            .record(&checkout);
+                    let choice =
+                        ws.agents[ws.agent_ix].with_model(ws.selected_model.clone().unwrap());
+                    // The stored planning path binds both scopes without starting a CLI.
+                    let plan = engine
+                        .begin_turn_with_context(
+                            &sent_chat.id,
+                            &choice,
+                            "Attachment fixture",
+                            false,
+                            tempa_engine::UserMessageContext::default()
+                                .with_sent_attachments(files, more),
+                        )
+                        .unwrap();
+                    engine.recorder(&plan).finish_if_needed();
+                    assert_eq!(plan.session.provider_scope(), default_scope);
+                    assert_eq!(plan.session.model, "mock-verified-model");
+                    assert!(
+                        !plan
+                            .prompt_text
+                            .contains(tempa_core::SENT_ATTACHMENTS_DETAIL_KEY)
+                    );
+                    let sent = SentAttachments::from_item(&plan.user_item, &sent_chat.id).unwrap();
+                    let locator = sent.entries[0].locator.as_ref().unwrap();
+                    assert!(matches!(
+                        read_sent_preview(locator, &checkout),
+                        Ok(SentPreview::File { bytes: 12 })
+                    ));
+                    assert!(read_sent_preview(locator, &other_checkout).is_err());
+                    let copied = engine
+                        .store()
+                        .copy_items_for_fork(&sent_chat.id, &plan.user_item.id, &inherited.id)
+                        .unwrap();
+                    assert!(copied.iter().any(|item| item.text == plan.user_item.text));
+                    assert!(
+                        copied
+                            .iter()
+                            .all(|item| SentAttachments::from_item(item, &inherited.id).is_none())
+                    );
+                    assert!(ws.live.is_empty() && ws.preparing.is_empty());
+                }
 
                 ws.known_configs.remove(&format!("catalog:{default_scope}"));
                 ws.open_thread(&stale_model.id, window, cx);
