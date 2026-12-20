@@ -226,6 +226,9 @@ impl Workspace {
             let planned = thread_id.clone();
             let agent_dir = workdir.clone();
             let draft = prompt;
+            let selected = editable
+                .as_ref()
+                .map(composer_attachments::AttachmentSelection::from_draft);
             let outcome = cx
                 .background_spawn(async move {
                     // A (re)started agent first tries to bring the thread's
@@ -248,6 +251,10 @@ impl Workspace {
                     } else {
                         None
                     };
+                    if let Some(selected) = selected {
+                        let (files, more) = selected.record(&agent_dir);
+                        context = context.with_sent_attachments(files, more);
+                    }
                     let plan = engine.begin_turn_with_context(
                         &planned,
                         &turn_choice,
@@ -300,9 +307,7 @@ impl Workspace {
                             &thread_id,
                             editable.unwrap_or(ComposerDraft {
                                 text,
-                                files: Vec::new(),
-                                references: Vec::new(),
-                                reply: None,
+                                ..ComposerDraft::default()
                             }),
                             window,
                             cx,
@@ -1280,7 +1285,10 @@ impl Workspace {
             SlashCommand::New => self.new_chat(window, cx),
             SlashCommand::Delegate => self.toggle_delegate_bar(window, cx),
             SlashCommand::Compare => self.open_compare_bar(args, window, cx),
-            SlashCommand::Clear => self.attached_files.clear(),
+            SlashCommand::Clear => {
+                self.attached_files.clear();
+                self.attachment_origins.clear();
+            }
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {
                     let id = open.thread.id.clone();
@@ -1420,27 +1428,25 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 // A picker can finish after switching chats or deleting its origin.
-                let files = if this
+                let (files, origins) = if this
                     .open
                     .as_ref()
                     .is_some_and(|open| open.thread.id == origin)
                 {
-                    &mut this.attached_files
+                    (&mut this.attached_files, &mut this.attachment_origins)
                 } else if this
                     .engine
                     .store()
                     .get_thread(&origin)
                     .is_ok_and(|t| t.is_some())
                 {
-                    &mut this.drafts.entry(origin).or_default().files
+                    let draft = this.drafts.entry(origin).or_default();
+                    (&mut draft.files, &mut draft.attachment_origins)
                 } else {
                     return;
                 };
                 for path in paths {
-                    let shown = attachment_label(&path, &workdir);
-                    if !files.contains(&shown) {
-                        files.push(shown);
-                    }
+                    composer_attachments::add_attachment(files, origins, &path, &workdir, false);
                 }
                 cx.notify();
             });
