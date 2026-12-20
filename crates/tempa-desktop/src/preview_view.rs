@@ -2,7 +2,6 @@
 //! native Mermaid flowcharts, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
-mod mermaid;
 mod offline_html;
 mod rich_data;
 mod static_svg;
@@ -10,7 +9,7 @@ mod zip_directory;
 
 mod native;
 
-use crate::motion::Button;
+use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read as _;

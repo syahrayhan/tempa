@@ -1,21 +1,36 @@
 use gpui_kit::{
     AnyElement, Bounds, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
     PathBuilder, Pixels, Point, Styled as _, Window, base::TestSupportExt as _, canvas, div, point,
-    px,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use super::{Link, Scene, Shape, XY};
 use crate::theme::Palette;
 use std::sync::Arc;
 
-pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> AnyElement {
+pub(crate) fn render(scene: &Arc<Scene>, palette: Palette) -> AnyElement {
+    render_scene(scene, palette, "preview", false)
+}
+
+pub(crate) fn render_inline(scene: &Arc<Scene>, palette: Palette) -> AnyElement {
+    render_scene(scene, palette, "inline", true)
+}
+
+fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) -> AnyElement {
     let painter = scene.clone();
+    // Fit inside the chat without a nested scroller. Preserve the diagram's
+    // geometry on narrow split panes and cap its effect on transcript height.
+    let inline_width = scene.width.min(720.).min(scene.width * 350. / scene.height);
     let drawing = div()
-        .id("preview-mermaid-diagram")
+        .id(format!("{id}-mermaid-diagram"))
         .test_support()
         .relative()
-        .w(px(scene.width))
-        .h(px(scene.height))
+        .when(inline, |this| {
+            this.w_full()
+                .min_w_0()
+                .aspect_ratio(scene.width / scene.height)
+        })
+        .when(!inline, |this| this.w(px(scene.width)).h(px(scene.height)))
         .flex_none()
         .child(
             canvas(
@@ -27,13 +42,13 @@ pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> A
         .children(scene.nodes.iter().enumerate().map(|(idx, node)| {
             let decision = node.node.shape == Shape::Decision;
             let mut outline = div()
-                .id(format!("preview-mermaid-node-{idx}"))
+                .id(format!("{id}-mermaid-node-{idx}"))
                 .test_support()
                 .absolute()
-                .left(px(node.center.x - node.width / 2.))
-                .top(px(node.center.y - node.height / 2.))
-                .w(px(node.width))
-                .h(px(node.height))
+                .left(relative((node.center.x - node.width / 2.) / scene.width))
+                .top(relative((node.center.y - node.height / 2.) / scene.height))
+                .w(relative(node.width / scene.width))
+                .h(relative(node.height / scene.height))
                 .flex()
                 .items_center()
                 .justify_center();
@@ -50,12 +65,11 @@ pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> A
             }
             outline.child(
                 div()
-                    .w(px(node.width
-                        * match node.node.shape {
-                            Shape::Decision => 0.60,
-                            Shape::Circle => 0.66,
-                            _ => 0.84,
-                        }))
+                    .w(relative(match node.node.shape {
+                        Shape::Decision => 0.60,
+                        Shape::Circle => 0.66,
+                        _ => 0.84,
+                    }))
                     .text_center()
                     .text_xs()
                     .line_clamp(2)
@@ -67,15 +81,16 @@ pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> A
             let width = (label.chars().count() as f32 * 7. + 14.).min(184.);
             Some(
                 div()
-                    .id(format!("preview-mermaid-edge-{idx}"))
+                    .id(format!("{id}-mermaid-edge-{idx}"))
                     .test_support()
                     .absolute()
-                    .left(px(
+                    .left(relative(
                         (edge.label_at.x - width / 2.).clamp(3., scene.width - width - 3.)
+                            / scene.width,
                     ))
-                    .top(px((edge.label_at.y - 12.).max(0.)))
-                    .w(px(width))
-                    .h(px(22.))
+                    .top(relative((edge.label_at.y - 12.).max(0.) / scene.height))
+                    .w(relative(width / scene.width))
+                    .h(relative(22. / scene.height))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -86,7 +101,15 @@ pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> A
                     .child(div().truncate().child(label.clone())),
             )
         }));
+    let surface = div()
+        .bg(palette.inset)
+        .rounded(px(8.))
+        .when(inline, |this| {
+            this.w_full().min_w_0().max_w(px(inline_width))
+        })
+        .child(drawing);
     div()
+        .when(inline, |this| this.w_full().min_w_0())
         .p_4()
         .flex()
         .flex_col()
@@ -102,12 +125,19 @@ pub(in crate::preview_view) fn render(scene: &Arc<Scene>, palette: Palette) -> A
                     scene.edges.len()
                 )),
         )
-        .child(div().bg(palette.inset).rounded(px(8.)).child(drawing))
+        .child(surface)
         .into_any_element()
 }
 
 fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut Window) {
-    let at = |p: XY| point(bounds.origin.x + px(p.x), bounds.origin.y + px(p.y));
+    let sx = f32::from(bounds.size.width) / scene.width;
+    let sy = f32::from(bounds.size.height) / scene.height;
+    let at = |p: XY| {
+        point(
+            bounds.origin.x + px(p.x * sx),
+            bounds.origin.y + px(p.y * sy),
+        )
+    };
     for step in &scene.edges {
         let color = palette.text_secondary;
         let mut line = PathBuilder::stroke(px(1.5));

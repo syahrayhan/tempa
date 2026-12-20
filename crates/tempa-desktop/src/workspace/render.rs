@@ -1798,7 +1798,7 @@ impl Workspace {
                         });
                         state.update(cx, |state, cx| state.set_text(&text, cx));
                         open.transcript.note_markdown(row, &state, cx);
-                        this.child(TextView::new(&state).selectable(true))
+                        this.child(inline_media::assistant_markdown(&state))
                     })
                     .when(!streaming && !text.is_empty(), |this| {
                         this.child(

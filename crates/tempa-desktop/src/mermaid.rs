@@ -1,11 +1,11 @@
 //! Offline allowlisted flowcharts: source produces only native shapes, lines and plain text.
 mod draw;
 
-pub(super) use draw::render;
+pub(crate) use draw::{render, render_inline};
 
 use std::{collections::HashMap, fmt, sync::Arc};
 
-const MAX_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024;
 const MAX_NODES: usize = 36;
 const MAX_EDGES: usize = 64;
 const MAX_ID: usize = 40;
@@ -15,7 +15,7 @@ const PADDING: f32 = 58.;
 const MAX_CANVAS: f32 = 4_096.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Problem {
+pub(crate) enum Problem {
     UnsupportedDiagram,
     Syntax(usize),
     Limits,
@@ -98,7 +98,7 @@ struct PlacedEdge {
 }
 
 #[derive(Debug)]
-pub(super) struct Scene {
+pub(crate) struct Scene {
     width: f32,
     height: f32,
     nodes: Vec<PlacedNode>,
@@ -112,7 +112,7 @@ struct Graph<'a> {
     edges: Vec<Edge>,
 }
 
-pub(super) fn compile(source: &str, truncated: bool) -> Result<Arc<Scene>, Problem> {
+pub(crate) fn compile(source: &str, truncated: bool) -> Result<Arc<Scene>, Problem> {
     if truncated || source.len() > MAX_BYTES {
         return Err(Problem::Limits);
     }

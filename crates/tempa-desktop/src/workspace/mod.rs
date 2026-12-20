@@ -485,6 +485,7 @@ mod cross_review;
 mod drafts;
 mod git;
 mod import;
+mod inline_media;
 mod interrupted;
 mod markers;
 mod mentions;
