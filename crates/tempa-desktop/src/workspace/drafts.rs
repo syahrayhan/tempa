@@ -327,6 +327,7 @@ mod tests {
             created_at: 123,
         };
         first_engine.store().insert_item(&source).unwrap();
+        cache_agents_for_test(&first_engine);
         cx.update(gpui_kit::init);
         let mut view = None;
         let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
@@ -389,7 +390,7 @@ mod tests {
         cx.update_window(frame.into(), |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
-        cx.update(|app| assert!(dropped.upgrade().is_none(), "old workspace must be closed"));
+        cx.update(|_| assert!(dropped.upgrade().is_none(), "old workspace must be closed"));
         drop(first_engine);
 
         let engine = Engine::open(data.path()).unwrap();

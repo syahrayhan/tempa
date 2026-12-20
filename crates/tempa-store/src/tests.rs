@@ -1833,9 +1833,7 @@ fn turning_off_recovery_atomically_clears_only_drafts() {
     store.set_setting("app_settings", on).unwrap();
     store.set_setting("unrelated", "retain").unwrap();
     store.save_composer_draft(&chat.id, &draft).unwrap();
-    store
-        .set_setting_and_clear_composer_drafts("app_settings", off)
-        .unwrap();
+    store.save_settings_without_composer_drafts(off).unwrap();
     // An old window with stale settings cannot resurrect deleted copies.
     store.save_composer_draft(&chat.id, &draft).unwrap();
     assert!(store.saved_composer_draft(&chat.id).unwrap().is_none());
