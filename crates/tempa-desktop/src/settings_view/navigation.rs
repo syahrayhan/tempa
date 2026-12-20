@@ -16,6 +16,7 @@ pub(super) enum Group {
     Login,
     Threads,
     Sidebar,
+    Keybindings,
     Git,
     Titles,
     Rules,
@@ -95,6 +96,11 @@ impl Group {
                 "Sidebar",
                 "density compact comfortable project order recent sort",
             ),
+            Self::Keybindings => (
+                SettingsTab::Keybindings,
+                "Workspace Keybindings",
+                "keybindings keyboard shortcut hotkey mapping rebind command palette new chat terminal reset unassign",
+            ),
             Self::Git => (
                 SettingsTab::Workspace,
                 "Git & Pull Requests",
@@ -158,6 +164,7 @@ impl Group {
         Self::Login,
         Self::Threads,
         Self::Sidebar,
+        Self::Keybindings,
         Self::Git,
         Self::Titles,
         Self::Rules,

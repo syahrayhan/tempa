@@ -495,6 +495,10 @@ impl Workspace {
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
                     }
+                    SettingsEvent::KeybindingsChanged(keys) => {
+                        crate::keybindings::install(keys, cx);
+                        this.settings.keybindings.clone_from(keys);
+                    }
                     SettingsEvent::ProviderAuthChanged {
                         provider,
                         account_id,
@@ -525,6 +529,9 @@ impl Workspace {
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        if self.settings.keybindings != settings.keybindings {
+            crate::keybindings::install(&settings.keybindings, cx);
+        }
         self.runtime_mode = settings.runtime_mode;
         self.interaction_mode = settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
@@ -775,6 +782,7 @@ impl Workspace {
                     PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
+                    PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
                     PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
