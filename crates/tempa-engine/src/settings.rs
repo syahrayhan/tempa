@@ -414,6 +414,8 @@ pub struct AppSettings {
     pub dark_mode: bool,
     pub font_size: u16,
     pub mono_font_size: u16,
+    /// True forces reduced motion in Tempa only. False follows platform preferences.
+    pub always_reduce_motion: bool,
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
     pub custom_theme_colors: CustomThemeColors,
@@ -494,6 +496,7 @@ impl Default for AppSettings {
             dark_mode: true,
             font_size: 13,
             mono_font_size: 12,
+            always_reduce_motion: false,
             chat_width: 760,
             default_diff_layout: DiffLayout::default(),
             custom_theme_colors: CustomThemeColors::default(),

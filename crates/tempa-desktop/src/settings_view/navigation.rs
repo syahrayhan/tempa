@@ -7,6 +7,7 @@ pub(super) enum Group {
     Agents,
     System,
     Theme,
+    Motion,
     Type,
     Colors,
     Providers,
@@ -51,6 +52,11 @@ impl Group {
                 SettingsTab::Appearance,
                 "Theme",
                 "light dark mode theme preset palette",
+            ),
+            Self::Motion => (
+                SettingsTab::Appearance,
+                "Accessibility",
+                "motion animations transition reduce motion accessibility system preference",
             ),
             Self::Type => (
                 SettingsTab::Appearance,
@@ -161,6 +167,7 @@ impl Group {
         Self::Agents,
         Self::System,
         Self::Theme,
+        Self::Motion,
         Self::Type,
         Self::Colors,
         Self::Providers,
@@ -207,6 +214,7 @@ mod tests {
     fn search_spans_categories_and_matches_all_terms() {
         assert_eq!(Group::search("  PERMISSION   deny "), [Group::Rules]);
         assert_eq!(Group::search("mono width"), [Group::Type]);
+        assert_eq!(Group::search("reduce motion"), [Group::Motion]);
         for query in [
             "ChatGPT",
             "chat gpt",
