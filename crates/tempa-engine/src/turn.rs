@@ -173,6 +173,8 @@ impl Engine {
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
         self.ensure_current_account(choice)?;
+        let _profile_use = self.use_agent_profile(choice)?;
+        self.validated_account_launch(choice)?;
         let before = self.thread_of(thread_id)?.status;
         if let Some(expected) = &context.reply_to {
             let source = self.store().get_item(&expected.source_id)?;

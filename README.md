@@ -34,6 +34,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 ### Multi-Agent ACP & Portable Handoff
 - **Open ACP v1 Client** (`tempa-acp`): Dynamic discovery and live switching of models, modes, and session config options (`thought_level`, `effort`, `variant`, `agent`), plus automatic forwarding of enabled **MCP servers** on session creation.
 - **Custom Providers & Binary Overrides**: Add any custom ACP binary/args or override paths directly in **Settings → Providers**, with an embedded **Interactive Auth Terminal** for CLI login.
+- **Named Codex and Claude accounts**: Use **Settings → Providers → Add account** to sign in, then rename or sign out of that profile. Unfinished sign-ins do not become selectable. Antigravity’s existing flow is unchanged; its account isolation is not verified by this feature.
 - **Provider CLI updates**: In **Settings → Providers**, choose **Check for update** on Codex (ChatGPT), Claude Code or Antigravity. The card compares the detected executable with an official release, not the ACP adapter, model or account. **Auto-check** is off by default; enabling it checks when entering Providers and reuses successful results for six hours in the same app process. Offline or unrecognized versions are shown as unknown, not “up to date”.
   - Sources: [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) (the official npm package), [Claude Code update channels](https://code.claude.com/docs/en/setup#update-claude-code) (stable reference unless a Homebrew latest install is recognized), and [Google Antigravity CLI](https://antigravity.google/docs/cli/reference/) (official macOS architecture manifest).
   - Open the **Upgrade guide**, or **Copy upgrade command** if a newer release and its supported install method are known. Finish active sessions before upgrading. Tempa does not execute installers, change accounts, or update live provider sessions. Custom launch paths show a guide only. This is independent of ACP Registry updates.
@@ -52,7 +53,7 @@ Instead of wrapping a browser engine or locking you into a single model vendor, 
 ### Use multiple ChatGPT accounts with Codex
 
 1. Make sure the [Codex CLI](https://developers.openai.com/codex/cli/) and Node.js (including `npx`) are on your PATH. Open **Settings → Providers → Codex (ChatGPT)** and choose **Refresh** after setup. If you changed PATH while Tempa was open, restart Tempa.
-2. Choose **Add account** and sign in with your ChatGPT account in the browser opened by Codex. Repeat **Add account** for each additional login. Tempa gives each account a separate Codex home.
+2. In **Settings → Providers**, choose **Add account → Codex (ChatGPT) → Sign in with ChatGPT**. Repeat for each login. Device code is optional and must be enabled in your ChatGPT account or workspace. Tempa gives each named account its own Codex home.
 3. In a new chat's agent picker, choose **Codex (Account 1)** or the label of the account you want. The plain **Codex** entry still uses your terminal login.
 
 This connects a ChatGPT account to the Codex agent. It doesn't import your ChatGPT web chats or require an OpenAI API key. [How Codex sign-in works](https://developers.openai.com/codex/auth/).

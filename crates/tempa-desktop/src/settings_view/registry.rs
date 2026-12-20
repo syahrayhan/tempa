@@ -347,6 +347,7 @@ impl SettingsView {
                 _exited: Some(exited),
                 _observed: observed,
                 exit_error: None,
+                _profile_use: None,
             });
             let note = if dropped.is_empty() {
                 format!("Finish {} in the terminal below.", method.name)

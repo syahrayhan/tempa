@@ -48,7 +48,7 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
         .unwrap();
     let account = ProviderAccount {
         id: "account-id-canary".into(),
-        provider_id: "codex".into(),
+        provider_id: "opencode".into(),
         label: "ACCOUNT_LABEL_CANARY".into(),
     };
     // Test identity, not a real provider path or credential read.
@@ -59,6 +59,12 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
             &serde_json::json!({"accounts":[&account]}).to_string(),
         )
         .unwrap();
+    tempa_acp::prepare_profile(
+        &account.provider_id,
+        &engine.provider_account_dir(&account).unwrap(),
+        tempa_acp::AuthMode::OfficialCli,
+    )
+    .unwrap();
     let choice = AgentChoice {
         id: "AGENT_ID_CANARY".into(),
         label: "AGENT_LABEL_CANARY".into(),

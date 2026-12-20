@@ -780,6 +780,34 @@ pub struct AgentConnection {
     _guard: Arc<Guard>,
 }
 
+/// A process handle that does not keep an otherwise unused agent alive.
+#[derive(Clone)]
+pub struct WeakAgentProcess(std::sync::Weak<Core>);
+
+impl WeakAgentProcess {
+    pub fn is_running(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|core| !core.exited.load(Ordering::SeqCst))
+    }
+
+    /// Stop an idle agent and wait for its profile files to be released.
+    pub fn stop_and_wait(&self, timeout: Duration) -> bool {
+        let Some(core) = self.0.upgrade() else {
+            return true;
+        };
+        core.shutdown();
+        let deadline = Instant::now() + timeout;
+        while !core.exited.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
 impl std::fmt::Debug for AgentConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgentConnection")
@@ -1341,6 +1369,11 @@ impl AgentConnection {
         self.core
             .respond(pending.rpc_id, Core::permission_response(&decision));
         Ok(())
+    }
+
+    /// Observe and stop the underlying process without extending its lifetime.
+    pub fn weak_process(&self) -> WeakAgentProcess {
+        WeakAgentProcess(Arc::downgrade(&self.core))
     }
 
     /// Stop the agent: close its stdin and kill it if it does not exit

@@ -409,6 +409,7 @@ struct AuthTerminal {
     _observed: Subscription,
     /// Non-zero exit code if the CLI failed before finishing sign-in.
     exit_error: Option<i32>,
+    _profile_use: Option<tempa_engine::ProviderProfileUse>,
 }
 
 /// Settings view rendered inside the main workspace area.
