@@ -1,5 +1,7 @@
 //! Offline allowlisted flowcharts: source produces only native shapes, lines and plain text.
+mod camera;
 mod draw;
+mod viewer;
 
 pub(crate) use draw::{render, render_inline};
 
