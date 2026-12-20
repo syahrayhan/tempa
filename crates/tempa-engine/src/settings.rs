@@ -429,6 +429,8 @@ pub struct AppSettings {
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
     pub queue_follow_ups: bool,
+    /// Keep unsent editor text and a reply quote on this device across restarts.
+    pub recover_composer_drafts: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
     pub check_after_turn: bool,
     /// Send "continue" by itself once a usage or rate limit that stopped a
@@ -508,6 +510,7 @@ impl Default for AppSettings {
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
+            recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
             continue_interrupted_turns: false,
@@ -582,7 +585,13 @@ impl Engine {
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
-        self.inner.store.set_setting(SETTINGS_KEY, &json)?;
+        if settings.recover_composer_drafts {
+            self.inner.store.set_setting(SETTINGS_KEY, &json)?;
+        } else {
+            self.inner
+                .store
+                .save_settings_without_composer_drafts(&json)?;
+        }
         Ok(())
     }
 
@@ -1153,6 +1162,50 @@ mod tests {
     }
 
     #[test]
+    fn disabling_recovery_purges_saved_drafts_without_touching_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Local draft", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        assert!(!settings.recover_composer_drafts);
+        settings.recover_composer_drafts = true;
+        engine.save_settings(&settings).unwrap();
+        engine
+            .store()
+            .save_composer_draft(
+                &thread.id,
+                &crate::SavedComposerDraft {
+                    text: "Not history".into(),
+                    reply: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            engine
+                .store()
+                .saved_composer_draft(&thread.id)
+                .unwrap()
+                .is_some()
+        );
+
+        settings.recover_composer_drafts = false;
+        engine.save_settings(&settings).unwrap();
+        assert!(!engine.settings().unwrap().recover_composer_drafts);
+        assert!(
+            engine
+                .store()
+                .saved_composer_draft(&thread.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
+    }
+
+    #[test]
     fn all_new_settings_persist() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
@@ -1166,6 +1219,7 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             queue_follow_ups: false,
+            recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,
             custom_title_instructions: "short titles".into(),

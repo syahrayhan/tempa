@@ -20,6 +20,41 @@ pub(super) fn disclosure(
         .aria_expanded(expanded)
 }
 
+/// Keep the full row clickable, but left-align its content. The kit button
+/// centers its own inner row: growing the caption slot leaves the chevron
+/// and caption at the leading edge instead of centering them as a pair.
+pub(super) fn activity_disclosure(
+    id: SharedString,
+    name: impl Into<SharedString>,
+    expanded: bool,
+    caption: impl IntoElement,
+) -> Button {
+    disclosure(id, name, expanded).w_full().child(
+        h_flex().flex_1().min_w_0().justify_start().child(
+            div()
+                .id("trace-caption")
+                .test_support()
+                .min_w_0()
+                .child(caption),
+        ),
+    )
+}
+
+/// Preparing a turn and working on it occupy the same leading-edge lane.
+pub(super) fn pending_status(label: impl Into<SharedString>, cx: &App) -> AnyElement {
+    h_flex()
+        .id("transcript-pending-status")
+        .test_support()
+        .w_full()
+        .justify_start()
+        .gap_2()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(Spinner::new().small())
+        .child(div().id("status-label").test_support().child(label.into()))
+        .into_any_element()
+}
+
 /// Non-expandable tool summaries stay plain text, not focusable fake buttons.
 pub(super) struct TraceLine {
     pub(super) verb: &'static str,
@@ -69,10 +104,7 @@ impl TraceLine {
             Some(s) => format!("{} {s}", self.verb),
             None => self.verb.to_owned(),
         };
-        let head = disclosure(id, name, body.is_some())
-            .w_full()
-            .child(self.caption(cx))
-            .on_click(toggle);
+        let head = activity_disclosure(id, name, body.is_some(), self.caption(cx)).on_click(toggle);
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
         v_flex()
@@ -150,6 +182,7 @@ impl Workspace {
                         state.set_selected_range(end..end, cx);
                         state.focus(window, cx);
                     });
+                    this.flush_composer_draft(cx);
                     cx.notify();
                 })),
         )
@@ -160,6 +193,110 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn activity_captions_stay_at_the_start_of_the_transcript_column(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Alignment", Isolation::ProjectRoot)
+            .unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        let make = |kind, text: &str, status| Item {
+            id: ItemId::generate(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind,
+            text: text.into(),
+            detail: None,
+            status,
+            run_status: None,
+            created_at: 0,
+        };
+        let done = ItemStatus::Completed;
+        let thought = make(ItemKind::Reasoning, "A short thought", done);
+        let ran = make(ItemKind::CommandExecution, "Run `fmt`", done);
+        let command = make(
+            ItemKind::CommandExecution,
+            "Run `check`",
+            ItemStatus::InProgress,
+        );
+        let folded = make(ItemKind::CommandExecution, "Run `list`", done);
+        let ids: Vec<SharedString> = vec![
+            format!("thought-{}", thought.id).into(),
+            format!("command-{}", ran.id).into(),
+            format!("trace-run-{}", folded.id).into(),
+            format!("command-{}", command.id).into(),
+        ];
+        let items = vec![
+            thought,
+            ran,
+            make(ItemKind::AssistantMessage, "First reply", done),
+            folded,
+            make(ItemKind::ToolCall, "Read", done),
+            make(ItemKind::Reasoning, "Done", done),
+            make(ItemKind::AssistantMessage, "Second reply", done),
+            command,
+        ];
+        cx.update(gpui_kit::init);
+        let mut ws = None;
+        let frame = cx.open_window(size(px(1380.), px(1024.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            ws = Some(entity.clone());
+            Root::new(entity, window, cx)
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        for (width, sidebar, running) in [(1380., true, false), (820., false, true)] {
+            cx.simulate_window_resize(frame.into(), size(px(width), px(1024.)));
+            cx.run_until_parked();
+            cx.update_window(frame.into(), |_, window, app| {
+                ws.update(app, |view, cx| {
+                    view.sidebar_open = sidebar;
+                    view.preparing.insert(thread.id.clone());
+                    let open = view.open.as_mut().unwrap();
+                    open.running = running.then(|| "fixture".into());
+                    open.items.clone_from(&items);
+                    open.transcript.changed(0);
+                    cx.notify();
+                });
+                window.render_frame(app);
+                let footer = window.find("transcript-pending-status").bounds();
+                let label = window
+                    .within("transcript-pending-status")
+                    .find("status-label")
+                    .bounds();
+                assert!(footer.size.width > px(150.));
+                assert!(label.left() >= footer.left() && label.left() < footer.left() + px(48.));
+                for id in &ids {
+                    let button = window.find(id.clone()).bounds();
+                    let caption = window.within(id.clone()).find("trace-caption").bounds();
+                    assert_eq!(button.left(), footer.left(), "{id} uses a different column");
+                    assert!(
+                        button.size.width > px(150.),
+                        "{id} lost its row-wide hit target"
+                    );
+                    assert!(
+                        caption.left() >= button.left() && caption.left() < button.left() + px(48.),
+                        "{id} caption {caption:?} is not at the start of row {button:?}"
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
 
     #[gpui_kit::test]
     fn transcript_actions_work_with_pointer_keyboard_and_reduced_motion(cx: &mut TestAppContext) {

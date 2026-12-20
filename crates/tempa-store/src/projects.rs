@@ -60,8 +60,12 @@ impl Store {
     /// (`ON DELETE CASCADE`). Returns whether a row existed. Files on disk
     /// are not touched.
     pub fn delete_project(&self, id: &ProjectId) -> Result<bool> {
-        self.with_conn(|conn| {
-            let changed = conn.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
+        self.with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (SELECT ?1 || id FROM threads WHERE project_id = ?2)",
+                params![crate::drafts::DRAFT_PREFIX, id.as_str()],
+            )?;
+            let changed = tx.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })
     }

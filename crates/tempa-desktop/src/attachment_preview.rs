@@ -181,7 +181,11 @@ impl PickedAttachment {
 
 pub(crate) enum SentPreview {
     Picture(Picture),
-    File { bytes: u64 },
+    #[cfg(unix)]
+    Rich(Box<crate::preview_view::AttachmentContent>),
+    File {
+        bytes: u64,
+    },
 }
 
 pub(crate) use sent_local::{record as record_attachment, view as read_sent_preview};
@@ -295,12 +299,14 @@ mod sent_local {
         if current != locator.original {
             return Err(MISSING);
         }
-        let Some(format) = image_format(relative) else {
-            // Other formats have the same metadata-only viewer as the draft.
+        let format = image_format(relative);
+        let kind = crate::preview_view::attachment_kind(relative);
+        if format.is_none() && kind.is_none() {
+            // No approved file-descriptor renderer for this format.
             return Ok(SentPreview::File {
                 bytes: current.bytes,
             });
-        };
+        }
         let fd = posix::openat(
             &parent,
             name,
@@ -313,11 +319,20 @@ mod sent_local {
         }
         // Drop the decoded result if an in-place edit raced the read.
         let file: File = fd.into();
-        let result = read_open_picture(file.try_clone().map_err(|_| MISSING)?, format, VIEW_EDGE);
+        let input = file.try_clone().map_err(|_| MISSING)?;
+        let result = match (format, kind) {
+            (Some(format), _) => {
+                read_open_picture(input, format, VIEW_EDGE).map(SentPreview::Picture)
+            }
+            (None, Some(kind)) => Ok(SentPreview::Rich(Box::new(
+                crate::preview_view::load_attachment(input, relative, kind, current.bytes),
+            ))),
+            _ => unreachable!("only kinds with a verified decoder reach this branch"),
+        };
         if posix::fstat(&file).ok().and_then(version).as_ref() != Some(&locator.original) {
             return Err(MISSING);
         }
-        result.map(SentPreview::Picture)
+        result
     }
 }
 
@@ -391,7 +406,7 @@ mod tests {
         assert!(record_attachment(&original, &b).is_none());
         assert!(PickedAttachment::local(&outside.join("nested/photo.png"), &a).is_none());
 
-        // A harmless text file has metadata only. Changing it in place
+        // Rich text can only be opened for the exact recorded version. Changing it in place
         // doesn't show a different version under the old message.
         let notes = a.join("notes.txt");
         fs::write(&notes, "Notes").unwrap();
@@ -399,7 +414,7 @@ mod tests {
             record_attachment(&PickedAttachment::local(&notes, &a).unwrap(), &a).unwrap();
         assert!(matches!(
             read_sent_preview(&notes_recorded, &a),
-            Ok(SentPreview::File { bytes: 5 })
+            Ok(SentPreview::Rich(_))
         ));
         fs::write(&notes, "Revised notes").unwrap();
         assert!(read_sent_preview(&notes_recorded, &a).is_err());

@@ -1,5 +1,5 @@
 //! A rich preview panel for one file: images, rendered Markdown, offline HTML,
-//! native Mermaid flowcharts, extracted document text (macOS), bounded tables,
+//! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
 mod offline_html;
@@ -8,6 +8,14 @@ mod static_svg;
 mod zip_directory;
 
 mod native;
+#[cfg(target_os = "macos")]
+mod wav;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn sample_wav() -> Vec<u8> {
+    wav::fixture()
+}
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use native::sample_pdf;
 
 use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
@@ -154,6 +162,8 @@ enum Content {
     Media {
         duration: Option<u64>,
     },
+    #[cfg(target_os = "macos")]
+    Wav(wav::Wav),
     Image {
         image: Arc<Image>,
         format: &'static str,
@@ -180,7 +190,16 @@ enum Content {
     Code(TextBody),
 }
 
+/// Parsed from an explicitly attached, identity-checked file descriptor.
+#[cfg(unix)]
+pub(crate) struct AttachmentContent {
+    kind: PreviewKind,
+    body: Content,
+    size: u64,
+}
+
 pub struct PreviewView {
+    attachment: bool,
     root: PathBuf,
     path: Option<PathBuf>,
     kind: PreviewKind,
@@ -197,6 +216,10 @@ pub struct PreviewView {
     revision: u64,
     pdf_loading: bool,
     _load_task: Task<()>,
+    #[cfg(target_os = "macos")]
+    player: Option<native::WavPlayer>,
+    #[cfg(target_os = "macos")]
+    player_clock: Option<Task<()>>,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewView {}
@@ -209,6 +232,7 @@ impl PreviewView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
+            attachment: false,
             root,
             path: None,
             kind: PreviewKind::Code,
@@ -221,6 +245,10 @@ impl PreviewView {
             revision: 0,
             pdf_loading: false,
             _load_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            player: None,
+            #[cfg(target_os = "macos")]
+            player_clock: None,
         };
         if let Some(path) = initial_file {
             this.open_file(path, cx);
@@ -228,9 +256,93 @@ impl PreviewView {
         this
     }
 
+    #[cfg(unix)]
+    pub(crate) fn for_attachment(loaded: AttachmentContent) -> Self {
+        Self {
+            attachment: true,
+            root: PathBuf::new(),
+            path: None,
+            kind: loaded.kind,
+            content: loaded.body,
+            file_size: Some(loaded.size),
+            markdown_source: true,
+            mermaid_source: false,
+            zoom: None,
+            status: None,
+            revision: 0,
+            pdf_loading: false,
+            _load_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            player: None,
+            #[cfg(target_os = "macos")]
+            player_clock: None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn stop_attachment_audio(&mut self, cx: &mut Context<Self>) {
+        self.player_clock = None;
+        if self.player.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn toggle_wav(&mut self, cx: &mut Context<Self>) {
+        let Content::Wav(wav) = &self.content else {
+            return;
+        };
+        let player = match &self.player {
+            Some(player) => player,
+            None => {
+                let Some(player) = native::WavPlayer::new(&wav.bytes) else {
+                    self.status = Some("macOS could not prepare this local WAV.".into());
+                    cx.notify();
+                    return;
+                };
+                self.player.insert(player)
+            }
+        };
+        if player.state().2 {
+            player.pause();
+            self.player_clock = None;
+        } else if player.play() {
+            self.status = None;
+            self.player_clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(250))
+                        .await;
+                    let active = this
+                        .update(cx, |this, cx| {
+                            cx.notify();
+                            this.player.as_ref().is_some_and(|player| player.state().2)
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        break;
+                    }
+                }
+            }));
+        } else {
+            self.status = Some("macOS could not start playback.".into());
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn seek_wav(&mut self, offset: f64, cx: &mut Context<Self>) {
+        if let Some(player) = &self.player {
+            player.seek(player.state().0 + offset);
+            cx.notify();
+        }
+    }
+
     /// Previews `path` (relative paths resolve against the root). The file is read on
     /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.stop_attachment_audio(cx);
         let path = if path.is_relative() {
             self.root.join(path)
         } else {
@@ -462,6 +574,48 @@ impl PreviewView {
                             .on_click(cx.listener(|this, _, _, cx| this.pdf_step(true, cx))),
                     );
             }
+            #[cfg(target_os = "macos")]
+            Content::Wav(wav) => {
+                let (position, duration, playing) = self
+                    .player
+                    .as_ref()
+                    .map_or((0., wav.duration, false), native::WavPlayer::state);
+                let clock = |seconds: f64| {
+                    let seconds = seconds.max(0.) as u64;
+                    format!("{}:{:02}", seconds / 60, seconds % 60)
+                };
+                bar = bar
+                    .child(
+                        Button::new("attachment-wav-toggle")
+                            .small()
+                            .primary()
+                            .label(if playing { "Pause" } else { "Play WAV" })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_wav(cx))),
+                    )
+                    .child(
+                        Button::new("attachment-wav-back")
+                            .small()
+                            .ghost()
+                            .label("−5 s")
+                            .accessibility_label("Skip backward five seconds")
+                            .disabled(self.player.is_none() || position <= 0.)
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_wav(-5., cx))),
+                    )
+                    .child(div().text_sm().child(format!(
+                        "{} / {}",
+                        clock(position),
+                        clock(duration)
+                    )))
+                    .child(
+                        Button::new("attachment-wav-forward")
+                            .small()
+                            .ghost()
+                            .label("+5 s")
+                            .accessibility_label("Skip forward five seconds")
+                            .disabled(self.player.is_none() || position >= duration)
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_wav(5., cx))),
+                    );
+            }
             Content::Media { .. } => {
                 bar = bar.child(
                     Button::new("preview-play")
@@ -650,6 +804,8 @@ impl PreviewView {
         match &self.content {
             Content::Media { duration: Some(s) } => parts.push(format!("{}:{:02}", s / 60, s % 60)),
             Content::Media { .. } | Content::Pdf { .. } => {}
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => {}
             Content::Image { format, dims, .. } => {
                 parts.push((*format).to_string());
                 if let Some((w, h)) = dims {
@@ -682,12 +838,24 @@ impl PreviewView {
         let mono = cx.theme().mono_font_family.clone();
         match &self.content {
             Content::Loading => centered("Loading\u{2026}", palette),
-            Content::Failed(error) => centered(&format!("Can't preview file: {error}"), palette),
+            Content::Failed(error) => div()
+                .id("attachment-viewer-load-error")
+                .test_support()
+                .size_full()
+                .child(centered(&format!("Can't preview file: {error}"), palette))
+                .into_any_element(),
             Content::Pdf { image, .. } => div()
+                .id("preview-pdf-rendered")
+                .test_support()
                 .size_full()
                 .p_4()
                 .child(img(image.clone()).size_full())
                 .into_any_element(),
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => centered(
+                "16-bit PCM WAV · Plays locally only when you choose Play WAV.",
+                palette,
+            ),
             Content::Media { .. } => centered(
                 "Play this local file in Tempa to watch, listen, or seek.",
                 palette,
@@ -725,7 +893,11 @@ impl PreviewView {
                 }
             }
             Content::Html(html) => html.render(palette, cx),
-            Content::Code(body) => render_lines(body, palette, mono),
+            Content::Code(body) => div()
+                .id("preview-code-lines")
+                .test_support()
+                .child(render_lines(body, palette, mono))
+                .into_any_element(),
             Content::Mermaid {
                 diagram,
                 summary,
@@ -814,14 +986,14 @@ impl PreviewView {
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let header = self.render_header(palette, cx);
+        let header = (!self.attachment).then(|| self.render_header(palette, cx));
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
         v_flex()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .child(header)
+            .children(header)
             .children(toolbar)
             .child(
                 div()
@@ -1012,42 +1184,90 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
         Err(error) => return (0, Content::Failed(error.to_string())),
     };
     let content = match kind {
-        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
+        PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
         PreviewKind::Image => load_image(path, size),
-        PreviewKind::Markdown => read_text(path).map(|(text, cut)| Content::Markdown {
-            body: text_body(&text, cut),
-            source: text.into(),
-        }),
-        PreviewKind::Html => {
-            read_text(path).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
-        }
-        PreviewKind::Mermaid => read_text(path).map(|(text, cut)| Content::Mermaid {
-            diagram: mermaid::compile(&text, cut),
-            summary: mermaid_summary(&text),
-            body: text_body(&text, cut),
-        }),
         PreviewKind::Document => Ok(load_document(path)),
-        PreviewKind::Table => {
-            rich_data::load_table(path, if extension(path) == "tsv" { '\t' } else { ',' })
-                .map(Content::Table)
-        }
-        PreviewKind::Notebook => rich_data::load_notebook(path).map(Content::Notebook),
-        PreviewKind::Svg => static_svg::load(path).map(|(image, dims)| Content::Image {
-            image,
-            format: "Static SVG",
-            dims: Some(dims),
-        }),
-        PreviewKind::Archive => zip_directory::load(path).map(Content::Archive),
-        PreviewKind::Code => {
-            read_text(path).map(|(text, cut)| Content::Code(text_body(&text, cut)))
-        }
+        _ => File::open(path)
+            .map_err(|error| error.to_string())
+            .and_then(|file| load_bound(file, path, kind, false)),
     };
     (size, content.unwrap_or_else(Content::Failed))
 }
 
-/// Up to [`TEXT_BYTES`] of `path` as text, and whether the byte cap cut it short.
-fn read_text(path: &Path) -> Result<(String, bool), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+#[cfg(unix)]
+pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
+    match detect_preview_kind(path) {
+        #[cfg(target_os = "macos")]
+        PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
+        PreviewKind::Image | PreviewKind::Audio | PreviewKind::Video | PreviewKind::Document => {
+            None
+        }
+        kind => Some(kind),
+    }
+}
+
+/// Only the verified descriptor can supply bytes. `name` selects a format
+/// and is never reopened or passed to an external system handler.
+#[cfg(unix)]
+pub(crate) fn load_attachment(
+    file: File,
+    name: &Path,
+    kind: PreviewKind,
+    size: u64,
+) -> AttachmentContent {
+    let body = load_bound(file, name, kind, true).unwrap_or_else(Content::Failed);
+    AttachmentContent { kind, body, size }
+}
+
+fn load_bound(
+    file: File,
+    name: &Path,
+    kind: PreviewKind,
+    attachment: bool,
+) -> Result<Content, String> {
+    match kind {
+        PreviewKind::Pdf => native::pdf_from(file),
+        #[cfg(target_os = "macos")]
+        PreviewKind::Audio if attachment && extension(name) == "wav" => {
+            wav::load(file).map(Content::Wav)
+        }
+        // Never resolve images or links from attached Markdown. Keep attached
+        // Mermaid inert, too: its rich viewer would stack another chat modal.
+        PreviewKind::Markdown | PreviewKind::Mermaid if attachment => {
+            read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
+        }
+        PreviewKind::Markdown => read_text(file).map(|(text, cut)| Content::Markdown {
+            body: text_body(&text, cut),
+            source: text.into(),
+        }),
+        PreviewKind::Html => {
+            read_text(file).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
+        }
+        PreviewKind::Mermaid => read_text(file).map(|(text, cut)| Content::Mermaid {
+            diagram: mermaid::compile(&text, cut),
+            summary: mermaid_summary(&text),
+            body: text_body(&text, cut),
+        }),
+        PreviewKind::Table => {
+            rich_data::load_table_from(file, if extension(name) == "tsv" { '\t' } else { ',' })
+                .map(Content::Table)
+        }
+        PreviewKind::Notebook => rich_data::load_notebook_from(file).map(Content::Notebook),
+        PreviewKind::Svg => static_svg::load(file).map(|(image, dims)| Content::Image {
+            image,
+            format: "Static SVG",
+            dims: Some(dims),
+        }),
+        PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Code => {
+            read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
+        }
+        _ => Err("This file type needs a separate viewer.".into()),
+    }
+}
+
+/// Up to [`TEXT_BYTES`] from the opened file as text.
+fn read_text(file: File) -> Result<(String, bool), String> {
     let total = file.metadata().map_err(|e| e.to_string())?.len();
     let mut buf = Vec::new();
     file.take(TEXT_BYTES)
@@ -1778,7 +1998,10 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let flow = "flowchart TD\nA([Start]) --> B{Ready?}\nB -->|Yes| C[Done]\n";
-        let unsupported = "sequenceDiagram\nAlice->>Bob: Only source\n";
+        let unsupported = "sequenceDiagram\nalt unsupported\nAlice->>Bob: Only source\nend\n";
+        let sequence = "sequenceDiagram\nactor A as Customer\nparticipant B as App\nA->>B: Request\nNote over A,B: Pending\nB-->>A: Ready\n";
+        let sequence_path = folder.path().join("sequence.mmd");
+        std::fs::write(&sequence_path, sequence).unwrap();
         let flow_path = folder.path().join("flow.mmd");
         let source_path = folder.path().join("messages.mermaid");
         std::fs::write(&flow_path, flow).unwrap();
@@ -1834,6 +2057,26 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
             window.click("preview-back", cx);
+            window.click("file-row-sequence.mmd", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-diagram").visible());
+            let actor = window.find("preview-mermaid-node-0");
+            let app = window.find("preview-mermaid-node-1");
+            assert!(actor.visible() && app.visible());
+            assert!(actor.bounds().origin.x < app.bounds().origin.x);
+            assert_eq!(actor.bounds().origin.y, app.bounds().origin.y);
+            let request = window.find("preview-mermaid-edge-0");
+            let note = window.find("preview-mermaid-note-0");
+            let reply = window.find("preview-mermaid-edge-1");
+            assert!(request.visible() && note.visible() && reply.visible());
+            assert!(request.bounds().origin.y < note.bounds().origin.y);
+            assert!(note.bounds().origin.y < reply.bounds().origin.y);
+            window.click("preview-back", cx);
             window.click("file-row-messages.mermaid", cx);
             window.click("file-preview", cx);
         })
@@ -1850,7 +2093,8 @@ mod tests {
         assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(&flow_path).unwrap(), flow);
         assert_eq!(std::fs::read_to_string(&source_path).unwrap(), unsupported);
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read_to_string(&sequence_path).unwrap(), sequence);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
     }
 
     #[test]

@@ -53,12 +53,37 @@ fn board_placement(
     })
 }
 
+/// Identities captured at render time, checked again after switching threads.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum BoardTarget {
+    Approval {
+        generation: u64,
+        run: tempa_core::RunId,
+        session: String,
+        request: String,
+    },
+    Failure {
+        run: tempa_core::RunId,
+        item: ItemId,
+    },
+}
+
+impl BoardTarget {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Approval { .. } => "View approval request",
+            Self::Failure { .. } => "View failure",
+        }
+    }
+}
+
 /// One card.
 struct BoardCard {
     thread_id: ThreadId,
     title: String,
     detail: String,
     updated_at: i64,
+    target: Option<BoardTarget>,
 }
 
 impl Workspace {
@@ -67,8 +92,123 @@ impl Workspace {
         self.panel = if self.panel == Panel::Board {
             Panel::Chat
         } else {
+            self.refresh_board_failures();
             Panel::Board
         };
+        cx.notify();
+    }
+
+    pub(super) fn refresh_board_failures(&mut self) {
+        self.board_failures = self
+            .engine
+            .store()
+            .board_failure_targets()
+            .unwrap_or_default();
+    }
+
+    fn approval_target(&self, thread: &ThreadId) -> Option<BoardTarget> {
+        self.live
+            .values()
+            .find_map(|live| Self::live_approval(thread, live))
+    }
+
+    fn live_approval(thread: &ThreadId, live: &Live) -> Option<BoardTarget> {
+        if live.thread_id != *thread {
+            return None;
+        }
+        let rec = live.recorder.as_ref()?;
+        let pending = rec.pending_permission()?;
+        if live.answered.contains(&pending.request_id)
+            || live.native.as_ref() != Some(&pending.session_id)
+        {
+            return None;
+        }
+        Some(BoardTarget::Approval {
+            generation: live.generation,
+            run: rec.run_id().clone(),
+            session: pending.session_id.clone(),
+            request: pending.request_id.clone(),
+        })
+    }
+
+    fn open_activity(
+        &mut self,
+        thread: &ThreadId,
+        target: Option<&BoardTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_thread_inner(thread, target.is_none(), window, cx);
+        let Some(open) = self.open.as_ref().filter(|o| &o.thread.id == thread) else {
+            return;
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let row = match target {
+            BoardTarget::Approval { request, .. }
+                if open.thread.status == ThreadStatus::NeedsApproval
+                    && open
+                        .permission
+                        .as_ref()
+                        .is_some_and(|p| &p.request_id == request)
+                    && open
+                        .running
+                        .as_ref()
+                        .and_then(|key| self.live.get(key))
+                        .and_then(|live| Self::live_approval(thread, live))
+                        .as_ref()
+                        == Some(target) =>
+            {
+                // The live prompt is first in the footer row. Never focus its decision buttons.
+                Some(
+                    open.transcript
+                        .sync(open, &self.transcript_scroll)
+                        .entries
+                        .len(),
+                )
+            }
+            BoardTarget::Failure { run, item }
+                if open.thread.status == ThreadStatus::Failed
+                    && self
+                        .engine
+                        .store()
+                        .latest_run(thread)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| {
+                            &r.id == run && r.status == tempa_core::RunStatus::Failed
+                        }) =>
+            {
+                open.items
+                    .iter()
+                    .position(|i| {
+                        &i.id == item
+                            && &i.thread_id == thread
+                            && i.run_id.as_ref() == Some(run)
+                            && i.kind == ItemKind::Error
+                            && i.status == ItemStatus::Failed
+                            && i.run_status == Some(tempa_core::RunStatus::Failed)
+                    })
+                    .map(|ix| {
+                        open.transcript
+                            .sync(open, &self.transcript_scroll)
+                            .row_for(ix)
+                    })
+            }
+            _ => None,
+        };
+        if let Some(row) = row {
+            self.transcript_scroll
+                .set_follow_mode(gpui_kit::FollowMode::Normal);
+            self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        } else {
+            self.notice =
+                Some("That activity is no longer available. Showing the chat instead.".into());
+        }
         cx.notify();
     }
 
@@ -104,6 +244,18 @@ impl Workspace {
                         },
                         detail,
                         updated_at: thread.updated_at,
+                        target: match thread.status {
+                            ThreadStatus::NeedsApproval => self.approval_target(&thread.id),
+                            ThreadStatus::Failed => {
+                                self.board_failures.get(&thread.id).map(|(run, item)| {
+                                    BoardTarget::Failure {
+                                        run: run.clone(),
+                                        item: item.clone(),
+                                    }
+                                })
+                            }
+                            _ => None,
+                        },
                     },
                 ));
             }
@@ -131,6 +283,7 @@ impl Workspace {
             let count = in_column.len();
             let items = in_column.into_iter().map(|card| {
                 let id = card.thread_id.clone();
+                let target = card.target.clone();
                 let selected = open_id.as_ref() == Some(&card.thread_id);
                 Row::new(
                     v_flex(),
@@ -152,10 +305,16 @@ impl Workspace {
                         .truncate()
                         .child(card.detail.clone()),
                 )
+                .when_some(target.as_ref(), |row, target| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.accent)
+                            .child(target.label()),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.panel = Panel::Chat;
-                    this.open_thread(&id, window, cx);
-                    cx.notify();
+                    this.open_activity(&id, target.as_ref(), window, cx);
                 }))
             });
             v_flex()
@@ -369,3 +528,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod event_tests;

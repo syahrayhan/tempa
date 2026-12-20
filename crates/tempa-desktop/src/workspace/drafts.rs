@@ -2,6 +2,10 @@
 //! together. A failed submission is editable input, never another queued send.
 
 use super::*;
+use tempa_core::ReplyContext;
+use tempa_engine::SavedComposerDraft;
+
+const DRAFT_SAVE_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ComposerDraft {
@@ -55,6 +59,83 @@ impl TurnMessage {
 }
 
 impl Workspace {
+    /// Save after idle typing instead of touching SQLite on each keystroke.
+    /// Switching chats, closing, and clearing flush immediately.
+    pub(super) fn schedule_composer_draft_save(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.recover_composer_drafts || self.open.is_none() {
+            return;
+        }
+        self._persist_draft = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.persist_current_composer_draft(cx));
+        });
+    }
+
+    pub(super) fn flush_composer_draft(&mut self, cx: &App) {
+        self._persist_draft = gpui_kit::Task::ready(());
+        self.persist_current_composer_draft(cx);
+    }
+
+    fn persist_current_composer_draft(&self, cx: &App) {
+        if !self.settings.recover_composer_drafts {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let text = self.composer.read(cx).value().to_string();
+        self.persist_composer_draft(&open.thread.id, text, self.reply_draft.as_ref());
+    }
+
+    pub(super) fn persist_composer_draft(
+        &self,
+        id: &ThreadId,
+        text: String,
+        reply: Option<&reply::ReplyDraft>,
+    ) {
+        if !self.settings.recover_composer_drafts {
+            return;
+        }
+        // The only serialized fields are editable text and the quote. Files
+        // verified by a picker, chat references, and send intent stay in RAM.
+        let draft = SavedComposerDraft {
+            text,
+            reply: reply
+                .filter(|reply| &reply.thread == id)
+                .map(|reply| reply.source.clone()),
+        };
+        if self.engine.store().save_composer_draft(id, &draft).is_err() {
+            // Do not put draft text, quoted text or other user data in logs.
+            log::warn!("couldn't save the local composer draft");
+        }
+    }
+
+    pub(super) fn restore_composer_draft(&self, id: &ThreadId, items: &[Item]) -> ComposerDraft {
+        if !self.settings.recover_composer_drafts {
+            return ComposerDraft::default();
+        }
+        let saved = match self.engine.store().saved_composer_draft(id) {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return ComposerDraft::default(),
+            Err(_) => {
+                log::warn!("couldn't read the local composer draft");
+                return ComposerDraft::default();
+            }
+        };
+        // The current thread history, not the saved snapshot, authorizes a quote.
+        let reply = saved.reply.and_then(|source| {
+            let ix = source.resolve(id, items)?;
+            let current = ReplyContext::from_source(&items[ix])?;
+            (source == current).then(|| reply::ReplyDraft {
+                thread: id.clone(),
+                source: current,
+            })
+        });
+        ComposerDraft {
+            text: saved.text,
+            reply,
+            ..ComposerDraft::default()
+        }
+    }
+
     pub(super) fn composer_has_draft(&self, cx: &App) -> bool {
         self.composer.read(cx).text().chars().next().is_some()
             || !self.attached_files.is_empty()
@@ -84,12 +165,14 @@ impl Workspace {
         self.reference_picker = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
+        self.flush_composer_draft(cx);
         cx.notify();
     }
 
     /// No window update is necessary: the caller immediately replaces the editor
     /// or closes the last chat.
     pub(super) fn park_open_draft(&mut self, cx: &App) {
+        self.flush_composer_draft(cx);
         let Some(open) = &self.open else { return };
         let draft = ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
@@ -122,7 +205,10 @@ impl Workspace {
         } else if let std::collections::hash_map::Entry::Vacant(entry) =
             self.drafts.entry(id.clone())
         {
+            let text = draft.text.clone();
+            let reply = draft.reply.clone();
             entry.insert(draft);
+            self.persist_composer_draft(id, text, reply.as_ref());
             return;
         }
         self.spare_drafts
@@ -178,6 +264,7 @@ impl Workspace {
                 editor.focus(window, cx);
             }
         });
+        self.flush_composer_draft(cx);
     }
 
     pub(super) fn render_spare_draft(
@@ -207,6 +294,150 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn unsent_text_and_reply_survive_reopen_without_attachments_or_send(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let first_engine = Engine::open(data.path()).unwrap();
+        assert!(!first_engine.settings().unwrap().recover_composer_drafts);
+        let settings = AppSettings {
+            recover_composer_drafts: true,
+            ..first_engine.settings().unwrap()
+        };
+        first_engine.save_settings(&settings).unwrap();
+        let project = first_engine.add_project(project_dir.path()).unwrap();
+        let [a, b] = ["A", "B"].map(|name| {
+            first_engine
+                .create_thread(&project.id, name, Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        });
+        let source = Item {
+            id: ItemId::generate(),
+            thread_id: a.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "Only A has this answer".into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 123,
+        };
+        first_engine.store().insert_item(&source).unwrap();
+        cache_agents_for_test(&first_engine);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(first_engine.clone(), data.path().into(), window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        let quoted = ReplyContext::from_source(&source).unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| ws.open_thread(&a, window, cx));
+            window.render_frame(app);
+            window.click(
+                SharedString::from(format!("reply-action-{}", source.id)),
+                app,
+            );
+            window.input("  Draft for A", app);
+            view.update(app, |ws, cx| {
+                let workdir = ws.open.as_ref().unwrap().workdir.clone();
+                let picked = workdir.join("active-attachment.txt");
+                composer_attachments::add_attachment(
+                    &mut ws.attached_files,
+                    &mut ws.attachment_origins,
+                    &picked,
+                    &workdir,
+                    false,
+                );
+                assert!(ws.attachment_origins.contains_key("active-attachment.txt"));
+                assert_eq!(ws.current_draft(cx).reply.unwrap().source, quoted);
+                ws.open_thread(&b, window, cx);
+            });
+            view.update(app, |ws, cx| {
+                ws.open_thread(&a, window, cx);
+            });
+            // Seed a deliberately invalid cross-thread quote only while B is
+            // closed, so a live empty editor cannot replace the fixture.
+            first_engine
+                .store()
+                .save_composer_draft(
+                    &b,
+                    &SavedComposerDraft {
+                        text: "Draft for B".into(),
+                        reply: Some(quoted.clone()),
+                    },
+                )
+                .unwrap();
+            // Type in A and close while saving is still debounced.
+            window.render_frame(app);
+            view.update(app, |ws, cx| {
+                ws.composer.update(cx, |editor, cx| {
+                    let end = editor.value().len();
+                    editor.set_selected_range(end..end, cx);
+                });
+            });
+            window.input(" Still A", app);
+            view.update(app, |ws, _| {
+                // A follow-up which was queued before shutdown is not a draft.
+                ws.queue
+                    .push(b.clone(), "Do not resume this queued turn".into());
+                assert!(ws.queue.has(&b));
+            });
+        })
+        .unwrap();
+        let dropped = view.downgrade();
+        drop(view);
+        cx.update_window(frame.into(), |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|_| assert!(dropped.upgrade().is_none(), "old workspace must be closed"));
+        drop(first_engine);
+
+        let engine = Engine::open(data.path()).unwrap();
+        let mut view = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(engine.clone(), data.path().into(), window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| {
+                ws.open_thread(&a, window, cx);
+                let restored = ws.current_draft(cx);
+                assert!(restored.text.contains("  Draft for A"));
+                assert!(restored.text.contains("Still A"));
+                assert_eq!(restored.reply.unwrap().source, quoted);
+                assert!(restored.files.is_empty());
+                assert!(restored.attachment_origins.is_empty());
+                assert!(restored.references.is_empty());
+                assert!(!ws.queue.has(&a));
+                ws.clear_composer(window, cx);
+                assert!(engine.store().saved_composer_draft(&a).unwrap().is_none());
+                ws.open_thread(&b, window, cx);
+                let other = ws.current_draft(cx);
+                assert_eq!(other.text, "Draft for B");
+                assert!(
+                    other.reply.is_none(),
+                    "a different thread cannot authorize the quote"
+                );
+                assert!(!ws.queue.has(&b));
+            });
+        })
+        .unwrap();
+        assert!(engine.store().list_runs(&a).unwrap().is_empty());
+        assert!(engine.store().list_runs(&b).unwrap().is_empty());
+    }
 
     #[gpui_kit::test]
     fn picker_and_failed_send_follow_their_chat(cx: &mut TestAppContext) {

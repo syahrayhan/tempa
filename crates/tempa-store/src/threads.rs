@@ -157,8 +157,10 @@ impl Store {
     /// handoffs. Forks of the thread survive; their `parent_thread_id`
     /// becomes `None`. Returns whether a thread was deleted.
     pub fn delete_thread(&self, id: &ThreadId) -> Result<bool> {
-        self.with_conn(|conn| {
-            let changed = conn.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
+        self.with_tx(|tx| {
+            let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
+            tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
+            let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })
     }

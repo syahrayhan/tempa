@@ -1,10 +1,6 @@
 //! Read ZIP central-directory metadata only. Never inspect or expand entries.
 
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::io::{Read, Seek, SeekFrom};
 
 const END: &[u8] = b"PK\x05\x06";
 const CENTRAL_FILE: &[u8] = b"PK\x01\x02";
@@ -42,8 +38,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
-pub(super) fn load(path: &Path) -> Result<Archive, String> {
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
+pub(super) fn load(mut file: impl Read + Seek) -> Result<Archive, String> {
     read_archive(&mut file).map_err(str::to_owned)
 }
 

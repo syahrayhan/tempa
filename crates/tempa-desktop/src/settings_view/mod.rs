@@ -10,6 +10,7 @@
 mod diagnostics;
 mod keyboard;
 mod navigation;
+mod portable;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -52,6 +53,8 @@ use crate::theme;
 pub enum SettingsEvent {
     Close,
     SettingsChanged(Box<AppSettings>),
+    /// Refresh appearance without resetting a running chat's session controls.
+    PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
@@ -417,9 +420,11 @@ pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
     search: Entity<InputState>,
+    changed_settings_only: bool,
     _search_changed: Subscription,
     keyboard: keyboard::KeyboardEditor,
     focused_group: Option<Group>,
+    portable: portable::PortablePanel,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -549,7 +554,7 @@ impl SettingsView {
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
-                    if let Some(group) = Group::search(&read_text(&this.search, cx)).first() {
+                    if let Some((group, _)) = this.search_results(cx).first() {
                         this.open_group(*group, window, cx);
                     }
                 }
@@ -644,9 +649,11 @@ impl SettingsView {
             engine,
             tab: SettingsTab::General,
             search,
+            changed_settings_only: false,
             _search_changed: search_changed,
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
+            portable: portable::PortablePanel::new(window, cx),
             saved_settings: settings.clone(),
             settings,
             custom_providers,
@@ -775,6 +782,7 @@ impl SettingsView {
             clear_input(&self.search.clone(), window, cx);
         }
         self.focused_group = None;
+        self.changed_settings_only = false;
         self.usage.close();
         self.keyboard.pending = None;
         self.tab = tab;
@@ -960,8 +968,17 @@ impl SettingsView {
         }
         banners
     }
-    fn render_matches(&self, query: &str, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let results = Group::search(query);
+    fn search_results(&self, cx: &App) -> Vec<(Group, Vec<&'static str>)> {
+        Group::search_results(
+            &read_text(&self.search, cx),
+            self.changed_settings_only,
+            &self.settings,
+        )
+    }
+
+    fn render_matches(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let results = self.search_results(cx);
+        let changed = self.changed_settings_only;
         if results.is_empty() {
             return v_flex()
                 .gap_2()
@@ -970,16 +987,22 @@ impl SettingsView {
                     div()
                         .text_sm()
                         .text_color(look.muted)
-                        .child("Try a feature name like “notifications”, “worktree”, or “MCP”."),
+                        .child(if changed {
+                            "No changed interface preferences match. Accounts and other sensitive settings are excluded."
+                        } else {
+                            "Try a feature name like “notifications”, “worktree”, or “MCP”."
+                        }),
                 )
                 .child(
                     h_flex().child(
                         Button::new("settings-clear-search")
                             .outline()
                             .small()
-                            .label("Clear search")
+                            .label(if changed { "Show all settings" } else { "Clear search" })
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.changed_settings_only = false;
                                 clear_input(&this.search.clone(), window, cx);
+                                cx.notify();
                             })),
                     ),
                 )
@@ -989,9 +1012,9 @@ impl SettingsView {
         for tab in SettingsTab::ALL {
             let rows: Vec<_> = results
                 .iter()
-                .copied()
-                .filter(|g| g.tab() == tab)
-                .map(|group| {
+                .filter(|(group, _)| group.tab() == tab)
+                .map(|(group, labels)| {
+                    let group = *group;
                     Button::new(SharedString::from(format!("find-{}", group.title())))
                         .ghost()
                         .w_full()
@@ -1007,7 +1030,21 @@ impl SettingsView {
                                 .gap_2()
                                 .items_center()
                                 .child(Icon::new(tab.icon()).small().text_color(look.muted))
-                                .child(div().flex_1().text_sm().child(group.title()))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(div().text_sm().child(group.title()))
+                                        .when(!labels.is_empty(), |section| {
+                                            section.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(look.muted)
+                                                    .child(labels.join(" · ")),
+                                            )
+                                        }),
+                                )
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .xsmall()
@@ -1044,9 +1081,9 @@ impl Render for SettingsView {
         }
         let look = Look::new(cx);
         let query = read_text(&self.search, cx);
-        let searching = !query.is_empty();
+        let searching = !query.is_empty() || self.changed_settings_only;
         let body = if searching {
-            self.render_matches(&query, &look, cx)
+            self.render_matches(&look, cx)
         } else {
             let sections = match self.tab {
                 SettingsTab::General => self.render_general_tab(cx),
@@ -1106,6 +1143,22 @@ impl Render for SettingsView {
                 .child(heading.pb_3().px_1())
                 .child(search);
         }
+        let rail = rail.child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .px_1()
+                .child(
+                    Switch::new("settings-changed-only")
+                        .accessibility_label("Changed from defaults")
+                        .checked(self.changed_settings_only)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.changed_settings_only = *checked;
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_xs().child("Changed from defaults")),
+        );
         let nav = if compact {
             h_flex().flex_wrap().gap_1()
         } else {
@@ -1171,11 +1224,57 @@ impl Render for SettingsView {
                             })
                             .child(div().text_lg().font_semibold().child(if searching { "Search settings" } else { self.tab.label() }))
                             .child(div().text_xs().text_color(look.muted).child(if searching {
-                                "Choose a section below. Enter opens the first match."
+                                if self.changed_settings_only {
+                                    "Interface preferences only. Choose a section to review."
+                                } else {
+                                    "Choose a section below. Enter opens the first match."
+                                }
                             } else { self.tab.subtitle() })))
                         .child(body))),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod changed_settings_ui_tests {
+    use super::*;
+    use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn changed_filter_opens_the_relevant_section_without_mutating_settings(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let settings = AppSettings {
+            always_reduce_motion: true,
+            permission_rules: "private rule".into(),
+            ..AppSettings::default()
+        };
+        engine.save_settings(&settings).unwrap();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(740.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            Root::new(view, window, app)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("settings-changed-only", app);
+            window.render_frame(app);
+            window.click("find-Accessibility", app);
+            window.render_frame(app);
+            // The result leads to the real control; navigation did not edit it.
+            assert_eq!(engine.settings().unwrap(), settings);
+            window.click("motion-mode-0", app);
+            assert!(!engine.settings().unwrap().always_reduce_motion);
+            assert_eq!(
+                engine.settings().unwrap().permission_rules,
+                settings.permission_rules
+            );
+        })
+        .unwrap();
     }
 }
 
