@@ -193,6 +193,10 @@ Scripts run through your login shell (`$SHELL -l -c`) in the thread's working di
 
 ---
 
+### Recover drafts after closing Tempa
+
+Enable **Settings → General → Recover unsent drafts** to keep composer text and same-thread replies on this device. A recovered draft opens for editing and is never sent on its own. Attach files and cross-chat references again after reopening; queued follow-ups are not recovered. Turning this off clears the copies saved for recovery, without deleting chat history or changing the editor you have open.
+
 ## Contributing
 
 Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request.

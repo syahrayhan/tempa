@@ -3527,6 +3527,7 @@ impl Workspace {
                         state.set_value(text, window, cx);
                         state.focus(window, cx);
                     });
+                    this.schedule_composer_draft_save(cx);
                 }))
             });
         v_flex()

@@ -134,7 +134,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
-pub use tempa_store::SearchHit;
+pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};

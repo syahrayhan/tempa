@@ -1774,3 +1774,77 @@ fn legacy_multi_account_sessions_keep_history_but_never_resume_as_terminal_or_na
             .is_some()
     );
 }
+
+#[test]
+fn durable_drafts_are_opt_in_and_removed_with_their_owner() {
+    use crate::SavedComposerDraft;
+
+    let data = tempfile::tempdir().unwrap();
+    let database = data.path().join("tempa.db");
+    let first = Store::open(&database).unwrap();
+    let first_project = project(&first);
+    let other_project = project(&first);
+    let a = thread_in(&first, &first_project, "Draft A", 1);
+    let b = thread_in(&first, &other_project, "Draft B", 2);
+    let source = item(&a, ItemKind::AssistantMessage, "Draft source", 1);
+    first.insert_item(&source).unwrap();
+    let draft = SavedComposerDraft {
+        text: "  Private draft 📝".into(),
+        reply: ReplyContext::from_source(&source),
+    };
+
+    first.save_composer_draft(&a.id, &draft).unwrap();
+    assert!(first.saved_composer_draft(&a.id).unwrap().is_none());
+    first
+        .set_setting("app_settings", r#"{"recover_composer_drafts":true}"#)
+        .unwrap();
+    first.save_composer_draft(&a.id, &draft).unwrap();
+    first.save_composer_draft(&b.id, &draft).unwrap();
+    drop(first);
+
+    let reopened = Store::open(&database).unwrap();
+    assert_eq!(
+        reopened.saved_composer_draft(&a.id).unwrap(),
+        Some(draft.clone())
+    );
+    assert_eq!(reopened.list_items(&a.id).unwrap(), vec![source]);
+    assert!(reopened.list_runs(&a.id).unwrap().is_empty());
+    reopened.delete_thread(&a.id).unwrap();
+    reopened.save_composer_draft(&a.id, &draft).unwrap();
+    assert!(reopened.saved_composer_draft(&a.id).unwrap().is_none());
+    assert!(reopened.saved_composer_draft(&b.id).unwrap().is_some());
+    reopened.delete_project(&other_project.id).unwrap();
+    assert!(reopened.saved_composer_draft(&b.id).unwrap().is_none());
+}
+
+#[test]
+fn turning_off_recovery_atomically_clears_only_drafts() {
+    use crate::SavedComposerDraft;
+
+    let store = store();
+    let project = project(&store);
+    let chat = thread_in(&store, &project, "Draft", 1);
+    let draft = SavedComposerDraft {
+        text: "Never send automatically".into(),
+        ..SavedComposerDraft::default()
+    };
+    let on = r#"{"recover_composer_drafts":true}"#;
+    let off = r#"{"recover_composer_drafts":false}"#;
+    store.set_setting("app_settings", on).unwrap();
+    store.set_setting("unrelated", "retain").unwrap();
+    store.save_composer_draft(&chat.id, &draft).unwrap();
+    store
+        .set_setting_and_clear_composer_drafts("app_settings", off)
+        .unwrap();
+    // An old window with stale settings cannot resurrect deleted copies.
+    store.save_composer_draft(&chat.id, &draft).unwrap();
+    assert!(store.saved_composer_draft(&chat.id).unwrap().is_none());
+    assert_eq!(
+        store.get_setting("app_settings").unwrap().as_deref(),
+        Some(off)
+    );
+    assert_eq!(
+        store.get_setting("unrelated").unwrap().as_deref(),
+        Some("retain")
+    );
+}

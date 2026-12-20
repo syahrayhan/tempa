@@ -12,6 +12,7 @@
 
 mod assistant_images;
 mod convert;
+mod drafts;
 mod error;
 mod handoffs;
 mod items;
@@ -24,6 +25,7 @@ mod threads;
 #[cfg(test)]
 mod tests;
 
+pub use drafts::SavedComposerDraft;
 pub use error::{Result, StoreError};
 pub use search::SearchHit;
 

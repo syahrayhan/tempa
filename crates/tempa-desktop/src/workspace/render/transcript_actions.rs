@@ -150,6 +150,7 @@ impl Workspace {
                         state.set_selected_range(end..end, cx);
                         state.focus(window, cx);
                     });
+                    this.flush_composer_draft(cx);
                     cx.notify();
                 })),
         )

@@ -289,6 +289,7 @@ impl Workspace {
             state.set_value(value, window, cx);
             state.focus(window, cx);
         });
+        self.schedule_composer_draft_save(cx);
         cx.notify();
     }
 
@@ -461,6 +462,7 @@ impl Workspace {
         let text = format!("{current}{gap}{} ", mention_ref(path));
         self.composer
             .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.schedule_composer_draft_save(cx);
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,6 +501,8 @@ impl Workspace {
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        let recover_changed =
+            self.settings.recover_composer_drafts != settings.recover_composer_drafts;
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
@@ -512,6 +516,15 @@ impl Workspace {
         }
         self.transcript_scroll.remeasure();
         self.settings = settings;
+        if recover_changed {
+            self.flush_composer_draft(cx);
+            // Enabling recovery includes text already parked in other chats.
+            if self.settings.recover_composer_drafts {
+                for (id, draft) in &self.drafts {
+                    self.persist_composer_draft(id, draft.text.clone(), draft.reply.as_ref());
+                }
+            }
+        }
     }
 
     /// Widest the transcript and composer column may grow.

@@ -429,6 +429,8 @@ pub struct AppSettings {
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
     pub queue_follow_ups: bool,
+    /// Keep unsent editor text and a reply quote on this device across restarts.
+    pub recover_composer_drafts: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
     pub check_after_turn: bool,
     /// Send "continue" by itself once a usage or rate limit that stopped a
@@ -508,6 +510,7 @@ impl Default for AppSettings {
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
+            recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
             continue_interrupted_turns: false,
@@ -582,7 +585,13 @@ impl Engine {
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
-        self.inner.store.set_setting(SETTINGS_KEY, &json)?;
+        if settings.recover_composer_drafts {
+            self.inner.store.set_setting(SETTINGS_KEY, &json)?;
+        } else {
+            self.inner
+                .store
+                .set_setting_and_clear_composer_drafts(SETTINGS_KEY, &json)?;
+        }
         Ok(())
     }
 
