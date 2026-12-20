@@ -5,6 +5,10 @@
 
 mod offline_html;
 mod rich_data;
+mod static_svg;
+mod zip_directory;
+
+mod native;
 
 use crate::motion::Button;
 use std::collections::HashSet;
@@ -22,7 +26,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _, h_flex, text::TextView, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,
+    AnyElement, App, AppContext as _, Context, EventEmitter, Image, ImageFormat,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
     prelude::FluentBuilder as _, px,
@@ -53,18 +57,26 @@ pub enum PreviewEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
     Image,
+    Pdf,
+    Audio,
+    Video,
     Markdown,
     Html,
     Mermaid,
     Document,
     Table,
     Notebook,
+    Svg,
+    Archive,
     Code,
 }
 
 impl PreviewKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Pdf => "PDF",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
             Self::Image => "Image",
             Self::Markdown => "Markdown",
             Self::Html => "HTML",
@@ -72,12 +84,16 @@ impl PreviewKind {
             Self::Document => "Document",
             Self::Table => "Table",
             Self::Notebook => "Notebook",
+            Self::Svg => "SVG",
+            Self::Archive => "ZIP",
             Self::Code => "Code",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
+            Self::Pdf => IconName::FileText,
+            Self::Audio | Self::Video => IconName::Play,
             Self::Image => IconName::Image,
             Self::Markdown => IconName::BookOpen,
             Self::Html => IconName::Globe,
@@ -85,6 +101,8 @@ impl PreviewKind {
             Self::Document => IconName::FileText,
             Self::Table => IconName::Columns2,
             Self::Notebook => IconName::BookOpen,
+            Self::Svg => IconName::Image,
+            Self::Archive => IconName::Archive,
             Self::Code => IconName::Code,
         }
     }
@@ -97,9 +115,17 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "md" | "markdown" | "mdx" => PreviewKind::Markdown,
         "html" | "htm" => PreviewKind::Html,
         "mmd" | "mermaid" => PreviewKind::Mermaid,
-        "pdf" | "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
+        "pdf" => PreviewKind::Pdf,
+        "wav" | "aif" | "aiff" | "mp3" | "aac" | "m4a" | "flac" | "ogg" | "oga" | "opus"
+        | "caf" | "weba" => PreviewKind::Audio,
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpeg" | "mpg" | "ogv" | "3gp" => {
+            PreviewKind::Video
+        }
+        "docx" | "rtf" | "odt" | "epub" => PreviewKind::Document,
         "csv" | "tsv" => PreviewKind::Table,
         "ipynb" => PreviewKind::Notebook,
+        "svg" => PreviewKind::Svg,
+        "zip" => PreviewKind::Archive,
         _ => PreviewKind::Code,
     }
 }
@@ -123,6 +149,17 @@ struct TextBody {
 enum Content {
     Loading,
     Failed(String),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Pdf {
+        bytes: Arc<Vec<u8>>,
+        image: Arc<Image>,
+        index: usize,
+        count: usize,
+    },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Media {
+        duration: Option<u64>,
+    },
     Image {
         image: Arc<Image>,
         format: &'static str,
@@ -145,6 +182,7 @@ enum Content {
     },
     Table(rich_data::Table),
     Notebook(rich_data::Notebook),
+    Archive(zip_directory::Archive),
     Code(TextBody),
 }
 
@@ -162,6 +200,7 @@ pub struct PreviewView {
     status: Option<String>,
     /// Bumped by every load; older answers are dropped.
     revision: u64,
+    pdf_loading: bool,
     _load_task: Task<()>,
 }
 
@@ -184,6 +223,7 @@ impl PreviewView {
             zoom: None,
             status: None,
             revision: 0,
+            pdf_loading: false,
             _load_task: Task::ready(()),
         };
         if let Some(path) = initial_file {
@@ -207,6 +247,7 @@ impl PreviewView {
         self.file_size = None;
         self.zoom = None;
         self.status = None;
+        self.pdf_loading = false;
         self.revision += 1;
         let revision = self.revision;
         self._load_task = cx.spawn(async move |this, cx| {
@@ -380,7 +421,11 @@ impl PreviewView {
             .when(
                 !matches!(
                     self.kind,
-                    PreviewKind::Html | PreviewKind::Table | PreviewKind::Notebook
+                    PreviewKind::Html
+                        | PreviewKind::Table
+                        | PreviewKind::Notebook
+                        | PreviewKind::Svg
+                        | PreviewKind::Archive
                 ),
                 |header| {
                     header.child(
@@ -412,6 +457,36 @@ impl PreviewView {
             .border_color(cx.theme().border);
         let facts = self.facts();
         match &self.content {
+            Content::Pdf { index, count, .. } => {
+                bar = bar
+                    .child(
+                        Button::new("pdf-previous")
+                            .small()
+                            .ghost()
+                            .label("Previous")
+                            .disabled(self.pdf_loading || *index <= 1)
+                            .on_click(cx.listener(|this, _, _, cx| this.pdf_step(false, cx))),
+                    )
+                    .child(div().text_sm().child(format!("Page {index} of {count}")))
+                    .child(
+                        Button::new("pdf-next")
+                            .small()
+                            .ghost()
+                            .label("Next")
+                            .disabled(self.pdf_loading || index >= count)
+                            .on_click(cx.listener(|this, _, _, cx| this.pdf_step(true, cx))),
+                    );
+            }
+            Content::Media { .. } => {
+                bar = bar.child(
+                    Button::new("preview-play")
+                        .small()
+                        .primary()
+                        .icon(IconName::Play)
+                        .label("Play in Tempa")
+                        .on_click(cx.listener(|this, _, window, cx| this.play_media(window, cx))),
+                );
+            }
             Content::Image { dims, .. } => {
                 let sized = dims.is_some();
                 let level = match self.zoom {
@@ -530,6 +605,7 @@ impl PreviewView {
             Content::Html(_)
             | Content::Table(_)
             | Content::Notebook(_)
+            | Content::Archive(_)
             | Content::Code(_)
             | Content::Loading
             | Content::Failed(_) => {}
@@ -540,6 +616,7 @@ impl PreviewView {
             Content::Html(_)
                 | Content::Table(_)
                 | Content::Notebook(_)
+                | Content::Archive(_)
                 | Content::Code(_)
                 | Content::Loading
                 | Content::Failed(_)
@@ -576,6 +653,8 @@ impl PreviewView {
     fn facts(&self) -> Option<String> {
         let mut parts = Vec::new();
         match &self.content {
+            Content::Media { duration: Some(s) } => parts.push(format!("{}:{:02}", s / 60, s % 60)),
+            Content::Media { .. } | Content::Pdf { .. } => {}
             Content::Image { format, dims, .. } => {
                 parts.push((*format).to_string());
                 if let Some((w, h)) = dims {
@@ -593,6 +672,7 @@ impl PreviewView {
                 ));
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
+            Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
             Content::Html(_) | Content::Document { .. } | Content::Loading | Content::Failed(_) => {
             }
         }
@@ -607,6 +687,15 @@ impl PreviewView {
         match &self.content {
             Content::Loading => centered("Loading\u{2026}", palette),
             Content::Failed(error) => centered(&format!("Can't preview file: {error}"), palette),
+            Content::Pdf { image, .. } => div()
+                .size_full()
+                .p_4()
+                .child(img(image.clone()).size_full())
+                .into_any_element(),
+            Content::Media { .. } => centered(
+                "Play this local file in Tempa to watch, listen, or seek.",
+                palette,
+            ),
             Content::Image { image, dims, .. } => match (self.zoom, dims) {
                 (Some(zoom), Some((w, h))) => h_flex()
                     .min_w_full()
@@ -662,6 +751,7 @@ impl PreviewView {
                 .into_any_element(),
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
+            Content::Archive(archive) => render_archive(archive, palette, mono, cx),
             Content::Document { body, meta, note } => v_flex()
                 .p_6()
                 .gap_3()
@@ -732,6 +822,94 @@ impl Render for PreviewView {
                     .child(body),
             )
     }
+}
+
+fn render_archive(
+    archive: &zip_directory::Archive,
+    palette: Palette,
+    mono: SharedString,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::base::TestSupportExt as _;
+    let border = cx.theme().border;
+    let size_cell = |text: String| {
+        div()
+            .w(px(96.))
+            .flex_none()
+            .text_right()
+            .text_color(palette.text_secondary)
+            .child(text)
+    };
+    v_flex()
+        .id("preview-archive-list")
+        .test_support()
+        .p_4()
+        .gap_2()
+        .text_xs()
+        .child(
+            div()
+                .text_color(palette.text_secondary)
+                .child("ZIP directory · contents aren’t opened or extracted"),
+        )
+        .when(archive.entries.is_empty(), |this| {
+            this.child(div().child("This archive is empty."))
+        })
+        .when(archive.total > archive.entries.len(), |this| {
+            this.child(div().text_color(palette.warning).child(format!(
+                "Showing the first {} of {} entries.",
+                archive.entries.len(),
+                archive.total
+            )))
+        })
+        .when(!archive.entries.is_empty(), |this| {
+            this.child(
+                v_flex()
+                    .min_w(px(420.))
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        h_flex()
+                            .p_2()
+                            .gap_2()
+                            .bg(palette.surface)
+                            .child(div().flex_1().min_w_0().child("Entry"))
+                            .child(size_cell("Packed".into()))
+                            .child(size_cell("Unpacked".into())),
+                    )
+                    .children(archive.entries.iter().map(|entry| {
+                        h_flex()
+                            .items_start()
+                            .border_t_1()
+                            .border_color(border)
+                            .p_2()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(mono.clone())
+                                    .whitespace_normal()
+                                    .child(entry.name.clone())
+                                    .when(entry.encrypted, |name| {
+                                        name.child(
+                                            div().text_color(palette.warning).child("Encrypted"),
+                                        )
+                                    }),
+                            )
+                            .child(size_cell(if entry.directory {
+                                "Folder".into()
+                            } else {
+                                human_size(u64::from(entry.packed))
+                            }))
+                            .child(size_cell(if entry.directory {
+                                "—".into()
+                            } else {
+                                human_size(u64::from(entry.unpacked))
+                            }))
+                    })),
+            )
+        })
+        .into_any_element()
 }
 
 fn centered(text: &str, palette: Palette) -> AnyElement {
@@ -824,6 +1002,7 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
         Err(error) => return (0, Content::Failed(error.to_string())),
     };
     let content = match kind {
+        PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => native::load(path, kind),
         PreviewKind::Image => load_image(path, size),
         PreviewKind::Markdown => read_text(path).map(|(text, cut)| Content::Markdown {
             body: text_body(&text, cut),
@@ -843,6 +1022,12 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
                 .map(Content::Table)
         }
         PreviewKind::Notebook => rich_data::load_notebook(path).map(Content::Notebook),
+        PreviewKind::Svg => static_svg::load(path).map(|(image, dims)| Content::Image {
+            image,
+            format: "Static SVG",
+            dims: Some(dims),
+        }),
+        PreviewKind::Archive => zip_directory::load(path).map(Content::Archive),
         PreviewKind::Code => {
             read_text(path).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }
@@ -1523,6 +1708,80 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn files_render_static_svg_and_list_zip_without_a_chat_or_file_write(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::workspace::Workspace;
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::{Engine, Isolation};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect fill="red" width="80" height="40"/></svg>"#;
+        let mut zip = [0u8; 22];
+        zip[..4].copy_from_slice(b"PK\x05\x06"); // Valid empty ZIP directory.
+        let svg_path = folder.path().join("example.svg");
+        let zip_path = folder.path().join("example.zip");
+        std::fs::write(&svg_path, svg).unwrap();
+        std::fs::write(&zip_path, zip).unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(
+                &project.id,
+                "Static preview fixture",
+                Isolation::ProjectRoot,
+            )
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.default_provider_id = Some("tempa-demo".into());
+        engine.save_settings(&settings).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    "{}",
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let checked = engine.clone();
+        let frame = cx.open_window(size(px(1320.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            Root::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.click("toggle-explorer", cx);
+            window.click("file-row-example.svg", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-zoom-fit").visible());
+            assert!(window.try_find("preview-external").is_none());
+            window.click("preview-back", cx);
+            window.click("file-row-example.zip", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-archive-list").visible());
+            assert!(window.try_find("preview-external").is_none());
+        })
+        .unwrap();
+        assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&svg_path).unwrap(), svg);
+        assert_eq!(std::fs::read(&zip_path).unwrap(), zip);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn detects_kinds_by_extension() {
         for name in ["a.png", "a.jpg", "a.JPEG", "dir/a.gif", "a.webp", "a.BMP"] {
@@ -1535,13 +1794,18 @@ mod tests {
         assert_eq!(kind("a.HTM"), PreviewKind::Html);
         assert_eq!(kind("a.mmd"), PreviewKind::Mermaid);
         assert_eq!(kind("a.mermaid"), PreviewKind::Mermaid);
-        for name in ["a.pdf", "a.docx", "a.rtf", "a.odt", "a.epub"] {
+        assert_eq!(kind("p.PDF"), PreviewKind::Pdf);
+        assert_eq!(kind("tone.WAV"), PreviewKind::Audio);
+        assert_eq!(kind("clip.MP4"), PreviewKind::Video);
+        for name in ["a.docx", "a.rtf", "a.odt", "a.epub"] {
             assert_eq!(kind(name), PreviewKind::Document, "{name}");
         }
         assert_eq!(kind("a.CSV"), PreviewKind::Table);
         assert_eq!(kind("a.tsv"), PreviewKind::Table);
         assert_eq!(kind("lab.ipynb"), PreviewKind::Notebook);
-        for name in ["main.rs", "Makefile", ".gitignore", "a.svg", "a.tar.gz"] {
+        assert_eq!(kind("image.SVG"), PreviewKind::Svg);
+        assert_eq!(kind("a.zip"), PreviewKind::Archive);
+        for name in ["main.rs", "Makefile", ".gitignore", "a.tar.gz"] {
             assert_eq!(kind(name), PreviewKind::Code, "{name}");
         }
     }
