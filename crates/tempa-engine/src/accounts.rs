@@ -12,6 +12,8 @@
 //! agent connection of that provider runs on it.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempa_acp::WeakAgentProcess;
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +51,12 @@ pub fn supports_accounts(provider: &str) -> bool {
     MULTI_ACCOUNT_PROVIDERS.contains(&provider)
 }
 
+/// Providers using the new guided named workflow. The existing Antigravity
+/// flow does not use these settings, leases, or launch policies.
+pub fn supported_named_provider(provider: &str) -> bool {
+    matches!(provider, "codex" | "claude-code")
+}
+
 /// One Tempa account of a provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderAccount {
@@ -72,6 +80,7 @@ struct ActiveAccount {
 struct AccountBook {
     accounts: Vec<ProviderAccount>,
     active: Vec<ActiveAccount>,
+    pending_supported: Vec<ActiveAccount>,
 }
 
 impl AccountBook {
@@ -142,6 +151,74 @@ pub(crate) fn account_dir_in(data_dir: &Path, account: &ProviderAccount) -> Opti
     })
 }
 
+#[derive(Default)]
+pub(crate) struct AccountRuntime {
+    in_use: usize,
+    disconnecting: bool,
+    processes: Vec<WeakAgentProcess>,
+}
+
+/// Keeps a profile in use for a short operation such as an auth probe, a
+/// handshake or turn setup. The persisted running turn takes over afterward.
+pub struct ProviderProfileUse {
+    engine: Engine,
+    key: String,
+    exclusive: bool,
+}
+
+impl ProviderProfileUse {
+    pub(crate) fn track_process(&self, process: WeakAgentProcess) {
+        let mut runtime = self
+            .engine
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = runtime.get_mut(&self.key) {
+            state.processes.retain(WeakAgentProcess::is_running);
+            state.processes.push(process);
+        }
+    }
+}
+
+impl Drop for ProviderProfileUse {
+    fn drop(&mut self) {
+        let mut runtime = self
+            .engine
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = runtime.get_mut(&self.key) {
+            if self.exclusive {
+                state.disconnecting = false;
+            } else {
+                state.in_use -= 1;
+            }
+            state.processes.retain(WeakAgentProcess::is_running);
+            if state.in_use == 0 && !state.disconnecting && state.processes.is_empty() {
+                runtime.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn sign_out_blocked() -> Error {
+    Error::Invalid(
+        "This account is in use. Wait for its active chats and connection checks to finish.".into(),
+    )
+}
+
+fn isolated_directory(path: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::other(
+            "the profile path is not a private directory",
+        ));
+    }
+    Ok(())
+}
+
 impl Engine {
     fn account_write(&self) -> std::sync::MutexGuard<'_, ()> {
         self.inner
@@ -194,6 +271,355 @@ impl Engine {
         Ok(())
     }
 
+    /// Acquire a short lease on a registered isolated profile. A sign-out
+    /// reservation rejects further engine or Settings operations on that profile.
+    pub fn use_provider_profile(&self, provider: &str, id: &str) -> Result<ProviderProfileUse> {
+        if !supported_named_provider(provider) {
+            return Err(Error::Invalid(
+                "This account does not use the supported named flow.".into(),
+            ));
+        }
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let mut runtime = self
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if runtime.get(&key).is_some_and(|state| state.disconnecting) {
+            return Err(sign_out_blocked());
+        }
+        let book = self.account_book()?;
+        let account = book
+            .find(provider, id)
+            .ok_or_else(|| Error::not_found("provider account", id))?;
+        let home = self.provider_account_dir(account)?;
+        let root = self.inner.data_dir.join(ACCOUNTS_DIR);
+        for path in [&root, &root.join(provider), &home] {
+            isolated_directory(path)
+                .map_err(|e| Error::io("checking the isolated account directory", e))?;
+        }
+        runtime.entry(key.clone()).or_default().in_use += 1;
+        Ok(ProviderProfileUse {
+            engine: self.clone(),
+            key,
+            exclusive: false,
+        })
+    }
+
+    pub(crate) fn use_agent_profile(
+        &self,
+        choice: &crate::AgentChoice,
+    ) -> Result<Option<ProviderProfileUse>> {
+        if !supported_named_provider(&choice.provider) {
+            return Ok(None);
+        }
+        match &choice.account {
+            Some(account) if account.provider_id == choice.provider => self
+                .use_provider_profile(&choice.provider, &account.id)
+                .map(Some),
+            Some(account) => Err(Error::not_found("provider account", &account.id)),
+            None => Ok(None),
+        }
+    }
+
+    /// A live turn or handshake blocks destructive account actions. Idle
+    /// connections are drained during sign-out instead of blocking it.
+    pub fn provider_profile_busy(&self, provider: &str, id: &str) -> Result<bool> {
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let runtime = self
+            .inner
+            .account_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Ok(runtime
+            .get(&key)
+            .is_some_and(|s| s.disconnecting || s.in_use > 0)
+            || self
+                .inner
+                .store
+                .provider_account_has_running_turn(provider, id)?)
+    }
+
+    fn reserve_disconnect(&self, provider: &str, id: &str) -> Result<ProviderProfileUse> {
+        let key = tempa_core::provider_scope(provider, Some(id));
+        let processes = {
+            let mut runtime = self
+                .inner
+                .account_runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if runtime
+                .get(&key)
+                .is_some_and(|s| s.in_use > 0 || s.disconnecting)
+                || self
+                    .inner
+                    .store
+                    .provider_account_has_running_turn(provider, id)?
+            {
+                return Err(sign_out_blocked());
+            }
+            if self.account_book()?.find(provider, id).is_none() {
+                return Err(Error::not_found("provider account", id));
+            }
+            let state = runtime.entry(key.clone()).or_default();
+            state.disconnecting = true;
+            state.processes.clone()
+        };
+        let lease = ProviderProfileUse {
+            engine: self.clone(),
+            key,
+            exclusive: true,
+        };
+        for process in processes {
+            if !process.stop_and_wait(Duration::from_secs(5)) {
+                return Err(Error::Invalid(
+                    "An idle agent has not shut down yet. Try signing out again.".into(),
+                ));
+            }
+        }
+        Ok(lease)
+    }
+
+    fn reject_managed_account_override(&self, provider: &str) -> Result<()> {
+        if self.settings()?.provider_overrides.iter().any(|o| {
+            o.provider_id == provider
+                && (o
+                    .binary_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+                    || !o.extra_args.is_empty())
+        }) {
+            return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
+        }
+        Ok(())
+    }
+
+    /// Resolve the built-in vendor CLI again; a stale or overridden caller
+    /// cannot send a logout command into an arbitrary executable.
+    fn managed_logout_cli(&self, provider: &str, supplied: Option<&Path>) -> Result<PathBuf> {
+        self.reject_managed_account_override(provider)?;
+        let preset = tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == provider)
+            .ok_or_else(|| {
+                Error::Invalid("No built-in sign-out command for this provider.".into())
+            })?;
+        let official = tempa_acp::resolve_program(&preset.cli)
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or_else(|| {
+                Error::Invalid(
+                    "The built-in provider CLI is unavailable. The profile was kept.".into(),
+                )
+            })?;
+        if supplied.and_then(|p| p.canonicalize().ok()).as_ref() != Some(&official) {
+            return Err(Error::Invalid("The sign-out command does not match the built-in provider CLI. Refresh Settings and try again.".into()));
+        }
+        Ok(official)
+    }
+
+    /// Refuse named managed profiles with nonstandard launch configuration.
+    /// Also check the current settings, so an earlier choice cannot outlive a
+    /// subsequent override edit. AGY requires a reviewed runtime receipt.
+    pub fn validated_account_launch(
+        &self,
+        choice: &crate::AgentChoice,
+    ) -> Result<tempa_acp::AgentLaunch> {
+        let launch = choice.launch.clone();
+        let managed = supported_named_provider(&choice.provider);
+        let Some(account) = choice.account.as_ref().filter(|_| managed) else {
+            return Ok(launch);
+        };
+        self.ensure_current_account(choice)?;
+        if self.supported_profile_pending(&choice.provider, &account.id)? {
+            return Err(Error::Invalid(
+                "Finish sign-in before using this account.".into(),
+            ));
+        }
+        self.reject_managed_account_override(&choice.provider)?;
+        let home = self.provider_account_dir(account)?;
+        let Some(mut preset) = tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == choice.provider)
+        else {
+            return Err(Error::Invalid(
+                "This named provider has no managed launcher.".into(),
+            ));
+        };
+        tempa_acp::isolate(
+            &choice.provider,
+            &mut preset.launch,
+            &tempa_acp::Profile {
+                dir: Some(&home),
+                mode: tempa_acp::AuthMode::OfficialCli,
+            },
+        );
+        let worktree_var = |key: &str| {
+            matches!(
+                key,
+                "TEMPA_PORT"
+                    | "TEMPA_BRANCH"
+                    | "TEMPA_ROOT_PATH"
+                    | "TEMPA_WORKSPACE_PATH"
+                    | "TEMPA_WORKSPACE_NAME"
+            )
+        };
+        if launch.program != preset.launch.program
+            || launch.args != preset.launch.args
+            || !launch.env_remove.iter().all(|name| !name.is_empty())
+            || !preset
+                .launch
+                .env_remove
+                .iter()
+                .all(|name| launch.env_remove.contains(name))
+            || !launch.env.iter().all(|(key, _)| {
+                worktree_var(key)
+                    || preset
+                        .launch
+                        .env
+                        .iter()
+                        .any(|(expected, _)| expected == key)
+            })
+            || !preset.launch.env.iter().all(|expected| {
+                launch
+                    .env
+                    .iter()
+                    .filter(|(key, _)| key == &expected.0)
+                    .eq(std::iter::once(expected))
+            })
+        {
+            return Err(Error::Invalid(
+                "The managed profile’s launcher no longer matches its approved configuration."
+                    .into(),
+            ));
+        }
+        Ok(launch)
+    }
+
+    /// Fresh scoped sign-in check on explicit supported-provider sends.
+    /// Legacy providers do not gain any new probe or launch gate.
+    pub fn preflight_supported_prompt(
+        &self,
+        choice: &crate::AgentChoice,
+    ) -> Result<Option<ProviderProfileUse>> {
+        let Some(account) = choice
+            .account
+            .as_ref()
+            .filter(|_| supported_named_provider(&choice.provider))
+        else {
+            return Ok(None);
+        };
+        let lease = self.use_provider_profile(&choice.provider, &account.id)?;
+        self.validated_account_launch(choice)?;
+        let cli = tempa_acp::presets()
+            .into_iter()
+            .find(|p| p.id == choice.provider)
+            .and_then(|p| tempa_acp::resolve_program(&p.cli))
+            .ok_or_else(|| Error::Invalid("The provider CLI is unavailable.".into()))?;
+        let dir = self.provider_account_dir(account)?;
+        if !matches!(
+            tempa_acp::status(
+                &choice.provider,
+                &cli,
+                &tempa_acp::Profile {
+                    dir: Some(&dir),
+                    mode: tempa_acp::AuthMode::OfficialCli
+                },
+                Duration::from_secs(8)
+            ),
+            tempa_acp::AuthStatus::SignedIn { .. }
+        ) {
+            return Err(Error::Invalid(
+                "Reconnect this named account in Settings → Providers.".into(),
+            ));
+        }
+        Ok(Some(lease))
+    }
+
+    /// True only for a profile created in the new, not-yet-verified flow.
+    pub fn supported_profile_pending(&self, provider: &str, id: &str) -> Result<bool> {
+        if !supported_named_provider(provider) {
+            return Ok(false);
+        }
+        Ok(self
+            .account_book()?
+            .pending_supported
+            .iter()
+            .any(|entry| entry.provider_id == provider && entry.account_id == id))
+    }
+
+    pub fn pending_supported_profiles(&self) -> Result<Vec<String>> {
+        Ok(self
+            .account_book()?
+            .pending_supported
+            .into_iter()
+            .filter(|entry| supported_named_provider(&entry.provider_id))
+            .map(|entry| tempa_core::provider_scope(&entry.provider_id, Some(&entry.account_id)))
+            .collect())
+    }
+
+    /// The caller must have observed the official CLI report signed in for
+    /// this exact account. Merely creating a profile never makes it active.
+    pub fn confirm_supported_profile(&self, provider: &str, id: &str) -> Result<bool> {
+        if !supported_named_provider(provider) {
+            return Ok(false);
+        }
+        let _write = self.account_write();
+        let mut book = self.account_book()?;
+        if book.find(provider, id).is_none() {
+            return Err(Error::not_found("provider account", id));
+        }
+        let before = book.pending_supported.len();
+        book.pending_supported
+            .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
+        if before == book.pending_supported.len() {
+            return Ok(false);
+        }
+        if book.active_id(provider).is_none() {
+            book.set_active(provider, Some(id));
+        }
+        self.save_account_book(&book)?;
+        Ok(true)
+    }
+
+    /// Sign out only this supported named account using the built-in resolved
+    /// CLI. A failure retains the local profile and all of its history.
+    pub fn disconnect_supported_profile(
+        &self,
+        provider: &str,
+        id: &str,
+        cli: Option<&Path>,
+        preferred: &[String],
+    ) -> Result<()> {
+        if !supported_named_provider(provider) {
+            return Err(Error::Invalid(
+                "This provider does not use the supported named logout.".into(),
+            ));
+        }
+        let cli = self.managed_logout_cli(provider, cli)?;
+        let _reservation = self.reserve_disconnect(provider, id)?;
+        let book = self.account_book()?;
+        let account = book
+            .find(provider, id)
+            .ok_or_else(|| Error::not_found("provider account", id))?;
+        let dir = self.provider_account_dir(account)?;
+        let root = self.inner.data_dir.join(ACCOUNTS_DIR);
+        for path in [&root, &root.join(provider), &dir] {
+            isolated_directory(path)
+                .map_err(|e| Error::io("checking the isolated account directory", e))?;
+        }
+        self.reject_managed_account_override(provider)?;
+        tempa_acp::logout(
+            provider,
+            &cli,
+            &tempa_acp::Profile {
+                dir: Some(&dir),
+                mode: tempa_acp::AuthMode::OfficialCli,
+            },
+        )
+        .map_err(|e| Error::io("signing out the isolated provider account", e))?;
+        self.remove_account_with_fallback(provider, id, Some(preferred))
+    }
+
     /// The Tempa accounts of `provider`, in the order they were added.
     pub fn provider_accounts(&self, provider: &str) -> Result<Vec<ProviderAccount>> {
         Ok(self
@@ -223,6 +649,24 @@ impl Engine {
     /// An empty `label` becomes `Account N`. The first account of a provider
     /// becomes its active one. The account still has to sign in.
     pub fn add_provider_account(&self, provider: &str, label: &str) -> Result<ProviderAccount> {
+        self.add_account_impl(provider, label, false)
+    }
+
+    pub fn add_pending_supported_profile(&self, provider: &str) -> Result<ProviderAccount> {
+        if !supported_named_provider(provider) {
+            return Err(Error::Invalid(
+                "This provider does not use the guided account flow.".into(),
+            ));
+        }
+        self.add_account_impl(provider, "", true)
+    }
+
+    fn add_account_impl(
+        &self,
+        provider: &str,
+        label: &str,
+        pending: bool,
+    ) -> Result<ProviderAccount> {
         ensure_supports_accounts(provider)?;
         let _write = self.account_write();
         let mut book = self.account_book()?;
@@ -241,7 +685,12 @@ impl Engine {
         tempa_acp::prepare_profile(provider, &dir, tempa_acp::AuthMode::OfficialCli)
             .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;
         book.accounts.push(account.clone());
-        if book.active_id(provider).is_none() {
+        if pending {
+            book.pending_supported.push(ActiveAccount {
+                provider_id: provider.into(),
+                account_id: account.id.clone(),
+            });
+        } else if book.active_id(provider).is_none() {
             book.set_active(provider, Some(&account.id));
         }
         self.save_account_book(&book)?;
@@ -281,6 +730,15 @@ impl Engine {
     /// the Keychain, outside the folder. Another account becomes active when
     /// the removed one was.
     pub fn remove_provider_account(&self, provider: &str, id: &str) -> Result<()> {
+        self.remove_account_with_fallback(provider, id, None)
+    }
+
+    fn remove_account_with_fallback(
+        &self,
+        provider: &str,
+        id: &str,
+        preferred: Option<&[String]>,
+    ) -> Result<()> {
         let _write = self.account_write();
         let mut book = self.account_book()?;
         let account = book
@@ -296,12 +754,25 @@ impl Engine {
         }
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
+        book.pending_supported
+            .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
         if book.active_id(provider).is_none() {
-            let next = book
-                .accounts
-                .iter()
-                .find(|a| a.provider_id == provider)
-                .map(|a| a.id.clone());
+            let next = match preferred {
+                Some(preferred) => preferred
+                    .iter()
+                    .find(|id| {
+                        book.find(provider, id).is_some()
+                            && !book.pending_supported.iter().any(|pending| {
+                                pending.provider_id == provider && pending.account_id == **id
+                            })
+                    })
+                    .cloned(),
+                None => book
+                    .accounts
+                    .iter()
+                    .find(|a| a.provider_id == provider)
+                    .map(|a| a.id.clone()),
+            };
             book.set_active(provider, next.as_deref());
         }
         self.save_account_book(&book)
@@ -316,6 +787,131 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path()).unwrap();
         (dir, engine)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_vendor_logout_rejects_wrong_binary_and_override_without_touching_other_profiles() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (d, engine) = engine();
+        let fake = d.path().join("fake-vendor");
+        let ran = d.path().join("fake-must-not-run");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\n: > '{}'\nexit 0\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for provider in ["codex", "claude-code"] {
+            let first = engine.add_provider_account(provider, "First").unwrap();
+            let other = engine.add_provider_account(provider, "Other").unwrap();
+            let other_use = engine.use_provider_profile(provider, &other.id).unwrap();
+            let first_dir = engine.provider_account_dir(&first).unwrap();
+            let other_dir = engine.provider_account_dir(&other).unwrap();
+            std::fs::write(other_dir.join("fixture-kept"), "unchanged").unwrap();
+            assert!(
+                engine
+                    .disconnect_supported_profile(provider, &first.id, Some(&fake), &[])
+                    .is_err()
+            );
+            let mut settings = engine.settings().unwrap();
+            settings.provider_overrides.push(crate::ProviderOverride {
+                provider_id: provider.into(),
+                binary_path: Some(fake.to_string_lossy().into_owned()),
+                extra_args: Vec::new(),
+            });
+            engine.save_settings(&settings).unwrap();
+            let error = engine
+                .disconnect_supported_profile(provider, &first.id, Some(&fake), &[])
+                .unwrap_err();
+            assert!(error.to_string().contains("overrides"));
+            assert_eq!(engine.provider_accounts(provider).unwrap().len(), 2);
+            assert_eq!(
+                engine.active_provider_account(provider).unwrap().as_ref(),
+                Some(&first)
+            );
+            assert!(first_dir.is_dir());
+            assert_eq!(
+                std::fs::read_to_string(other_dir.join("fixture-kept")).unwrap(),
+                "unchanged"
+            );
+            assert!(engine.provider_profile_busy(provider, &other.id).unwrap());
+            drop(other_use);
+        }
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn newly_added_supported_profiles_stay_out_of_the_picker_until_scoped_confirmation() {
+        let (_d, engine) = engine();
+        let legacy = engine
+            .add_provider_account("antigravity", "Existing")
+            .unwrap();
+        let old_agt = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|c| c.provider == "antigravity" && c.account_id() == Some(&legacy.id))
+            .unwrap();
+        let codex = engine.add_pending_supported_profile("codex").unwrap();
+        let claude = engine.add_pending_supported_profile("claude-code").unwrap();
+        assert!(engine.active_provider_account("codex").unwrap().is_none());
+        assert!(
+            engine
+                .active_provider_account("claude-code")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !engine
+                .workspace_agents()
+                .iter()
+                .any(|c| c.account_id() == Some(&codex.id) || c.account_id() == Some(&claude.id))
+        );
+        assert!(
+            engine
+                .confirm_supported_profile("codex", &codex.id)
+                .unwrap()
+        );
+        assert!(
+            !engine
+                .confirm_supported_profile("codex", &codex.id)
+                .unwrap()
+        );
+        assert!(
+            engine
+                .workspace_agents()
+                .iter()
+                .any(|c| c.account_id() == Some(&codex.id))
+        );
+        assert!(
+            engine
+                .supported_profile_pending("claude-code", &claude.id)
+                .unwrap()
+        );
+        assert_eq!(
+            engine
+                .active_provider_account("antigravity")
+                .unwrap()
+                .as_ref(),
+            Some(&legacy)
+        );
+        let new_agt = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|c| c.provider == "antigravity" && c.account_id() == Some(&legacy.id))
+            .unwrap();
+        assert_eq!(old_agt, new_agt);
+        assert_eq!(
+            engine.validated_account_launch(&new_agt).unwrap(),
+            old_agt.launch
+        );
+        assert!(engine.use_agent_profile(&new_agt).unwrap().is_none());
+        assert!(
+            engine
+                .preflight_supported_prompt(&new_agt)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

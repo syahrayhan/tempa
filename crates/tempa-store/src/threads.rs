@@ -293,6 +293,22 @@ impl Store {
         })
     }
 
+    /// Whether a running turn is bound to this isolated provider account.
+    pub fn provider_account_has_running_turn(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<bool> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM runs r JOIN provider_sessions s ON r.session_id = s.id
+                    WHERE r.status = ?1 AND s.provider = ?2 AND s.account_id = ?3)",
+                params![RunStatus::Running.as_str(), provider, account_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+    }
+
     /// Runs of a thread in ordinal order.
     pub fn list_runs(&self, thread_id: &ThreadId) -> Result<Vec<Run>> {
         self.with_conn(|conn| {

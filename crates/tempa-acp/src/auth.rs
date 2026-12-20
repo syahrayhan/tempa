@@ -176,6 +176,18 @@ pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) 
         }
     }
     if let Some(dir) = profile.dir {
+        if provider == "codex" {
+            // A terminal-injected Codex token must not replace the explicitly
+            // selected profile. Legacy provider environments are unchanged.
+            launch.env.retain(|(key, _)| key != "CODEX_ACCESS_TOKEN");
+            if !launch
+                .env_remove
+                .iter()
+                .any(|key| key == "CODEX_ACCESS_TOKEN")
+            {
+                launch.env_remove.push("CODEX_ACCESS_TOKEN".into());
+            }
+        }
         let (env, args) = isolation(provider, dir);
         for (k, v) in env {
             set_env(&mut launch.env, k, v);
@@ -244,11 +256,15 @@ fn cli_command(provider: &str, cli: &Path, args: &[&str], profile: &Profile<'_>)
         "PATH".to_owned(),
         login_path().to_string_lossy().into_owned(),
     );
+    let mut env_remove = scrub_list();
+    if provider == "codex" && profile.dir.is_some() {
+        env_remove.push("CODEX_ACCESS_TOKEN".into());
+    }
     CliCommand {
         program: cli.to_path_buf(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         env,
-        env_remove: scrub_list(),
+        env_remove,
     }
 }
 
@@ -696,6 +712,37 @@ mod tests {
         let claude = login_command("claude-code", cli, &isolated(dir)).unwrap();
         assert_eq!(claude.args, ["auth", "login"]);
         assert_eq!(env_of(&claude.env, "CLAUDE_CONFIG_DIR"), Some("/p/acct"));
+    }
+
+    #[test]
+    fn named_codex_never_inherits_a_terminal_access_token() {
+        let p = isolated(Path::new("/fixture"));
+        let mut l = launch("npx", &[]);
+        l.env
+            .push(("CODEX_ACCESS_TOKEN".into(), "synthetic".into()));
+        isolate("codex", &mut l, &p);
+        assert!(env_of(&l.env, "CODEX_ACCESS_TOKEN").is_none());
+        assert!(l.env_remove.iter().any(|k| k == "CODEX_ACCESS_TOKEN"));
+        let cli = Path::new("/fictional/codex");
+        for command in [
+            login_command("codex", cli, &p),
+            logout_command("codex", cli, &p),
+        ] {
+            assert!(
+                command
+                    .unwrap()
+                    .env_remove
+                    .iter()
+                    .any(|k| k == "CODEX_ACCESS_TOKEN")
+            );
+        }
+        assert!(
+            !login_command("antigravity", cli, &p)
+                .unwrap()
+                .env_remove
+                .iter()
+                .any(|k| k == "CODEX_ACCESS_TOKEN")
+        );
     }
 
     #[test]

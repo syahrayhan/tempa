@@ -231,6 +231,7 @@ impl Workspace {
                     // A (re)started agent first tries to bring the thread's
                     // stored native session back, so the turn need not hand
                     // the whole thread over again.
+                    let _profile_use = engine.preflight_supported_prompt(&turn_choice)?;
                     let mut native_alive = native_alive;
                     let bound_quota = needs_connection
                         .then(|| account_quota::LiveQuota::bind(&turn_choice, &engine))
