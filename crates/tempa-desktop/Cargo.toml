@@ -30,6 +30,7 @@ tempa-terminal.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 log.workspace = true
 time = "0.3"
 url = "2"
@@ -42,7 +43,7 @@ gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67
 wry = "0.57.3"
 # Decode and compare the native preview viewport in memory.
 futures-lite = "2"
-image = { version = "0.25", default-features = false, features = ["tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["tiff"] }
 smallvec = "1"
 
 # Apple's read-only accessibility display preference and change notification.

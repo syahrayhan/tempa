@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Tempa — Heat Bend</title>
+  <defs>
+    <linearGradient id="heat" x1="0%" y1="100%" x2="100%" y2="0%" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#e95318"/>
+      <stop offset=".53" stop-color="#ff8137"/>
+      <stop offset="1" stop-color="#ffc07a"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="#181614"/>
+  <path fill="url(#heat)" d="M106 42 95 63 77 62C67 61 65 69 59 79 52 91 41 98 27 97l-10-1 9-18 8-1c8-1 11-5 15-13l6-13C62 36 74 28 89 29l13 1c6 1 8 6 4 12Z"/>
+  <path fill="#ffd29d" d="M55 52c7-16 19-24 34-23l13 1c6 1 8 6 4 12l-4 8-16-2c-13-2-23 1-31 4Z"/>
+  <path fill="#e95318" d="m17 96 9-18 8-1c9-1 12-7 17-18-3 14-8 31-17 37-6 2-12 1-17 0Z"/>
+  <path fill="#ffc17b" opacity=".48" d="M51 80c5-8 8-17 13-20 4-3 9-4 15-3l15 2-2 4-15-1c-10-1-12 7-18 17-2 3-5 6-8 8Z"/>
+</svg>

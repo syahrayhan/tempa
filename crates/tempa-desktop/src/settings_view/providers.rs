@@ -355,7 +355,7 @@ impl SettingsView {
     }
 
     /// The saved binary override of provider `id`, if any.
-    fn binary_override(&self, id: &str) -> Option<String> {
+    pub(super) fn binary_override(&self, id: &str) -> Option<String> {
         self.settings
             .provider_overrides
             .iter()
@@ -472,7 +472,8 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                 }
-                this.auth.insert(insert_key, result);
+                this.auth.insert(insert_key.clone(), result);
+                this.maybe_check_release(&insert_key, cx);
                 cx.notify();
             });
         });
@@ -1001,6 +1002,7 @@ impl SettingsView {
             );
 
         let header = v_flex().child(header)
+            .children(self.release_controls(&agent.id, look, cx))
             .children(self.usage_details(&target, look, cx))
             .when(codex, |col| {
             let hint = if unavailable && cli.is_some() {
@@ -1342,6 +1344,7 @@ impl SettingsView {
         let no_installed_agents = !self.sign_in_only && installed == 0;
         let body = v_flex()
             .gap_3()
+            .when(!self.sign_in_only, |col| col.child(self.auto_release_control(&look, cx)))
             .when(!self.sign_in_only && installed > 0, |col| col.child(
                 v_flex().px_0p5().gap_1()
                     .child(div().text_sm().font_medium().child(format!(
