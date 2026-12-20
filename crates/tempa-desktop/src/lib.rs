@@ -2,10 +2,12 @@
 
 use gpui_kit::gpui::{App, SystemNotification};
 
+mod attachment_preview;
 pub mod browser_view;
 pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
+mod keybindings;
 mod motion;
 pub mod onboarding;
 pub mod pr_view;
@@ -17,8 +19,8 @@ pub mod theme;
 mod working_copy;
 pub mod workspace;
 
-/// Posts a notification from the app process, so macOS shows Tempa's own icon
-/// instead of the one belonging to `osascript`.
+/// Posts from Tempa itself on macOS so Notification Center can use the app
+/// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.
 pub(crate) fn notify_desktop(
     cx: &mut App,
     engine: &tempa_engine::Engine,

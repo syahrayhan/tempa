@@ -2,6 +2,7 @@
 //! provider configurations stored in the SQLite `kv` table.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use tempa_acp::AgentLaunch;
 use tempa_core::ProjectId;
 
@@ -422,6 +423,8 @@ pub struct AppSettings {
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
     pub quit_shortcut: QuitShortcut,
+    /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
+    pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
     pub queue_follow_ups: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
@@ -461,6 +464,8 @@ pub struct AppSettings {
     pub notification_sound: bool,
     pub power_profile: PowerProfile,
     // Integrations
+    /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
+    pub check_provider_releases: bool,
     pub provider_overrides: Vec<ProviderOverride>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
@@ -493,6 +498,7 @@ impl Default for AppSettings {
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
             quit_shortcut: QuitShortcut::default(),
+            keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
             check_after_turn: true,
@@ -517,6 +523,7 @@ impl Default for AppSettings {
             desktop_notifications: true,
             notification_sound: true,
             power_profile: PowerProfile::default(),
+            check_provider_releases: false,
             provider_overrides: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,

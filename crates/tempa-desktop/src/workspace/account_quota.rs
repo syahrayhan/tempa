@@ -3,14 +3,16 @@ use super::*;
 use std::sync::Arc;
 use tempa_acp::{AccountQuotaError, AccountQuotaSnapshot};
 use tempa_engine::ProviderAccount;
+use time::OffsetDateTime;
 
 pub(super) struct LiveQuota {
     account: ProviderAccount,
     dir: std::path::PathBuf,
     guard: Arc<std::fs::File>,
-    loading: bool,
+    pub(super) loading: bool,
     expanded: bool,
-    error: Option<AccountQuotaError>,
+    pub(super) error: Option<AccountQuotaError>,
+    pub(super) checked_at: Option<OffsetDateTime>,
 }
 
 impl LiveQuota {
@@ -54,7 +56,12 @@ impl LiveQuota {
             loading: false,
             expanded: false,
             error: None,
+            checked_at: None,
         })
+    }
+
+    pub(super) fn current(&self, choice: &AgentChoice) -> bool {
+        self.matches(choice) && same_dir(&self.guard, &self.dir)
     }
 
     fn matches(&self, choice: &AgentChoice) -> bool {
@@ -233,13 +240,22 @@ impl Workspace {
             return;
         };
         let key = turn::live_key(&open.thread.id, choice);
+        self.refresh_bound_quota(key, true, cx);
+    }
+
+    pub(super) fn refresh_bound_quota(
+        &mut self,
+        key: String,
+        expand: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(live) = self.live.get_mut(&key) else {
             return;
         };
         let Some(binding) = live.quota.as_mut() else {
             return;
         };
-        if !binding.matches(choice)
+        if !self.agents.iter().any(|choice| binding.current(choice))
             || binding.loading
             || live.native.is_none()
             || !live.connection.can_read_account_quota()
@@ -254,7 +270,7 @@ impl Workspace {
         let guard = binding.guard.clone();
         let connection = live.connection.clone();
         binding.loading = true;
-        binding.expanded = true;
+        binding.expanded |= expand;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -286,6 +302,7 @@ impl Workspace {
                     && let Some(binding) = live.quota.as_mut()
                 {
                     binding.loading = false;
+                    binding.checked_at = Some(OffsetDateTime::now_utc());
                     binding.error = result.err();
                     cx.notify();
                 }

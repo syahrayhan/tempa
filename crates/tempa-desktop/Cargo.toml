@@ -30,6 +30,7 @@ tempa-terminal.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 log.workspace = true
 time = "0.3"
 url = "2"
@@ -41,13 +42,17 @@ url = "2"
 gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5" }
 wry = "0.57.3"
 raw-window-handle = "0.6"
+# Decode and compare the native preview viewport in memory.
+futures-lite = "2"
+image = { version = "0.25.10", default-features = false, features = ["tiff"] }
+smallvec = "1"
 
 # Apple's read-only accessibility display preference and change notification.
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "block2"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld", "WKFrameInfo", "WKWebView", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSImage", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification", "NSOperation", "NSString", "NSURL", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebView", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

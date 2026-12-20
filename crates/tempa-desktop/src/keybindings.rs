@@ -1,0 +1,452 @@
+//! The action allowlist and GPUI bindings shared by startup and the shortcut editor.
+use std::collections::BTreeMap;
+
+use gpui_kit::component::input as edit;
+use gpui_kit::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction,
+    Unbind,
+};
+
+use crate::workspace::{
+    CloseWindow, KEY_CONTEXT, MinimizeWindow, NewChat, OpenCommandPalette, OpenSettings, QuitApp,
+    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
+    ToggleTerminal, ZoomWindow,
+};
+
+pub(crate) type Overrides = BTreeMap<String, Option<String>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Shortcut {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default: &'static str,
+    pub action: &'static dyn Action,
+}
+
+pub(crate) const SHORTCUTS: &[Shortcut] = &[
+    Shortcut {
+        id: "chat.new",
+        label: "New Chat",
+        default: "mod-n",
+        action: &NewChat,
+    },
+    Shortcut {
+        id: "app.commandPalette",
+        label: "Command Palette",
+        default: "mod-k",
+        action: &OpenCommandPalette,
+    },
+    Shortcut {
+        id: "app.settings",
+        label: "Settings",
+        default: "mod-,",
+        action: &OpenSettings,
+    },
+    Shortcut {
+        id: "view.sidebar",
+        label: "Toggle Sidebar",
+        default: "mod-\\",
+        action: &ToggleSidebar,
+    },
+    Shortcut {
+        id: "view.files",
+        label: "Toggle File Explorer",
+        default: "mod-b",
+        action: &ToggleFileExplorer,
+    },
+    Shortcut {
+        id: "view.terminal",
+        label: "Toggle Terminal",
+        default: "mod-j",
+        action: &ToggleTerminal,
+    },
+    Shortcut {
+        id: "view.browser",
+        label: "Toggle Browser",
+        default: "mod-shift-b",
+        action: &ToggleBrowser,
+    },
+    Shortcut {
+        id: "view.sideChat",
+        label: "Toggle Side Chat",
+        default: "mod-;",
+        action: &ToggleSideChat,
+    },
+    Shortcut {
+        id: "view.appearance",
+        label: "Toggle Appearance",
+        default: "mod-shift-l",
+        action: &ToggleAppearance,
+    },
+];
+
+pub(crate) const fn primary_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    }
+}
+
+const fn primary_modifier() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    }
+}
+
+pub(crate) const fn quit_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-q"
+    } else {
+        "ctrl-q"
+    }
+}
+
+fn native_chord(chord: &str) -> String {
+    format!(
+        "{}-{}",
+        primary_modifier(),
+        chord.strip_prefix("mod-").unwrap_or(chord)
+    )
+}
+
+pub(crate) fn display_chord(chord: &str) -> String {
+    let other = chord.strip_prefix("mod-").unwrap_or(chord);
+    let (shift, key) = other
+        .strip_prefix("shift-")
+        .map_or(("", other), |key| ("Shift+", key));
+    format!("{}+{shift}{}", primary_label(), key.to_ascii_uppercase())
+}
+
+impl Shortcut {
+    pub(crate) fn matches(self, query: &str, current: Option<&str>) -> bool {
+        query.split_whitespace().all(|term| {
+            self.label.to_ascii_lowercase().contains(term)
+                || self.id.to_ascii_lowercase().contains(term)
+                || display_chord(self.default)
+                    .to_ascii_lowercase()
+                    .contains(term)
+                || current.is_some_and(|key| display_chord(key).to_ascii_lowercase().contains(term))
+                || (current.is_none() && "unassigned".contains(term))
+        })
+    }
+}
+
+fn valid_shape(chord: &str) -> bool {
+    let Some(rest) = chord.strip_prefix("mod-") else {
+        return false;
+    };
+    let key = rest.strip_prefix("shift-").unwrap_or(rest);
+    (key.len() == 1
+        && (key.as_bytes()[0].is_ascii_lowercase()
+            || key.as_bytes()[0].is_ascii_digit()
+            || key.as_bytes()[0].is_ascii_punctuation()))
+        || key.strip_prefix('f').is_some_and(|n| {
+            n.parse::<u8>()
+                .ok()
+                .is_some_and(|n| (1..=24).contains(&n) && format!("f{n}") == key)
+        })
+}
+
+pub(crate) fn capture(keystroke: &Keystroke) -> Result<String, &'static str> {
+    let mods = keystroke.modifiers;
+    let allowed_modifier = if cfg!(target_os = "macos") {
+        mods.platform && !mods.control
+    } else {
+        mods.control && !mods.platform
+    };
+    if !allowed_modifier || mods.alt || mods.function {
+        return Err("Use the main modifier shown above, optionally with Shift.");
+    }
+    let key = keystroke.key.to_ascii_lowercase();
+    let chord = format!("mod-{}{key}", if mods.shift { "shift-" } else { "" });
+    if !valid_shape(&chord) {
+        return Err("Choose a letter, number, punctuation key, or function key.");
+    }
+    Ok(chord)
+}
+
+// App/system and native text editing keys can exist outside GPUI's keymap.
+const RESERVED: &[&str] = &[
+    "mod-a",
+    "mod-c",
+    "mod-v",
+    "mod-x",
+    "mod-z",
+    "mod-shift-z",
+    "mod-y",
+    "mod-f",
+    "mod-q",
+    "mod-w",
+    "mod-m",
+    "mod-h",
+    "mod-shift-c",
+    "mod-shift-v",
+    "mod-`",
+];
+// GPUI reports shifted symbols on macOS without retaining `Shift` (e.g. `#`).
+const MAC_RESERVED: &[&str] = &[
+    "mod-shift-3",
+    "mod-shift-4",
+    "mod-shift-5",
+    "mod-shift-6",
+    "mod-shift-`",
+    "mod-#",
+    "mod-$",
+    "mod-%",
+    "mod-^",
+    "mod-~",
+];
+
+const TERMINAL_CONTEXT: &str = "TempaTerminal";
+
+fn has_context(binding: &KeyBinding, name: &str) -> bool {
+    matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(id)) if id.as_ref() == name)
+}
+
+fn owned(binding: &KeyBinding) -> bool {
+    (has_context(binding, KEY_CONTEXT)
+        && SHORTCUTS
+            .iter()
+            .any(|item| item.action.partial_eq(binding.action())))
+        || (has_context(binding, TERMINAL_CONTEXT)
+            && binding
+                .action()
+                .as_any()
+                .downcast_ref::<Unbind>()
+                .is_some_and(|unbind| {
+                    SHORTCUTS
+                        .iter()
+                        .any(|item| item.action.name() == unbind.0.as_ref())
+                }))
+}
+
+fn terminal_guard(item: Shortcut, chord: &str, cx: &App) -> Option<KeyBinding> {
+    KeyBinding::load(
+        chord,
+        Box::new(Unbind(item.action.name().into())),
+        Some(
+            KeyBindingContextPredicate::parse(TERMINAL_CONTEXT)
+                .unwrap()
+                .into(),
+        ),
+        false,
+        None,
+        cx,
+    )
+    .ok()
+}
+
+fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
+    if !valid_shape(chord) {
+        return Some("That key combination is not supported.".into());
+    }
+    if RESERVED.contains(&chord) || (cfg!(target_os = "macos") && MAC_RESERVED.contains(&chord)) {
+        return Some(
+            "That combination is reserved for editing, the terminal, or the system.".into(),
+        );
+    }
+    let key = Keystroke::parse_with_os(&native_chord(chord), cx.platform_info().os).ok()?;
+    let bindings = cx.key_bindings();
+    let keymap = bindings.borrow();
+    // Every configurable action shares the Tempa workspace. A known local editor,
+    // menu, or input binding can be a descendant of it. Refuse overlaps rather than
+    // relying on dispatch precedence or replacing the existing local behavior.
+    keymap
+        .bindings()
+        .find(|binding| {
+            !owned(binding)
+                && binding
+                    .match_keystrokes(std::slice::from_ref(&key))
+                    .is_some()
+        })
+        .map(|binding| {
+            let scope = binding.predicate().map_or_else(
+                || "the app".to_owned(),
+                |context| match context.to_string().as_str() {
+                    "Input" | "Textarea" => "text inputs".to_owned(),
+                    "TempaTerminal" => "the terminal".to_owned(),
+                    _ => "another input context".to_owned(),
+                },
+            );
+            format!("That combination is already used in {scope}.")
+        })
+}
+
+/// Resolves a persisted map defensively, without letting an invalid hand edit or a
+/// new upstream default create two actions on the same shortcut. Preserve known
+/// defaults, then drop conflicting customizations back to their own defaults.
+pub(crate) fn effective<'a>(
+    overrides: &'a Overrides,
+    cx: &App,
+) -> BTreeMap<&'static str, Option<&'a str>> {
+    let mut keys: BTreeMap<_, _> = SHORTCUTS
+        .iter()
+        .map(|item| {
+            let chord = match overrides.get(item.id) {
+                Some(None) => None,
+                Some(Some(chord))
+                    if chord == item.default || reserved_reason(chord, cx).is_none() =>
+                {
+                    Some(chord.as_str())
+                }
+                _ => Some(item.default),
+            };
+            (item.id, chord)
+        })
+        .collect();
+    loop {
+        let conflicts: Vec<_> = SHORTCUTS
+            .iter()
+            .filter(|item| {
+                let Some(key) = keys[item.id] else {
+                    return false;
+                };
+                key != item.default
+                    && keys
+                        .iter()
+                        .any(|(&id, &other)| id != item.id && other == Some(key))
+            })
+            .collect();
+        if conflicts.is_empty() {
+            return keys;
+        }
+        for item in conflicts {
+            keys.insert(item.id, Some(item.default));
+        }
+    }
+}
+
+pub(crate) fn validate(
+    item: Shortcut,
+    chord: &str,
+    overrides: &Overrides,
+    cx: &App,
+) -> Result<(), String> {
+    if chord != item.default
+        && let Some(reason) = reserved_reason(chord, cx)
+    {
+        return Err(reason);
+    }
+    let keys = effective(overrides, cx);
+    if let Some(other) = SHORTCUTS
+        .iter()
+        .find(|other| other.id != item.id && keys[other.id] == Some(chord))
+    {
+        return Err(format!(
+            "{} is assigned to {} in the workspace. Unassign or change it there first.",
+            display_chord(chord),
+            other.label
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces only our actions and the guards we add for them. Preserve component
+/// and user-intact terminal/editing bindings, their precedence order and metadata.
+pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
+    let keys = effective(overrides, cx);
+    let keymap = cx.key_bindings();
+    let mut bindings: Vec<_> = keymap
+        .borrow()
+        .bindings()
+        .filter(|binding| !owned(binding))
+        .cloned()
+        .collect();
+    let workspace: std::rc::Rc<_> = KeyBindingContextPredicate::parse(KEY_CONTEXT)
+        .unwrap()
+        .into();
+    for item in SHORTCUTS {
+        let Some(chord) = keys[item.id] else { continue };
+        let chord_string = native_chord(chord);
+        if let Ok(binding) = KeyBinding::load(
+            &chord_string,
+            item.action.boxed_clone(),
+            Some(workspace.clone()),
+            false,
+            None,
+            cx,
+        ) {
+            bindings.push(binding);
+        }
+        // On Ctrl platforms a remap could consume readline, shell or editor keys
+        // that a terminal handles as raw input. Only mask our changed action there.
+        if cfg!(not(target_os = "macos")) && chord != item.default {
+            bindings.extend(terminal_guard(*item, &chord_string, cx));
+        }
+    }
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
+    refresh_menus(cx);
+}
+
+fn refresh_menus(cx: &App) {
+    cx.set_menus(vec![
+        Menu::new("Tempa").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Tempa", QuitApp),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Chat", NewChat),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
+            MenuItem::action("Toggle Terminal", ToggleTerminal),
+            MenuItem::action("Toggle Browser", ToggleBrowser),
+            MenuItem::action("Command Palette", OpenCommandPalette),
+            MenuItem::action("Toggle Appearance", ToggleAppearance),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", MinimizeWindow),
+            MenuItem::action("Zoom", ZoomWindow),
+        ]),
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{KeyContext, Keymap, TestAppContext};
+
+    #[gpui_kit::test]
+    fn terminal_guard_preserves_shell_input_without_removing_workspace_hints(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| {
+            let target = SHORTCUTS[0];
+            // Compile and verify the Ctrl-platform rule even on macOS CI.
+            let key = Keystroke::parse("ctrl-shift-r").unwrap();
+            let workspace = KeyContext::parse(KEY_CONTEXT).unwrap();
+            let terminal = KeyContext::parse(TERMINAL_CONTEXT).unwrap();
+            let input = KeyBinding::new("ctrl-shift-r", edit::Paste, Some(TERMINAL_CONTEXT));
+            let keymap = Keymap::new(vec![
+                input,
+                KeyBinding::new("ctrl-shift-r", NewChat, Some(KEY_CONTEXT)),
+                terminal_guard(target, "ctrl-shift-r", app).unwrap(),
+            ]);
+            let keys = [key];
+            let (app_bindings, _) =
+                keymap.bindings_for_input(&keys, std::slice::from_ref(&workspace));
+            assert!(app_bindings[0].action().partial_eq(&NewChat));
+            let (terminal_bindings, _) = keymap.bindings_for_input(&keys, &[workspace, terminal]);
+            assert_eq!(terminal_bindings.len(), 1);
+            assert!(terminal_bindings[0].action().partial_eq(&edit::Paste));
+            assert_eq!(keymap.bindings_for_action(&NewChat).count(), 1);
+        });
+    }
+}

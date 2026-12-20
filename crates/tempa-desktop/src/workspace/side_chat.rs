@@ -43,8 +43,8 @@ impl SideChat {
 }
 
 impl Workspace {
-    /// Cmd+; (Ctrl+; elsewhere): shows or hides the side chat of the open
-    /// thread. Hiding keeps the conversation; the panel's close button ends it.
+    /// Shows or hides the side chat of the open thread. Hiding keeps the
+    /// conversation; the panel's close button ends it.
     pub(super) fn toggle_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_dock_tab(RightDockTab::SideChat, window, cx);
     }

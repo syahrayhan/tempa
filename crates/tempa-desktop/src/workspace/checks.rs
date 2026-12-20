@@ -457,7 +457,7 @@ mod tests {
     /// The fixture's actual analyzer can replace the CI shell stand-in on a machine
     /// with the Dart SDK. Both variants enter through the same on-screen controls.
     #[gpui_kit::test]
-    fn check_problem_opens_the_reported_position_and_clears_on_rerun(
+    fn check_problem_opens_the_worktree_file_and_review_shows_the_rerun_fix(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use gpui_kit::{base::Root, test::TestWindowExt as _};
@@ -465,8 +465,8 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("lib")).unwrap();
-        let file = root.path().join("lib/main.dart");
-        std::fs::write(&file, SOURCE).unwrap();
+        let main_file = root.path().join("lib/main.dart");
+        std::fs::write(&main_file, SOURCE).unwrap();
         std::fs::write(
             root.path().join("pubspec.yaml"),
             include_str!("../../../../examples/flutter-check/pubspec.yaml"),
@@ -479,11 +479,45 @@ mod tests {
             serde_json::json!({"scripts":{"check":script}}).to_string()
         };
         std::fs::write(root.path().join("tempa.json"), config).unwrap();
+        std::fs::write(
+            root.path().join(".gitignore"),
+            ".dart_tool/\npubspec.lock\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(root.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "--quiet", "--template=", "-b", "main"]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Tempa Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "Seed check fixture",
+        ]);
         let engine = Engine::open(data.path()).unwrap();
         let project = engine.add_project(root.path()).unwrap();
         let thread = engine
-            .create_thread(&project.id, "Check fixture", Isolation::ProjectRoot)
+            .create_thread(&project.id, "Check fixture", Isolation::Worktree)
             .unwrap();
+        let workdir = engine.workdir_of(&thread.id).unwrap();
+        assert_ne!(workdir, root.path().canonicalize().unwrap());
+        let file = workdir.join("lib/main.dart");
         for agent in engine.workspace_agents() {
             engine
                 .store()
@@ -520,16 +554,29 @@ mod tests {
             w.click("scripts-allow", app);
         });
         frame!(w, app, w.click("check-start", app));
-        frame!(w, app, w.click(("check-problem", 0usize), app));
+        frame!(w, app, {
+            let state = view.read(app);
+            let Some(CheckView::Done(failed)) = state.checks.get(&thread.id) else {
+                panic!("the first check must report the analyzer failure");
+            };
+            assert!(!failed.passed);
+            assert_eq!(failed.workdir, workdir);
+            let [problem] = failed.problems.as_slice() else {
+                panic!("expected one diagnostic: {:?}", failed.problems);
+            };
+            assert_eq!(problem.path, "lib/main.dart");
+            assert_eq!((problem.line, problem.column), (2, 9));
+            w.click(("check-problem", 0usize), app);
+        });
         frame!(w, app, {
             assert!(w.try_find("file-edit-save").is_some());
-            w.input("null); //", app);
+            w.input("'hello'); //", app);
         });
         frame!(w, app, w.click("file-edit-save", app));
         frame!(w, app, {
             assert_eq!(
                 std::fs::read_to_string(&file).unwrap(),
-                SOURCE.replace("print(missingName)", "print(null); //missingName)")
+                SOURCE.replace("print(missingName)", "print('hello'); //missingName)")
             );
             w.click("check-again", app);
         });
@@ -538,7 +585,34 @@ mod tests {
             assert!(
                 matches!(view.read(app).checks.get(&thread.id), Some(CheckView::Done(outcome)) if outcome.passed)
             );
+            w.click("open-palette", app);
         });
+        frame!(w, app, w.input("Open Diff Review", app));
+        frame!(w, app, {
+            assert_eq!(
+                w.find(("palette-row", 0usize)).label(),
+                Some("Open Diff Review")
+            );
+            w.click(("palette-row", 0usize), app);
+        });
+        frame!(w, app, {
+            assert!(w.try_find("review-back").is_some(), "Review must be open");
+            w.click("review-file:lib/main.dart", app);
+        });
+        frame!(w, app, {
+            assert!(
+                w.try_find("review-edit").is_some(),
+                "the selected diff must load"
+            );
+            let diff = view.read(app).engine.diff(&thread.id).unwrap();
+            assert!(diff.contains("-  print(missingName);"), "{diff}");
+            assert!(
+                diff.contains("+  print('hello'); //missingName);"),
+                "{diff}"
+            );
+            assert_eq!(diff.matches("diff --git ").count(), 1, "{diff}");
+        });
+        assert_eq!(std::fs::read_to_string(main_file).unwrap(), SOURCE);
     }
 
     #[test]
