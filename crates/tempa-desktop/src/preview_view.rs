@@ -1,8 +1,8 @@
 //! A rich preview panel for one file: images, rendered Markdown, offline HTML,
-//! Mermaid sources with a browser hand-off, extracted document text (macOS),
-//! bounded tables and static notebooks, and plain code. The owner handles
-//! `MentionFile` and `Close`.
+//! native Mermaid flowcharts, extracted document text (macOS), bounded tables,
+//! and static notebooks. The owner handles the preview’s events.
 
+mod mermaid;
 mod offline_html;
 mod rich_data;
 mod static_svg;
@@ -12,9 +12,7 @@ mod native;
 
 use crate::motion::Button;
 use std::collections::HashSet;
-use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
-use std::hash::{Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,9 +40,6 @@ const TEXT_BYTES: u64 = 128 * 1024;
 const TEXT_LINES: usize = 600;
 /// Zoom factors the image toolbar steps through (1.0 is actual size).
 const ZOOM_STEPS: [f32; 9] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
-/// Pinned: the Mermaid viewer page loads the library from this CDN.
-const MERMAID_MODULE: &str = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-
 /// Events a [`PreviewView`] emits for its owner.
 #[derive(Clone, Debug)]
 pub enum PreviewEvent {
@@ -171,7 +166,7 @@ enum Content {
     },
     Html(offline_html::Html),
     Mermaid {
-        source: String,
+        diagram: Result<Arc<mermaid::Scene>, mermaid::Problem>,
         summary: MermaidSummary,
         body: TextBody,
     },
@@ -194,6 +189,7 @@ pub struct PreviewView {
     file_size: Option<u64>,
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
+    mermaid_source: bool,
     /// Image zoom factor; `None` fits the image to the panel.
     zoom: Option<f32>,
     /// Result of the last open-in-browser or open-externally action.
@@ -220,6 +216,7 @@ impl PreviewView {
             content: Content::Loading,
             file_size: None,
             markdown_source: false,
+            mermaid_source: false,
             zoom: None,
             status: None,
             revision: 0,
@@ -246,6 +243,7 @@ impl PreviewView {
         self.content = Content::Loading;
         self.file_size = None;
         self.zoom = None;
+        self.mermaid_source = false;
         self.status = None;
         self.pdf_loading = false;
         self.revision += 1;
@@ -284,7 +282,7 @@ impl PreviewView {
 
     /// `path` relative to the root with `/` separators, or the full path outside it.
     fn mention_path(&self) -> Option<String> {
-        if self.kind == PreviewKind::Html {
+        if matches!(self.kind, PreviewKind::Html | PreviewKind::Mermaid) {
             return None;
         }
         let path = self.path.as_ref()?;
@@ -295,26 +293,13 @@ impl PreviewView {
     /// Opens the file with the system handler and reports the outcome in the toolbar.
     fn open_system(&mut self, label: &'static str, cx: &mut Context<Self>) {
         // An old toolbar callback must not hand off a newly-opened HTML file.
-        if self.kind == PreviewKind::Html {
+        if matches!(self.kind, PreviewKind::Html | PreviewKind::Mermaid) {
             return;
         }
         let Some(path) = self.path.clone() else {
             return;
         };
         self.run_open(label, move || Ok(path), cx);
-    }
-
-    /// Writes the Mermaid viewer page and opens it in the default browser.
-    fn render_mermaid_in_browser(&mut self, cx: &mut Context<Self>) {
-        let Content::Mermaid { source, .. } = &self.content else {
-            return;
-        };
-        let source = source.clone();
-        self.run_open(
-            "Opened diagram in browser",
-            move || write_mermaid_page(&source),
-            cx,
-        );
     }
 
     /// Runs `target` then the system opener on the background executor.
@@ -426,6 +411,7 @@ impl PreviewView {
                         | PreviewKind::Notebook
                         | PreviewKind::Svg
                         | PreviewKind::Archive
+                        | PreviewKind::Mermaid
                 ),
                 |header| {
                     header.child(
@@ -569,27 +555,37 @@ impl PreviewView {
                         )),
                     );
             }
-            Content::Mermaid { summary, .. } => {
+            Content::Mermaid { diagram: Ok(_), .. } => {
+                let is_source = self.mermaid_source;
+                let mode = |id: &'static str, label: &'static str, active: bool| {
+                    let button = Button::new(id).small().label(label);
+                    if active {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    }
+                };
                 bar = bar
                     .child(
-                        Button::new("preview-mermaid-browser")
-                            .primary()
-                            .small()
-                            .icon(IconName::Globe)
-                            .label("Render in Browser")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.render_mermaid_in_browser(cx)),
-                            ),
+                        mode("preview-mermaid-rendered", "Diagram", !is_source).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.mermaid_source = false;
+                                cx.notify();
+                            }),
+                        ),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child(summary.describe()),
+                        mode("preview-mermaid-source", "Source", is_source).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.mermaid_source = true;
+                                cx.notify();
+                            },
+                        )),
                     );
             }
+            Content::Mermaid {
+                diagram: Err(_), ..
+            } => {}
             Content::Document { .. } => {
                 bar = bar.child(
                     Button::new("preview-document-open")
@@ -683,6 +679,7 @@ impl PreviewView {
     }
 
     fn render_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::base::TestSupportExt as _;
         let mono = cx.theme().mono_font_family.clone();
         match &self.content {
             Content::Loading => centered("Loading\u{2026}", palette),
@@ -730,25 +727,39 @@ impl PreviewView {
             }
             Content::Html(html) => html.render(palette, cx),
             Content::Code(body) => render_lines(body, palette, mono),
-            Content::Mermaid { summary, body, .. } => v_flex()
-                .child(
-                    v_flex()
-                        .mx_4()
-                        .mt_4()
-                        .p_4()
-                        .gap_1p5()
-                        .rounded(cx.theme().radius)
-                        .bg(palette.surface)
-                        .child(div().text_sm().font_medium().child(summary.diagram.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.text_secondary)
-                                .child(summary.describe()),
-                        ),
-                )
-                .child(render_lines(body, palette, mono))
-                .into_any_element(),
+            Content::Mermaid {
+                diagram,
+                summary,
+                body,
+            } => match diagram {
+                Ok(scene) if !self.mermaid_source => mermaid::render(scene, palette),
+                Ok(_) => div()
+                    .id("preview-mermaid-source-body")
+                    .test_support()
+                    .child(render_lines(body, palette, mono))
+                    .into_any_element(),
+                Err(reason) => v_flex()
+                    .child(
+                        v_flex()
+                            .id("preview-mermaid-unsupported")
+                            .test_support()
+                            .mx_4()
+                            .mt_4()
+                            .p_4()
+                            .gap_1p5()
+                            .rounded(cx.theme().radius)
+                            .bg(palette.surface)
+                            .child(div().text_sm().font_medium().child("Source only"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("{reason} {}", summary.describe())),
+                            ),
+                    )
+                    .child(render_lines(body, palette, mono))
+                    .into_any_element(),
+            },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
             Content::Archive(archive) => render_archive(archive, palette, mono, cx),
@@ -1012,9 +1023,9 @@ fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
             read_text(path).map(|(text, cut)| Content::Html(offline_html::parse(&text, cut)))
         }
         PreviewKind::Mermaid => read_text(path).map(|(text, cut)| Content::Mermaid {
+            diagram: mermaid::compile(&text, cut),
             summary: mermaid_summary(&text),
             body: text_body(&text, cut),
-            source: text,
         }),
         PreviewKind::Document => Ok(load_document(path)),
         PreviewKind::Table => {
@@ -1273,31 +1284,6 @@ fn open_path(path: &Path) -> Result<(), String> {
     } else {
         Err(format!("opener exited with {status}"))
     }
-}
-
-/// A standalone page that renders `source` with Mermaid. The library comes from a CDN,
-/// so the page needs network access when opened.
-fn mermaid_page(source: &str) -> String {
-    let escaped = source
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Mermaid preview</title>\n\
-         <style>body{{margin:0;padding:24px;font-family:system-ui,sans-serif;background:#fff}}\
-         .mermaid{{display:flex;justify-content:center}}</style></head>\n\
-         <body><pre class=\"mermaid\">\n{escaped}\n</pre>\n\
-         <script type=\"module\">import mermaid from \"{MERMAID_MODULE}\";\
-         mermaid.initialize({{startOnLoad:true}});</script></body></html>\n"
-    )
-}
-
-fn write_mermaid_page(source: &str) -> Result<PathBuf, String> {
-    let mut hasher = DefaultHasher::new();
-    source.hash(&mut hasher);
-    let path = std::env::temp_dir().join(format!("tempa-mermaid-{:x}.html", hasher.finish()));
-    std::fs::write(&path, mermaid_page(source)).map_err(|e| format!("write failed: {e}"))?;
-    Ok(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -1782,6 +1768,92 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
+    #[gpui_kit::test]
+    fn files_render_mermaid_shapes_and_offer_inert_source_fallback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::workspace::Workspace;
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+        use tempa_engine::{Engine, Isolation};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let flow = "flowchart TD\nA([Start]) --> B{Ready?}\nB -->|Yes| C[Done]\n";
+        let unsupported = "sequenceDiagram\nAlice->>Bob: Only source\n";
+        let flow_path = folder.path().join("flow.mmd");
+        let source_path = folder.path().join("messages.mermaid");
+        std::fs::write(&flow_path, flow).unwrap();
+        std::fs::write(&source_path, unsupported).unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Diagram fixture", Isolation::ProjectRoot)
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings.default_provider_id = Some("tempa-demo".into());
+        engine.save_settings(&settings).unwrap();
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    "{}",
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let checked = engine.clone();
+        let frame = cx.open_window(size(px(1320.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            Root::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.click("toggle-explorer", cx);
+            window.click("file-row-flow.mmd", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-diagram").visible());
+            let start = window.find("preview-mermaid-node-0");
+            let finish = window.find("preview-mermaid-node-2");
+            assert!(start.visible());
+            assert!(finish.visible());
+            assert!(start.bounds().size.width > px(60.));
+            assert!(start.bounds().origin.y < finish.bounds().origin.y);
+            assert!(window.find("preview-mermaid-edge-1").visible());
+            assert!(window.try_find("preview-mermaid-browser").is_none());
+            assert!(window.try_find("preview-external").is_none());
+            window.click("preview-mermaid-source", cx);
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-source-body").visible());
+            assert!(window.try_find("preview-mermaid-diagram").is_none());
+            window.click("preview-mermaid-rendered", cx);
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-diagram").visible());
+            window.click("preview-back", cx);
+            window.click("file-row-messages.mermaid", cx);
+            window.click("file-preview", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("preview-mermaid-unsupported").visible());
+            assert!(window.try_find("preview-mermaid-diagram").is_none());
+            assert!(window.try_find("preview-mermaid-browser").is_none());
+            assert!(window.try_find("preview-external").is_none());
+        })
+        .unwrap();
+        assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&flow_path).unwrap(), flow);
+        assert_eq!(std::fs::read_to_string(&source_path).unwrap(), unsupported);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn detects_kinds_by_extension() {
         for name in ["a.png", "a.jpg", "a.JPEG", "dir/a.gif", "a.webp", "a.BMP"] {
@@ -1856,14 +1928,6 @@ mod tests {
         assert_eq!(pie.diagram, "Pie chart");
         assert_eq!((pie.nodes, pie.edges, pie.statements), (None, None, 1));
         assert_eq!(mermaid_summary("hello\nworld").diagram, "Unknown");
-    }
-
-    #[test]
-    fn mermaid_page_escapes_source() {
-        let page = mermaid_page("graph TD\nA[\"<b>&\"] --> B");
-        assert!(page.contains("&lt;b&gt;&amp;"));
-        assert!(page.contains(MERMAID_MODULE));
-        assert!(!page.contains("<b>"));
     }
 
     #[test]
@@ -1983,10 +2047,13 @@ mod tests {
         std::fs::write(dir.join("d.mmd"), "graph TD\nA-->B\n").unwrap();
         match load(&dir.join("d.mmd"), PreviewKind::Mermaid).1 {
             Content::Mermaid {
-                summary, source, ..
+                summary,
+                body,
+                diagram,
             } => {
                 assert_eq!(summary.diagram, "Flowchart");
-                assert_eq!(source, "graph TD\nA-->B\n");
+                assert_eq!(body.lines, ["graph TD", "A-->B"]);
+                assert!(diagram.is_ok());
             }
             other => panic!("unexpected {other:?}"),
         }
