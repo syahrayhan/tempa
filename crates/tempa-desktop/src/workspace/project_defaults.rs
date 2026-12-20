@@ -595,7 +595,7 @@ mod tests {
                     let locator = sent.entries[0].locator.as_ref().unwrap();
                     assert!(matches!(
                         read_sent_preview(locator, &checkout),
-                        Ok(SentPreview::File { bytes: 12 })
+                        Ok(SentPreview::Rich(_))
                     ));
                     assert!(read_sent_preview(locator, &other_checkout).is_err());
                     let copied = engine

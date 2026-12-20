@@ -88,6 +88,7 @@ impl Workspace {
             state.set_value(joined, window, cx);
             state.focus(window, cx);
         });
+        self.schedule_composer_draft_save(cx);
     }
 
     /// The worktree's own app: the address its Run tab printed, else

@@ -289,6 +289,7 @@ impl Workspace {
             state.set_value(value, window, cx);
             state.focus(window, cx);
         });
+        self.schedule_composer_draft_save(cx);
         cx.notify();
     }
 
@@ -461,6 +462,7 @@ impl Workspace {
         let text = format!("{current}{gap}{} ", mention_ref(path));
         self.composer
             .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.schedule_composer_draft_save(cx);
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,6 +481,18 @@ impl Workspace {
                     SettingsEvent::Close => this.panel = Panel::Chat,
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
+                    }
+                    SettingsEvent::PortableAppearanceChanged(settings) => {
+                        this.settings
+                            .theme_preset
+                            .clone_from(&settings.theme_preset);
+                        this.settings.dark_mode = settings.dark_mode;
+                        this.settings.font_size = settings.font_size;
+                        this.settings.mono_font_size = settings.mono_font_size;
+                        this.settings.chat_width = settings.chat_width;
+                        this.settings.always_reduce_motion = settings.always_reduce_motion;
+                        this.settings.default_diff_layout = settings.default_diff_layout;
+                        this.transcript_scroll.remeasure();
                     }
                     SettingsEvent::KeybindingsChanged(keys) => {
                         crate::keybindings::install(keys, cx);
@@ -499,6 +513,8 @@ impl Workspace {
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        let recover_changed =
+            self.settings.recover_composer_drafts != settings.recover_composer_drafts;
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
@@ -512,6 +528,15 @@ impl Workspace {
         }
         self.transcript_scroll.remeasure();
         self.settings = settings;
+        if recover_changed {
+            self.flush_composer_draft(cx);
+            // Enabling recovery includes text already parked in other chats.
+            if self.settings.recover_composer_drafts {
+                for (id, draft) in &self.drafts {
+                    self.persist_composer_draft(id, draft.text.clone(), draft.reply.as_ref());
+                }
+            }
+        }
     }
 
     /// Widest the transcript and composer column may grow.

@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
 # Bundle Tempa.app and (by default) a DMG installer + SHA-256 checksum.
-# Usage: scripts/bundle-macos.sh [--dmg | --no-dmg]
+# Usage: scripts/bundle-macos.sh [--dmg | --no-dmg] [--debug (unsigned .app only)]
 # Env:   CODESIGN_IDENTITY  signing identity; when non-empty the app is signed.
 set -euo pipefail
 
 DMG_MODE="auto"
+PROFILE="release"
 for arg in "$@"; do
   case "$arg" in
     --dmg) DMG_MODE="on" ;;
     --no-dmg) DMG_MODE="off" ;;
+    --debug) PROFILE="debug" ;;
     *) echo "Unknown argument: $arg (use --dmg or --no-dmg)" >&2; exit 2 ;;
   esac
 done
 
+if [[ "$PROFILE" == "debug" ]]; then
+  if [[ "$DMG_MODE" == "on" || -n "${CODESIGN_IDENTITY:-}" ]]; then
+    echo "Debug bundles do not support DMG packaging or signing" >&2
+    exit 2
+  fi
+  DMG_MODE="off"
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUNDLE_DIR="$ROOT/target/release/bundle"
+BIN_DIR="$ROOT/target/$PROFILE"
+BUNDLE_DIR="$BIN_DIR/bundle"
 APP_DIR="$BUNDLE_DIR/Tempa.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
@@ -31,17 +42,21 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$ROOT/target/release/tempa" ]]; then
-  echo "Release binary missing; run: cargo build --release --locked --bin tempa --bin tempa-mock-agent" >&2
+if [[ ! -f "$BIN_DIR/tempa" ]]; then
+  if [[ "$PROFILE" == "release" ]]; then
+    echo "Release binary missing; run: cargo build --release --locked --bin tempa --bin tempa-mock-agent" >&2
+  else
+    echo "Debug binary missing; run: cargo build --locked --bin tempa --bin tempa-mock-agent" >&2
+  fi
   exit 1
 fi
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$RESOURCES"
 
-cp "$ROOT/target/release/tempa" "$MACOS/tempa"
-if [[ -f "$ROOT/target/release/tempa-mock-agent" ]]; then
-  cp "$ROOT/target/release/tempa-mock-agent" "$MACOS/tempa-mock-agent"
+cp "$BIN_DIR/tempa" "$MACOS/tempa"
+if [[ -f "$BIN_DIR/tempa-mock-agent" ]]; then
+  cp "$BIN_DIR/tempa-mock-agent" "$MACOS/tempa-mock-agent"
 fi
 cp "$ROOT/crates/tempa-desktop/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 

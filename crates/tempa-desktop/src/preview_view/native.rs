@@ -4,9 +4,9 @@ use super::{Content, PreviewKind};
 #[cfg(target_os = "macos")]
 use gpui_kit::{AppContext as _, Image, ImageFormat};
 use gpui_kit::{Context, Window};
-use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
+use std::{fs::File, path::Path};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -15,6 +15,7 @@ mod mac {
     use std::ffi::{CString, c_char, c_void};
     use std::io::Read;
     use std::os::unix::ffi::OsStrExt as _;
+    use std::ptr::NonNull;
 
     unsafe extern "C" {
         fn tempa_pdf_page(
@@ -28,11 +29,58 @@ mod mac {
         fn tempa_preview_free(ptr: *mut c_void);
         fn tempa_media_probe(path: *const c_char, video: i32, seconds: *mut f64) -> i32;
         fn tempa_media_sheet(view: *mut c_void, path: *const c_char) -> i32;
+        fn tempa_wav_make(bytes: *const u8, length: usize) -> *mut c_void;
+        fn tempa_wav_play(ptr: *mut c_void) -> i32;
+        fn tempa_wav_pause(ptr: *mut c_void);
+        fn tempa_wav_seek(ptr: *mut c_void, seconds: f64);
+        fn tempa_wav_state(
+            ptr: *mut c_void,
+            position: *mut f64,
+            duration: *mut f64,
+            playing: *mut i32,
+        );
+        fn tempa_wav_drop(ptr: *mut c_void);
     }
 
-    pub(super) fn pdf(path: &Path) -> Result<Content, String> {
+    // Kept on the UI entity, never transferred to a worker. Objective-C
+    // retains the player exactly once and copies the original PCM input.
+    pub(in crate::preview_view) struct WavPlayer(NonNull<c_void>);
+
+    impl WavPlayer {
+        pub(in crate::preview_view) fn new(bytes: &[u8]) -> Option<Self> {
+            // SAFETY: input is valid through this synchronous copy; a non-null
+            // pointer returns one retain to be consumed by Drop.
+            NonNull::new(unsafe { tempa_wav_make(bytes.as_ptr(), bytes.len()) }).map(Self)
+        }
+        pub(in crate::preview_view) fn state(&self) -> (f64, f64, bool) {
+            let (mut position, mut duration, mut playing) = (0., 0., 0);
+            // SAFETY: owned retained player and writable outputs.
+            unsafe { tempa_wav_state(self.0.as_ptr(), &mut position, &mut duration, &mut playing) };
+            (position, duration, playing != 0)
+        }
+        pub(in crate::preview_view) fn play(&self) -> bool {
+            // SAFETY: the retained player stays alive through the call.
+            unsafe { tempa_wav_play(self.0.as_ptr()) != 0 }
+        }
+        pub(in crate::preview_view) fn pause(&self) {
+            // SAFETY: the retained player stays alive through the call.
+            unsafe { tempa_wav_pause(self.0.as_ptr()) }
+        }
+        pub(in crate::preview_view) fn seek(&self, seconds: f64) {
+            // SAFETY: the retained player stays alive; the bridge bounds time.
+            unsafe { tempa_wav_seek(self.0.as_ptr(), seconds) }
+        }
+    }
+
+    impl Drop for WavPlayer {
+        fn drop(&mut self) {
+            // SAFETY: consume this unique retain and stop playback.
+            unsafe { tempa_wav_drop(self.0.as_ptr()) }
+        }
+    }
+
+    pub(super) fn pdf(file: File) -> Result<Content, String> {
         const CAP: u64 = 64 * 1024 * 1024;
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         if file.metadata().map_err(|e| e.to_string())?.len() > CAP {
             return Err("PDF exceeds the 64 MiB in-app preview limit".into());
         }
@@ -107,11 +155,14 @@ mod mac {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use mac::WavPlayer;
+
 pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
     #[cfg(target_os = "macos")]
     {
         match kind {
-            PreviewKind::Pdf => mac::pdf(path),
+            PreviewKind::Pdf => pdf_from(File::open(path).map_err(|e| e.to_string())?),
             PreviewKind::Audio | PreviewKind::Video => mac::media(path, kind == PreviewKind::Video),
             _ => Err("Not a PDF or media file".into()),
         }
@@ -123,6 +174,18 @@ pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
             "In-app PDF and media preview requires macOS on this build. Use Open externally."
                 .into(),
         )
+    }
+}
+
+pub(super) fn pdf_from(file: File) -> Result<Content, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::pdf(file)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        Err("In-app PDF preview requires macOS on this build.".into())
     }
 }
 
@@ -191,3 +254,7 @@ impl super::PreviewView {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn sample_pdf() -> Vec<u8> {
+    tests::sample_pdf()
+}

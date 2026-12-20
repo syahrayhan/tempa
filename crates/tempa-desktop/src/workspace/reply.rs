@@ -89,6 +89,7 @@ impl Workspace {
             thread: thread.clone(),
             source,
         });
+        self.schedule_composer_draft_save(cx);
         self.composer
             .update(cx, |editor, cx| editor.focus(window, cx));
         cx.notify();
@@ -149,6 +150,7 @@ impl Workspace {
                         .tooltip("Cancel reply (keep draft text)")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reply_draft = None;
+                            this.flush_composer_draft(cx);
                             this.composer
                                 .update(cx, |editor, cx| editor.focus(window, cx));
                             cx.notify();
