@@ -431,13 +431,28 @@ impl Workspace {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel == Panel::Settings {
+        self.show_settings(false, window, cx);
+    }
+
+    pub(super) fn show_settings(
+        &mut self,
+        providers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel == Panel::Settings && !providers {
             self.panel = Panel::Chat;
             cx.notify();
             return;
         }
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
-        let view = cx.new(|cx| SettingsView::new(self.engine.clone(), current_project, window, cx));
+        let view = cx.new(|cx| {
+            if providers {
+                SettingsView::provider_setup(self.engine.clone(), current_project, window, cx)
+            } else {
+                SettingsView::new(self.engine.clone(), current_project, window, cx)
+            }
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -448,13 +463,21 @@ impl Workspace {
                         this.apply_settings((**settings).clone(), cx)
                     }
                     SettingsEvent::ProviderAuthChanged {
-                        provider: _,
-                        account_id: _,
-                        status: _,
+                        provider,
+                        account_id,
+                        status,
                     } => {
-                        cx.notify();
+                        this.provider_auth_changed(
+                            provider,
+                            account_id.as_deref(),
+                            status.as_ref(),
+                            cx,
+                        );
                     }
-                    SettingsEvent::ProvidersChanged => this.reload_agents(),
+                    SettingsEvent::ProvidersChanged => {
+                        this.reload_agents();
+                        this.check_provider_sign_ins(cx);
+                    }
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                 }
@@ -495,40 +518,14 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
-        let current = self
-            .agents
-            .get(self.agent_ix)
-            .map(AgentChoice::provider_scope);
-        let current_provider = self
-            .agents
-            .get(self.agent_ix)
-            .map(|agent| agent.provider.clone());
-        self.agents = self.engine.workspace_agents();
-        self.agent_ix = current
-            .as_ref()
-            .and_then(|id| {
-                self.agents
-                    .iter()
-                    .position(|agent| agent.provider_scope() == *id)
-            })
-            .or_else(|| {
-                current_provider.and_then(|provider| {
-                    self.agents
-                        .iter()
-                        .position(|agent| agent.provider == provider)
-                })
-            })
-            .or_else(|| self.agents.iter().position(|agent| agent.available))
-            .unwrap_or(0);
-        if self
-            .agents
-            .get(self.agent_ix)
-            .map(AgentChoice::provider_scope)
-            != current
-        {
-            self.selected_model = None;
-            self.selected_options.clear();
+        if self.bound_scope.is_none() {
+            self.bound_scope = self
+                .agents
+                .get(self.agent_ix)
+                .map(AgentChoice::provider_scope);
         }
+        self.providers.reload(&self.engine);
+        self.refresh_picker();
     }
 
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -540,13 +537,7 @@ impl Workspace {
                 match event {
                     OnboardingEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx);
-                        if let Some(id) = &settings.default_provider_id
-                            && let Some(ix) = this.agents.iter().position(|agent| {
-                                (agent.id == *id || agent.provider == *id) && agent.available
-                            })
-                        {
-                            this.agent_ix = ix;
-                        }
+                        this.refresh_picker();
                     }
                     OnboardingEvent::OpenFolder => {
                         this.panel = Panel::Chat;
@@ -562,8 +553,21 @@ impl Workspace {
                         this.panel = Panel::Chat;
                         this.onboarding = None;
                     }
+                    OnboardingEvent::ProviderAuthChanged {
+                        provider,
+                        account_id,
+                        status,
+                    } => {
+                        this.provider_auth_changed(
+                            provider,
+                            account_id.as_deref(),
+                            status.as_ref(),
+                            cx,
+                        );
+                    }
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
+                        this.check_provider_sign_ins(cx);
                         cx.notify();
                     }
                 }

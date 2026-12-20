@@ -533,6 +533,23 @@ impl SettingsView {
         view
     }
 
+    /// Open directly at the connection form from an empty composer, without
+    /// starting a second round of CLI checks while switching tabs.
+    pub(crate) fn provider_setup(
+        engine: Engine,
+        project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new_unprobed(engine, project, window, cx);
+        view.tab = SettingsTab::Providers;
+        view.refresh_agents();
+        if !cfg!(test) { view.probe_all_auth(cx); }
+        // Connecting a local account does not require downloading a registry.
+        cx.notify();
+        view
+    }
+
     /// Build the settings form before starting vendor CLI probes and registry I/O.
     fn new_unprobed(
         engine: Engine,

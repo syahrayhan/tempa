@@ -19,6 +19,7 @@ pub(super) enum SideEntry {
 pub(super) struct SideChat {
     /// The agent answering, as the panel names it.
     agent_label: String,
+    scope: String,
     /// The side agent; `None` until it starts and after it exits.
     connection: Option<AgentConnection>,
     /// Tells this process's events from an earlier one's.
@@ -96,6 +97,16 @@ impl Workspace {
             return false;
         }
 
+        if self.side_chats.get(&thread_id).is_some_and(|chat| {
+            !self
+                .agents
+                .iter()
+                .any(|candidate| candidate.provider_scope() == chat.scope)
+        }) {
+            self.notice = Some("This side chat’s provider is disconnected. End the side chat or reconnect that account.".into());
+            cx.notify();
+            return false;
+        }
         // A running side agent answers follow-ups in the same session.
         if let Some(chat) = self.side_chats.get_mut(&thread_id)
             && let (Some(connection), Some(native)) = (&chat.connection, &chat.native)
@@ -132,6 +143,7 @@ impl Workspace {
             .entry(thread_id.clone())
             .or_insert_with(|| SideChat {
                 agent_label: choice.label.clone(),
+                scope: choice.provider_scope(),
                 connection: None,
                 generation: 0,
                 native: None,
@@ -142,6 +154,7 @@ impl Workspace {
                 model: None,
                 scroll: ScrollHandle::new(),
             });
+        chat.scope = choice.provider_scope();
         chat.agent_label = choice.label.clone();
         chat.model = model;
         chat.entries.push(SideEntry::Question(question.clone()));
@@ -245,6 +258,12 @@ impl Workspace {
                 {
                     let _ = connection.set_config_option(&session_id, &option.id, model);
                 }
+            }
+            AgentEvent::SessionStarted { .. } if !self.providers.all.iter().any(|c| c.provider_scope() == chat.scope && self.providers.permits(c)) => {
+                chat.pending = None;
+                chat.busy = false;
+                chat.note("Provider disconnected before the question was sent.");
+                connection.shutdown();
             }
             AgentEvent::SessionStarted { session_id } => {
                 chat.native = Some(session_id.clone());

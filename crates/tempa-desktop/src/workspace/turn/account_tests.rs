@@ -34,6 +34,19 @@ fn late_model_results_stay_with_the_originating_chat_and_login(cx: &mut gpui_kit
     let workspace = workspace.unwrap();
     cx.update_window(frame.into(), |_, w, app| {
         workspace.update(app, |ws, cx| {
+            for c in &mut ws.providers.all {
+                if c.provider == "codex" {
+                    c.available = true;
+                }
+            }
+            for account in [&a, &b] {
+                ws.provider_auth_changed(
+                    "codex",
+                    Some(&account.id),
+                    Some(&tempa_acp::AuthStatus::SignedIn { detail: None }),
+                    cx,
+                );
+            }
             let ai = ws
                 .agents
                 .iter()

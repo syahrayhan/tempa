@@ -114,12 +114,11 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return;
         };
-        let named = request
-            .agent
-            .as_deref()
-            .and_then(|name| self.agent_named(name))
-            .map(|agent| Some((agent.provider_scope(), String::new())));
-        let Some((choice, model)) = self.agent_for(named.unwrap_or(hint)) else {
+        let selected = match request.agent.as_deref() {
+            Some(name) => self.agent_named(name).map(|a| (a.clone(), None)),
+            None => self.agent_for(hint),
+        };
+        let Some((choice, model)) = selected else {
             self.notice = Some(
                 format!(
                     "An agent asked to message \u{201c}{}\u{201d}, but no agent is available. \

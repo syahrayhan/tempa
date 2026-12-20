@@ -125,8 +125,13 @@ impl Workspace {
             return false;
         };
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+            self.notice = Some(
+                "Connect a provider in Settings → Providers, or choose a signed-in account.".into(),
+            );
+            cx.notify();
             return false;
         };
+        self.bound_scope = Some(choice.provider_scope());
         let target = TurnTarget {
             thread_id: open.thread.id.clone(),
             workdir: open.workdir.clone(),
@@ -151,6 +156,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.providers.permits(&choice) {
+            self.notice = Some("This provider is disconnected. Connect it in Settings → Providers, or explicitly choose another provider.".into());
+            cx.notify();
+            return false;
+        }
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -214,6 +224,9 @@ impl Workspace {
                     // A (re)started agent first tries to bring the thread's
                     // stored native session back, so the turn need not hand
                     // the whole thread over again.
+                    if !provider_picker::Probe::ready_for_send(&engine, &turn_choice) {
+                        return Ok(None);
+                    }
                     let mut native_alive = native_alive;
                     let bound_quota = needs_connection
                         .then(|| account_quota::LiveQuota::bind(&turn_choice, &engine))
@@ -233,13 +246,27 @@ impl Workspace {
                     };
                     let plan = engine.begin_turn(&planned, &turn_choice, &draft, native_alive)?;
                     let blocks = encode_images(&images);
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota))
+                    Ok::<_, tempa_engine::Error>(Some((plan, connection, blocks, bound_quota)))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
+                let outcome = outcome.and_then(|ready| ready.ok_or_else(|| {
+                    this.provider_auth_changed(&choice.provider, choice.account_id(), None, cx);
+                    tempa_engine::Error::Invalid("Account is not signed in. Reconnect it in Settings → Providers.".into())
+                }));
                 match outcome {
                     Ok((plan, connection, blocks, bound_quota)) => {
+                        if !this.providers.permits(&choice) {
+                            if let Some(Ok((conn, _))) = &connection { conn.shutdown(); }
+                            this.engine.recorder(&plan).finish_if_needed();
+                            if let Some(draft) = editable { this.recover_draft(&thread_id, draft, window, cx); }
+                            this.notice = Some("The provider disconnected before the message was sent.".into());
+                            this.reload_open_thread();
+                            this.reload_projects();
+                            cx.notify();
+                            return;
+                        }
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -514,6 +541,13 @@ impl Workspace {
         let mut unsent = None;
         let mut remembered = None;
         match &event {
+            AgentEvent::SessionStarted { .. } if live.pending_prompt.is_some() && !self.providers.all.iter().any(|a| live_key(&live.thread_id, a) == key && self.providers.permits(a)) => {
+                live.pending_prompt = None;
+                unsent = live.submitted_draft.take();
+                live.connection.shutdown();
+                if let Some(recorder) = live.recorder.as_mut() { recorder.finish_if_needed(); finished = true; }
+                notice = Some("The provider disconnected before the message was sent.".into());
+            }
             AgentEvent::SessionStarted { session_id } => {
                 let images = std::mem::take(&mut live.pending_images);
                 if let Some(prompt) = live.pending_prompt.take()
@@ -651,6 +685,11 @@ impl Workspace {
         let thread_id = live.thread_id.clone();
         if matches!(event, AgentEvent::Exited { .. }) {
             self.live.remove(key);
+        }
+        if matches!(event, AgentEvent::AuthRequired { .. }) && let Some(scope) = self.providers.all.iter()
+            .find(|c| live_key(&thread_id, c) == key)
+            .map(|c| (c.provider.clone(), c.account_id().map(str::to_owned))) {
+            self.provider_auth_changed(&scope.0, scope.1.as_deref(), None, cx);
         }
         if let Some(draft) = unsent {
             let handle = self.window_handle;
@@ -1032,6 +1071,10 @@ impl Workspace {
     }
 
     pub(super) fn select_agent(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(selected) = self.agents.get(ix) else {
+            return;
+        };
+        self.bound_scope = Some(selected.provider_scope());
         if ix != self.agent_ix {
             // Model ids and option values belong to one provider.
             self.agent_ix = ix;
@@ -1049,7 +1092,7 @@ impl Workspace {
             return;
         };
         let mut settings = self.engine.settings().unwrap_or_default();
-        settings.default_provider_id = Some(agent.id.clone());
+        settings.default_provider_id = Some(agent.provider_scope());
         settings.default_model_id = self.selected_model.clone();
         self.settings.default_provider_id = settings.default_provider_id.clone();
         self.settings.default_model_id = settings.default_model_id.clone();

@@ -39,6 +39,11 @@ pub enum OnboardingEvent {
     SettingsChanged(Box<AppSettings>),
     /// A provider account was added, removed, switched or signed in.
     ProvidersChanged,
+    ProviderAuthChanged {
+        provider: String,
+        account_id: Option<String>,
+        status: Option<tempa_acp::AuthStatus>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +268,17 @@ impl OnboardingView {
             let view = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
             let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
                 match event {
-                    SettingsEvent::ProviderAuthChanged { .. } => {}
+                    SettingsEvent::ProviderAuthChanged {
+                        provider,
+                        account_id,
+                        status,
+                    } => {
+                        cx.emit(OnboardingEvent::ProviderAuthChanged {
+                            provider: provider.clone(),
+                            account_id: account_id.clone(),
+                            status: status.clone(),
+                        });
+                    }
                     SettingsEvent::ProvidersChanged => {
                         this.agents = this.engine.agents();
                         cx.emit(OnboardingEvent::ProvidersChanged);

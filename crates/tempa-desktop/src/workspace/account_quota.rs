@@ -385,6 +385,17 @@ while IFS= read -r more; do exit 1; done"#;
         let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
             let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
             entity.update(cx, |w, cx| {
+                for c in &mut w.providers.all {
+                    if c.provider_scope() == choice.provider_scope() {
+                        c.available = true;
+                    }
+                }
+                w.provider_auth_changed(
+                    &choice.provider,
+                    choice.account_id(),
+                    Some(&tempa_acp::AuthStatus::SignedIn { detail: None }),
+                    cx,
+                );
                 w.agent_ix = w.agents.iter().position(|a| a.id == choice.id).unwrap();
                 let key = turn::live_key(&thread.id, &choice);
                 w.live.insert(

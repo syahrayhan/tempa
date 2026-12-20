@@ -360,10 +360,13 @@ fn parse_text_status(text: &str, success: bool) -> AuthStatus {
         return AuthStatus::SignedOut;
     }
     let rest = lines.iter().find_map(|(line, lower)| {
-        let end = SIGNED_IN_PHRASES
-            .iter()
-            .find_map(|p| lower.find(p).map(|at| at + p.len()))?;
-        Some(line[end..].trim())
+        // A help/error line that mentions "signed in" is not a status.
+        let prefix = lower.strip_prefix("you are ").map_or(0, |_| "you are ".len());
+        let positive = SIGNED_IN_PHRASES.iter().find(|p| lower[prefix..].starts_with(**p))?;
+        let rest = line[prefix + positive.len()..].trim();
+        let lower = rest.to_ascii_lowercase();
+        (matches!(rest, "" | ".") || ["as ", "using ", "with "].iter().any(|s| lower.starts_with(s)))
+            .then_some(rest)
     });
     match rest {
         Some(rest) if success => {
@@ -430,7 +433,10 @@ pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Durati
     let stdout = String::from_utf8_lossy(&output.stdout);
     let success = output.status.success();
     match provider {
-        "claude-code" => parse_claude(&stdout),
+        "claude-code" => match parse_claude(&stdout) {
+            AuthStatus::SignedIn { .. } if !success => unknown("the status output and exit code disagree"),
+            status => status,
+        },
         "opencode" if success => parse_opencode(&stdout),
         "opencode" => unknown("`auth list` failed"),
         _ => {
@@ -789,6 +795,9 @@ mod tests {
             ("something went wrong\n", true),
             ("something went wrong\n", false),
             ("Signed in as x", false),
+            ("Could not determine whether you are signed in", true),
+            ("Run login to get logged in", true),
+            ("Signed in? See the documentation", true),
         ] {
             assert!(
                 matches!(parse_text_status(out, success), AuthStatus::Unknown { .. }),

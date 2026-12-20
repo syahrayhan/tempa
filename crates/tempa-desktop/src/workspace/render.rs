@@ -2657,11 +2657,13 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(ix, agent)| MenuChoice {
-                value: ix.to_string(),
-                label: if agent.available {
-                    agent.label.clone()
+                value: agent.provider_scope(),
+                label: if agent.offline {
+                    format!("{} · offline demo", agent.label)
+                } else if self.providers.is_manual(&agent.provider) {
+                    format!("{} · custom", agent.label)
                 } else {
-                    format!("{} (not installed)", agent.label)
+                    agent.label.clone()
                 }
                 .into(),
                 checked: ix == self.agent_ix,
@@ -2752,25 +2754,51 @@ impl Workspace {
                     .tooltip("Choose files, or paste a file or image into the message")
                     .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
             )
-            .child(Self::selector(
-                "agent-picker",
-                PickerFace::new(
-                    choice
-                        .map(|choice| choice.label.clone())
-                        .unwrap_or_else(|| "No agent".into()),
-                    "Agent. Switching agents hands the thread's history over",
-                ),
-                agent_choices,
-                busy,
-                cx,
-                |this, value, cx| {
-                    if let Ok(ix) = value.parse() {
-                        this.select_agent(ix, cx);
-                        this.remember_pick();
-                    }
-                },
-            ))
-            .child(self.model_picker(model_label, model_choices, busy, cx));
+            .when(agent_choices.is_empty(), |bar| {
+                bar.child(
+                    Button::new("connect-provider")
+                        .small()
+                        .outline()
+                        .label("Connect provider")
+                        .tooltip("Set up an account in Settings → Providers")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_settings(true, window, cx)),
+                        ),
+                )
+            })
+            .when(!agent_choices.is_empty(), |bar| {
+                bar.child(Self::selector(
+                    "agent-picker",
+                    PickerFace::new(
+                        choice
+                            .map(|choice| choice.label.clone())
+                            .unwrap_or_else(|| "Choose provider".into()),
+                        "Agent. Switching agents hands the thread's history over",
+                    ),
+                    agent_choices,
+                    busy,
+                    cx,
+                    |this, value, cx| {
+                        if let Some(ix) =
+                            this.agents.iter().position(|a| a.provider_scope() == value)
+                        {
+                            this.select_agent(ix, cx);
+                            this.remember_pick();
+                        }
+                    },
+                ))
+            })
+            .when(choice.is_some(), |bar| {
+                bar.child(self.model_picker(model_label, model_choices, busy, cx))
+            })
+            .when(choice.is_none() && self.bound_scope.is_some(), |bar| {
+                bar.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child("Previous provider disconnected"),
+                )
+            });
         for spec in options {
             let id = spec.id.clone();
             let choices = spec
@@ -2900,7 +2928,7 @@ impl Workspace {
                         .small()
                         .icon(IconName::ArrowUp)
                         .label("Send")
-                        .disabled(!controls.has_draft)
+                        .disabled(!controls.has_draft || choice.is_none())
                         .tooltip("Send message")
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 },

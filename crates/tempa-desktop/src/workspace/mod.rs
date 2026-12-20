@@ -316,7 +316,11 @@ struct WorkspaceMotion {
 pub struct Workspace {
     engine: Engine,
     data_dir: PathBuf,
+    /// Only choices eligible to run in this workspace, never the installation catalog.
     agents: Vec<AgentChoice>,
+    providers: provider_picker::Catalog,
+    /// The explicit selection / historic account, even when no longer available.
+    bound_scope: Option<String>,
     agent_ix: usize,
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
@@ -507,6 +511,7 @@ mod multitask;
 mod needs_you;
 mod panels;
 mod plan;
+mod provider_picker;
 mod queue;
 mod references;
 mod render;
@@ -719,27 +724,14 @@ impl Workspace {
                 },
             ),
         ];
-        let agents = engine.workspace_agents();
-        let agent_ix = settings
-            .default_provider_id
-            .as_ref()
-            .and_then(|id| {
-                agents
-                    .iter()
-                    .position(|agent| (agent.id == *id || agent.provider == *id) && agent.available)
-            })
-            .or_else(|| {
-                agents
-                    .iter()
-                    .position(|agent| agent.available && !agent.offline)
-            })
-            .or_else(|| agents.iter().position(|agent| agent.available))
-            .unwrap_or(0);
+        let providers = provider_picker::Catalog::load(&engine);
         let mut this = Self {
             engine,
             data_dir,
-            agents,
-            agent_ix,
+            providers,
+            agents: vec![],
+            bound_scope: None,
+            agent_ix: usize::MAX,
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
@@ -849,6 +841,8 @@ impl Workspace {
             pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
         };
+        this.refresh_picker();
+        this.discover_initial_providers(cx);
         this.reload_projects();
         if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
@@ -942,9 +936,13 @@ impl Workspace {
                 previous.thread.id.clone(),
                 ChatModelChoice {
                     agent_id: self
-                        .agents
-                        .get(self.agent_ix)
-                        .map(AgentChoice::provider_scope)
+                        .bound_scope
+                        .clone()
+                        .or_else(|| {
+                            self.agents
+                                .get(self.agent_ix)
+                                .map(AgentChoice::provider_scope)
+                        })
                         .unwrap_or_default(),
                     model: self.selected_model.clone(),
                     options: self.selected_options.clone(),
@@ -952,36 +950,18 @@ impl Workspace {
             );
         }
         if let Some(choice) = self.thread_models.get(thread_id).cloned() {
-            if let Some(ix) = self
-                .agents
-                .iter()
-                .position(|agent| agent.provider_scope() == choice.agent_id)
-            {
-                self.agent_ix = ix;
-                self.selected_model = choice.model;
-                self.selected_options = choice.options;
-            } else {
-                self.selected_model = None;
-                self.selected_options.clear();
-            }
+            self.bound_scope = (!choice.agent_id.is_empty()).then_some(choice.agent_id);
+            self.selected_model = choice.model;
+            self.selected_options = choice.options;
         } else {
-            // An unseen chat has no composer overrides. After a restart or
-            // session import, recover its actual account rather than inheriting
-            // whichever account was open immediately before it.
-            self.selected_model = None;
-            self.selected_options.clear();
-            if let Some(session) = view
+            let session = view
                 .sessions
                 .iter()
-                .find(|session| Some(&session.id) == view.thread.active_session_id.as_ref())
-                && let Some(ix) = self.agents.iter().position(|agent| {
-                    agent.provider == session.provider
-                        && agent.account_id() == session.account_id.as_deref()
-                })
-            {
-                self.agent_ix = ix;
-                self.selected_model = Some(session.model.clone());
-            }
+                .find(|s| Some(&s.id) == view.thread.active_session_id.as_ref());
+            self.bound_scope = session.map(ProviderSession::provider_scope).or_else(||
+                (!view.sessions.is_empty() || view.thread.active_session_id.is_some()).then(|| "\0unresolved-history".into()));
+            self.selected_model = session.map(|s| s.model.clone());
+            self.selected_options.clear();
         }
         let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
         self.revision += 1;
@@ -1006,6 +986,7 @@ impl Workspace {
             running,
             scripts: None,
         });
+        self.refresh_picker();
         self.restore_view_position();
         self.ensure_model_list(cx);
         self.panel = Panel::Chat;

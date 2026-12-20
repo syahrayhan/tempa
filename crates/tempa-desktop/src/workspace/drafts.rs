@@ -225,14 +225,26 @@ mod tests {
                 );
                 // The picker is independent of agent availability. To exercise a
                 // real asynchronous send failure, make the selected binary absent.
-                let choice = &mut this.agents[this.agent_ix];
-                choice.available = true;
-                choice.needs_account = false;
-                choice.launch.program = data
+                let mut seeded = this
+                    .providers
+                    .all
+                    .iter()
+                    .find(|c| c.offline)
+                    .unwrap()
+                    .clone();
+                seeded.available = true;
+                seeded.launch.program = data
                     .path()
                     .join("agent-does-not-exist")
                     .to_string_lossy()
                     .into();
+                this.providers
+                    .all
+                    .retain(|a| a.provider_scope() != seeded.provider_scope());
+                this.bound_scope = Some(seeded.provider_scope());
+                this.providers.all.push(seeded);
+                this.refresh_picker();
+
             });
             window.input("  first send  ", app);
             window.click("send", app);
