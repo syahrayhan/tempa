@@ -96,16 +96,16 @@ impl Render for Viewer {
             .h(px(g.h))
             .overflow_hidden()
             .bg(theme::palette(cx).inset)
-            .on_scroll_wheel(cx.listener(
-                move |this, event: &gpui_kit::ScrollWheelEvent, _, app| {
+            .on_scroll(
+                cx.listener(move |this, event: &gpui_kit::ScrollEvent, _, app| {
                     let delta = event.delta.pixel_delta(px(28.));
                     this.camera.x -= f32::from(delta.x);
                     this.camera.y -= f32::from(delta.y);
                     g.clamp(&mut this.camera);
                     app.stop_propagation();
                     app.notify();
-                },
-            ))
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, app| {
