@@ -11,8 +11,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
+    px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -26,6 +27,15 @@ use super::{
     setting_row, slugify,
 };
 use crate::theme::{self, ThemePreset};
+
+pub(super) fn build_summary() -> String {
+    format!(
+        "Tempa {} · {} · Source revision: {}",
+        env!("CARGO_PKG_VERSION"),
+        env!("TEMPA_CHANNEL"),
+        env!("TEMPA_SOURCE_REV")
+    )
+}
 
 const UI_FONT_SIZES: [(&str, u16); 6] = [
     ("11", 11),
@@ -1559,23 +1569,35 @@ impl SettingsView {
                     .min_w_0()
                     .gap_0p5()
                     .child(div().text_base().font_semibold().child("Tempa"))
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "Version {} · Native Rust + GPUI Workspace",
-                        env!("CARGO_PKG_VERSION")
-                    ))),
+                    .child(div().text_xs().text_color(muted).child(build_summary())),
             )
             .child(
-                h_flex().gap_1p5().child(
-                    Button::new("setup-wizard")
-                        .outline()
-                        .small()
-                        .icon(IconName::Rocket)
-                        .label("Open setup wizard")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = this.engine.reset_onboarding();
-                            cx.emit(SettingsEvent::OpenOnboarding);
-                        })),
-                ),
+                h_flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .child(
+                        Button::new("copy-build-info")
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label("Copy build info")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(build_summary()));
+                                this.status = Some("Build info copied.".into());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("setup-wizard")
+                            .outline()
+                            .small()
+                            .icon(IconName::Rocket)
+                            .label("Open setup wizard")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.engine.reset_onboarding();
+                                cx.emit(SettingsEvent::OpenOnboarding);
+                            })),
+                    ),
             )
             .into_any_element();
 

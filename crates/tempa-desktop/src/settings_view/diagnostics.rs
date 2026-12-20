@@ -281,6 +281,11 @@ mod tests {
                 app.read_from_clipboard().unwrap().text().as_deref(),
                 Some("existing clipboard")
             );
+            // Build information is independent of diagnostics, opt-in, paths or profiles.
+            w.click("copy-build-info", app);
+            let info = app.read_from_clipboard().unwrap().text().unwrap();
+            assert_eq!(info, super::super::tabs::build_summary());
+            assert!(!info.contains("CANARY"));
             w.click("local-diagnostics-enabled", app);
         });
         wait_for_preview(cx, &view);

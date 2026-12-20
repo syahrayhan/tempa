@@ -105,6 +105,7 @@ pub(super) struct DraftAttachmentPreviews {
 struct ViewerState {
     closed: Cell<bool>,
     content: RefCell<Option<PreviewResult<SentPreview>>>,
+    rich: RefCell<Option<Entity<PreviewView>>>,
 }
 
 enum ViewerSource {
@@ -147,17 +148,25 @@ fn find_sent_item<'a>(open: &'a OpenThread, item: &ItemId, created_at: i64) -> O
 }
 
 enum ViewerLoad {
-    Draft(PathBuf),
+    Draft(PathBuf, Option<PickedAttachment>, PathBuf),
     Sent(SentAttachmentLocator, PathBuf),
 }
 
 impl ViewerLoad {
     fn read(self) -> PreviewResult<SentPreview> {
         match self {
-            Self::Draft(path) if image_format(&path).is_some() => {
+            Self::Draft(path, _, _) if image_format(&path).is_some() => {
                 read_picture(&path, VIEW_EDGE).map(SentPreview::Picture)
             }
-            Self::Draft(path) => file_size(&path).map(|bytes| SentPreview::File { bytes }),
+            Self::Draft(path, origin, workdir) => {
+                // Only a picker/drop/paste recorded inside this checkout grants
+                // rich preview. A display path or typed @mention grants nothing.
+                if let Some(locator) = origin.and_then(|input| record_attachment(&input, &workdir))
+                {
+                    return read_sent_preview(&locator, &workdir);
+                }
+                file_size(&path).map(|bytes| SentPreview::File { bytes })
+            }
             Self::Sent(locator, workdir) => read_sent_preview(&locator, &workdir),
         }
     }
@@ -197,6 +206,7 @@ impl Workspace {
         let previews = &mut self.attachment_previews;
         if close_viewer && let Some(viewer) = previews.viewer.take() {
             let was_open = !viewer.state.closed.replace(true);
+            viewer.state.rich.borrow_mut().take();
             if let Some(Ok(SentPreview::Picture(picture))) =
                 viewer.state.content.borrow_mut().take()
             {
@@ -442,7 +452,11 @@ impl Workspace {
         self.show_attachment_viewer(
             scope,
             file_name(file),
-            ViewerLoad::Draft(open.workdir.join(file)),
+            ViewerLoad::Draft(
+                open.workdir.join(file),
+                self.attachment_origins.get(file).cloned(),
+                open.workdir.clone(),
+            ),
             window,
             cx,
         );
@@ -502,13 +516,16 @@ impl Workspace {
         let state = Rc::new(ViewerState {
             closed: Cell::new(false),
             content: RefCell::new(None),
+            rich: RefCell::new(None),
         });
         let view = state.clone();
         let id = window.open_dialog(cx, move |dialog, window, cx| {
             let size = window.viewport_size();
             let width = (size.width - px(64.)).clamp(px(280.), px(860.));
             let height = (size.height - px(188.)).clamp(px(122.), px(570.));
-            let content = match &*view.content.borrow() {
+            let content = if let Some(preview) = view.rich.borrow().as_ref() {
+                div().h(height).w_full().child(preview.clone()).into_any_element()
+            } else { match &*view.content.borrow() {
                 Some(Ok(SentPreview::Picture(picture))) => v_flex().gap_1()
                     .child(div().id("attachment-preview-image").test_support().bg(theme::palette(cx).inset)
                         .rounded(cx.theme().radius).w_full().h(height).child(
@@ -527,8 +544,10 @@ impl Workspace {
                     .into_any_element(),
                 Some(Err(error)) => div().id("attachment-preview-error").test_support()
                     .text_sm().child(*error).into_any_element(),
+                #[cfg(unix)]
+                Some(Ok(SentPreview::Rich(_))) => unreachable!("rich content is bound to its view before rendering"),
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
-            };
+            }};
             let close = view.clone();
             let dismiss = view.clone();
             dialog.title(name.clone()).w(width).child(content).on_close(move |_, window, _| {
@@ -547,7 +566,7 @@ impl Workspace {
         let update = state.clone();
         let load = cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move { source.read() }).await;
-            let _ = this.update_in(cx, |this, window, _| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if !update.closed.get()
                     && this
                         .attachment_previews
@@ -557,7 +576,19 @@ impl Workspace {
                             Rc::ptr_eq(&viewer.state, &update) && viewer.scope.is_current(this)
                         })
                 {
-                    *update.content.borrow_mut() = Some(result);
+                    #[cfg(unix)]
+                    match result {
+                        Ok(SentPreview::Rich(content)) => {
+                            *update.rich.borrow_mut() =
+                                Some(cx.new(|_| PreviewView::for_attachment(*content)));
+                        }
+                        other => *update.content.borrow_mut() = Some(other),
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = cx;
+                        *update.content.borrow_mut() = Some(result);
+                    }
                     window.refresh();
                 }
             });
@@ -591,7 +622,7 @@ mod tests {
         let external_dir = tempfile::tempdir().unwrap();
         let checkout = project_dir.path().canonicalize().unwrap();
         let photo = checkout.join("fixture.png");
-        let notes = checkout.join("notes.txt");
+        let notes = checkout.join("rows.tsv");
         let outside = external_dir
             .path()
             .canonicalize()
@@ -600,7 +631,7 @@ mod tests {
         image::RgbImage::from_pixel(56, 28, image::Rgb([16, 30, 44]))
             .save(&photo)
             .unwrap();
-        std::fs::write(&notes, "Synthetic note").unwrap();
+        std::fs::write(&notes, "Item\tPrice\nSynthetic note\t12").unwrap();
         std::fs::write(&outside, "Unrelated dummy document").unwrap();
         let engine = Engine::open(data.path()).unwrap();
         let project = engine.add_project(&checkout).unwrap();
@@ -765,7 +796,7 @@ mod tests {
         });
         let restored = restored.unwrap();
         let photo_chip = format!("sent-attachment-{}-0", sent.id);
-        let metadata_chip = format!("sent-attachment-{}-1", sent.id);
+        let table_chip = format!("sent-attachment-{}-1", sent.id);
         let external_chip = format!("sent-attachment-{}-2", sent.id);
         let sent_marker = SharedString::from(format!("marker-{}", sent.id));
         let run_count = engine.store().list_runs(&first.id).unwrap().len();
@@ -810,13 +841,16 @@ mod tests {
             assert!(!w.has_active_dialog(app));
             assert_eq!(restored.read(app).current_draft(app).text, "Keep editing");
             assert!(restored.read(app).current_draft(app).files.is_empty());
-            w.click(SharedString::from(metadata_chip.clone()), app);
+            w.click(SharedString::from(table_chip.clone()), app);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(second_window.into(), |_, w, app| {
             w.render_frame(app);
-            assert!(w.find("attachment-preview-file").visible());
+            assert!(w.find("preview-data-table").visible());
+            assert!(w.try_find("preview-pick").is_none());
+            assert!(w.try_find("preview-mention").is_none());
+            assert!(w.try_find("preview-external").is_none());
             // A pending result or open dialog cannot survive a thread switch.
             restored.update(app, |ws, cx| ws.open_thread(&other.id, w, cx));
             w.render_frame(app);
@@ -856,12 +890,16 @@ mod tests {
         let root = folder.path().canonicalize().unwrap();
         let picture = root.join("preview screenshot.png");
         let plain = root.join("notes.txt");
+        #[cfg(target_os = "macos")]
+        let pdf = root.join("two-pages.pdf");
         let broken = root.join("broken.png");
         image::RgbImage::from_pixel(42, 21, image::Rgb([24, 56, 100]))
             .save(&picture)
             .unwrap();
         std::fs::write(&plain, "only synthetic notes").unwrap();
         std::fs::write(&broken, "not an image").unwrap();
+        #[cfg(target_os = "macos")]
+        std::fs::write(&pdf, crate::preview_view::sample_pdf()).unwrap();
         let engine = Engine::open(data.path()).unwrap();
         let project = engine.add_project(&root).unwrap();
         let first = engine
@@ -899,7 +937,13 @@ mod tests {
         })
         .unwrap();
         assert!(cx.did_prompt_for_paths());
-        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone(), plain.clone()]));
+        let files = vec![
+            picture.clone(),
+            plain.clone(),
+            #[cfg(target_os = "macos")]
+            pdf.clone(),
+        ];
+        cx.simulate_path_prompt_response(|_| Some(files));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, w, app| {
             w.render_frame(app);
@@ -907,7 +951,12 @@ mod tests {
             assert!(w.find_by_label("Remove preview screenshot.png").visible());
             assert_eq!(
                 workspace.read(app).attached_files,
-                ["preview screenshot.png", "notes.txt"]
+                [
+                    "preview screenshot.png",
+                    "notes.txt",
+                    #[cfg(target_os = "macos")]
+                    "two-pages.pdf",
+                ]
             );
             assert!(
                 workspace.read(app).attachment_previews.thumbnails["preview screenshot.png"]
@@ -933,8 +982,37 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, w, app| {
             w.render_frame(app);
+            #[cfg(unix)]
+            assert!(w.find("preview-code-lines").visible());
+            #[cfg(not(unix))]
             assert!(w.find("attachment-preview-file").visible());
             w.click("close-attachment-preview", app);
+            #[cfg(target_os = "macos")]
+            w.click("preview-attachment-2", app);
+        })
+        .unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, w, app| {
+                w.render_frame(app);
+                assert!(w.find("preview-pdf-rendered").visible());
+                assert!(w.try_find("preview-external").is_none());
+                w.click("pdf-next", app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, w, app| {
+                w.render_frame(app);
+                assert!(w.find("preview-pdf-rendered").visible());
+                assert_eq!(w.find("pdf-next").disabled(), Some(true));
+                w.click("close-attachment-preview", app);
+                w.render_frame(app);
+                w.click("detach-2", app);
+            })
+            .unwrap();
+        }
+        cx.update_window(window.into(), |_, w, app| {
             let pos = w.find("attach").bounds().center();
             let paths = ExternalPaths(vec![broken.clone()].into());
             let _ = w.dispatch_event(
