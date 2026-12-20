@@ -120,7 +120,8 @@ impl Render for Viewer {
                         return;
                     }
                     let now = (f32::from(event.position.x), f32::from(event.position.y));
-                    if let Some((x, y)) = this.drag.replace(now) {
+                    if let Some((x, y)) = this.drag {
+                        this.drag = Some(now);
                         this.camera.x += x - now.0;
                         this.camera.y += y - now.1;
                         g.clamp(&mut this.camera);
