@@ -38,7 +38,7 @@ impl Group {
             Self::Composer => (
                 SettingsTab::General,
                 "Composer & Chat",
-                "send keyboard shortcut enter message response streaming paragraphs slash command menu queue follow-ups",
+                "send keyboard shortcut enter message response streaming paragraphs slash command menu queue follow-ups unsent draft recovery restart local restore",
             ),
             Self::Agents => (
                 SettingsTab::General,

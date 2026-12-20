@@ -361,6 +361,14 @@ impl SettingsView {
             cx,
         );
 
+        let recover = self.toggle(
+            "recover-composer-drafts",
+            "Recover unsent drafts",
+            s.recover_composer_drafts,
+            |s, v| s.recover_composer_drafts = v,
+            cx,
+        );
+
         let runtime_options: Vec<(&'static str, RuntimeMode)> =
             RuntimeMode::ALL.iter().map(|&m| (m.label(), m)).collect();
         let runtime = self.segmented(
@@ -525,6 +533,12 @@ impl SettingsView {
                             "Queue follow-ups",
                             Some("Hold messages sent while the agent is busy".into()),
                             queue,
+                        ),
+                        setting_row(
+                            &look,
+                            "Recover unsent drafts",
+                            Some("Keep draft text and replies on this device, not attachments or queued messages. Turning this off clears saved copies.".into()),
+                            recover,
                         ),
                     ],
                 ),

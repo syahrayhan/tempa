@@ -354,6 +354,7 @@ pub struct Workspace {
     browser_open_on_url: HashSet<PathBuf>,
     /// The text and files of off-screen chats. The visible draft lives in the editor.
     drafts: HashMap<ThreadId, ComposerDraft>,
+    _persist_draft: gpui_kit::Task<()>,
     /// Additional unsent drafts. Never dispatch these automatically.
     spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
@@ -599,6 +600,12 @@ impl Workspace {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
         let subscriptions = vec![
+            cx.on_app_quit(|this, cx| {
+                this.flush_composer_draft(cx);
+                std::future::ready(())
+            }),
+            // macOS can close its only window without quitting.
+            cx.on_release(|this, cx| this.flush_composer_draft(cx)),
             cx.subscribe_in(
                 &find_input,
                 window,
@@ -630,6 +637,7 @@ impl Workspace {
                         if mentions::mention_query(&typed).is_some() {
                             this.load_mention_files(cx);
                         }
+                        this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
                     _ => {}
@@ -789,6 +797,7 @@ impl Workspace {
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
+            _persist_draft: gpui_kit::Task::ready(()),
             spare_drafts: HashMap::new(),
             file_explorer: None,
             sidebar_filter,
@@ -1101,7 +1110,10 @@ impl Workspace {
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;
         }
-        let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
+        let draft = self
+            .drafts
+            .remove(&view.thread.id)
+            .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
         self.revision += 1;
         self.open = Some(OpenThread {
             thread: view.thread,

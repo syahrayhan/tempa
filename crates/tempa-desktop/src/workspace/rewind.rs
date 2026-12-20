@@ -123,6 +123,7 @@ impl Workspace {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
+        self.flush_composer_draft(cx);
         self.notice = Some(rewind_notice(&rewind, restore_files).into());
         self.revision += 1;
         cx.notify();

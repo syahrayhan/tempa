@@ -158,6 +158,7 @@ impl Workspace {
             state.set_value(value, window, cx);
             state.focus(window, cx);
         });
+        self.schedule_composer_draft_save(cx);
         cx.notify();
     }
 
