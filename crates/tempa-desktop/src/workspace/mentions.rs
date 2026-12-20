@@ -174,9 +174,17 @@ impl Workspace {
             return false;
         }
         let workdir = open.workdir.clone();
-        let mut added: Vec<PathBuf> = paths;
+        for path in paths {
+            composer_attachments::add_attachment(
+                &mut self.attached_files,
+                &mut self.attachment_origins,
+                &path,
+                &workdir,
+                false,
+            );
+        }
         if !images.is_empty() {
-            let dir = std::env::temp_dir().join("tempa-pasted");
+            let dir = crate::attachment_preview::pasted_root();
             if let Err(error) = std::fs::create_dir_all(&dir) {
                 self.fail("Couldn't keep the pasted picture", error);
                 cx.notify();
@@ -185,16 +193,19 @@ impl Workspace {
             let stamp = now_ms();
             for (n, (ext, bytes)) in images.into_iter().enumerate() {
                 let path = pasted_image_path(&dir, stamp, n, ext);
-                match std::fs::write(&path, bytes) {
-                    Ok(()) => added.push(path),
+                use std::io::Write as _;
+                let result =
+                    std::fs::File::create_new(&path).and_then(|mut file| file.write_all(&bytes));
+                match result {
+                    Ok(()) => composer_attachments::add_attachment(
+                        &mut self.attached_files,
+                        &mut self.attachment_origins,
+                        &path,
+                        &workdir,
+                        true,
+                    ),
                     Err(error) => self.fail("Couldn't keep the pasted picture", error),
                 }
-            }
-        }
-        for path in added {
-            let shown = attachment_label(&path, &workdir);
-            if !self.attached_files.contains(&shown) {
-                self.attached_files.push(shown);
             }
         }
         cx.notify();

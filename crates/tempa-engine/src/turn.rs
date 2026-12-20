@@ -6,7 +6,8 @@ use serde_json::json;
 use tempa_core::{
     DeliveryStatus, HandoffRecord, HandoffStrategy, Item, ItemId, ItemKind, ItemStatus,
     ProviderSession, ProviderSessionId, REPLY_DETAIL_KEY, ReplyContext, Run, RunId, RunStatus,
-    ThreadId, ThreadStatus, now_ms,
+    SENT_ATTACHMENTS_DETAIL_KEY, SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachments, ThreadId,
+    ThreadStatus, now_ms,
 };
 use tempa_handoff::{
     BudgetInput, HandoffError, SelectInput, Selection, choose_strategy, covered_runs,
@@ -22,12 +23,43 @@ use crate::recorder::TurnRecorder;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserMessageContext {
     reply_to: Option<ReplyContext>,
+    attachments: Vec<SentAttachment>,
+    more_attachments: usize,
 }
 
 impl UserMessageContext {
     pub fn with_reply_to(mut self, source: ReplyContext) -> Self {
         self.reply_to = Some(source);
         self
+    }
+
+    /// Metadata collected only from the composer, independently of provider
+    /// input. Ordinary callers and generated prompts supply none.
+    pub fn with_sent_attachments(mut self, mut files: Vec<SentAttachment>, more: usize) -> Self {
+        self.more_attachments =
+            more.saturating_add(files.len().saturating_sub(SENT_ATTACHMENTS_LIMIT));
+        files.truncate(SENT_ATTACHMENTS_LIMIT);
+        self.attachments = files;
+        self
+    }
+
+    fn into_detail(self, thread_id: &ThreadId, item_id: &ItemId) -> Option<serde_json::Value> {
+        let mut detail = serde_json::Map::new();
+        if let Some(reply) = self.reply_to {
+            detail.insert(REPLY_DETAIL_KEY.into(), json!(reply));
+        }
+        if !self.attachments.is_empty() {
+            detail.insert(
+                SENT_ATTACHMENTS_DETAIL_KEY.into(),
+                json!(SentAttachments {
+                    thread_id: thread_id.clone(),
+                    message_id: item_id.clone(),
+                    entries: self.attachments,
+                    more: self.more_attachments,
+                }),
+            );
+        }
+        (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }
 }
 
@@ -144,24 +176,21 @@ impl Engine {
         let _profile_use = self.use_agent_profile(choice)?;
         self.validated_account_launch(choice)?;
         let before = self.thread_of(thread_id)?.status;
-        let reply = if let Some(expected) = context.reply_to {
+        if let Some(expected) = &context.reply_to {
             let source = self.store().get_item(&expected.source_id)?;
             let current = source
                 .as_ref()
                 .filter(|item| &item.thread_id == thread_id)
                 .and_then(ReplyContext::from_source);
-            if current.as_ref() != Some(&expected) {
+            if current.as_ref() != Some(expected) {
                 return Err(crate::error::Error::Invalid(
                     "The reply's source changed or is no longer available in this chat. Cancel the reply or select it again.".into(),
                 ));
             }
-            Some(expected)
-        } else {
-            None
-        };
+        }
         let since = now_ms();
         let plan = self
-            .begin_turn_inner(thread_id, choice, user_text, native_alive, reply)
+            .begin_turn_inner(thread_id, choice, user_text, native_alive, context)
             .inspect_err(|_| self.undo_failed_begin(thread_id, before, since))?;
         // A new turn supersedes the one Tempa's closing cut off.
         if let Err(error) = self.forget_interrupted_turn(thread_id) {
@@ -197,7 +226,7 @@ impl Engine {
         choice: &AgentChoice,
         user_text: &str,
         native_alive: bool,
-        reply: Option<ReplyContext>,
+        context: UserMessageContext,
     ) -> Result<TurnPlan> {
         let store = &self.inner.store;
         let mut thread = self.thread_of(thread_id)?;
@@ -256,17 +285,17 @@ impl Engine {
         store.update_thread(&thread)?;
 
         let mut new_items = Vec::new();
+        let reply = context.reply_to.clone();
+        let user_id = ItemId::generate();
         let user_item = Item {
-            id: ItemId::generate(),
+            detail: context.into_detail(thread_id, &user_id),
+            id: user_id,
             thread_id: thread_id.clone(),
             run_id: Some(run.id.clone()),
             run_ordinal: ordinal,
             session_id: Some(session.id.clone()),
             kind: ItemKind::UserMessage,
             text: user_text.to_owned(),
-            detail: reply
-                .as_ref()
-                .map(|quote| json!({ (REPLY_DETAIL_KEY): quote })),
             status: ItemStatus::Completed,
             run_status: Some(RunStatus::Running),
             created_at: started,

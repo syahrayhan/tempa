@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct ComposerDraft {
     pub(super) text: String,
     pub(super) files: Vec<String>,
+    pub(super) attachment_origins: composer_attachments::AttachmentOrigins,
     pub(super) references: Vec<references::ChatReference>,
     pub(super) reply: Option<reply::ReplyDraft>,
 }
@@ -65,6 +66,7 @@ impl Workspace {
         ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
             files: self.attached_files.clone(),
+            attachment_origins: self.attachment_origins.clone(),
             references: self.attached_references.clone(),
             reply: self.reply_draft.clone().filter(|reply| {
                 self.open
@@ -76,6 +78,7 @@ impl Workspace {
 
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.attached_files.clear();
+        self.attachment_origins.clear();
         self.attached_references.clear();
         self.reply_draft = None;
         self.reference_picker = None;
@@ -91,6 +94,7 @@ impl Workspace {
         let draft = ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
             files: std::mem::take(&mut self.attached_files),
+            attachment_origins: std::mem::take(&mut self.attachment_origins),
             references: std::mem::take(&mut self.attached_references),
             reply: self
                 .reply_draft
@@ -160,6 +164,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.attached_files = draft.files;
+        self.attachment_origins = draft.attachment_origins;
         self.attached_references = draft.references;
         self.reply_draft = draft.reply.filter(|reply| {
             self.open
@@ -244,6 +249,7 @@ mod tests {
         let selected = project_dir.path().canonicalize().unwrap().join("first.txt");
         cx.simulate_path_prompt_response(|_| Some(vec![selected.clone(), selected]));
         cx.run_until_parked();
+        let mut origin_before_send = Default::default();
         cx.update_window(frame.into(), |_, window, app| {
             ws.update(app, |this, cx| {
                 assert_eq!(
@@ -253,6 +259,7 @@ mod tests {
                         files: vec![],
                         references: Vec::new(),
                         reply: None,
+                        ..ComposerDraft::default()
                     }
                 );
                 this.open_thread(&a, window, cx);
@@ -261,10 +268,12 @@ mod tests {
                     ComposerDraft {
                         text: "".into(),
                         files: vec!["first.txt".into()],
-                        references: Vec::new(),
-                        reply: None,
+                        attachment_origins: this.attachment_origins.clone(),
+                        ..ComposerDraft::default()
                     }
                 );
+                assert!(this.attachment_origins.contains_key("first.txt"));
+                origin_before_send = this.attachment_origins.clone();
                 // The picker is independent of agent availability. To exercise a
                 // real asynchronous send failure, make the selected binary absent.
                 let choice = &mut this.agents[this.agent_ix];
@@ -305,8 +314,8 @@ mod tests {
                 ComposerDraft {
                     text: "  first send  ".into(),
                     files: vec!["first.txt".into()],
-                    references: Vec::new(),
-                    reply: None,
+                    attachment_origins: origin_before_send,
+                    ..ComposerDraft::default()
                 }
             );
             window.click("restore-unsent-draft", app);
@@ -315,8 +324,7 @@ mod tests {
                 ComposerDraft {
                     text: "next draft".into(),
                     files: vec!["next.txt".into()],
-                    references: Vec::new(),
-                    reply: None,
+                    ..ComposerDraft::default()
                 }
             );
             assert!(!ws.read(app).queue.has(&a));

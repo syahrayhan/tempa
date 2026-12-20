@@ -1585,7 +1585,8 @@ impl Workspace {
                     .shadow_xs()
                     .text_sm()
                     .children(self.render_sent_reply(item, open, cx))
-                    .child(item.text.clone());
+                    .child(item.text.clone())
+                    .children(self.render_sent_attachments(item, open, cx));
                 // Rewind and edit sit under the bubble while it is hovered.
                 let hover_key = SharedString::from(format!("user-{}", item.id));
                 let on_hover = cx.listener({
@@ -3663,10 +3664,13 @@ impl Workspace {
                     return;
                 };
                 for path in paths.paths() {
-                    let shown = attachment_label(path, &workdir);
-                    if !this.attached_files.contains(&shown) {
-                        this.attached_files.push(shown);
-                    }
+                    composer_attachments::add_attachment(
+                        &mut this.attached_files,
+                        &mut this.attachment_origins,
+                        path,
+                        &workdir,
+                        false,
+                    );
                 }
                 cx.notify();
             }))
