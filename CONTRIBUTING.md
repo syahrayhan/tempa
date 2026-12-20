@@ -4,6 +4,8 @@ Thank you for your interest in contributing to **Tempa**!
 
 ## Development Setup
 
+See [platform support](README.md#platform-support) before trying a non-macOS source build. The tested packaging path is the macOS bundle.
+
 1. Ensure you have the Rust toolchain specified in [`rust-toolchain.toml`](rust-toolchain.toml).
 2. Clone the repository and run the workspace test suite:
 
