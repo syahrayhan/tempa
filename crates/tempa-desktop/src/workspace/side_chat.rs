@@ -21,6 +21,8 @@ pub(super) struct SideChat {
     agent_label: String,
     scope: String,
     scoped_origin: Option<ScopedProcessOrigin>,
+    /// Holds the exact named account through preflight and the active prompt.
+    profile_use: Option<tempa_engine::ProviderProfileUse>,
     /// The side agent; `None` until it starts and after it exits.
     connection: Option<AgentConnection>,
     /// Tells this process's events from an earlier one's.
@@ -42,6 +44,30 @@ impl SideChat {
     fn note(&mut self, text: impl Into<String>) {
         self.entries.push(SideEntry::Note(text.into()));
     }
+}
+
+type SideStart = (
+    String,
+    AgentConnection,
+    async_channel::Receiver<AgentEvent>,
+    Option<tempa_engine::ProviderProfileUse>,
+);
+
+fn side_account_preflight(
+    engine: &Engine,
+    choice: &AgentChoice,
+) -> tempa_engine::Result<Option<tempa_engine::ProviderProfileUse>> {
+    engine.validated_account_launch(choice)?;
+    let lease = choice
+        .account_id()
+        .map(|id| engine.use_provider_profile(&choice.provider, id))
+        .transpose()?;
+    if !provider_picker::Probe::ready_for_send(engine, choice) {
+        return Err(tempa_engine::Error::Invalid(
+            "The side chat account is unavailable.".into(),
+        ));
+    }
+    Ok(lease)
 }
 
 impl Workspace {
@@ -167,12 +193,10 @@ impl Workspace {
                 cx.spawn(async move |this, cx| {
                     let checked = choice.clone();
                     let ready = cx
-                        .background_spawn(async move {
-                            provider_picker::Probe::ready_for_send(&engine, &checked)
-                        })
+                        .background_spawn(async move { side_account_preflight(&engine, &checked) })
                         .await;
                     let _ = this.update(cx, |this, cx| {
-                        let still_ready = ready
+                        let still_ready = ready.is_ok()
                             && this.providers.permits(&choice)
                             && scoped_origin
                                 .as_ref()
@@ -185,6 +209,7 @@ impl Workspace {
                             return;
                         };
                         if still_ready {
+                            chat.profile_use = ready.ok().flatten();
                             chat.entries.push(SideEntry::Question(question.clone()));
                             if let Err(error) = connection.prompt(&native, &question) {
                                 chat.busy = false;
@@ -198,6 +223,9 @@ impl Workspace {
                             chat.note(
                                 "The side chat account was unavailable. No question was sent.",
                             );
+                        }
+                        if !chat.busy {
+                            chat.profile_use = None;
                         }
                         chat.scroll.scroll_to_bottom();
                         cx.notify();
@@ -222,6 +250,8 @@ impl Workspace {
         }
         let model = self.selected_model.clone();
         let choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
+        self.generation += 1;
+        let start_generation = self.generation;
         let chat = self
             .side_chats
             .entry(thread_id.clone())
@@ -229,6 +259,7 @@ impl Workspace {
                 agent_label: choice.label.clone(),
                 scope: choice.provider_scope(),
                 scoped_origin: None,
+                profile_use: None,
                 connection: None,
                 generation: 0,
                 native: None,
@@ -240,6 +271,7 @@ impl Workspace {
                 scroll: ScrollHandle::new(),
             });
         chat.scope = choice.provider_scope();
+        chat.generation = start_generation;
         chat.scoped_origin = scoped_origin;
         chat.agent_label = choice.label.clone();
         chat.model = model;
@@ -253,21 +285,17 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    if !provider_picker::Probe::ready_for_send(&engine, &choice) {
-                        return Err(tempa_engine::Error::Invalid(
-                            "The side chat account is unavailable.".into(),
-                        ));
-                    }
+                    let profile_use = side_account_preflight(&engine, &choice)?;
                     // The thread as it is now, the running turn included.
                     let prompt = engine.side_chat_prompt(&planned, &question)?;
                     let (connection, events) =
                         engine.connect_side_chat(&planned, &choice, &workdir)?;
                     connection.new_session(workdir)?;
-                    Ok::<_, tempa_engine::Error>((prompt, connection, events))
+                    Ok::<_, tempa_engine::Error>((prompt, connection, events, profile_use))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.side_agent_started(thread_id, outcome, cx)
+                this.side_agent_started(thread_id, start_generation, outcome, cx)
             });
         })
         .detach();
@@ -277,26 +305,25 @@ impl Workspace {
     fn side_agent_started(
         &mut self,
         thread_id: ThreadId,
-        outcome: tempa_engine::Result<(
-            String,
-            AgentConnection,
-            async_channel::Receiver<AgentEvent>,
-        )>,
+        generation: u64,
+        outcome: tempa_engine::Result<SideStart>,
         cx: &mut Context<Self>,
     ) {
-        let Some(chat) = self.side_chats.get_mut(&thread_id) else {
+        let Some(chat) = self
+            .side_chats
+            .get_mut(&thread_id)
+            .filter(|chat| chat.generation == generation)
+        else {
             // Closed while the agent was starting.
-            if let Ok((_, connection, _)) = outcome {
+            if let Ok((_, connection, _, _)) = outcome {
                 connection.shutdown();
             }
             return;
         };
         match outcome {
-            Ok((prompt, connection, events)) => {
-                self.generation += 1;
-                let generation = self.generation;
+            Ok((prompt, connection, events, profile_use)) => {
+                chat.profile_use = profile_use;
                 chat.connection = Some(connection);
-                chat.generation = generation;
                 chat.native = None;
                 chat.pending = Some(prompt);
                 chat.tool_kinds.clear();
@@ -428,6 +455,9 @@ impl Workspace {
                 chat.pending = None;
             }
             _ => return,
+        }
+        if !chat.busy {
+            chat.profile_use = None;
         }
         chat.scroll.scroll_to_bottom();
         cx.notify();
