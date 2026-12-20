@@ -137,10 +137,10 @@ fn paint(scene: &Scene, palette: Palette, bounds: Bounds<Pixels>, window: &mut W
         if let Ok(line) = line.build() {
             window.paint_path(line, color);
         }
-        if step.edge.link != Link::Line {
-            if let Some(arrow) = arrowhead(&step.path) {
-                paint_polygon(&arrow.map(at), palette.text_secondary, window);
-            }
+        if step.edge.link != Link::Line
+            && let Some(arrow) = arrowhead(&step.path)
+        {
+            paint_polygon(&arrow.map(at), palette.text_secondary, window);
         }
     }
     // Decision nodes have a real rhombus, not a rotated text label.

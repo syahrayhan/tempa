@@ -564,6 +564,43 @@ mod tests {
     }
 
     #[test]
+    fn exact_limits_are_accepted_when_layout_fits() {
+        let heading = "flowchart LR\nA-->B\n%%";
+        let maximum_bytes = format!("{heading}{}", "o".repeat(MAX_BYTES - heading.len()));
+        assert_eq!(maximum_bytes.len(), MAX_BYTES);
+        assert!(compile(&maximum_bytes, false).is_ok());
+        assert!(compile(&format!("{maximum_bytes}x"), false).is_err());
+
+        let mut source = "flowchart TD\n".to_string();
+        let mut edge_total = 0;
+        use std::fmt::Write as _;
+        for row in 0..5 {
+            for col in 0..6 {
+                writeln!(source, "N{row}_{col}-->N{}_{col}", row + 1).unwrap();
+                edge_total += 1;
+            }
+        }
+        for col in [0, 1, 2, 3, 4, 5]
+            .into_iter()
+            .cycle()
+            .take(MAX_EDGES - edge_total)
+        {
+            writeln!(source, "N0_{col}-->N1_{}", (col + 1) % 6).unwrap();
+        }
+        let scene = compile(&source, false).unwrap();
+        assert_eq!(scene.nodes.len(), MAX_NODES);
+        assert_eq!(scene.edges.len(), MAX_EDGES);
+        assert!(scene.width <= MAX_CANVAS && scene.height <= MAX_CANVAS);
+
+        let long = format!(
+            "graph LR; A[{}] -->|{}| B",
+            "a".repeat(MAX_NODE_LABEL),
+            "b".repeat(MAX_EDGE_LABEL)
+        );
+        assert!(compile(&long, false).is_ok());
+    }
+
+    #[test]
     fn bounds_input_nodes_edges_labels_and_canvas_before_rendering() {
         assert!(matches!(
             compile("flowchart TD", false),
