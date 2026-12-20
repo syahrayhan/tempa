@@ -265,6 +265,14 @@ enum Panel {
     Board,
 }
 
+/// Only the new supported named providers get the strict disconnected
+/// binding behavior; legacy Antigravity retains its current picker flow.
+fn guarded_named_scope(scope: &str) -> bool {
+    scope.split_once('@').is_some_and(|(provider, id)| {
+        !id.is_empty() && tempa_engine::supported_named_provider(provider)
+    })
+}
+
 /// Composer picks that belong to one chat, not the whole workspace.
 #[derive(Clone)]
 struct ChatModelChoice {
@@ -292,6 +300,8 @@ pub struct Workspace {
     data_dir: PathBuf,
     agents: Vec<AgentChoice>,
     agent_ix: usize,
+    /// A missing named Codex or Claude binding is not permission to use another account.
+    blocked_named_scope: Option<String>,
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
@@ -716,6 +726,7 @@ impl Workspace {
             data_dir,
             agents,
             agent_ix,
+            blocked_named_scope: None,
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
@@ -919,14 +930,33 @@ impl Workspace {
                 previous.thread.id.clone(),
                 ChatModelChoice {
                     agent_id: self
-                        .agents
-                        .get(self.agent_ix)
-                        .map(AgentChoice::provider_scope)
+                        .blocked_named_scope
+                        .clone()
+                        .or_else(|| {
+                            self.agents
+                                .get(self.agent_ix)
+                                .map(AgentChoice::provider_scope)
+                        })
                         .unwrap_or_default(),
                     model: self.selected_model.clone(),
                     options: self.selected_options.clone(),
                 },
             );
+        }
+        if self.blocked_named_scope.take().is_some() {
+            // Leaving a blocked chat restores the ordinary default for an
+            // unrelated new chat; a saved selection below still takes priority.
+            self.agent_ix = self
+                .settings
+                .default_provider_id
+                .as_ref()
+                .and_then(|id| {
+                    self.agents
+                        .iter()
+                        .position(|agent| agent.available && agent.id == *id)
+                })
+                .or_else(|| self.agents.iter().position(|agent| agent.available))
+                .unwrap_or(0);
         }
         if let Some(choice) = self.thread_models.get(thread_id).cloned() {
             if let Some(ix) = self
@@ -938,6 +968,9 @@ impl Workspace {
                 self.selected_model = choice.model;
                 self.selected_options = choice.options;
             } else {
+                if guarded_named_scope(&choice.agent_id) {
+                    self.blocked_named_scope = Some(choice.agent_id);
+                }
                 self.selected_model = None;
                 self.selected_options.clear();
             }
@@ -951,14 +984,22 @@ impl Workspace {
                 .sessions
                 .iter()
                 .find(|session| Some(&session.id) == view.thread.active_session_id.as_ref())
-                && let Some(ix) = self.agents.iter().position(|agent| {
+            {
+                if let Some(ix) = self.agents.iter().position(|agent| {
                     agent.provider == session.provider
                         && agent.account_id() == session.account_id.as_deref()
-                })
-            {
-                self.agent_ix = ix;
-                self.selected_model = Some(session.model.clone());
+                }) {
+                    self.agent_ix = ix;
+                    self.selected_model = Some(session.model.clone());
+                } else if tempa_engine::supported_named_provider(&session.provider)
+                    && session.account_id.is_some()
+                {
+                    self.blocked_named_scope = Some(session.provider_scope());
+                }
             }
+        }
+        if self.blocked_named_scope.is_some() {
+            self.agent_ix = usize::MAX;
         }
         let draft = self.drafts.remove(&view.thread.id).unwrap_or_default();
         self.revision += 1;
