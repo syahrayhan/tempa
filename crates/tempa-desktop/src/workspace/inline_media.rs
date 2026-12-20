@@ -172,7 +172,7 @@ fn nested_image_alt(node: &Node) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::workspace::*;
-    use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+    use gpui_kit::{base::Root, component::WindowExt as _, size, test::TestWindowExt as _};
 
     #[test]
     fn only_closed_mermaid_fences_can_render() {
@@ -366,7 +366,28 @@ mod tests {
                 Some(reply.as_str())
             );
 
-            let before = list.logical_scroll_top().item_ix;
+            let before_pos = list.logical_scroll_top();
+            let before = before_pos.item_ix;
+            w.click("inline-mermaid-expand", app);
+            w.render_frame(app);
+            assert!(w.find("mermaid-expanded-viewport").visible());
+            let fit = w.find("expanded-mermaid-diagram").bounds().size.width;
+            w.click("mermaid-zoom-in", app);
+            w.render_frame(app);
+            assert!(w.find("expanded-mermaid-diagram").bounds().size.width > fit);
+            w.click("mermaid-zoom-actual", app);
+            w.render_frame(app);
+            w.click("mermaid-zoom-fit", app);
+            w.render_frame(app);
+            assert_eq!(w.find("expanded-mermaid-diagram").bounds().size.width, fit);
+            w.press("escape", app);
+            w.render_frame(app);
+            assert!(!w.has_active_dialog(app));
+            assert_eq!(list.logical_scroll_top().item_ix, before);
+            assert_eq!(
+                list.logical_scroll_top().offset_in_item,
+                before_pos.offset_in_item
+            );
             workspace.update(app, |this, cx| {
                 let open = this.open.as_mut().unwrap();
                 let changed = upsert(
