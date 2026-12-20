@@ -42,24 +42,31 @@ fn render_scene(scene: &Arc<Scene>, palette: Palette, id: &str, inline: bool) ->
         .gap_3()
         .child(
             div()
-                .text_xs()
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Static flowchart · {} nodes · {} links",
-                    scene.nodes.len(),
-                    scene.edges.len()
-                )),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(format!(
+                            "Static flowchart · {} nodes · {} links",
+                            scene.nodes.len(),
+                            scene.edges.len()
+                        )),
+                )
+                .child(
+                    crate::motion::Button::new(format!("{id}-mermaid-expand"))
+                        .outline()
+                        .label("Expand diagram")
+                        .accessibility_label("Expand Mermaid diagram")
+                        .on_click(move |_, window, cx| {
+                            super::viewer::open(snapshot.clone(), window, cx);
+                        }),
+                ),
         )
         .child(surface)
-        .child(
-            crate::motion::Button::new(format!("{id}-mermaid-expand"))
-                .outline()
-                .label("Expand diagram")
-                .accessibility_label("Expand Mermaid diagram")
-                .on_click(move |_, window, cx| {
-                    super::viewer::open(snapshot.clone(), window, cx);
-                }),
-        )
         .into_any_element()
 }
 
