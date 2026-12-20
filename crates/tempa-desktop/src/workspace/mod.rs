@@ -424,6 +424,7 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
+    attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reference_picker: Option<references::ReferencePicker>,
     /// The checkout's files for `@` suggestions, and the checkout they list.
@@ -491,6 +492,7 @@ mod browser;
 mod checks;
 mod ci;
 mod compare;
+mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod drafts;
@@ -808,6 +810,7 @@ impl Workspace {
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
+            attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reference_picker: None,
             mention_files: None,

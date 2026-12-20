@@ -2905,36 +2905,8 @@ impl Workspace {
             .border_color(cx.theme().input)
             .bg(palette.surface)
             .shadow_xs()
-            .when(!self.attached_files.is_empty(), |this| {
-                this.child(h_flex().flex_wrap().gap_1().children(
-                    self.attached_files.iter().enumerate().map(|(ix, file)| {
-                        h_flex()
-                            .h(px(22.))
-                            .pl_2()
-                            .pr_0p5()
-                            .gap_1()
-                            .rounded(cx.theme().radius)
-                            .bg(palette.inset)
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(palette.text_secondary)
-                            .child(div().max_w(px(220.)).truncate().child(file.clone()))
-                            .child(
-                                Button::new(SharedString::from(format!("detach-{ix}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label(format!("Remove {file}"))
-                                    .tooltip(format!("Remove {file}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if ix < this.attached_files.len() {
-                                            this.attached_files.remove(ix);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                    }),
-                ))
+            .when_some(self.render_pending_attachments(cx), |this, attachments| {
+                this.child(attachments)
             })
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(panel)
@@ -3834,6 +3806,13 @@ impl Workspace {
             .bg(palette.inset)
             .text_xs()
             .text_color(palette.text_secondary)
+            .child(
+                div()
+                    .id("notice-brand")
+                    .test_support()
+                    .flex_none()
+                    .child(img(theme::logo_image()).size(px(20.))),
+            )
             .child(div().flex_1().min_w_0().child(notice))
             .child(
                 Button::new("dismiss-notice")
@@ -4344,6 +4323,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.sync_browser_visibility(cx);
+        self.sync_attachment_previews(window, cx);
         let browser = self.right_dock == Some(RightDockTab::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
@@ -4740,7 +4720,12 @@ mod motion_tests {
                 this.notice = Some("Motion notice fixture".into());
                 cx.notify();
             });
+            window.render_frame(app);
+            let brand = window.find("notice-brand");
+            assert!(brand.visible());
+            assert_eq!(brand.bounds().size, size(px(20.), px(20.)));
             window.click("dismiss-notice", app);
+            assert!(window.try_find("notice-brand").is_none());
             assert!(window.try_find("dismiss-notice").is_none());
             assert!(ws.read(app).notice.is_none());
 

@@ -7955,6 +7955,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "log",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -7979,6 +7980,7 @@ dependencies = [
  "block2 0.6.2",
  "gpui-kit",
  "gpui-webview",
+ "image",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
