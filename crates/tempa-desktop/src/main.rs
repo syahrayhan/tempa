@@ -1,3 +1,5 @@
+mod history_cli;
+
 use std::path::PathBuf;
 
 use gpui_kit::component::{ThemeMode, TitleBar};
@@ -7,11 +9,8 @@ use tempa_engine::Engine;
 
 use tempa_desktop::motion_preference;
 
-/// Where Tempa keeps its database and worktrees. `TEMPA_DATA_DIR` overrides it.
-fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("TEMPA_DATA_DIR") {
-        return PathBuf::from(dir);
-    }
+/// Default database and worktree location when TEMPA_DATA_DIR is not set.
+fn default_data_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -87,8 +86,13 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<tempa_acp::McpServerSp
 }
 
 fn main() {
-    let data_dir = data_dir();
-    if std::env::args().nth(1).as_deref() == Some(tempa_engine::MCP_SERVER_ARG) {
+    let default_dir = default_data_dir();
+    let data_dir = std::env::var_os("TEMPA_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_dir.clone());
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    history_cli::dispatch(&args, &data_dir, &default_dir);
+    if args.first().and_then(|arg| arg.to_str()) == Some(tempa_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
     install_panic_hook(&data_dir);

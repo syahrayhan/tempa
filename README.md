@@ -155,6 +155,20 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
+### Local chat history backup
+
+Use the `tempa` executable (inside `Tempa.app/Contents/MacOS/` on macOS) to export or review a local, versioned JSON file:
+
+```bash
+tempa history-export --include-private-text NEW.json
+tempa history-inspect NEW.json
+tempa history-restore NEW.json NEW_PROFILE_DIRECTORY
+```
+
+The export is **unencrypted** and contains project names, chat titles and completed user/assistant text, which may contain secrets typed into chat. It reads the current `TEMPA_DATA_DIR` (or the default profile) without starting Tempa, using one live SQLite read snapshot. It does not include provider sessions, account credentials, settings, runs, reasoning, tool records, reply links, attachment metadata or bytes, logs, or Git worktrees. Individual messages over 256 KiB or archives over 16 MiB are rejected, never truncated. Keep exports somewhere private.
+
+Inspect prints counts, not message contents. Restore only creates a **new**, separate profile outside the current and default profiles; it won't replace a file or directory. Projects point to empty local folders inside that profile, not to the old checkouts. Restored chats are archived and no app or agent launches during the operation. To review later, deliberately start Tempa with `TEMPA_DATA_DIR` pointed at the new directory and open **Archived**; do not replace your original database. The restore is for reading history, not resuming old agent sessions.
+
 ### Environment Variables
 
 | Variable | Description |

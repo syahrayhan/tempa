@@ -14,6 +14,7 @@ mod assistant_images;
 mod convert;
 mod error;
 mod handoffs;
+pub mod history_backup;
 mod items;
 mod memories;
 mod projects;
