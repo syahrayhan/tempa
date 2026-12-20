@@ -1,5 +1,5 @@
 //! Rasterize static vector artwork without loading resources or executing SVG.
-use std::{fs::File, io::Read as _, path::Path, sync::Arc};
+use std::{io::Read, sync::Arc};
 
 use gpui_kit::{Image, ImageFormat};
 use resvg::{tiny_skia, usvg};
@@ -11,11 +11,9 @@ const MAX_EDGE: f32 = 1_600.;
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const SUBSET: &str = "SVG preview supports static vector paths, shapes, fill and stroke. Text, filters, masks, reused groups and embedded resources are not supported.";
 
-pub(super) fn load(path: &Path) -> Result<(Arc<Image>, (u32, u32)), String> {
+pub(super) fn load(file: impl Read) -> Result<(Arc<Image>, (u32, u32)), String> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(|error| error.to_string())?
-        .take(SVG_BYTES + 1)
+    file.take(SVG_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > SVG_BYTES {
