@@ -85,7 +85,7 @@ This connects a ChatGPT account to the Codex agent. It doesn't import your ChatG
 - **Device Panel**: Detect iOS Simulators and Android devices/emulators, boot simulators, capture live screenshots directly inside Tempa, and attach them to chat.
 - **Shared Code-Anchored Memory** (`tempa-memory`): Store project rules and architectural notes anchored to tree-sitter AST symbols—Tempa automatically flags stale memories when the underlying code changes.
 - **Command Palette & Global Search** (`Cmd+K`): Instant FTS5 search across all threads and messages plus quick workspace commands and workflow triggers.
-- **Themes, Typography & First-Run Onboarding**: Interactive 4-step setup wizard, 7 built-in themes (led by **Tempa Forge** dark OLED), custom hex color overrides, and live font/layout controls.
+- **Themes, Typography & First-Run Onboarding**: Optional two-screen setup wizard, 7 built-in themes (led by **Tempa Forge** dark OLED), custom hex color overrides, and live font/layout controls.
 
 ---
 
@@ -127,10 +127,20 @@ tempa
 
 ## Getting Started
 
+### Platform support
+
+| Platform | What the project verifies and ships |
+|---|---|
+| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build a native-architecture DMG on that runner, not a universal binary. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
+| Linux | The code includes Linux paths for some features, but Linux desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
+| Windows | The code includes Windows paths for some features, but Windows desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
+
+Existing platform-specific shortcuts and code do not imply feature parity. The embedded browser and visual review, native PDF and media viewers, and iOS Simulator integration use macOS-specific components. Away from macOS, the Browser action opens the default browser instead.
+
 ### Prerequisites
 
 - **Rust** toolchain (see [`rust-toolchain.toml`](rust-toolchain.toml))
-- **macOS 13+** (Apple Silicon or Intel) for the native macOS bundle
+- **macOS** for the documented bundle workflow (see [platform support](#platform-support))
 - **Git** installed on `PATH`
 - Optional: any ACP-compatible CLI agent on `PATH`, plus `gh` / `glab` for PR/MR workflows
 
@@ -148,6 +158,11 @@ cargo build --release --bin tempa --bin tempa-mock-agent
 open target/release/bundle/Tempa.app
 ```
 
+### First launch
+
+1. **Start working in Tempa** opens a project, starts the offline demo, or continues to agent setup. **Access and approvals** is optional.
+2. **Connect an agent** lets you set up a local provider CLI. Use **Skip setup** if you want to do this later in **Settings → Providers**. To revisit setup, use **Settings → About → Open setup wizard**.
+
 ### Run Tests & Lints
 
 ```bash
@@ -156,11 +171,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
+macOS CI also checks the unsigned debug app bundle and starts its MCP helper using a disposable data directory. This smoke test does not launch the desktop UI or test DMG installation or notarization.
+
 ### Environment Variables
 
 | Variable | Description |
 |---|---|
-| `TEMPA_DATA_DIR` | Override SQLite database & worktrees directory (default: `~/Library/Application Support/Tempa` on macOS, `~/.local/share/tempa` on Linux) |
+| `TEMPA_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Tempa` on macOS and `$HOME/.local/share/tempa` elsewhere. If `HOME` is unset, Tempa uses the system temporary directory as the base. |
 | `TEMPA_THEME` | Force `dark` or `light` color mode on startup |
 
 ### Project scripts (`tempa.json`)

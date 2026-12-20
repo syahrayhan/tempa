@@ -45,7 +45,22 @@ jobs:
       - name: Build native desktop and bundled mock agent
         run: cargo build --locked --bin tempa --bin tempa-mock-agent
 
-      # Start the actual desktop binary without requiring a window server.
+      # Check the existing packaging script without signing, creating a DMG, or touching /Applications.
+      - name: Validate unsigned macOS app bundle
+        env:
+          CODESIGN_IDENTITY: ''
+        run: |
+          ./scripts/bundle-macos.sh --debug --no-dmg
+          app=target/debug/bundle/Tempa.app/Contents
+          test -x "$app/MacOS/tempa"
+          test -x "$app/MacOS/tempa-mock-agent"
+          test -s "$app/Resources/AppIcon.icns"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.tempa.desktop
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" = tempa
+          cmp target/debug/tempa "$app/MacOS/tempa"
+          cmp target/debug/tempa-mock-agent "$app/MacOS/tempa-mock-agent"
+
+      # Start both build outputs without requiring a window server.
       - name: Smoke-test the desktop helper
         shell: python3 {0}
         run: |
@@ -54,15 +69,16 @@ jobs:
           import subprocess
           import tempfile
 
-          with tempfile.TemporaryDirectory() as data_dir:
-              reply = subprocess.run(
-                  ["target/debug/tempa", "mcp-server"],
-                  input='{"jsonrpc":"2.0","id":1,"method":"ping"}\n',
-                  env={**os.environ, "TEMPA_DATA_DIR": data_dir},
-                  stdout=subprocess.PIPE, text=True, check=True, timeout=30,
-              )
-              if json.loads(reply.stdout) != {"jsonrpc": "2.0", "id": 1, "result": {}}:
-                  raise SystemExit(f"Unexpected ping response: {reply.stdout!r}")
+          for executable in ("target/debug/tempa", "target/debug/bundle/Tempa.app/Contents/MacOS/tempa"):
+              with tempfile.TemporaryDirectory() as data_dir:
+                  reply = subprocess.run(
+                      [executable, "mcp-server"],
+                      input='{"jsonrpc":"2.0","id":1,"method":"ping"}\n',
+                      env={**os.environ, "TEMPA_DATA_DIR": data_dir},
+                      stdout=subprocess.PIPE, text=True, check=True, timeout=30,
+                  )
+                  if json.loads(reply.stdout) != {"jsonrpc": "2.0", "id": 1, "result": {}}:
+                      raise SystemExit(f"Unexpected ping response from {executable}: {reply.stdout!r}")
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
