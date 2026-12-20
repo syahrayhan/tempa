@@ -492,6 +492,7 @@ mod multitask;
 mod needs_you;
 mod panels;
 mod plan;
+mod project_defaults;
 mod queue;
 mod references;
 mod render;
@@ -943,9 +944,15 @@ impl Workspace {
                 },
             );
         }
-        if self.blocked_named_scope.take().is_some() {
-            // Leaving a blocked chat restores the ordinary default for an
-            // unrelated new chat; a saved selection below still takes priority.
+        let leaving_project_default = self.open.as_ref().is_some_and(|previous| {
+            self.engine
+                .new_chat_project_default(&previous.thread.id)
+                .is_ok_and(|value| value.is_some())
+        });
+        let restore_global = self.blocked_named_scope.take().is_some() || leaving_project_default;
+        if restore_global {
+            // A project-only account/model must not follow you into another
+            // project. An explicit chat selection or session still takes priority.
             self.agent_ix = self
                 .settings
                 .default_provider_id
@@ -953,11 +960,12 @@ impl Workspace {
                 .and_then(|id| {
                     self.agents
                         .iter()
-                        .position(|agent| agent.available && agent.id == *id)
+                        .position(|agent| agent.available && agent.provider_scope() == *id)
                 })
                 .or_else(|| self.agents.iter().position(|agent| agent.available))
                 .unwrap_or(0);
         }
+        let mut skip_project_model_probe = false;
         if let Some(choice) = self.thread_models.get(thread_id).cloned() {
             if let Some(ix) = self
                 .agents
@@ -996,6 +1004,55 @@ impl Workspace {
                 {
                     self.blocked_named_scope = Some(session.provider_scope());
                 }
+            } else if view.items.is_empty() && view.sessions.is_empty() {
+                match self.engine.new_chat_project_default(thread_id) {
+                    Ok(Some(default)) => {
+                        skip_project_model_probe = true;
+                        let scope = default.scope();
+                        if self.project_default_is_available(&default)
+                            && let Some(index) =
+                                self.agents.iter().position(|c| c.provider_scope() == scope)
+                        {
+                            self.agent_ix = index;
+                            self.selected_model = default.model;
+                        } else {
+                            // If the account still exists but its authentication or model
+                            // is missing, a catalog reload must not silently unblock it.
+                            self.blocked_named_scope = Some(
+                                if self
+                                    .agents
+                                    .iter()
+                                    .any(|agent| agent.provider_scope() == scope)
+                                {
+                                    format!("{scope}:unavailable-project-default")
+                                } else {
+                                    scope
+                                },
+                            );
+                            self.notice = Some("The saved project account or model is unavailable. Choose an account before sending.".into());
+                        }
+                    }
+                    Ok(None) => {
+                        if restore_global
+                            && self
+                                .settings
+                                .default_provider_id
+                                .as_ref()
+                                .is_some_and(|id| {
+                                    self.agents
+                                        .get(self.agent_ix)
+                                        .is_some_and(|agent| agent.provider_scope() == *id)
+                                })
+                        {
+                            self.selected_model = self.settings.default_model_id.clone();
+                        }
+                    }
+                    Err(error) => {
+                        skip_project_model_probe = true;
+                        self.blocked_named_scope = Some("codex@unresolved-project-default".into());
+                        self.fail("Couldn't read the saved project account", error);
+                    }
+                }
             }
         }
         if self.blocked_named_scope.is_some() {
@@ -1025,7 +1082,9 @@ impl Workspace {
             scripts: None,
         });
         self.restore_view_position();
-        self.ensure_model_list(cx);
+        if !skip_project_model_probe {
+            self.ensure_model_list(cx);
+        }
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;

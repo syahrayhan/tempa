@@ -470,7 +470,13 @@ impl SettingsView {
                                 },
                             };
                         };
-                        probe(&preset, None, &target)
+                        let result = probe(&preset, None, &target);
+                        let _ = engine.record_supported_account_status(
+                            &account.provider_id,
+                            &account.id,
+                            is_signed_in(Some(&result.status)),
+                        );
+                        result
                     } else {
                         probe(&preset, binary.as_deref(), &target)
                     }

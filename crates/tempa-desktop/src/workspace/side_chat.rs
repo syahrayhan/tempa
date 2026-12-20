@@ -100,7 +100,7 @@ impl Workspace {
     /// question went out.
     pub(super) fn ask_side_question(&mut self, question: String, cx: &mut Context<Self>) -> bool {
         let Some(open) = &self.open else { return false };
-        if self.blocked_named_scope.is_some() {
+        if self.blocked_named_scope.is_some() || !self.active_project_default_is_available() {
             self.notice = Some("This chat’s named account is disconnected. Choose an account before asking a side question.".into());
             cx.notify();
             return false;
