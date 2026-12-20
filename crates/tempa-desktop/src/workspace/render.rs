@@ -876,6 +876,7 @@ impl Workspace {
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
         let menu = menu
             .item(
                 context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
@@ -907,6 +908,13 @@ impl Workspace {
                 },
             ))
             .separator()
+            .item(
+                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
+                    let _ = defaults_owner.update(cx, |this, cx| {
+                        this.open_project_defaults(&defaults_project, window, cx)
+                    });
+                }),
+            )
             .item(context_menu::command("Link another repository…").on_click(
                 move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));

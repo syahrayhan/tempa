@@ -76,15 +76,29 @@ impl Workspace {
                         Some(_) => engine.worktree_scripts(&thread).ok(),
                         None => None,
                     };
-                    Ok::<_, tempa_engine::Error>((thread, scripts, carried))
+                    let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
+                    Ok::<_, tempa_engine::Error>((thread, scripts, carried, defaults_error))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok((thread, scripts, carried)) => {
+                    Ok((thread, scripts, carried, defaults_error)) => {
+                        if defaults_error.is_some() {
+                            this.thread_models.insert(
+                                thread.id.clone(),
+                                ChatModelChoice {
+                                    agent_id: "codex@unresolved-project-default".into(),
+                                    model: None,
+                                    options: Default::default(),
+                                },
+                            );
+                        }
                         this.open_thread(&thread.id, window, cx);
+                        if let Some(error) = defaults_error {
+                            this.fail("Couldn't apply chat defaults", error);
+                        }
                         if let Some(carried) = carried {
                             this.notice = Some(carried_notice(carried, &thread).into());
                         }

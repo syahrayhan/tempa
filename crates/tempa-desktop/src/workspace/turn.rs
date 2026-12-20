@@ -140,6 +140,13 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if !self.active_project_default_is_available() {
+            self.notice = Some(
+                "The saved project account or model is unavailable. Choose an account before sending.".into(),
+            );
+            cx.notify();
+            return false;
+        }
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return false;
         };
@@ -1063,6 +1070,38 @@ impl Workspace {
         out
     }
 
+    /// Model suggestions for Project defaults. Use only the account catalog,
+    /// never another account or this chat's live options; never start a probe.
+    pub(super) fn project_models(&self, choice: &AgentChoice) -> Vec<(String, String)> {
+        let scope = catalog_scope(choice);
+        let stored = || {
+            self.engine
+                .store()
+                .get_setting(&model_cache_key(&scope))
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok())
+        };
+        let config = self.known_configs.get(&scope).cloned().or_else(stored);
+        let mut models = Vec::<(String, String)>::new();
+        let mut push = |id: &str, label: &str| {
+            if id != "default" && !id.is_empty() && !models.iter().any(|(known, _)| known == id) {
+                models.push((id.into(), label.into()));
+            }
+        };
+        if let Some(config) = config {
+            for model in config.available_models {
+                push(&model.id, &model.name);
+            }
+            for option in config.config_options.iter().filter(|o| is_model_option(o)) {
+                for value in &option.options {
+                    push(&value.value, &value.name);
+                }
+            }
+        }
+        models
+    }
+
     /// Effort / thinking style options for the picked provider.
     pub(super) fn option_specs(&self) -> Vec<OptionSpec> {
         let mut out: Vec<OptionSpec> = Vec::new();
@@ -1134,6 +1173,18 @@ impl Workspace {
     /// Keeps the agent and model the user just picked as the defaults for new
     /// chats, so the pick survives a restart.
     pub(super) fn remember_pick(&mut self) {
+        // Don't turn one project's picked model into another project's default.
+        if self.open.as_ref().is_some_and(|open| {
+            self.engine
+                .project_defaults(&open.project.id)
+                .map_or(true, |d| d.chat.is_some())
+                || self
+                    .engine
+                    .new_chat_project_default(&open.thread.id)
+                    .map_or(true, |d| d.is_some())
+        }) {
+            return;
+        }
         let Some(agent) = self.agents.get(self.agent_ix) else {
             return;
         };

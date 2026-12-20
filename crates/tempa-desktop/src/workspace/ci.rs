@@ -176,6 +176,9 @@ impl Workspace {
             let model = (!model.is_empty()).then_some(model);
             return Some((agent.clone(), model));
         }
+        if !self.active_project_default_is_available() {
+            return None;
+        }
         self.agents
             .get(self.agent_ix)
             .filter(usable)

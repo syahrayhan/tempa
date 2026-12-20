@@ -52,6 +52,7 @@ mod merged;
 mod multitask;
 mod permission_rules;
 mod preview;
+mod project_defaults;
 mod provider_usage;
 mod recorder;
 mod references;
@@ -106,6 +107,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
+pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
