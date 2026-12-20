@@ -4,9 +4,9 @@ use super::{Content, PreviewKind};
 #[cfg(target_os = "macos")]
 use gpui_kit::{AppContext as _, Image, ImageFormat};
 use gpui_kit::{Context, Window};
-use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
+use std::{fs::File, path::Path};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -30,9 +30,8 @@ mod mac {
         fn tempa_media_sheet(view: *mut c_void, path: *const c_char) -> i32;
     }
 
-    pub(super) fn pdf(path: &Path) -> Result<Content, String> {
+    pub(super) fn pdf(file: File) -> Result<Content, String> {
         const CAP: u64 = 64 * 1024 * 1024;
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         if file.metadata().map_err(|e| e.to_string())?.len() > CAP {
             return Err("PDF exceeds the 64 MiB in-app preview limit".into());
         }
@@ -111,7 +110,7 @@ pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
     #[cfg(target_os = "macos")]
     {
         match kind {
-            PreviewKind::Pdf => mac::pdf(path),
+            PreviewKind::Pdf => pdf_from(File::open(path).map_err(|e| e.to_string())?),
             PreviewKind::Audio | PreviewKind::Video => mac::media(path, kind == PreviewKind::Video),
             _ => Err("Not a PDF or media file".into()),
         }
@@ -123,6 +122,18 @@ pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
             "In-app PDF and media preview requires macOS on this build. Use Open externally."
                 .into(),
         )
+    }
+}
+
+pub(super) fn pdf_from(file: File) -> Result<Content, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::pdf(file)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        Err("In-app PDF preview requires macOS on this build.".into())
     }
 }
 
@@ -191,3 +202,7 @@ impl super::PreviewView {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn sample_pdf() -> Vec<u8> {
+    tests::sample_pdf()
+}
