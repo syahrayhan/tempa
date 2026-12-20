@@ -677,6 +677,17 @@ impl Workspace {
                             })
                             .child(div().flex_1())
                             .child(
+                                Button::new("open-usage-overview")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Gauge)
+                                    .accessibility_label("Usage")
+                                    .tooltip("Usage overview")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_usage_overview(window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("open-settings")
                                     .ghost()
                                     .small()

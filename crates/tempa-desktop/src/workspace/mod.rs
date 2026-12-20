@@ -406,6 +406,7 @@ pub struct Workspace {
     live: HashMap<String, Live>,
     generation: u64,
     quota_profile_revision: u64,
+    usage_overview: usage_overview::UsageOverview,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
     /// Chats being archived because their pull request merged.
@@ -523,6 +524,7 @@ mod spotlight;
 mod threads;
 mod transcript;
 mod turn;
+mod usage_overview;
 mod util;
 mod view_position;
 
@@ -803,6 +805,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
+            usage_overview: Default::default(),
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,
