@@ -903,6 +903,7 @@ impl SettingsView {
             (Group::Motion, section_motion),
             (Group::Type, section_type),
             (Group::Colors, custom_colors_disclosure),
+            (Group::Portable, self.render_portable(cx)),
         ]
     }
 

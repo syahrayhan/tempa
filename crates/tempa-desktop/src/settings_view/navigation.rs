@@ -10,6 +10,7 @@ pub(super) enum Group {
     Motion,
     Type,
     Colors,
+    Portable,
     Providers,
     Custom,
     Registry,
@@ -67,6 +68,11 @@ impl Group {
                 SettingsTab::Appearance,
                 "Custom Color Overrides",
                 "background sidebar surface accent foreground text hex colour colors palette",
+            ),
+            Self::Portable => (
+                SettingsTab::Appearance,
+                "Portable preferences",
+                "preset settings import export themes appearance shortcut keybindings transfer json backup restore",
             ),
             Self::Providers => (
                 SettingsTab::Providers,
@@ -170,6 +176,7 @@ impl Group {
         Self::Motion,
         Self::Type,
         Self::Colors,
+        Self::Portable,
         Self::Providers,
         Self::Custom,
         Self::Registry,
