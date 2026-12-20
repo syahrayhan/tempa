@@ -1,5 +1,6 @@
 //! Public labels only. Never index input values, saved commands or credentials.
 use super::SettingsTab;
+use tempa_engine::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
@@ -189,6 +190,95 @@ impl Group {
         Self::Storage,
     ];
 
+    /// Only compare ordinary interface preferences, never values such as
+    /// providers, login state, commands, permissions, or project data.
+    fn changed_labels(self, current: &AppSettings, default: &AppSettings) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        macro_rules! compare {
+            ($($field:ident => $label:literal),* $(,)?) => {{
+                $(if current.$field != default.$field { labels.push($label); })*
+            }};
+        }
+        match self {
+            Self::Composer => compare! {
+                send_shortcut => "Send shortcut",
+                streaming_mode => "Streaming display",
+                show_slash_menu => "Slash command menu",
+            },
+            Self::System => compare! {
+                desktop_notifications => "Desktop notifications",
+                notify_on_completed => "Task completed",
+                notify_on_approval => "Needs approval",
+                notify_on_failed => "Task failed",
+                notify_only_in_background => "Only in background",
+                notification_sound => "Notification sound",
+                power_profile => "Power profile",
+                quit_shortcut => "Quit shortcut",
+            },
+            Self::Theme => {
+                compare! { dark_mode => "Light or dark mode", theme_preset => "Theme preset" }
+            }
+            Self::Motion => compare! { always_reduce_motion => "Reduced motion" },
+            Self::Type => compare! {
+                font_size => "Interface font size",
+                mono_font_size => "Monospace font size",
+                chat_width => "Chat width",
+                default_diff_layout => "Default diff layout",
+            },
+            Self::Colors => compare! { custom_theme_colors => "Custom colours" },
+            Self::Sidebar => compare! {
+                sidebar_density => "Sidebar density",
+                project_order => "Project sort order",
+            },
+            Self::Keybindings => {
+                // Explicitly saving the default chord is not a real change.
+                labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
+                    current.keybindings.get(shortcut.id).and_then(|stored| {
+                        (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
+                    })
+                }));
+            }
+            _ => {}
+        }
+        labels
+    }
+
+    pub(super) fn search_results(
+        query: &str,
+        changed_only: bool,
+        settings: &AppSettings,
+    ) -> Vec<(Self, Vec<&'static str>)> {
+        if !changed_only {
+            return Self::search(query)
+                .into_iter()
+                .map(|group| (group, Vec::new()))
+                .collect();
+        }
+        let default = AppSettings::default();
+        let query = query.trim().to_lowercase();
+        Self::ALL
+            .iter()
+            .copied()
+            .filter_map(|group| {
+                let labels = group.changed_labels(settings, &default);
+                if labels.is_empty() {
+                    return None;
+                }
+                let haystack = format!(
+                    "{} {} {}",
+                    group.tab().label(),
+                    group.title(),
+                    labels.join(" ")
+                )
+                .to_lowercase();
+                query
+                    .split_whitespace()
+                    .all(|term| haystack.contains(term))
+                    .then_some((group, labels))
+            })
+            .collect()
+    }
+
     pub(super) fn search(query: &str) -> Vec<Self> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
@@ -228,6 +318,43 @@ mod tests {
         assert_eq!(Group::search("copy diagnostics"), [Group::Diagnostics]);
         assert!(Group::search("workflow gitlab").is_empty());
         assert!(Group::search("  ").is_empty());
+    }
+
+    #[test]
+    fn changed_preferences_show_public_labels_for_allowlisted_fields_only() {
+        let mut settings = AppSettings::default();
+        assert!(Group::search_results("", true, &settings).is_empty());
+        settings.permission_rules = "sensitive rule".into();
+        settings.custom_title_instructions = "sensitive prompt".into();
+        settings.default_provider_id = Some("sensitive profile".into());
+        settings.share_chats_with_agents = true;
+        settings.onboarding_completed = true;
+        assert!(Group::search_results("", true, &settings).is_empty());
+        settings.always_reduce_motion = true;
+        settings.chat_width = 920;
+        settings
+            .keybindings
+            .insert("chat.new".into(), Some("mod-n".into()));
+        settings.keybindings.insert("view.files".into(), None);
+        assert_eq!(
+            Group::search_results("", true, &settings),
+            [
+                (Group::Motion, vec!["Reduced motion"]),
+                (Group::Type, vec!["Chat width"]),
+                (Group::Keybindings, vec!["Toggle File Explorer"])
+            ]
+        );
+        assert_eq!(
+            Group::search_results("motion", true, &settings),
+            [(Group::Motion, vec!["Reduced motion"])]
+        );
+        for query in ["permission", "sensitive", "monospace", "new chat"] {
+            assert!(Group::search_results(query, true, &settings).is_empty());
+        }
+        assert_eq!(
+            Group::search_results("permission", false, &settings),
+            [(Group::Rules, vec![])]
+        );
     }
 
     #[test]
