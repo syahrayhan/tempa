@@ -658,7 +658,12 @@ impl Workspace {
                         }
                         if this.start_turn(prompt.clone(), Vec::new(), window, cx) {
                             if scheduled {
-                                this.notify_thread(&thread.id, "started on its schedule", cx);
+                                this.notify_thread(
+                                    &thread.id,
+                                    NoticeKind::Other,
+                                    "started on its schedule",
+                                    cx,
+                                );
                             }
                         } else {
                             this.composer

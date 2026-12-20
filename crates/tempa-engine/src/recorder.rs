@@ -13,6 +13,7 @@ use tempa_core::{
     ThreadId, ThreadStatus, now_ms,
 };
 
+use crate::diagnostics::{Operation, Outcome, Stopwatch};
 use crate::engine::Engine;
 use crate::turn::TurnPlan;
 
@@ -93,6 +94,9 @@ pub struct TurnRecorder {
     plan_index: Option<usize>,
     tools: HashMap<String, usize>,
     pending_permission: Option<PendingPermission>,
+    diagnostic_turn: Option<Stopwatch>,
+    diagnostic_response: Option<Stopwatch>,
+    diagnostic_approval: Option<Stopwatch>,
     last_stamp: i64,
     finished: bool,
 }
@@ -118,14 +122,28 @@ impl TurnRecorder {
             plan_index: None,
             tools: HashMap::new(),
             pending_permission: None,
+            diagnostic_turn: None,
+            diagnostic_response: None,
+            diagnostic_approval: None,
             last_stamp,
             finished: false,
         }
     }
 
+    /// Start timings once the prompt is dispatched, not while the caller is opening a session.
+    pub fn prompt_dispatched(&mut self) {
+        self.diagnostic_turn = self.engine.diagnostic_start();
+        self.diagnostic_response = self.diagnostic_turn;
+    }
+
     /// Whether the turn has ended (the prompt finished or the agent exited).
     pub fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// The recorded outcome, once the turn ends.
+    pub fn outcome(&self) -> Option<RunStatus> {
+        self.is_finished().then_some(self.run.status)
     }
 
     /// The permission request the agent is waiting on, if any. It stays until
@@ -149,6 +167,19 @@ impl TurnRecorder {
         {
             // The agent only goes on after the caller answered.
             self.pending_permission = None;
+            let wait = self.diagnostic_approval.take();
+            let outcome = match event {
+                AgentEvent::Exited { .. } | AgentEvent::Error { .. } => Outcome::Failed,
+                AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "error" => {
+                    Outcome::Failed
+                }
+                AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "cancelled" => {
+                    Outcome::Cancelled
+                }
+                _ => Outcome::Success,
+            };
+            self.engine
+                .diagnostic_finish(wait, Operation::ApprovalWait, outcome);
             self.set_thread_status(ThreadStatus::Running);
         }
         match event {
@@ -157,6 +188,13 @@ impl TurnRecorder {
                 self.update_session(|s| s.native_session_id = Some(native));
             }
             AgentEvent::MessageChunk { text, .. } => {
+                if !text.is_empty() {
+                    self.engine.diagnostic_finish(
+                        self.diagnostic_response.take(),
+                        Operation::FirstResponse,
+                        Outcome::Success,
+                    );
+                }
                 self.stream_chunk(ItemKind::AssistantMessage, text, &mut changes);
             }
             AgentEvent::ThoughtChunk { text, .. } => {
@@ -223,6 +261,7 @@ impl TurnRecorder {
                 options,
             } => {
                 self.flush_streaming(&mut changes);
+                self.diagnostic_approval = self.engine.diagnostic_start();
                 self.pending_permission = Some(PendingPermission {
                     request_id: request_id.clone(),
                     session_id: session_id.clone(),
@@ -653,6 +692,19 @@ impl TurnRecorder {
     }
 
     fn end_run(&mut self, status: RunStatus) {
+        let outcome = match status {
+            RunStatus::Completed => Outcome::Success,
+            RunStatus::Interrupted => Outcome::Cancelled,
+            _ => Outcome::Failed,
+        };
+        self.engine
+            .diagnostic_finish(self.diagnostic_turn.take(), Operation::AgentTurn, outcome);
+        self.engine.diagnostic_finish(
+            self.diagnostic_approval.take(),
+            Operation::ApprovalWait,
+            outcome,
+        );
+        self.diagnostic_response = None;
         if let Err(error) = self
             .engine
             .inner

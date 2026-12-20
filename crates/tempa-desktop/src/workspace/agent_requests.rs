@@ -150,7 +150,12 @@ impl Workspace {
             }
             return;
         }
-        self.notify_thread(&id, "got a message from another agent", cx);
+        self.notify_thread(
+            &id,
+            NoticeKind::Other,
+            "got a message from another agent",
+            cx,
+        );
         self.notice = Some(
             format!(
                 "An agent sent \u{201c}{}\u{201d} a message; it is working on it.",
