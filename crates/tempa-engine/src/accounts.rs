@@ -81,6 +81,9 @@ struct AccountBook {
     accounts: Vec<ProviderAccount>,
     active: Vec<ActiveAccount>,
     pending_supported: Vec<ActiveAccount>,
+    // Last explicit scoped status for the supported providers only. This is
+    // evidence for local UI choices, not a substitute for preflight on send.
+    observed_supported: Vec<ActiveAccount>,
 }
 
 impl AccountBook {
@@ -516,7 +519,7 @@ impl Engine {
             .and_then(|p| tempa_acp::resolve_program(&p.cli))
             .ok_or_else(|| Error::Invalid("The provider CLI is unavailable.".into()))?;
         let dir = self.provider_account_dir(account)?;
-        if !matches!(
+        let signed_in = matches!(
             tempa_acp::status(
                 &choice.provider,
                 &cli,
@@ -527,12 +530,60 @@ impl Engine {
                 Duration::from_secs(8)
             ),
             tempa_acp::AuthStatus::SignedIn { .. }
-        ) {
+        );
+        let _ = self.record_supported_account_status(&choice.provider, &account.id, signed_in);
+        if !signed_in {
             return Err(Error::Invalid(
                 "Reconnect this named account in Settings → Providers.".into(),
             ));
         }
         Ok(Some(lease))
+    }
+
+    /// Cache the last non-secret result of an explicit scoped Codex/Claude
+    /// status check. The caller must have checked this registered profile, not
+    /// the vendor's terminal account. Never use this cache instead of send
+    /// preflight.
+    pub fn record_supported_account_status(
+        &self,
+        provider: &str,
+        id: &str,
+        signed_in: bool,
+    ) -> Result<()> {
+        if !supported_named_provider(provider) {
+            return Ok(());
+        }
+        let _write = self.account_write();
+        let mut book = self.account_book()?;
+        if book.find(provider, id).is_none() {
+            return Err(Error::not_found("provider account", id));
+        }
+        let entry = ActiveAccount {
+            provider_id: provider.into(),
+            account_id: id.into(),
+        };
+        if signed_in == book.observed_supported.contains(&entry) {
+            return Ok(());
+        }
+        if signed_in {
+            book.observed_supported.push(entry);
+        } else {
+            book.observed_supported.retain(|old| old != &entry);
+        }
+        self.save_account_book(&book)
+    }
+
+    /// Local-only approval for selecting a project default. No process runs.
+    pub fn supported_account_last_verified(&self, provider: &str, id: &str) -> Result<bool> {
+        if !supported_named_provider(provider) {
+            return Ok(false);
+        }
+        let book = self.account_book()?;
+        let matches =
+            |entry: &ActiveAccount| entry.provider_id == provider && entry.account_id == id;
+        Ok(book.find(provider, id).is_some()
+            && !book.pending_supported.iter().any(matches)
+            && book.observed_supported.iter().any(matches))
     }
 
     /// True only for a profile created in the new, not-yet-verified flow.
@@ -755,6 +806,8 @@ impl Engine {
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
         book.pending_supported
+            .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
+        book.observed_supported
             .retain(|entry| !(entry.provider_id == provider && entry.account_id == id));
         if book.active_id(provider).is_none() {
             let next = match preferred {

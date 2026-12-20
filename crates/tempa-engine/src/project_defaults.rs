@@ -1,0 +1,313 @@
+//! Personal project defaults. These settings belong to the local Tempa
+//! database, not to worktree files or other users of the repository.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use tempa_core::{ProjectId, Thread, ThreadId};
+
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectDefaults {
+    /// None inherits the global composer choices.
+    pub chat: Option<ProjectChatDefault>,
+    /// None inherits the OS login shell. Only Tempa's interactive terminal
+    /// uses this option; commands, setup and check scripts are unaffected.
+    pub shell: Option<ProjectShell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectChatDefault {
+    pub provider: String,
+    pub account_id: String,
+    /// None uses this exact account's model default, not another account's model.
+    pub model: Option<String>,
+}
+
+impl ProjectChatDefault {
+    pub fn scope(&self) -> String {
+        tempa_core::provider_scope(&self.provider, Some(&self.account_id))
+    }
+}
+
+/// A fixed allowlist, never an arbitrary executable or a command from a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectShell {
+    Zsh,
+    Bash,
+    Sh,
+}
+
+impl ProjectShell {
+    pub const CHOICES: [Self; 3] = [Self::Zsh, Self::Bash, Self::Sh];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Zsh => "Zsh",
+            Self::Bash => "Bash",
+            Self::Sh => "POSIX sh",
+        }
+    }
+
+    pub const fn executable(self) -> &'static str {
+        match self {
+            Self::Zsh => "/bin/zsh",
+            Self::Bash => "/bin/bash",
+            Self::Sh => "/bin/sh",
+        }
+    }
+
+    pub fn available(self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            Path::new(self.executable())
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            Path::new(self.executable()).is_file()
+        }
+    }
+}
+
+fn project_key(id: &ProjectId) -> String {
+    format!("project_defaults:{id}")
+}
+
+fn thread_key(id: &ThreadId) -> String {
+    format!("new_chat_project_default:{id}")
+}
+
+fn valid_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+impl Engine {
+    pub fn project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
+        self.project_of(id)?;
+        let value = self.store().get_setting(&project_key(id))?;
+        value
+            .map(|v| {
+                serde_json::from_str(&v)
+                    .map_err(|_| Error::Invalid("Invalid saved project defaults".into()))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    /// Stores local defaults only. A new chat default requires a scoped
+    /// supported-provider sign-in that was already verified.
+    pub fn save_project_defaults(&self, id: &ProjectId, defaults: &ProjectDefaults) -> Result<()> {
+        let previous = self.project_defaults(id)?;
+        if let Some(chat) = &defaults.chat
+            && previous.chat.as_ref() != Some(chat)
+        {
+            if !self.supported_account_last_verified(&chat.provider, &chat.account_id)? {
+                return Err(Error::Invalid(
+                    "Choose a named Codex or Claude account whose sign-in was verified".into(),
+                ));
+            }
+            if chat
+                .model
+                .as_deref()
+                .is_some_and(|model| !valid_model_id(model))
+            {
+                return Err(Error::Invalid("Invalid model selection".into()));
+            }
+        }
+        if defaults.shell != previous.shell
+            && defaults.shell.is_some_and(|shell| !shell.available())
+        {
+            return Err(Error::Invalid("That shell is not installed".into()));
+        }
+        if *defaults == ProjectDefaults::default() {
+            self.store().delete_setting(&project_key(id))?;
+        } else {
+            let value = serde_json::to_string(defaults)
+                .map_err(|_| Error::Invalid("Couldn't serialize project defaults".into()))?;
+            self.store().set_setting(&project_key(id), &value)?;
+        }
+        Ok(())
+    }
+
+    /// Snapshot a default for a newly created, empty chat. Do not recalculate
+    /// it on navigation or after project settings change. A removed account's
+    /// former scope remains a tombstone, not permission to pick another login.
+    pub fn snapshot_new_chat_project_default(&self, thread: &Thread) -> Result<()> {
+        let key = thread_key(&thread.id);
+        let record = self.store().get_thread(&thread.id)?;
+        if record.as_ref() != Some(thread)
+            || thread.active_session_id.is_some()
+            || !self.store().list_sessions(&thread.id)?.is_empty()
+            || !self.store().list_items(&thread.id)?.is_empty()
+            || self.store().get_setting(&key)?.is_some()
+        {
+            return Ok(());
+        }
+        if let Some(default) = self.project_defaults(&thread.project_id)?.chat {
+            let value = serde_json::to_string(&default)
+                .map_err(|_| Error::Invalid("Couldn't serialize new chat default".into()))?;
+            self.store().set_setting(&key, &value)?;
+        }
+        Ok(())
+    }
+
+    pub fn new_chat_project_default(&self, id: &ThreadId) -> Result<Option<ProjectChatDefault>> {
+        self.store()
+            .get_setting(&thread_key(id))?
+            .map(|v| {
+                let default: ProjectChatDefault = serde_json::from_str(&v)
+                    .map_err(|_| Error::Invalid("Invalid saved chat default".into()))?;
+                if !crate::supported_named_provider(&default.provider)
+                    || default
+                        .model
+                        .as_deref()
+                        .is_some_and(|model| !valid_model_id(model))
+                {
+                    return Err(Error::Invalid("Invalid saved chat default".into()));
+                }
+                Ok(default)
+            })
+            .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Isolation;
+
+    #[test]
+    fn defaults_are_local_by_project_and_new_chat_snapshots_are_immutable() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let a = engine.add_project(&first).unwrap();
+        let b = engine.add_project(&second).unwrap();
+        let old = engine
+            .create_thread(&a.id, "old", Isolation::ProjectRoot)
+            .unwrap();
+        let account_a = engine.add_provider_account("codex", "Fixture A").unwrap();
+        let account_b = engine.add_provider_account("codex", "Fixture B").unwrap();
+        for account in [&account_a, &account_b] {
+            engine
+                .record_supported_account_status("codex", &account.id, true)
+                .unwrap();
+        }
+        let choose = |account: &crate::ProviderAccount, model: &str| ProjectDefaults {
+            chat: Some(ProjectChatDefault {
+                provider: "codex".into(),
+                account_id: account.id.clone(),
+                model: Some(model.into()),
+            }),
+            shell: ProjectShell::Sh.available().then_some(ProjectShell::Sh),
+        };
+        let first_default = choose(&account_a, "model-a");
+        let second_default = choose(&account_b, "model-b");
+        engine.save_project_defaults(&a.id, &first_default).unwrap();
+        assert_eq!(
+            engine.project_defaults(&b.id).unwrap(),
+            ProjectDefaults::default()
+        );
+        assert!(!first.join("tempa.json").exists());
+        let new = engine
+            .create_thread(&a.id, "new", Isolation::ProjectRoot)
+            .unwrap();
+        engine.snapshot_new_chat_project_default(&new).unwrap();
+        engine
+            .save_project_defaults(&a.id, &second_default)
+            .unwrap();
+        engine.snapshot_new_chat_project_default(&new).unwrap();
+        let next = engine
+            .create_thread(&a.id, "next", Isolation::ProjectRoot)
+            .unwrap();
+        engine.snapshot_new_chat_project_default(&next).unwrap();
+        drop(engine);
+
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        assert_eq!(engine.new_chat_project_default(&old.id).unwrap(), None);
+        assert_eq!(
+            engine.new_chat_project_default(&new.id).unwrap(),
+            first_default.chat
+        );
+        assert_eq!(
+            engine.new_chat_project_default(&next.id).unwrap(),
+            second_default.chat
+        );
+        assert_eq!(engine.project_defaults(&a.id).unwrap(), second_default);
+        engine
+            .remove_provider_account("codex", &account_b.id)
+            .unwrap();
+        let changed_shell = ProjectDefaults {
+            shell: None,
+            ..second_default
+        };
+        engine.save_project_defaults(&a.id, &changed_shell).unwrap();
+        assert_eq!(engine.project_defaults(&a.id).unwrap(), changed_shell);
+        assert_eq!(
+            engine.new_chat_project_default(&next.id).unwrap(),
+            changed_shell.chat
+        );
+        engine
+            .save_project_defaults(&a.id, &ProjectDefaults::default())
+            .unwrap();
+        assert_eq!(
+            engine.project_defaults(&a.id).unwrap(),
+            ProjectDefaults::default()
+        );
+    }
+
+    #[test]
+    fn shell_and_named_scope_inputs_are_not_commands() {
+        assert!(serde_json::from_str::<ProjectShell>("\"/tmp/anything\"").is_err());
+        assert!(!valid_model_id("bad\nmodel"));
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let project = engine.add_project(dir.path()).unwrap();
+        let defaults = ProjectDefaults {
+            chat: Some(ProjectChatDefault {
+                provider: "codex".into(),
+                account_id: "missing-id".into(),
+                model: None,
+            }),
+            shell: None,
+        };
+        assert!(
+            engine
+                .save_project_defaults(&project.id, &defaults)
+                .is_err()
+        );
+        let agy = engine
+            .add_provider_account("antigravity", "Legacy fixture")
+            .unwrap();
+        engine
+            .record_supported_account_status("antigravity", &agy.id, true)
+            .unwrap();
+        let unsupported = ProjectDefaults {
+            chat: Some(ProjectChatDefault {
+                provider: "antigravity".into(),
+                account_id: agy.id,
+                model: None,
+            }),
+            shell: None,
+        };
+        assert!(
+            engine
+                .save_project_defaults(&project.id, &unsupported)
+                .is_err()
+        );
+        assert_eq!(
+            engine.project_defaults(&project.id).unwrap(),
+            ProjectDefaults::default()
+        );
+    }
+}

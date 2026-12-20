@@ -207,8 +207,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let env = self.shell_env_for(&cwd);
-        let view = cx.new(|cx| TerminalView::with_env(cwd.clone(), env, window, cx));
+        let mut env = self.shell_env_for(&cwd);
+        let shell = match self.open.as_ref().filter(|open| open.workdir == cwd) {
+            Some(open) => match self.engine.project_defaults(&open.project.id) {
+                Ok(defaults) => defaults.shell,
+                Err(error) => {
+                    self.fail("Couldn't read project terminal defaults", error);
+                    cx.notify();
+                    return;
+                }
+            },
+            None => None,
+        };
+        if shell.is_some_and(|shell| !shell.available()) {
+            self.notice = Some(
+                "The project's shell is unavailable. Choose another in Project defaults.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(shell) = shell {
+            env.retain(|(name, _)| name != "SHELL");
+            env.push(("SHELL".into(), shell.executable().into()));
+        }
+        let view = cx.new(|cx| match shell {
+            Some(shell) => TerminalView::with_command_env(
+                cwd.clone(),
+                shell.executable(),
+                &["-l"],
+                env,
+                Vec::new(),
+                window,
+                cx,
+            ),
+            None => TerminalView::with_env(cwd.clone(), env, window, cx),
+        });
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);
