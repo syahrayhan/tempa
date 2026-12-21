@@ -1304,7 +1304,9 @@ mod composer_scope_tests {
         let engine = Engine::open(dir.path()).unwrap();
         let first = engine.add_provider_account("codex", "First").unwrap();
         let other = engine.add_provider_account("codex", "Other").unwrap();
-        let legacy = engine.add_provider_account("antigravity", "Legacy").unwrap();
+        let legacy = engine
+            .add_provider_account("antigravity", "Legacy")
+            .unwrap();
         engine
             .record_supported_account_status("codex", &first.id, true)
             .unwrap();
