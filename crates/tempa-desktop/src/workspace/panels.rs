@@ -472,8 +472,22 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.show_settings(false, window, cx);
+    }
+
+    pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(true, window, cx);
+    }
+
+    fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
-        let view = cx.new(|cx| SettingsView::new(self.engine.clone(), current_project, window, cx));
+        let view = cx.new(|cx| {
+            if providers {
+                SettingsView::provider_setup(self.engine.clone(), current_project, window, cx)
+            } else {
+                SettingsView::new(self.engine.clone(), current_project, window, cx)
+            }
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
