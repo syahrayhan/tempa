@@ -58,6 +58,8 @@ pub enum SettingsEvent {
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
+    /// A scoped sign-in probe changed which profiles the composer can offer.
+    AccountStatusChanged,
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
@@ -412,6 +414,7 @@ struct AuthTerminal {
     _observed: Subscription,
     /// Non-zero exit code if the CLI failed before finishing sign-in.
     exit_error: Option<i32>,
+    cancelling: bool,
     _profile_use: Option<tempa_engine::ProviderProfileUse>,
 }
 

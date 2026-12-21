@@ -276,6 +276,28 @@ fn guarded_named_scope(scope: &str) -> bool {
     })
 }
 
+/// Installed legacy/terminal providers keep their existing launch contract. Named
+/// Codex/Claude profiles are selectable only with a scoped positive receipt;
+/// this UI snapshot does not replace launch-time account validation.
+fn composer_pick_allowed(engine: &Engine, agent: &AgentChoice) -> bool {
+    agent.available
+        && !agent.needs_account
+        && agent.account_id().is_none_or(|id| {
+            !tempa_engine::supported_named_provider(&agent.provider)
+                || engine
+                    .supported_account_last_verified(&agent.provider, id)
+                    .unwrap_or(false)
+        })
+}
+
+fn composer_scopes(engine: &Engine, agents: &[AgentChoice]) -> HashSet<String> {
+    agents
+        .iter()
+        .filter(|agent| composer_pick_allowed(engine, agent))
+        .map(AgentChoice::provider_scope)
+        .collect()
+}
+
 /// Composer picks that belong to one chat, not the whole workspace.
 #[derive(Clone)]
 struct ChatModelChoice {
@@ -302,6 +324,8 @@ pub struct Workspace {
     engine: Engine,
     data_dir: PathBuf,
     agents: Vec<AgentChoice>,
+    // Menu eligibility is cached outside render; a click revalidates its exact account.
+    composer_scopes: HashSet<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -738,6 +762,7 @@ impl Workspace {
             ),
         ];
         let agents = engine.workspace_agents();
+        let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = settings
             .default_provider_id
             .as_ref()
@@ -757,6 +782,7 @@ impl Workspace {
             engine,
             data_dir,
             agents,
+            composer_scopes,
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1278,5 +1304,48 @@ fn cache_agents_for_test(engine: &Engine) {
                 &serde_json::to_string(&SessionConfig::default()).unwrap(),
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod composer_scope_tests {
+    use super::*;
+
+    #[test]
+    fn only_installed_usable_scopes_are_offered_without_blocking_legacy_antigravity() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let first = engine.add_provider_account("codex", "First").unwrap();
+        let other = engine.add_provider_account("codex", "Other").unwrap();
+        let legacy = engine
+            .add_provider_account("antigravity", "Legacy")
+            .unwrap();
+        engine
+            .record_supported_account_status("codex", &first.id, true)
+            .unwrap();
+        let mut agents = engine.workspace_agents();
+        // Use fixture availability, not CLIs installed on the test runner.
+        for agent in &mut agents {
+            agent.available = true;
+        }
+        let first_scope = tempa_core::provider_scope("codex", Some(&first.id));
+        let other_scope = tempa_core::provider_scope("codex", Some(&other.id));
+        let legacy_scope = tempa_core::provider_scope("antigravity", Some(&legacy.id));
+        let initial = composer_scopes(&engine, &agents);
+        assert!(initial.contains(&first_scope));
+        assert!(!initial.contains(&other_scope));
+        assert!(initial.contains(&legacy_scope));
+        assert!(!initial.contains("claude-code"));
+        agents.reverse();
+        assert_eq!(initial, composer_scopes(&engine, &agents));
+
+        engine
+            .record_supported_account_status("codex", &first.id, false)
+            .unwrap();
+        assert!(!composer_scopes(&engine, &agents).contains(&first_scope));
+        for agent in &mut agents {
+            agent.available = false;
+        }
+        assert!(composer_scopes(&engine, &agents).is_empty());
     }
 }

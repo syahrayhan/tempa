@@ -291,6 +291,13 @@ impl TerminalView {
         self.send_text("\x03");
     }
 
+    /// Stops this terminal's own child through the PTY's normal termination path.
+    pub fn terminate(&self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.kill();
+        }
+    }
+
     /// The handle that receives keyboard input.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
@@ -466,6 +473,9 @@ impl TerminalView {
                 .timer(Duration::from_millis(250))
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if !this.auto_open_urls {
+                    return;
+                }
                 let Some(final_url) = this.detected_url() else {
                     return;
                 };

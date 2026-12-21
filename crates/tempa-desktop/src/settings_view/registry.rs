@@ -311,6 +311,11 @@ impl SettingsView {
             dropped,
         }) = terminal_sign_in(&choice, &method)
         {
+            if self.auth_running(cx) {
+                self.notice = Some("Finish or cancel the current sign-in first.".into());
+                cx.notify();
+                return;
+            }
             let title = std::iter::once(program.clone())
                 .chain(args.iter().cloned())
                 .collect::<Vec<_>>()
@@ -329,7 +334,23 @@ impl SettingsView {
                 )
             });
             let exit_id = id.clone();
-            let exited = cx.subscribe(&view, move |this, _, event: &TerminalExited, cx| {
+            let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {
+                let Some(active) = this.auth_terminal.as_ref() else {
+                    return;
+                };
+                if active.view != source {
+                    return;
+                }
+                if active.cancelling {
+                    this.auth_terminal = None;
+                    this.show_auth_terminal = false;
+                    this.registry.sign_in.insert(
+                        exit_id.clone(),
+                        SignIn::Failed("The sign-in was cancelled.".to_owned()),
+                    );
+                    cx.notify();
+                    return;
+                }
                 let state = match event.0 {
                     Some(0) => SignIn::Done("Signed in from the terminal.".to_owned()),
                     Some(code) => SignIn::Failed(format!("The sign-in ended with code {code}.")),
@@ -340,6 +361,7 @@ impl SettingsView {
             });
             let observed = cx.observe(&view, |_, _, cx| cx.notify());
             self.show_auth_terminal = false;
+            self.auth_terminal_target = None;
             self.auth_terminal = Some(super::AuthTerminal {
                 label: method.name.clone().into(),
                 title: title.into(),
@@ -347,6 +369,7 @@ impl SettingsView {
                 _exited: Some(exited),
                 _observed: observed,
                 exit_error: None,
+                cancelling: false,
                 _profile_use: None,
             });
             let note = if dropped.is_empty() {
