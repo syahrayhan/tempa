@@ -542,6 +542,22 @@ impl SettingsView {
         view
     }
 
+    /// Composer handoff: open the connection form without fetching the ACP registry.
+    pub(crate) fn provider_setup(
+        engine: Engine,
+        current_project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new_unprobed(engine, current_project, window, cx);
+        view.tab = SettingsTab::Providers;
+        view.refresh_agents();
+        if !cfg!(test) {
+            view.probe_all_auth(cx);
+        }
+        view
+    }
+
     /// Build the settings form before starting vendor CLI probes and registry I/O.
     fn new_unprobed(
         engine: Engine,
