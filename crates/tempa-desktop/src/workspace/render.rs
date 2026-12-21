@@ -2694,7 +2694,10 @@ impl Workspace {
             .enumerate()
             .filter_map(|(ix, agent)| {
                 let scope = agent.provider_scope();
-                self.composer_scopes.contains(&scope).then(|| MenuChoice {
+                if !self.composer_scopes.contains(&scope) {
+                    return None;
+                }
+                Some(MenuChoice {
                     value: scope,
                     label: agent.label.clone().into(),
                     checked: !account_missing && ix == self.agent_ix,

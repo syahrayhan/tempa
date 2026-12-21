@@ -93,6 +93,16 @@ impl Engine {
             // the Tempa-managed ACP profile, and OpenCode stats are local activity.
             return ProviderUsage::Unsupported;
         }
+        // Hold this named login until the quota request returns. Sign-out
+        // uses an exclusive reservation; the terminal login borrows nothing.
+        let _profile_use = if let Some(id) = account_id {
+            match self.use_provider_profile(provider, id) {
+                Ok(lease) => Some(lease),
+                Err(_) => return MISSING_PROFILE,
+            }
+        } else {
+            None
+        };
         let dir = if let Some(id) = account_id {
             let Some(account) = self
                 .provider_accounts(provider)

@@ -11,7 +11,7 @@ impl SettingsView {
     pub(super) fn auth_running(&self, cx: &Context<Self>) -> bool {
         self.auth_terminal
             .as_ref()
-            .is_some_and(|active| active.view.read(cx).is_alive())
+            .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
     }
 
     pub(super) fn named_override(&self, provider: &str) -> bool {

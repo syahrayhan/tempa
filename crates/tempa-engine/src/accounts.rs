@@ -844,6 +844,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn quota_read_cannot_launch_during_a_named_disconnect() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (temp, engine) = engine();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        let other = engine.add_provider_account("codex", "Other").unwrap();
+        let cli = temp.path().join("dummy-codex");
+        let called = temp.path().join("called");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\n: > '{}'\nexit 1\n", called.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let disconnect = engine.reserve_disconnect("codex", &work.id).unwrap();
+        let _ = engine.provider_usage("codex", Some(&work.id), &cli);
+        assert!(!called.exists(), "disconnect must prevent CLI startup");
+        let _ = engine.provider_usage("codex", Some(&other.id), &cli);
+        assert!(called.exists(), "the sibling profile remains available");
+        std::fs::remove_file(&called).unwrap();
+        drop(disconnect);
+        let _ = engine.provider_usage("codex", Some(&work.id), &cli);
+        assert!(called.exists(), "dropping the reservation unblocks reads");
+        assert!(!engine.provider_profile_busy("codex", &work.id).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn named_vendor_logout_rejects_wrong_binary_and_override_without_touching_other_profiles() {
         use std::os::unix::fs::PermissionsExt as _;
         let (d, engine) = engine();
