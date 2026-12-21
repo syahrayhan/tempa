@@ -2775,25 +2775,20 @@ impl Workspace {
             })
             .collect();
 
-        // The left group says who answers and how: agent, model and its tuning.
-        // On a narrow chat column, the toolbar wraps cleanly into two horizontal rows
-        // instead of crushing the pickers into a narrow vertical stack.
-        let mut pickers = h_flex()
-            .min_w_0()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("attach")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Paperclip)
-                    .label("Attach")
-                    .accessibility_label("Attach files")
-                    .tooltip("Choose files, or paste a file or image into the message")
-                    .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
-            )
-            .child(Self::selector(
+        let agent_picker = if agent_choices.is_empty() {
+            Button::new("connect-provider")
+                .small()
+                .outline()
+                .label(if account_missing {
+                    "Reconnect provider"
+                } else {
+                    "Connect provider"
+                })
+                .tooltip("Open Settings → Providers")
+                .on_click(cx.listener(|this, _, window, cx| this.open_provider_setup(window, cx)))
+                .into_any_element()
+        } else {
+            Self::selector(
                 "agent-picker",
                 PickerFace::new(
                     choice
@@ -2824,7 +2819,28 @@ impl Workspace {
                         cx.notify();
                     }
                 },
-            ))
+            )
+        };
+
+        // The left group says who answers and how: agent, model and its tuning.
+        // On a narrow chat column, the toolbar wraps cleanly into two horizontal rows
+        // instead of crushing the pickers into a narrow vertical stack.
+        let mut pickers = h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("attach")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Paperclip)
+                    .label("Attach")
+                    .accessibility_label("Attach files")
+                    .tooltip("Choose files, or paste a file or image into the message")
+                    .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
+            )
+            .child(agent_picker)
             .child(self.model_picker(model_label, model_choices, busy || account_missing, cx));
         for spec in options {
             let id = spec.id.clone();
@@ -4594,6 +4610,49 @@ mod motion_tests {
     use gpui_kit::{
         TestAppContext, base::Root, component::WindowExt as _, size, test::TestWindowExt as _,
     };
+
+    #[gpui_kit::test]
+    fn empty_composer_opens_providers_without_rebinding_history(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Disconnected", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            owner.update(app, |view, cx| {
+                // A deterministic empty chooser, independent of installed CLIs.
+                view.composer_scopes.clear();
+                view.blocked_named_scope = Some("codex@test-profile".into());
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(window.try_find("agent-picker").is_none());
+            window.click("connect-provider", app);
+            window.render_frame(app);
+            assert!(owner.read(app).panel == Panel::Settings);
+            assert!(window.try_find("guided-add-account").is_some());
+            assert_eq!(
+                owner.read(app).blocked_named_scope.as_deref(),
+                Some("codex@test-profile")
+            );
+            assert_eq!(owner.read(app).open.as_ref().unwrap().thread.id, thread.id);
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn workspace_dismissal_does_not_leave_an_interceptor(cx: &mut TestAppContext) {
