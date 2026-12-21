@@ -131,7 +131,7 @@ tempa
 
 | Platform | What the project verifies and ships |
 |---|---|
-| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. Releases build a native-architecture DMG on that runner, not a universal binary. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
+| macOS | Desktop builds and workspace tests run on the macOS 15 GitHub runner. The protected manual [verified installer workflow](docs/verified-macos-installer.md) prepares a signed, notarized native-architecture DMG on that runner, not a universal binary. The bundle declares macOS 13.0 as its minimum; this does not mean that macOS 13, macOS 14, or Intel Macs are covered by CI. |
 | Linux | The code includes Linux paths for some features, but Linux desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 | Windows | The code includes Windows paths for some features, but Windows desktop builds are not covered by CI and there is no official package. Treat source builds as experimental. |
 
@@ -153,7 +153,7 @@ cargo run --bin tempa
 # Optimized release build
 cargo build --release --bin tempa --bin tempa-mock-agent
 
-# Package native macOS Tempa.app bundle (includes AppIcon.icns)
+# Package unsigned local developer Tempa.app (not an installer)
 ./scripts/bundle-macos.sh
 open target/release/bundle/Tempa.app
 ```
@@ -170,6 +170,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
+
+For an installable, Gatekeeper-assessed build and safe rollback, see [Verified macOS installer](docs/verified-macos-installer.md).
 
 macOS CI also checks the unsigned debug app bundle and starts its MCP helper using a disposable data directory. This smoke test does not launch the desktop UI or test DMG installation or notarization.
 

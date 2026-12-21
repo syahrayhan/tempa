@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Bundle Tempa.app and (by default) a DMG installer + SHA-256 checksum.
+# Assemble a developer/QA app. Any optional DMG from this script is unsigned, not an installer.
 # Usage: scripts/bundle-macos.sh [--dmg | --no-dmg] [--debug (unsigned .app only)]
-# Env:   CODESIGN_IDENTITY  signing identity; when non-empty the app is signed.
+# Distribution requires the separate verified macOS workflow.
 set -euo pipefail
 
-DMG_MODE="auto"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  echo "Use the protected verified macOS release workflow for signing." >&2
+  exit 2
+fi
+DMG_MODE="off"
 PROFILE="release"
 for arg in "$@"; do
   case "$arg" in
@@ -16,7 +20,7 @@ for arg in "$@"; do
 done
 
 if [[ "$PROFILE" == "debug" ]]; then
-  if [[ "$DMG_MODE" == "on" || -n "${CODESIGN_IDENTITY:-}" ]]; then
+  if [[ "$DMG_MODE" == "on" ]]; then
     echo "Debug bundles do not support DMG packaging or signing" >&2
     exit 2
   fi
@@ -95,11 +99,6 @@ EOF
 
 plutil -lint "$CONTENTS/Info.plist"
 
-if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --options runtime --sign "$CODESIGN_IDENTITY" "$APP_DIR"
-  echo "Signed $APP_DIR"
-fi
-
 echo "Bundled $APP_DIR (v$VERSION, $ARCH)"
 
 BUILD_DMG=0
@@ -107,12 +106,10 @@ case "$DMG_MODE" in
   on)
     command -v hdiutil > /dev/null || { echo "hdiutil not found; cannot build DMG" >&2; exit 1; }
     BUILD_DMG=1 ;;
-  auto)
-    command -v hdiutil > /dev/null && BUILD_DMG=1 ;;
 esac
 
 if [[ "$BUILD_DMG" -eq 1 ]]; then
-  DMG_NAME="Tempa-${VERSION}-${ARCH}.dmg"
+  DMG_NAME="Tempa-QA-unsigned-${VERSION}-${ARCH}.dmg"
   DMG_PATH="$BUNDLE_DIR/$DMG_NAME"
   STAGING="$(mktemp -d "${TMPDIR:-/tmp}/tempa-dmg.XXXXXX")"
   trap 'rm -rf "$STAGING"' EXIT

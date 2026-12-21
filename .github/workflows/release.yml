@@ -1,48 +1,78 @@
-name: Release
+name: Verified macOS installer
 
+# No tag, push, or PR may publish or sign. Manual preparation is not publication.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
-
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-macos:
-    name: Build & publish Tempa (macOS)
+  build:
+    name: Assemble unsigned QA input (no signing environment)
+    if: (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected
+    permissions:
+      actions: read
+      contents: read
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release binaries
-        run: cargo build --release --locked --bin tempa --bin tempa-mock-agent
-
-      - name: Bundle app and DMG
-        run: ./scripts/bundle-macos.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          name: tempa-macos
+          persist-credentials: false
+      - name: Require successful macOS push CI on this exact branch and SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f event=push -f branch="$GITHUB_REF_NAME" -f head_sha="$GITHUB_SHA" -F per_page=100 \
+            | jq -e --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | max_by(.run_number) | .status == "completed" and .conclusion == "success"'
+      - name: Build locked native binaries and unsigned app
+        run: |
+          cargo build --release --locked --bin tempa --bin tempa-mock-agent
+          ./scripts/bundle-macos.sh --no-dmg
+          /usr/bin/ditto -c -k --keepParent target/release/bundle/Tempa.app "$RUNNER_TEMP/unsigned-input.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-input-NOT-AN-INSTALLER-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-input.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    name: Sign, notarize and assess the final installer (no publish)
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 120
+    environment: macos-release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signing-input-NOT-AN-INSTALLER-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signing-input
+      - name: Prepare credential-free staging area
+        run: |
+          mkdir "$RUNNER_TEMP/signing-stage"
+          /usr/bin/ditto -x -k "$RUNNER_TEMP/signing-input/unsigned-input.zip" "$RUNNER_TEMP/signing-stage"
+      - name: Produce verified distributable
+        env:
+          MACOS_SIGNING_APPROVED: ${{ vars.MACOS_SIGNING_APPROVED }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash scripts/verify-macos-release.sh "$RUNNER_TEMP/signing-stage/Tempa.app" "$RUNNER_TEMP/verified-installer"
+      - name: Upload only after signature, notarization and mounted-image checks pass
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-Tempa-macOS-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            target/release/bundle/*.dmg
-            target/release/bundle/*.sha256
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            target/release/bundle/*.dmg
-            target/release/bundle/*.sha256
-          generate_release_notes: true
+            ${{ runner.temp }}/verified-installer/*.dmg
+            ${{ runner.temp }}/verified-installer/*.sha256
+            ${{ runner.temp }}/verified-installer/metadata.json
+          if-no-files-found: error

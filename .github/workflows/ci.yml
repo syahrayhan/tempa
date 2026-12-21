@@ -46,6 +46,9 @@ jobs:
         run: cargo build --locked --bin tempa --bin tempa-mock-agent
 
       # Check the existing packaging script without signing, creating a DMG, or touching /Applications.
+      - name: Test installer guardrails without credentials
+        run: bash scripts/test-macos-release-guards.sh
+
       - name: Validate unsigned macOS app bundle
         env:
           CODESIGN_IDENTITY: ''
