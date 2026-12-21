@@ -516,6 +516,9 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                 }
+                if supported_named {
+                    cx.emit(SettingsEvent::AccountStatusChanged);
+                }
                 this.auth.insert(insert_key.clone(), result);
                 this.maybe_check_release(&insert_key, cx);
                 cx.notify();
@@ -532,6 +535,11 @@ impl SettingsView {
 
     /// Adds a Tempa account to managed provider `id` and opens its sign-in.
     fn add_account(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
         if supported_named_provider(id) {
             if id == "codex" {
                 self.choose_codex_method(None, false, window, cx);
@@ -692,13 +700,38 @@ impl SettingsView {
         if code.is_empty() {
             return;
         }
-        if let Some(auth) = &self.auth_terminal {
+        if let Some(auth) = &self.auth_terminal
+            && !auth.cancelling
+        {
             auth.view
                 .update(cx, |terminal, _| terminal.send_text(&format!("{code}\n")));
             clear_input(&self.auth_code_input, window, cx);
             self.status = Some("Code submitted. Finishing sign-in…".into());
             cx.notify();
         }
+    }
+
+    /// Stop the child explicitly. Leaving its exit subscription and profile lease
+    /// alive prevents a retry or sign-out racing the terminating auth process.
+    fn cancel_auth_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(auth) = self.auth_terminal.as_mut() else {
+            return;
+        };
+        let wait_for_exit = auth._exited.is_some() && auth.view.read(cx).is_alive();
+        auth.cancelling = true;
+        auth.view.update(cx, |terminal, _| {
+            terminal.set_auto_open_urls(false);
+            terminal.terminate();
+        });
+        self.show_auth_terminal = false;
+        if wait_for_exit {
+            self.status = Some("Cancelling sign-in…".into());
+        } else {
+            self.auth_terminal = None;
+            self.auth_terminal_target = None;
+            self.status = Some("Sign-in closed.".into());
+        }
+        cx.notify();
     }
 
     /// Human-readable label for a sign-in target (e.g. "Claude Code · Account 1").
@@ -724,6 +757,11 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
         let guarded = target
             .account
             .as_ref()
@@ -764,32 +802,33 @@ impl SettingsView {
         });
         let probe_target = target.clone();
         let supported = guarded.is_some();
-        let exited = cx.subscribe(&view, move |this, _, event: &TerminalExited, cx| {
-            if let Some(auth) = &mut this.auth_terminal {
-                auth._profile_use = None;
+        let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {
+            let Some(auth) = this.auth_terminal.as_mut() else {
+                return;
+            };
+            if auth.view != source {
+                return;
             }
-            if !supported || event.0 == Some(0) {
+            let cancelled = auth.cancelling;
+            auth._profile_use = None;
+            if !cancelled && (!supported || event.0 == Some(0)) {
                 this.probe_target(probe_target.clone(), cx);
             }
-            match event.0 {
-                None | Some(0) => {
-                    this.auth_terminal = None;
-                    this.auth_terminal_target = None;
-                    this.status = Some(
-                        if supported && event.0.is_none() {
-                            "Sign-in cancelled. You can retry the same account."
-                        } else {
-                            "Sign-in finished."
-                        }
-                        .into(),
-                    );
-                }
-                Some(code) => {
-                    if let Some(auth) = this.auth_terminal.as_mut() {
-                        auth.exit_error = Some(code);
+            if cancelled || matches!(event.0, None | Some(0)) {
+                this.auth_terminal = None;
+                this.auth_terminal_target = None;
+                this.show_auth_terminal = false;
+                this.status = Some(
+                    if cancelled || (supported && event.0.is_none()) {
+                        "Sign-in cancelled. You can retry the same account."
+                    } else {
+                        "Sign-in finished."
                     }
-                    this.show_auth_terminal = true;
-                }
+                    .into(),
+                );
+            } else if let Some(auth) = this.auth_terminal.as_mut() {
+                auth.exit_error = event.0;
+                this.show_auth_terminal = true;
             }
             cx.notify();
         });
@@ -802,6 +841,7 @@ impl SettingsView {
             _exited: Some(exited),
             _observed: observed,
             exit_error: None,
+            cancelling: false,
             _profile_use: profile_use,
         });
         cx.notify();
@@ -814,6 +854,11 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
@@ -834,6 +879,7 @@ impl SettingsView {
             _exited: None,
             _observed: observed,
             exit_error: None,
+            cancelling: false,
             _profile_use: None,
         });
         cx.notify();
@@ -1600,6 +1646,7 @@ impl SettingsView {
                                 .primary()
                                 .small()
                                 .label("Submit")
+                                .disabled(auth.cancelling)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_auth_code(window, cx)
                                 })),
@@ -1651,13 +1698,9 @@ impl SettingsView {
                                 .small()
                                 .icon(IconName::Close)
                                 .accessibility_label("Cancel sign-in")
+                                .disabled(auth.cancelling)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.auth_terminal = None;
-                                    this.show_auth_terminal = false;
-                                    if let Some(target) = this.auth_terminal_target.take() {
-                                        this.probe_target(target, cx);
-                                    }
-                                    cx.notify();
+                                    this.cancel_auth_terminal(cx)
                                 })),
                         ),
                 )
@@ -2045,6 +2088,60 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn cancelling_stops_only_the_owned_child_without_confirming_the_pending_profile(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::open(data.path()).unwrap();
+        let pending = engine.add_pending_supported_profile("codex").unwrap();
+        let mut settings = None;
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            settings = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let settings = settings.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            settings.update(app, |this, cx| {
+                let target = this.account_target(&pending).unwrap();
+                let command = CliCommand {
+                    program: PathBuf::from("/bin/sleep"),
+                    args: vec!["20".into()],
+                    env: Vec::new(),
+                    env_remove: Vec::new(),
+                };
+                this.open_cli_terminal(target, command, window, cx);
+                let child = this.auth_terminal.as_ref().unwrap().view.clone();
+                assert!(child.read(cx).is_alive());
+                this.cancel_auth_terminal(cx);
+                assert!(this.auth_terminal.as_ref().unwrap().cancelling);
+                assert!(engine.provider_profile_busy("codex", &pending.id).unwrap());
+                // Even a successful status delivered after Cancel must not verify this account.
+                child.update(cx, |_, cx| cx.emit(TerminalExited(Some(0))));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, app| {
+            let view = settings.read(app);
+            assert!(view.auth_terminal.is_none());
+            assert!(view.auth_terminal_target.is_none());
+            assert!(view.auth_tasks.is_empty());
+            assert!(!engine.provider_profile_busy("codex", &pending.id).unwrap());
+            assert!(
+                engine
+                    .supported_profile_pending("codex", &pending.id)
+                    .unwrap()
+            );
+        })
+        .unwrap();
     }
 
     #[test]

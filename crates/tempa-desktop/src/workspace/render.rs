@@ -2692,16 +2692,14 @@ impl Workspace {
             .agents
             .iter()
             .enumerate()
-            .map(|(ix, agent)| MenuChoice {
-                value: ix.to_string(),
-                label: if agent.available {
-                    agent.label.clone()
-                } else {
-                    format!("{} (not installed)", agent.label)
-                }
-                .into(),
-                checked: !account_missing && ix == self.agent_ix,
-                disabled: !agent.available,
+            .filter_map(|(ix, agent)| {
+                let scope = agent.provider_scope();
+                self.composer_scopes.contains(&scope).then(|| MenuChoice {
+                    value: scope,
+                    label: agent.label.clone().into(),
+                    checked: !account_missing && ix == self.agent_ix,
+                    disabled: false,
+                })
             })
             .collect();
         let usage = choice.and_then(|choice| {
@@ -2810,9 +2808,17 @@ impl Workspace {
                 busy,
                 cx,
                 |this, value, cx| {
-                    if let Ok(ix) = value.parse() {
+                    // Menus can outlive a settings refresh; never resolve an old
+                    // row index to a different account after a reorder or removal.
+                    if let Some(ix) = this.agents.iter().position(|agent| {
+                        agent.provider_scope() == value
+                            && composer_pick_allowed(&this.engine, agent)
+                    }) {
                         this.select_agent(ix, cx);
                         this.remember_pick();
+                    } else {
+                        this.composer_scopes.remove(&value);
+                        cx.notify();
                     }
                 },
             ))

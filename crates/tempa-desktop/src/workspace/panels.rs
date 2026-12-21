@@ -467,6 +467,7 @@ impl Workspace {
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Settings {
+            self.composer_scopes = composer_scopes(&self.engine, &self.agents);
             self.panel = Panel::Chat;
             cx.notify();
             return;
@@ -478,7 +479,13 @@ impl Workspace {
             window,
             |this, _, event: &SettingsEvent, window, cx| {
                 match event {
-                    SettingsEvent::Close => this.panel = Panel::Chat,
+                    SettingsEvent::Close => {
+                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                        this.panel = Panel::Chat;
+                    }
+                    SettingsEvent::AccountStatusChanged => {
+                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                    }
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
                     }
@@ -563,6 +570,7 @@ impl Workspace {
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
         self.agents = self.engine.workspace_agents();
+        self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.blocked_named_scope = current.clone().filter(|scope| {
             guarded_named_scope(scope)
                 && !self
