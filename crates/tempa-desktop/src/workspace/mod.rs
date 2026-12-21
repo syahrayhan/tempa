@@ -1295,6 +1295,19 @@ impl Workspace {
 }
 
 #[cfg(test)]
+fn cache_agents_for_test(engine: &Engine) {
+    for agent in engine.workspace_agents() {
+        engine
+            .store()
+            .set_setting(
+                &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                &serde_json::to_string(&SessionConfig::default()).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 mod composer_scope_tests {
     use super::*;
 
@@ -1334,18 +1347,5 @@ mod composer_scope_tests {
             agent.available = false;
         }
         assert!(composer_scopes(&engine, &agents).is_empty());
-    }
-}
-
-#[cfg(test)]
-fn cache_agents_for_test(engine: &Engine) {
-    for agent in engine.workspace_agents() {
-        engine
-            .store()
-            .set_setting(
-                &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
-                &serde_json::to_string(&SessionConfig::default()).unwrap(),
-            )
-            .unwrap();
     }
 }
