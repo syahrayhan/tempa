@@ -84,8 +84,8 @@ codesign "${cs[@]}" --options runtime "$helper"
 codesign "${cs[@]}" --options runtime "$app"
 requirement="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
 verify_app() {
-  codesign --verify --deep --strict --verbose=2 -R "$requirement" "$1"
-  codesign --verify --strict -R "$requirement" "$1/Contents/MacOS/tempa-mock-agent"
+  codesign --verify --deep --strict --verbose=2 -R "=$requirement" "$1"
+  codesign --verify --strict -R "=$requirement" "$1/Contents/MacOS/tempa-mock-agent"
 }
 verify_app "$app"
 notarize() {
@@ -109,7 +109,7 @@ codesign "${cs[@]}" --identifier dev.tempa.desktop.dmg "$dmg"
 notarize "$dmg" "$tmp/dmg-receipt.json"
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
-codesign --verify --strict -R "$requirement" "$dmg"
+codesign --verify --strict -R "=$requirement" "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
 verify_app "$mount/Tempa.app"
