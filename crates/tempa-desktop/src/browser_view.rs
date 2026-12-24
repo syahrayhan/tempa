@@ -41,7 +41,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{local_endpoint, normalize_address};
+use tempa_engine::{AppSettings, local_endpoint, normalize_address};
 #[cfg(target_os = "macos")]
 use {
     std::path::PathBuf,
@@ -195,6 +195,12 @@ pub struct BrowserView {
     find: Option<find::Find>,
     /// The page asked for find on page; opened at the next render.
     pending_find: bool,
+    /// Page zoom in percent, and the setting it started from.
+    zoom: u16,
+    default_zoom: u16,
+    /// The zoom last handed to the page.
+    #[cfg(target_os = "macos")]
+    applied_zoom: Option<u16>,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -252,6 +258,10 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             find: None,
             pending_find: false,
+            zoom: 100,
+            default_zoom: 100,
+            #[cfg(target_os = "macos")]
+            applied_zoom: None,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -294,6 +304,22 @@ impl BrowserView {
             self.loading = page.read(cx).raw().reload().is_ok();
         }
         cx.notify();
+    }
+
+    /// Takes over the Browser settings. A zoom chosen in the pane stays until
+    /// the default changes.
+    pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        if self.default_zoom != settings.browser_zoom {
+            self.default_zoom = settings.browser_zoom;
+            self.set_zoom(settings.browser_zoom, cx);
+        }
+    }
+
+    fn set_zoom(&mut self, percent: u16, cx: &mut Context<Self>) {
+        if self.zoom != percent {
+            self.zoom = percent;
+            cx.notify();
+        }
     }
 
     /// Whether the owner has the pane on screen with nothing above it. The
@@ -487,6 +513,7 @@ impl BrowserView {
                 self.page = Some(page);
                 self.requested = None;
                 self.dark = None;
+                self.applied_zoom = None;
             }
             Err(error) => {
                 log::warn!("creating the browser pane's web view: {error}");
@@ -507,6 +534,12 @@ impl BrowserView {
                 self.loading = true;
             }
             self.requested = self.url.clone();
+        }
+        if self.applied_zoom != Some(self.zoom) {
+            self.applied_zoom = Some(self.zoom);
+            if let Err(error) = page.read(cx).set_zoom(f64::from(self.zoom) / 100.) {
+                log::debug!("browser pane zoom: {error}");
+            }
         }
         let dark = gpui_kit::component::ActiveTheme::theme(&**cx).is_dark();
         if self.dark != Some(dark) {
@@ -572,6 +605,16 @@ impl BrowserView {
                     .min_w_0()
                     .child(Input::new(&self.address).px_3()),
             )
+            .when(self.zoom != 100, |this| {
+                this.child(
+                    Button::new("browser-zoom-reset")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("{}%", self.zoom))
+                        .accessibility_label("Reset zoom")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
+                )
+            })
             .when(embedded, |this| {
                 this.child(
                     Button::new("browser-find")

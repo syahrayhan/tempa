@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod browser;
 mod diagnostics;
 mod keyboard;
 mod navigation;
@@ -71,6 +72,7 @@ enum SettingsTab {
     General,
     Appearance,
     Providers,
+    Browser,
     Keybindings,
     Workspace,
     Integrations,
@@ -78,11 +80,12 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 7] = [
+    const ALL: [SettingsTab; 8] = [
         Self::General,
         Self::Appearance,
         Self::Providers,
         Self::Workspace,
+        Self::Browser,
         Self::Keybindings,
         Self::Integrations,
         Self::About,
@@ -94,6 +97,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Providers => "Providers",
             Self::Workspace => "Workspace",
+            Self::Browser => "Browser",
             Self::Keybindings => "Keybindings",
             Self::Integrations => "Integrations",
             Self::About => "About",
@@ -112,6 +116,7 @@ impl SettingsTab {
             Self::Workspace => {
                 "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
             }
+            Self::Browser => "Set up the browser pane beside the chat. Changes save as you go.",
             Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
             Self::Integrations => {
                 "Add tools and workflows, or link the issue trackers used by your team."
@@ -126,6 +131,7 @@ impl SettingsTab {
             Self::Appearance => IconName::Palette,
             Self::Providers => IconName::Bot,
             Self::Workspace => IconName::GitBranch,
+            Self::Browser => IconName::Globe,
             Self::Keybindings => IconName::SquareTerminal,
             Self::Integrations => IconName::Plug,
             Self::About => IconName::Info,
@@ -1125,6 +1131,7 @@ impl Render for SettingsView {
                 SettingsTab::Appearance => self.render_appearance_tab(cx),
                 SettingsTab::Providers => self.render_providers_tab(cx),
                 SettingsTab::Workspace => self.render_workspace_tab(cx),
+                SettingsTab::Browser => self.render_browser_tab(cx),
                 SettingsTab::Keybindings => self.render_keybindings_tab(cx),
                 SettingsTab::Integrations => self.render_integrations_tab(cx),
                 SettingsTab::About => self.render_about_tab(cx),

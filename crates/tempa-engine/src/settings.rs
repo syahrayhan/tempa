@@ -440,6 +440,9 @@ pub struct AppSettings {
     /// arguments. Blank, or not found, uses the login shell. A project's own
     /// shell choice wins.
     pub terminal_shell: String,
+    // Browser
+    /// Page zoom in percent the browser pane starts with.
+    pub browser_zoom: u16,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -532,6 +535,7 @@ impl Default for AppSettings {
             streaming_mode: StreamingMode::default(),
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
+            browser_zoom: 100,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,

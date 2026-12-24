@@ -25,6 +25,7 @@ impl Workspace {
             return;
         }
         let view = cx.new(|cx| BrowserView::new(window, cx));
+        view.update(cx, |view, cx| view.apply_settings(&self.settings, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -154,6 +155,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| {
+                view.apply_settings(&self.settings, cx);
                 #[cfg(target_os = "macos")]
                 view.set_preview_scope(scope, cx);
                 view.set_shown(shown, cx);

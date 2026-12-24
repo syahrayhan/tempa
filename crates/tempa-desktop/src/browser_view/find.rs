@@ -188,6 +188,39 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, base::Root, px, size};
 
     #[gpui_kit::test]
+    fn zoom_keys_step_from_the_setting_and_reset_to_full_size(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            let settings = tempa_engine::AppSettings {
+                browser_zoom: 125,
+                ..Default::default()
+            };
+            view.update(app, |view, cx| view.apply_settings(&settings, cx));
+            view.read(app).focus_handle.clone().focus(window, app);
+            window.render_frame(app);
+            assert!(window.try_find("browser-zoom-reset").is_some());
+            window.press("cmd-=", app);
+            assert_eq!(view.read(app).zoom, 150);
+            window.press("cmd--", app);
+            window.press("cmd--", app);
+            assert_eq!(view.read(app).zoom, 110);
+            // Applying unchanged settings keeps the pane's own zoom.
+            view.update(app, |view, cx| view.apply_settings(&settings, cx));
+            assert_eq!(view.read(app).zoom, 110);
+            window.press("cmd-0", app);
+            assert_eq!(view.read(app).zoom, 100);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn the_shortcut_opens_the_bar_and_escape_closes_it(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut owner = None;
