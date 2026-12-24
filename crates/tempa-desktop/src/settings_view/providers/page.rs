@@ -24,6 +24,8 @@ pub(in crate::settings_view) struct ProviderPage {
     loaded: Option<String>,
     rows: HashMap<String, FocusHandle>,
     narrow: Rc<Cell<bool>>,
+    /// The row the keyboard moved to on a narrow page, to scroll into view.
+    reveal_row: Option<(String, Rc<Cell<bool>>)>,
     viewport_h: f32,
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
@@ -398,7 +400,12 @@ impl SettingsView {
         if let Some(focus) = self.page.rows.get(&ids[next]) {
             focus.focus(window, cx);
         }
-        self.page.list_scroll.scroll_to_item(next);
+        // Side by side the list scrolls; on a narrow page the page does.
+        if self.page.narrow.get() {
+            self.page.reveal_row = Some((ids[next].clone(), Rc::default()));
+        } else {
+            self.page.list_scroll.scroll_to_item(next);
+        }
         cx.notify();
     }
 
@@ -436,6 +443,21 @@ impl SettingsView {
         let corner = look.radius - px(1.);
         let narrow = self.page.narrow.get();
 
+        let ids = self.row_ids();
+        let reveal = self
+            .page
+            .reveal_row
+            .as_ref()
+            .filter(|_| narrow)
+            .map(|(id, reached)| {
+                let target = Target {
+                    title: "",
+                    scroll: self.scroll.clone(),
+                    reached: reached.clone(),
+                };
+                (id.clone(), target)
+            });
+
         v_flex()
             .id("provider-list")
             .w_full()
@@ -462,10 +484,17 @@ impl SettingsView {
                     row.rounded_tl(corner)
                         .when(narrow, |row| row.rounded_tr(corner))
                 });
+                let target = reveal
+                    .as_ref()
+                    .filter(|(id, _)| ids.get(ix) == Some(id))
+                    .map(|(_, target)| target.clone());
                 div()
                     .flex_none()
                     .when(ix > 0, |d| d.border_t_1().border_color(border))
                     .child(row)
+                    .when_some(target, |d, target| {
+                        d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                    })
             }))
             .into_any_element()
     }
@@ -1223,6 +1252,24 @@ mod tests {
                 assert_ne!(this.shown_id(), ADD);
             });
         });
+    }
+
+    #[gpui_kit::test]
+    fn arrows_keep_the_row_on_screen_on_a_narrow_page(cx: &mut TestAppContext) {
+        let (_data, view, window) = page_sized(900., 360., cx);
+        settle(window, cx);
+        let order = cx.update(|app| view.read(app).row_ids());
+        frame(window, cx, |w, app| {
+            w.click(
+                SharedString::from(format!("provider-row-{}", order[0])),
+                app,
+            );
+        });
+        for _ in 1..order.len() {
+            frame(window, cx, |w, app| w.press("down", app));
+        }
+        settle(window, cx);
+        frame(window, cx, |w, _| assert!(w.find(ADD).visible()));
     }
 
     #[gpui_kit::test]
