@@ -79,6 +79,12 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // The restore runs right here, so nothing can start a git step until it is done.
+        if restore_files && self.git_busy.read(cx).contains(&open.workdir) {
+            self.notice = Some(ANOTHER_GIT_STEP.into());
+            cx.notify();
+            return;
+        }
         let thread_id = open.thread.id.clone();
         let reply = open
             .items

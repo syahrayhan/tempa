@@ -65,7 +65,7 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography & Layout",
-                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels diff split unified",
+                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels diff split unified diff colors colorblind whitespace collapsed expanded file state",
             ),
             Self::Background => (
                 SettingsTab::Appearance,
@@ -252,6 +252,11 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 default_diff_layout => "Default diff layout",
+                diff_colors => "Diff colors",
+                diff_ignore_whitespace => "Hide whitespace changes",
+                diff_files_collapsed => "Default diff file state",
+                show_git_actions => "Git actions",
+                open_changes_proactively => "Open the changes panel proactively",
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",
                 code_font => "Code font",

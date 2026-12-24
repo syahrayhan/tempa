@@ -2,6 +2,7 @@
 //! work in between as quiet lines that fold away once the turn is done.
 
 use super::*;
+use crate::change_tree::{Change, change_rows, diff_stat};
 use gpui_kit::component::{button::ButtonCustomVariant, shimmer::ShimmerText};
 use transcript_actions::TraceLine;
 
@@ -54,14 +55,6 @@ pub(super) fn duration_label(ms: i64) -> String {
     parts.join(" ")
 }
 
-/// The local time of day as `3:07 PM`.
-fn clock_label(at: i64, offset_ms: i64) -> String {
-    let minutes = (at + offset_ms).div_euclid(60_000).rem_euclid(24 * 60);
-    let (hour, minute) = (minutes / 60, minutes % 60);
-    let half = if hour < 12 { "AM" } else { "PM" };
-    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
-}
-
 /// Repaints the view that shows it once a second.
 struct Tick(#[allow(dead_code)] gpui_kit::Task<()>);
 
@@ -100,101 +93,6 @@ fn tool_icon(title: &str) -> IconName {
         "task" | "agent" | "delegate" => IconName::Bot,
         _ => IconName::Wrench,
     }
-}
-
-/// One line of the changed-files tree.
-#[derive(Debug, PartialEq)]
-struct ChangeRow {
-    depth: usize,
-    /// Directory chains with a single child read as one, like `src/app`.
-    name: String,
-    path: String,
-    folder: bool,
-    additions: u32,
-    deletions: u32,
-}
-
-/// A changed file: its path, added and removed lines.
-type Change<'a> = (&'a str, u32, u32);
-
-/// `changes` as a tree, showing what is inside the folders `open` names.
-fn change_rows(changes: &[Change<'_>], open: &dyn Fn(&str) -> bool) -> Vec<ChangeRow> {
-    fn level(
-        changes: &[Change<'_>],
-        prefix: &str,
-        depth: usize,
-        open: &dyn Fn(&str) -> bool,
-        rows: &mut Vec<ChangeRow>,
-    ) {
-        let mut folders: std::collections::BTreeMap<&str, Vec<Change<'_>>> = Default::default();
-        let mut files = Vec::new();
-        for &change in changes {
-            match change.0[prefix.len()..].split_once('/') {
-                Some((folder, _)) => folders.entry(folder).or_default().push(change),
-                None => files.push(change),
-            }
-        }
-        for (folder, inside) in folders {
-            // Extend the folder while everything below it shares the next one.
-            let mut path = format!("{prefix}{folder}");
-            while let Some(next) = inside[0].0[path.len() + 1..]
-                .split_once('/')
-                .map(|(next, _)| format!("{path}/{next}"))
-                .filter(|next| inside.iter().all(|c| c.0.starts_with(&format!("{next}/"))))
-            {
-                path = next;
-            }
-            rows.push(ChangeRow {
-                depth,
-                name: path[prefix.len()..].to_owned(),
-                folder: true,
-                additions: inside.iter().map(|c| c.1).sum(),
-                deletions: inside.iter().map(|c| c.2).sum(),
-                path: path.clone(),
-            });
-            if open(&path) {
-                level(&inside, &format!("{path}/"), depth + 1, open, rows);
-            }
-        }
-        rows.extend(
-            files
-                .into_iter()
-                .map(|(path, additions, deletions)| ChangeRow {
-                    depth,
-                    name: path[prefix.len()..].to_owned(),
-                    path: path.to_owned(),
-                    folder: false,
-                    additions,
-                    deletions,
-                }),
-        );
-    }
-    let mut rows = Vec::new();
-    level(changes, "", 0, open, &mut rows);
-    rows
-}
-
-/// `+71 −2`, leaving out a side without lines.
-pub(super) fn diff_stat(additions: u64, deletions: u64, cx: &App) -> gpui_kit::Div {
-    let palette = theme::palette(cx);
-    h_flex()
-        .flex_none()
-        .gap_1p5()
-        .text_xs()
-        .when(additions > 0, |this| {
-            this.child(
-                div()
-                    .text_color(palette.added)
-                    .child(format!("+{additions}")),
-            )
-        })
-        .when(deletions > 0, |this| {
-            this.child(
-                div()
-                    .text_color(palette.removed)
-                    .child(format!("\u{2212}{deletions}")),
-            )
-        })
 }
 
 /// A row of actions that shows while the pointer is over `group`, or while
@@ -285,7 +183,7 @@ impl Workspace {
                     div()
                         .mr_1()
                         .whitespace_nowrap()
-                        .child(clock_label(item.created_at, local_offset_ms())),
+                        .child(local_clock(item.created_at)),
                 )
                 .when(rewindable, |this| {
                     this.child(rewind(
@@ -504,7 +402,7 @@ impl Workspace {
                             .value(text),
                         )
                         .children(self.reply_action(item, cx))
-                        .child(clock_label(item.created_at, local_offset_ms())),
+                        .child(local_clock(item.created_at)),
                 )
             })
             .into_any_element()
@@ -824,7 +722,12 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !folder {
-                        return this.open_review(window, cx);
+                        this.open_review(window, cx);
+                        if let (Some((review, _)), Some(open)) = (&this.review, &this.open) {
+                            review
+                                .update(cx, |view, cx| view.show_change(&open.workdir, &path, cx));
+                        }
+                        return;
                     }
                     if let Some(open) = &mut this.open {
                         if !open.change_folders.remove(&path) {
@@ -915,15 +818,6 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_follows_the_machine_offset() {
-        let hour = 3_600_000;
-        assert_eq!(clock_label(0, 0), "12:00 AM");
-        assert_eq!(clock_label(8 * hour + 7 * 60_000, 7 * hour), "3:07 PM");
-        assert_eq!(clock_label(0, -hour), "11:00 PM");
-        assert_eq!(clock_label(12 * hour, 0), "12:00 PM");
-    }
-
-    #[test]
     fn prompt_actions_float_only_where_they_fit() {
         let roomy = |width, inset| is_roomy(px(width), px(768.), px(inset));
         assert!(roomy(0., 0.));
@@ -932,33 +826,5 @@ mod tests {
         // Beside the details card the column has no free side to borrow from.
         assert!(!roomy(1_000., 300.));
         assert!(roomy(1_184., 300.));
-    }
-
-    #[test]
-    fn changed_files_group_into_folders_that_open_one_by_one() {
-        let changes = [
-            ("README.md", 1, 0),
-            ("src/app/a.rs", 2, 1),
-            ("src/app/b/c.rs", 3, 0),
-        ];
-        let shape = |open: &dyn Fn(&str) -> bool| -> Vec<(usize, String, u32)> {
-            change_rows(&changes, open)
-                .into_iter()
-                .map(|row| (row.depth, row.name, row.additions))
-                .collect()
-        };
-        let folder = (0, "src/app".to_owned(), 5);
-        let readme = (0, "README.md".to_owned(), 1);
-        assert_eq!(shape(&|_| false), [folder.clone(), readme.clone()]);
-        assert_eq!(
-            shape(&|path| path == "src/app"),
-            [
-                folder.clone(),
-                (1, "b".to_owned(), 3),
-                (1, "a.rs".to_owned(), 2),
-                readme.clone()
-            ]
-        );
-        assert_eq!(shape(&|_| true).len(), 5);
     }
 }

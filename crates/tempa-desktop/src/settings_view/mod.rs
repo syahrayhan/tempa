@@ -1283,6 +1283,31 @@ mod changed_settings_ui_tests {
     use gpui_kit::{base::Root, test::TestWindowExt as _};
 
     #[gpui_kit::test]
+    fn settings_that_cannot_be_read_are_not_saved_over(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(gpui_kit::size(px(900.), px(740.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        engine
+            .store()
+            .set_setting("app_settings", "{broken")
+            .unwrap();
+        view.unwrap().update(cx, |view, cx| {
+            assert!(!view.try_save_settings(cx));
+            let notice = view.notice.clone().unwrap();
+            assert!(notice.contains("Couldn't save settings"), "{notice}");
+        });
+        let stored = engine.store().get_setting("app_settings").unwrap();
+        assert_eq!(stored.as_deref(), Some("{broken"));
+    }
+
+    #[gpui_kit::test]
     fn changed_filter_opens_the_relevant_section_without_mutating_settings(
         cx: &mut gpui_kit::TestAppContext,
     ) {

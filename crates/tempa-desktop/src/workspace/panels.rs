@@ -14,9 +14,11 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
+        // A view with unsaved text, a commit message or a git step is kept and shown again.
         self.reviews
             .retain(|(_, view)| view.read(cx).holds_state(cx));
-        let review = match self.reviews.iter().find(|(dir, _)| *dir == workdir) {
+        let kept = self.reviews.iter().find(|(dir, _)| *dir == workdir);
+        let review = match kept {
             Some((_, view)) => {
                 view.update(cx, |review, cx| review.refresh(cx));
                 view.clone()
@@ -24,19 +26,47 @@ impl Workspace {
             None => {
                 let view = cx.new(|cx| ReviewView::new(workdir.clone(), window, cx));
                 let mode = diff_mode_for(self.settings.default_diff_layout);
-                view.update(cx, |review, cx| review.set_diff_mode(mode, cx));
+                view.update(cx, |review, cx| {
+                    review.set_view(self.settings.diff_view, cx);
+                    review.set_diff_mode(mode, cx);
+                    review.set_diff_options(
+                        self.settings.diff_ignore_whitespace,
+                        self.settings.diff_files_collapsed,
+                        cx,
+                    );
+                });
                 self.reviews.push((workdir, view.clone()));
                 view
             }
         };
         let repositories = self.review_repositories();
-        review.update(cx, |review, cx| review.set_repositories(repositories, cx));
+        review.update(cx, |review, cx| {
+            review.set_thread(open.thread.id.as_str(), cx);
+            review.set_repositories(repositories, cx);
+            review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
+            review.set_git_actions(self.settings.show_git_actions, cx);
+        });
         let subscription = cx.subscribe_in(
             &review,
             window,
             |this, _, event: &ReviewEvent, window, cx| {
                 match event {
-                    ReviewEvent::Closed => this.close_surface(Surface::Diff, window, cx),
+                    ReviewEvent::OpenFile(path) => this.open_file(path, window, cx),
+                    // Only what was picked: the rest may have been changed elsewhere since.
+                    &ReviewEvent::ViewChanged(change) => this.edit_settings(
+                        |settings| match change {
+                            ViewChange::Scope(scope) => settings.diff_view.scope = scope,
+                            ViewChange::FileTree(shown) => settings.diff_view.file_tree = shown,
+                            ViewChange::HideTests(hidden) => settings.diff_view.hide_tests = hidden,
+                            ViewChange::Layout(mode) => {
+                                settings.default_diff_layout = match mode {
+                                    DiffMode::Split => DiffLayout::Split,
+                                    _ => DiffLayout::Unified,
+                                }
+                            }
+                        },
+                        cx,
+                    ),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);
@@ -48,18 +78,8 @@ impl Workspace {
                         let (comparison_id, thread_id) = (comparison_id.clone(), thread_id.clone());
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
-                    ReviewEvent::SendReviewComments(formatted) => {
-                        this.uncover_chat(window, cx);
-                        let current = this.composer.read(cx).value().to_string();
-                        let text = if current.trim().is_empty() {
-                            formatted.clone()
-                        } else {
-                            format!("{current}\n\n{formatted}")
-                        };
-                        this.composer.update(cx, |state, cx| {
-                            state.set_value(text, window, cx);
-                            state.focus(window, cx);
-                        });
+                    &ReviewEvent::ShowGitActions(shown) => {
+                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
                     }
                 }
                 cx.notify();
@@ -465,6 +485,9 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
+        view.update(cx, |view, cx| {
+            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx)
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -488,6 +511,23 @@ impl Workspace {
             },
         );
         self.file_explorer = Some((view, subscription));
+    }
+
+    /// Shows the file in the Files tab, or its preview when it is outside the chat's folder.
+    fn open_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self
+            .open
+            .as_ref()
+            .and_then(|open| path.strip_prefix(&open.workdir).ok())
+            .and_then(|rel| rel.to_str())
+            .map(str::to_string);
+        let Some(rel) = inside else {
+            return self.open_preview(Some(path.to_path_buf()), window, cx);
+        };
+        self.open_surface(Surface::Files, window, cx);
+        if let Some((explorer, _)) = &self.file_explorer {
+            explorer.update(cx, |view, cx| view.show(&rel, window, cx));
+        }
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,7 +640,7 @@ impl Workspace {
             // Enabling recovery includes text already parked in other chats.
             if self.settings.recover_composer_drafts {
                 for (id, draft) in &self.drafts {
-                    self.persist_composer_draft(id, draft.text.clone(), draft.reply.as_ref());
+                    self.persist_composer_draft(id, draft);
                 }
             }
         }

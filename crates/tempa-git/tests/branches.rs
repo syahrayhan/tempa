@@ -1,6 +1,8 @@
 mod common;
 
-use tempa_git::{BranchInfo, Error, checkout_branch, create_branch, fetch_origin, list_branches};
+use tempa_git::{
+    BranchInfo, Error, checkout_branch, comparison_refs, create_branch, fetch_origin, list_branches,
+};
 
 fn find<'a>(all: &'a [BranchInfo], name: &str) -> &'a BranchInfo {
     all.iter()
@@ -25,6 +27,21 @@ fn create_checkout_and_list() {
         (None, 0, 0)
     );
     assert!(!find(&all, "feature/a").is_current);
+}
+
+#[test]
+fn comparison_refs_name_local_and_remote_branches() {
+    let t = repo!(committed);
+    let head = t.git(&["rev-parse", "HEAD"]);
+    t.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    t.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    let mut refs = comparison_refs(&t.root).unwrap();
+    refs.sort();
+    assert_eq!(refs, ["main", "origin/main"]);
 }
 
 #[test]

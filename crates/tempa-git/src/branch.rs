@@ -124,6 +124,34 @@ pub fn list_branches(dir: &Path) -> Result<Vec<BranchInfo>> {
     Ok(locals)
 }
 
+/// The names a branch can be compared with: every local branch and every remote-tracking one
+/// (as `origin/main`), the newest commit first. Quicker than [`list_branches`], which also
+/// counts how far each branch is from its upstream.
+pub fn comparison_refs(dir: &Path) -> Result<Vec<String>> {
+    let out = Git::new(
+        &absolute(dir)?,
+        [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .run()?;
+    Ok(out
+        .raw_text()
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("refs/heads/").or_else(|| {
+                line.strip_prefix("refs/remotes/")
+                    .filter(|name| !name.ends_with("/HEAD"))
+            })
+        })
+        .map(str::to_owned)
+        .collect())
+}
+
 /// `(ahead, behind)` of `local` against `upstream`; `(0, 0)` when git cannot tell (for example
 /// the upstream branch was deleted).
 fn ahead_behind(dir: &Path, local: &str, upstream: &str) -> (u32, u32) {
