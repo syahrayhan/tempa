@@ -17,11 +17,21 @@ pub(super) struct PendingResume {
     pub resets_at: Option<TimestampMs>,
     /// The retry wait used so far, when the provider gave no reset time.
     pub retry: usize,
+    /// Stops that followed each other with no finished turn between them.
+    pub tries: usize,
     /// What the agent said, for the card.
     pub message: String,
     /// The message went into the queue; the card hides.
     pub fired: bool,
 }
+
+/// Tries in a row before Tempa leaves it to the user: a provider that keeps
+/// naming a short wait would otherwise be asked for ever.
+const MAX_TRIES: usize = 6;
+
+/// The longest the timer sleeps before it looks at the wall clock again, which
+/// runs on while the machine sleeps.
+const CLOCK_CHECK_MS: u64 = 30_000;
 
 /// The retry wait a new stop starts from: the next one when the try Tempa
 /// just made came back without a reset time, else the first.
@@ -67,9 +77,12 @@ impl Workspace {
         let now = now_ms();
         let resets_at = hit.resets_at.filter(|at| *at > now);
         let retry = next_retry(self.resumes.get(thread_id));
-        let at = self
-            .settings
-            .resume_after_limit
+        let tries = self
+            .resumes
+            .get(thread_id)
+            .filter(|previous| previous.fired)
+            .map_or(0, |previous| previous.tries + 1);
+        let at = (self.settings.resume_after_limit && tries < MAX_TRIES)
             .then(|| resume_at(resets_at, now, retry))
             .flatten();
         self.resumes.insert(
@@ -78,6 +91,7 @@ impl Workspace {
                 at: None,
                 resets_at,
                 retry,
+                tries,
                 message: hit.message,
                 fired: false,
             },
@@ -122,9 +136,14 @@ impl Workspace {
         let delay = (at - now_ms()).max(0) as u64;
         let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay))
-                .await;
+            let mut left = delay;
+            while left > 0 && now_ms() < at {
+                let step = left.min(CLOCK_CHECK_MS);
+                cx.background_executor()
+                    .timer(Duration::from_millis(step))
+                    .await;
+                left -= step;
+            }
             let _ = this.update(cx, |this, cx| this.resume_after_limit(&id, Some(at), cx));
         })
         .detach();
@@ -146,26 +165,79 @@ impl Workspace {
             return;
         }
         resume.fired = true;
-        let id = self
-            .queue
-            .push(thread_id.clone(), RESUME_PROMPT.to_string());
-        self.queue.move_to_front(id);
-        self.queue.resume(thread_id);
-        let on_screen = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == *thread_id);
-        if on_screen {
-            self.dispatch_queued_soon(cx);
+        // Starting a turn needs the window, which a timer does not have.
+        let handle = self.window_handle;
+        let this = cx.entity();
+        let id = thread_id.clone();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.send_resume(&id, window, cx))
+            });
+        });
+        cx.notify();
+    }
+
+    /// Starts the resume turn with the chat's own agent, account, model and
+    /// modes, on screen or not.
+    fn send_resume(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        // A turn of the user's own got there first.
+        if self.thread_busy(thread_id) {
+            return;
+        }
+        let started = self.resume_turn(thread_id).is_some_and(|(target, choice)| {
+            let prompt = RESUME_PROMPT.to_owned();
+            self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
+        });
+        if started {
+            // Follow-ups held by the limit go after this turn.
+            self.queue.resume(thread_id);
         } else {
+            if let Some(resume) = self.resumes.get_mut(thread_id) {
+                resume.fired = false;
+                resume.at = None;
+            }
             self.notify_thread(
                 thread_id,
-                NoticeKind::Other,
-                "can continue: its usage limit has reset",
+                NoticeKind::Failed,
+                "couldn't continue after its usage limit",
                 cx,
             );
         }
         cx.notify();
+    }
+
+    /// Where the resume turn runs and with what; `None` when the chat or the
+    /// agent it ran on is not there to use.
+    fn resume_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+        let run = self.last_runs.get(thread_id)?;
+        let thread = self.engine.store().get_thread(thread_id).ok()??;
+        let workdir = self.engine.workdir(&thread).ok()?;
+        let choice = self.agents.iter().find(|agent| {
+            agent.provider_scope() == run.scope && composer_pick_allowed(&self.engine, agent)
+        })?;
+        // Effort and the like may have been changed since the stop.
+        let options = self
+            .saved_chat_pick(thread_id)
+            .filter(|pick| pick.agent_id == run.scope)
+            .map_or_else(
+                || run.options.clone(),
+                |pick| pick.options.into_iter().collect(),
+            );
+        let target = TurnTarget {
+            thread_id: thread_id.clone(),
+            workdir,
+            model: run.model.clone(),
+            options,
+        };
+        Some((target, choice.clone()))
+    }
+
+    /// Another agent, account or model was picked for the open chat: its
+    /// planned resume is not what the user wants any more.
+    pub(super) fn drop_resume(&mut self) {
+        if let Some(open) = &self.open {
+            self.resumes.remove(&open.thread.id);
+        }
     }
 
     /// Drops the planned resume of a chat; "Resume now" stays.
@@ -190,6 +262,9 @@ impl Workspace {
         let now = now_ms();
         let resets_at = resume.resets_at.filter(|at| *at > now);
         let text = match (resume.at, resets_at, resume.resets_at) {
+            (None, _, _) if resume.tries >= MAX_TRIES => {
+                format!("Tempa tried {MAX_TRIES} times; resume it yourself")
+            }
             (Some(at), _, Some(_)) => format!("Resumes {}", wait_label(at - now)),
             (Some(at), _, None) => format!("Retries {}", wait_label(at - now)),
             (None, Some(reset), _) => format!("Resets {}", wait_label(reset - now)),
@@ -286,6 +361,7 @@ mod tests {
             at: None,
             resets_at: None,
             retry: 1,
+            tries: 0,
             message: String::new(),
             fired: true,
         };

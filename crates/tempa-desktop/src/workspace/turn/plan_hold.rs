@@ -61,11 +61,11 @@ impl Workspace {
     /// Asks a running session to plan for the command it holds. A new session
     /// is asked when it starts.
     pub(super) fn ask_for_plan(&mut self, key: &str, cx: &mut Context<Self>) {
-        let planning = self.interaction_mode == InteractionMode::Plan;
-        let runtime = self.runtime_mode;
         let Some(live) = self.live.get_mut(key).filter(|live| live.held_for_plan) else {
             return;
         };
+        let (runtime, interaction) = live.modes;
+        let planning = interaction == InteractionMode::Plan;
         let Some(session) = live.native.clone() else {
             return;
         };

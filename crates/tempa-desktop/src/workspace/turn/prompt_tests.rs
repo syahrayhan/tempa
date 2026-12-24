@@ -22,8 +22,15 @@ case "$line" in
     confirm) reply '"result":{}' ;;
     refuse) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
-*'"method":"session/prompt"'*) [ "$how" = limit ] && printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Claude AI usage limit reached"}}}}'
-  reply '"result":{"stopReason":"end_turn"}' ;;
+*'"method":"session/prompt"'*) said=
+  case "$how" in
+    limit) said='Claude AI usage limit reached' ;;
+    soon) said='usage limit reached, try again in 20 seconds' ;;
+    later) said='usage limit reached, try again in 5 minutes' ;;
+    say) said='Done.' ;;
+  esac
+  [ -n "$said" ] && printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$said"
+  [ "$how" = hang ] || reply '"result":{"stopReason":"end_turn"}' ;;
 esac
 done"#;
 

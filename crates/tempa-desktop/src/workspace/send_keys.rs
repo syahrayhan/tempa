@@ -38,6 +38,9 @@ impl Workspace {
             self.submit(window, cx);
             return;
         }
+        if self.holding_send() {
+            return;
+        }
         let Some(open) = &self.open else { return };
         if open.running.is_some() {
             if self.settings.queue_follow_ups {
@@ -58,6 +61,13 @@ impl Workspace {
     /// Sends the new chat's message and opens another empty one like it.
     fn send_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
+        if self.creating {
+            self.notice =
+                Some("Another chat is still being created. Send again in a moment.".into());
+            cx.notify();
+            return;
+        }
+        let source = open.thread.id.clone();
         let project = open.project.id.clone();
         let isolation = if open.thread.worktree_path.is_some() {
             Isolation::Worktree
@@ -73,9 +83,11 @@ impl Workspace {
             model: self.selected_model.clone(),
             options: self.selected_options.clone(),
         };
-        if self.send(window, cx) && !self.creating {
+        if self.send(window, cx) {
             self.carried_pick = Some(pick);
             self.new_chat_isolated(&project, isolation, window, cx);
+            // What is typed until it opens goes with it.
+            self.moving_draft = Some(source);
         }
     }
 
@@ -89,6 +101,13 @@ impl Workspace {
             .position(|id| *id == open.thread.id)
             .and_then(|ix| visible.get(ix + 1))
             .cloned();
+        let source = open.thread.id.clone();
+        if next.is_none() && self.creating {
+            self.notice =
+                Some("Another chat is still being created. Send again in a moment.".into());
+            cx.notify();
+            return;
+        }
         if !self.send(window, cx) {
             return;
         }
@@ -98,7 +117,12 @@ impl Workspace {
                 self.composer
                     .update(cx, |state, cx| state.focus(window, cx));
             }
-            None => self.new_chat(window, cx),
+            None => {
+                self.new_chat(window, cx);
+                if self.creating {
+                    self.moving_draft = Some(source);
+                }
+            }
         }
     }
 }

@@ -188,6 +188,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
             ws.live.insert(
                 key.clone(),
                 Live {
+                    modes: Default::default(),
                     quota: None,
                     connection: conn,
                     generation: 7,

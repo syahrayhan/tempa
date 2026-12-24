@@ -171,7 +171,7 @@ impl Workspace {
                     cx,
                 );
             } else {
-                self.multi_models = None;
+                self.clear_model_picks();
                 self.pick_model(&scope, row.id, cx);
             }
         }
@@ -275,8 +275,11 @@ impl Workspace {
             Some(agent) if model.is_empty() => agent.label.clone(),
             Some(_) => model,
         };
-        let several = self.several_models().map(<[ModelPick]>::len);
-        let model = several.map_or(model, |count| format!("{count} models"));
+        let several = self.several_models();
+        let model = several.map_or(model, |picks| match picks {
+            [only] => only.label.clone(),
+            _ => format!("{} models", picks.len()),
+        });
         let options = agent.map(|_| self.option_specs()).unwrap_or_default();
         let effort = options
             .iter()
@@ -469,7 +472,7 @@ impl Workspace {
                                 if event.modifiers().shift && this.offers_several_models() {
                                     this.toggle_model_pick(pick.clone(), cx);
                                 } else {
-                                    this.multi_models = None;
+                                    this.clear_model_picks();
                                     this.pick_model(&scope, model.clone(), cx);
                                 }
                             }))

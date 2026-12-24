@@ -41,6 +41,7 @@ type TurnInput = (
     Vec<tempa_acp::McpServerSpec>,
     // A command that waits for the session to confirm plan mode.
     bool,
+    last_run::Modes,
 );
 
 impl Workspace {
@@ -60,6 +61,9 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.holding_send() {
+            return;
+        }
         // Enter while an `@` word is being typed picks the top file.
         if let Some(matches) = self.mention_matches(cx) {
             self.accept_mention(&matches[0], window, cx);
@@ -119,8 +123,14 @@ impl Workspace {
         draft.boxes.clear();
         if (draft.text.trim().is_empty() && draft.comments.is_empty())
             || self.preparing_open()
+            || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
         {
+            return false;
+        }
+        if self.several_models_unknown() {
+            self.notice = Some("Still reading the project. Send again in a moment.".into());
+            cx.notify();
             return false;
         }
         let Some(open) = &self.open else {
@@ -319,7 +329,17 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let interaction_mode = self.interaction_mode;
+        let modes = self.modes_for(&thread_id);
+        let (runtime_mode, interaction_mode) = modes;
+        self.last_runs.insert(
+            thread_id.clone(),
+            last_run::LastRun {
+                scope: choice.provider_scope(),
+                model: model.clone(),
+                options: options.clone(),
+                modes,
+            },
+        );
         // A running session that is not planning is asked again. A command also
         // waits for the answer, see `plan_hold`.
         if native_alive
@@ -327,7 +347,7 @@ impl Workspace {
             && let Some(live) = self.live.get_mut(&key)
             && let Some(native) = live.native.clone()
             && let Some(config) = &live.session_config
-            && let Some(mode) = mode_switch(self.runtime_mode, interaction_mode, config)
+            && let Some(mode) = mode_switch(runtime_mode, interaction_mode, config)
         {
             // A failure shows when the message is sent.
             let _ = request_mode(live, &native, mode);
@@ -444,7 +464,7 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks, mcp.servers, held),
+                            (model, options, blocks, mcp.servers, held, modes),
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
@@ -506,7 +526,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp, held): TurnInput,
+        (model, options, images, mcp, held, modes): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -568,6 +588,7 @@ impl Workspace {
                         session_config: None,
                         model: None,
                         options: Vec::new(),
+                        modes,
                     },
                 );
                 let event_key = key.clone();
@@ -623,6 +644,7 @@ impl Workspace {
         live.answered.clear();
         live.model = model;
         live.options = options;
+        live.modes = modes;
         if let Some((generation, events)) = queued {
             // Apply the restored session's mode, model and options now, before
             // the prompt goes out, as for a new session.
@@ -739,7 +761,7 @@ impl Workspace {
             let switch = live
                 .session_config
                 .as_ref()
-                .and_then(|c| mode_switch(self.runtime_mode, self.interaction_mode, c));
+                .and_then(|c| mode_switch(live.modes.0, live.modes.1, c));
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
@@ -798,7 +820,7 @@ impl Workspace {
                         .set_config_option(session_id, "model", model);
                 }
                 live.session_config = Some(config.clone());
-                if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config) {
+                if let Some(mode) = mode_switch(live.modes.0, live.modes.1, config) {
                     let _ = request_mode(live, session_id, mode);
                 }
                 remembered = Some(config.clone());
@@ -847,7 +869,7 @@ impl Workspace {
                     .and_then(|subject| decide_permission(&rules, subject));
                 let decision = match &ruled {
                     Some(hit) => rule_decision(hit.action, options),
-                    None => auto_permission(self.runtime_mode, kind, options)
+                    None => auto_permission(live.modes.0, kind, options)
                         .map(PermissionDecision::Selected),
                 };
                 if let Some(decision) = decision
@@ -914,7 +936,7 @@ impl Workspace {
         {
             let gate = if live.held_for_plan {
                 plan_hold::plan_gate(
-                    self.interaction_mode == InteractionMode::Plan,
+                    live.modes.1 == InteractionMode::Plan,
                     live.session_config.as_ref(),
                     &event,
                 )
@@ -1446,6 +1468,7 @@ impl Workspace {
             self.agent_ix = ix;
             self.selected_model = None;
             self.selected_options.clear();
+            self.drop_resume();
             self.ensure_model_list(cx);
             self.save_chat_pick();
         }
@@ -1483,6 +1506,9 @@ impl Workspace {
     }
 
     pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.active_model().as_ref() != Some(&id) {
+            self.drop_resume();
+        }
         self.selected_model = Some(id.clone());
         self.save_chat_pick();
         let result = self.active_live().and_then(|live| {
@@ -1519,7 +1545,7 @@ impl Workspace {
 
     pub(super) fn set_runtime_mode(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
         self.runtime_mode = mode;
-        self.persist_modes();
+        self.save_mode(move |settings| settings.runtime_mode = mode);
         self.push_mode_to_live();
         cx.notify();
     }
@@ -1527,39 +1553,53 @@ impl Workspace {
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
         if mode != InteractionMode::Plan
+            && !self.holding_send()
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
         {
             self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
         }
-        self.persist_modes();
+        self.save_mode(move |settings| settings.interaction_mode = mode);
         self.push_mode_to_live();
         cx.notify();
     }
 
-    pub(super) fn persist_modes(&mut self) {
-        let (runtime, interaction) = (self.runtime_mode, self.interaction_mode);
-        self.settings.runtime_mode = runtime;
-        self.settings.interaction_mode = interaction;
-        if let Err(error) = self.engine.update_settings(|settings| {
-            settings.runtime_mode = runtime;
-            settings.interaction_mode = interaction;
-        }) {
+    /// Saves the one mode the user changed. The other may only be on show for
+    /// the chat that runs with it.
+    fn save_mode(&mut self, change: impl Fn(&mut AppSettings)) {
+        change(&mut self.settings);
+        if let Err(error) = self.engine.update_settings(change) {
             self.fail("Couldn't save the setting", error);
         }
     }
 
-    /// Asks the live agent to switch to the mode the two selectors imply.
+    /// Gives the open chat the modes the composer shows, and asks its agent to
+    /// switch to them.
     pub(super) fn push_mode_to_live(&mut self) {
-        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+        // The composer already belongs to the next draft.
+        if self.holding_send() {
+            return;
+        }
+        let modes = (self.runtime_mode, self.interaction_mode);
+        let Some(open) = &self.open else { return };
+        if let Some(run) = self.last_runs.get_mut(&open.thread.id) {
+            run.modes = modes;
+        }
+        let picked = self.agents.get(self.agent_ix);
+        let Some(key) = open
+            .running
+            .clone()
+            .or_else(|| picked.map(|choice| live_key(&open.thread.id, choice)))
+        else {
             return;
         };
-        let Some(live) = self.live.get_mut(&live_key(&open.thread.id, choice)) else {
+        let Some(live) = self.live.get_mut(&key) else {
             return;
         };
+        live.modes = modes;
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config)
+        if let Some(mode) = mode_switch(modes.0, modes.1, config)
             && let Err(error) = request_mode(live, &native, mode)
         {
             self.fail("The agent couldn't switch mode now", error);

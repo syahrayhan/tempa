@@ -207,6 +207,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+    /// The modes of this chat, whatever the composer shows for another.
+    modes: last_run::Modes,
 }
 
 impl Live {
@@ -494,8 +496,12 @@ pub struct Workspace {
     moving_draft: Option<ThreadId>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
-    /// The new chat that sends to several models, and which.
-    multi_models: Option<(ThreadId, Vec<multi_model::ModelPick>)>,
+    /// The new chats that send to several models, and which.
+    multi_models: HashMap<ThreadId, Vec<multi_model::ModelPick>>,
+    /// What each chat last ran with in this session.
+    last_runs: HashMap<ThreadId, last_run::LastRun>,
+    /// Chats whose saved draft is a message on its way, so it is not overwritten.
+    sending_draft: HashSet<ThreadId>,
     /// The chat whose folder was last found missing.
     missing_folder: Option<ThreadId>,
     /// Projects whose folder is being looked through for repositories.
@@ -652,6 +658,7 @@ mod identity;
 mod import;
 mod inline_media;
 mod interrupted;
+mod last_run;
 mod markers;
 mod mentions;
 mod merged;
@@ -1026,7 +1033,9 @@ impl Workspace {
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
             carried_pick: None,
-            multi_models: None,
+            multi_models: HashMap::new(),
+            last_runs: HashMap::new(),
+            sending_draft: HashSet::new(),
             missing_folder: None,
             scanning: HashSet::new(),
             clones: Vec::new(),
@@ -1410,6 +1419,7 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {
             self.ensure_model_list(cx);

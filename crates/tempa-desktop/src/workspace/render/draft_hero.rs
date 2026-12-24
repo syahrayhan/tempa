@@ -182,9 +182,25 @@ impl Workspace {
         if from == to {
             return;
         }
-        if let Some(draft) = self.drafts.remove(&from) {
-            self.persist_composer_draft(&from, &drafts::ComposerDraft::default());
-            self.recover_draft(&to, draft, window, cx);
+        if let Some(mut draft) = self.drafts.remove(&from) {
+            // A reply quotes the chat it was made in, so it waits there.
+            let left = drafts::ComposerDraft {
+                reply: draft.reply.take_if(|reply| reply.thread == from),
+                ..Default::default()
+            };
+            self.persist_composer_draft(&from, &left);
+            if !left.is_empty() {
+                self.drafts.insert(from.clone(), left);
+            }
+            let from_dir = self.engine.store().get_thread(&from).ok().flatten();
+            if let Some(from_dir) = from_dir.and_then(|thread| self.engine.workdir(&thread).ok())
+                && let Some(open) = &self.open
+            {
+                multi_model::rebase_attachments(&mut draft, &from_dir, &open.workdir);
+            }
+            if !draft.is_empty() {
+                self.recover_draft(&to, draft, window, cx);
+            }
         }
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));

@@ -168,6 +168,8 @@ impl Workspace {
             .into_iter()
             .find(|thread| {
                 thread.status == ThreadStatus::Idle
+                    // A message on its way is not stored yet.
+                    && !self.preparing.contains(&thread.id)
                     && self
                         .engine
                         .store()
@@ -655,6 +657,7 @@ impl Workspace {
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.drop_right_panels(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
+        self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         if self.project_scope.as_ref() == Some(&project_id) {
             self.project_scope = None;
@@ -769,6 +772,7 @@ impl Workspace {
         }
         self.drop_side_chats(|gone| gone == thread_id);
         self.drop_split(|gone| gone == thread_id);
+        self.forget_chats(|gone| gone == thread_id);
         self.reload_projects();
         if self
             .open

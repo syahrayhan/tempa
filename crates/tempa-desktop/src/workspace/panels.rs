@@ -625,8 +625,8 @@ impl Workspace {
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
-        self.runtime_mode = settings.runtime_mode;
-        self.interaction_mode = settings.interaction_mode;
+        let modes_changed = (self.settings.runtime_mode, self.settings.interaction_mode)
+            != (settings.runtime_mode, settings.interaction_mode);
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
@@ -635,6 +635,13 @@ impl Workspace {
         }
         self.transcript_scroll.remeasure();
         self.settings = settings;
+        if modes_changed {
+            (self.runtime_mode, self.interaction_mode) =
+                (self.settings.runtime_mode, self.settings.interaction_mode);
+            self.push_mode_to_live();
+        } else {
+            self.show_chat_modes();
+        }
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.

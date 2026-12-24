@@ -26,7 +26,7 @@ fn toggled(mut picks: Vec<ModelPick>, pick: ModelPick) -> Vec<ModelPick> {
 
 /// Attached files named relative to the chat's folder, which the new worktree
 /// does not have, are named by their full path.
-fn rebase_attachments(draft: &mut ComposerDraft, from: &Path, to: &Path) {
+pub(super) fn rebase_attachments(draft: &mut ComposerDraft, from: &Path, to: &Path) {
     for file in &mut draft.files {
         if Path::new(file.as_str()).is_absolute() || to.join(file.as_str()).exists() {
             continue;
@@ -49,9 +49,27 @@ impl Workspace {
 
     /// The models the open chat sends to, when more than one.
     pub(super) fn several_models(&self) -> Option<&[ModelPick]> {
-        let (thread, picks) = self.multi_models.as_ref()?;
         let open = self.open.as_ref()?;
-        (open.thread.id == *thread && self.offers_several_models()).then_some(picks.as_slice())
+        let picks = self.multi_models.get(&open.thread.id)?;
+        self.offers_several_models().then_some(picks.as_slice())
+    }
+
+    /// Whether models are picked in a chat whose project is not read yet, so
+    /// that a send cannot tell where they would go.
+    pub(super) fn several_models_unknown(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.items.is_empty()
+                && open.running.is_none()
+                && open.repository.is_none()
+                && self.multi_models.contains_key(&open.thread.id)
+        })
+    }
+
+    /// A plain pick ends the open chat's set.
+    pub(super) fn clear_model_picks(&mut self) {
+        if let Some(open) = &self.open {
+            self.multi_models.remove(&open.thread.id);
+        }
     }
 
     /// Shift-click on a model: adds it to the set, or takes it out.
@@ -79,10 +97,19 @@ impl Workspace {
             <[ModelPick]>::to_vec,
         );
         let mut picks = toggled(current, pick);
-        if picks.len() > 1 {
-            self.multi_models = Some((thread, picks));
+        // One model left that can't be picked stays a set of one: sending must
+        // not fall back to another agent.
+        let stays = picks.len() > 1
+            || picks.first().is_some_and(|left| {
+                !self.agents.iter().any(|agent| {
+                    agent.provider_scope() == left.scope
+                        && composer_pick_allowed(&self.engine, agent)
+                })
+            });
+        if stays {
+            self.multi_models.insert(thread, picks);
         } else {
-            self.multi_models = None;
+            self.multi_models.remove(&thread);
             if let Some(left) = picks.pop() {
                 self.pick_model(&left.scope, left.model, cx);
             }
@@ -125,6 +152,12 @@ impl Workspace {
                 _ => failed.push((pick, "its agent isn't set up".to_owned())),
             }
         }
+        // The modes of the press, whatever is picked while the worktrees are made.
+        let modes = (self.runtime_mode, self.interaction_mode);
+        // The saved draft stays until the chats start, so quitting keeps the
+        // message. A restart only puts it in the composer; nothing sends it.
+        self.flush_composer_draft(cx);
+        self.sending_draft.insert(source.clone());
         // Holds the composer: nothing sends twice while the worktrees are made.
         self.preparing.insert(source.clone());
         self.clear_composer(window, cx);
@@ -151,6 +184,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&source);
+                this.sending_draft.remove(&source);
                 this.reload_projects();
                 let mut started = 0;
                 for (pick, choice, thread) in made {
@@ -175,6 +209,15 @@ impl Workspace {
                             agent_id: pick.scope.clone(),
                             model: model.clone(),
                             options: options.clone(),
+                        },
+                    );
+                    this.last_runs.insert(
+                        thread.id.clone(),
+                        last_run::LastRun {
+                            scope: pick.scope.clone(),
+                            model: model.clone(),
+                            options: Vec::new(),
+                            modes,
                         },
                     );
                     let mut message = draft.clone();
@@ -235,22 +278,24 @@ impl Workspace {
             for (pick, why) in &failed {
                 said.push_str(&format!(" Couldn't start {}: {why}.", pick.label));
             }
-            let mut left: Vec<ModelPick> = failed.into_iter().map(|(pick, _)| pick).collect();
-            if left.len() > 1 {
-                self.multi_models = Some((source.clone(), left));
-            } else {
-                self.multi_models = None;
-                let on_screen = self
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == *source);
-                if on_screen && let Some(left) = left.pop() {
-                    self.pick_model(&left.scope, left.model, cx);
-                }
-            }
+            // They stay picked here, even one alone, so that sending again
+            // goes to them and never to a model that already ran.
+            let left = failed.into_iter().map(|(pick, _)| pick).collect();
+            self.multi_models.insert(source.clone(), left);
             self.recover_draft(source, draft, window, cx);
         } else {
-            self.multi_models = None;
+            self.multi_models.remove(source);
+            // What the composer holds now replaces the sent message on disk.
+            if self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == *source)
+            {
+                self.flush_composer_draft(cx);
+            } else {
+                let parked = self.drafts.get(source).cloned().unwrap_or_default();
+                self.persist_composer_draft(source, &parked);
+            }
         }
         self.notice = Some(said.into());
         cx.notify();

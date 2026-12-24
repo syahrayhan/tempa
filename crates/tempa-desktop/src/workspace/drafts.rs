@@ -100,7 +100,7 @@ impl Workspace {
     }
 
     pub(super) fn persist_composer_draft(&self, id: &ThreadId, draft: &ComposerDraft) {
-        if !self.settings.recover_composer_drafts {
+        if !self.settings.recover_composer_drafts || self.sending_draft.contains(id) {
             return;
         }
         // The only serialized fields are editable text, the quote and the review
@@ -252,6 +252,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What this chat holds now moves to the next draft; a message that
+        // failed stays behind.
+        if self.creating && self.moving_draft.as_ref() == Some(id) {
+            self.spare_drafts
+                .entry(id.clone())
+                .or_default()
+                .push_back(draft);
+            cx.notify();
+            return;
+        }
         if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
             if self.current_draft(cx).is_empty() {
                 self.apply_composer_draft(draft, false, window, cx);
