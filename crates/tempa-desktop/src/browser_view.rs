@@ -11,6 +11,8 @@
 //! error page. Errors the page logs (`console.error`, uncaught exceptions and
 //! rejections) are collected so they can be handed to the agent.
 
+#[cfg(any(target_os = "macos", test))]
+mod annotate;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
@@ -109,6 +111,14 @@ pub enum BrowserEvent {
         origin: String,
         text: String,
     },
+    /// A picture of a box the user drew on the preview, for this thread's draft.
+    #[cfg(target_os = "macos")]
+    Annotation {
+        thread: ThreadId,
+        origin: String,
+        png: Vec<u8>,
+        text: String,
+    },
     /// Go back to the worktree's own app.
     Home,
 }
@@ -143,6 +153,11 @@ enum PageMessage {
         result: Option<String>,
     },
     /// Delivered only by the isolated native WebKit completion, never page IPC.
+    #[cfg(target_os = "macos")]
+    RegionPicked {
+        request: u64,
+        json: Option<String>,
+    },
     #[cfg(target_os = "macos")]
     ElementPicked {
         request: u64,
@@ -199,6 +214,10 @@ pub struct BrowserView {
     element_pick: ElementPick,
     #[cfg(target_os = "macos")]
     element_request: u64,
+    #[cfg(target_os = "macos")]
+    annotating: Option<annotate::Annotating>,
+    #[cfg(target_os = "macos")]
+    annotation_task: Task<()>,
     /// The pane's own focus, so its shortcuts work after a toolbar click.
     focus_handle: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -273,6 +292,10 @@ impl BrowserView {
             element_pick: ElementPick::Idle,
             #[cfg(target_os = "macos")]
             element_request: 0,
+            #[cfg(target_os = "macos")]
+            annotating: None,
+            #[cfg(target_os = "macos")]
+            annotation_task: Task::ready(()),
             focus_handle: cx.focus_handle(),
             #[cfg(target_os = "macos")]
             find: None,
@@ -486,6 +509,8 @@ impl BrowserView {
                 let page = self.eligible_element_page(cx);
                 self.element_pick.complete(request, page, text);
             }
+            #[cfg(target_os = "macos")]
+            PageMessage::RegionPicked { request, json } => self.region_picked(request, json, cx),
             PageMessage::Shortcut(key) => self.page_key(key, cx),
             #[cfg(target_os = "macos")]
             PageMessage::Found { request, result } => self.found(request, result),
@@ -597,6 +622,11 @@ impl BrowserView {
     #[cfg(not(target_os = "macos"))]
     fn pause_visual_review(&mut self) {}
 
+    #[cfg(not(target_os = "macos"))]
+    fn annotate_button(&self, _: &mut Context<Self>) -> Option<Button> {
+        None
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
@@ -677,6 +707,7 @@ impl BrowserView {
                             cx.notify();
                         })),
                 )
+                .children(self.annotate_button(cx))
             })
             .child(
                 Button::new("browser-home")
@@ -870,9 +901,12 @@ impl Render for BrowserView {
         {
             self.ensure_page(window, cx);
             self.sync_page(cx);
-            if self
-                .element_pick
-                .stale(self.eligible_element_page(cx).as_ref())
+            let current = self.eligible_element_page(cx);
+            if self.element_pick.stale(current.as_ref())
+                || self
+                    .annotating
+                    .as_ref()
+                    .is_some_and(|a| current.as_ref() != Some(&a.page))
             {
                 self.reset_element_pick(cx);
             }

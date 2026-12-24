@@ -64,6 +64,27 @@ impl Workspace {
                             this.append_to_composer(text, window, cx);
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Annotation {
+                        thread,
+                        origin,
+                        png,
+                        text,
+                    } => {
+                        if this.right_dock == Some(RightDockTab::Browser)
+                            && this.local_preview_scope(cx).is_some_and(|scope| {
+                                scope.thread == *thread && scope.origin == *origin
+                            })
+                        {
+                            this.attach_annotation(
+                                thread.clone(),
+                                png.clone(),
+                                text.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     BrowserEvent::Home => {
                         let dir = this.terminal_dir();
                         this.browser_urls.remove(&dir);
@@ -113,6 +134,45 @@ impl Workspace {
                 cx.open_url(url);
             }
         })
+    }
+
+    /// Saves an annotated region beside the device screenshots and adds it,
+    /// with its note, to the draft of the thread it was drawn for.
+    #[cfg(target_os = "macos")]
+    fn attach_annotation(
+        &mut self,
+        thread: ThreadId,
+        png: Vec<u8>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.data_dir.join("screenshots");
+        let path = dir.join(format!("annotation-{}.png", tempa_core::now_ms()));
+        cx.spawn_in(window, async move |this, cx| {
+            let file = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(&file, png)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.open.as_ref().map(|open| &open.thread.id) != Some(&thread) {
+                    return;
+                }
+                match written {
+                    Ok(()) => {
+                        let shown = attachment_label(&path, &this.terminal_dir());
+                        this.attached_files.push(shown);
+                        this.append_to_composer(&text, window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't save the annotation", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
@@ -336,6 +396,35 @@ mod tests {
             let view = workspace.read(cx);
             assert!(view.current_draft(cx).is_empty());
             assert!(view.live.is_empty());
+        })
+        .unwrap();
+
+        // An annotated region is saved and attached, for its own thread only.
+        let annotation = |thread: &ThreadId| BrowserEvent::Annotation {
+            thread: thread.clone(),
+            origin: origin.into(),
+            png: b"picture".to_vec(),
+            text: "Annotated region".into(),
+        };
+        cx.update_window(frame.into(), |_, _, cx| {
+            workspace.update(cx, |workspace, cx| {
+                // The second thread is open: the first one's picture is dropped.
+                let dir = workspace.terminal_dir();
+                workspace.browser_run_urls.insert(dir, origin.into());
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                browser.update(cx, |_, cx| cx.emit(annotation(&first)));
+                browser.update(cx, |_, cx| cx.emit(annotation(&second)));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert_eq!(view.current_draft(cx).text, "Annotated region");
+            let [file] = &view.attached_files[..] else {
+                panic!("one attachment, got {:?}", view.attached_files);
+            };
+            assert_eq!(std::fs::read(file).unwrap(), b"picture");
         })
         .unwrap();
     }
