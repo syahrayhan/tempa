@@ -469,7 +469,15 @@ impl FileExplorerView {
         {
             return;
         }
-        self.editors.remove(&key);
+        // Closing saves what autosave has not yet; an edit that cannot be saved is thrown
+        // away, as the button says.
+        if let Some((editor, _)) = self.editors.remove(&key) {
+            editor.update(cx, |copy, _| {
+                if copy.error.is_some() || copy.conflict {
+                    copy.discard();
+                }
+            });
+        }
         self.edit_error = None;
         self.preview = Some(Preview::Loading);
         self.load_preview(rel, cx);
@@ -860,6 +868,8 @@ impl FileExplorerView {
                             let copy = editor.read(cx);
                             let saving = copy.saving;
                             let dirty = copy.dirty;
+                            let conflict = copy.conflict;
+                            let failed = copy.error.is_some();
                             let editor = editor.clone();
                             h_flex()
                                 .gap_2()
@@ -870,7 +880,7 @@ impl FileExplorerView {
                                         .small()
                                         .label("Save")
                                         .loading(saving)
-                                        .disabled(!dirty || saving)
+                                        .disabled(!dirty || saving || conflict)
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             editor.update(cx, |edit, cx| edit.save(cx))
                                         })),
@@ -891,7 +901,7 @@ impl FileExplorerView {
                                     Button::new("file-edit-back")
                                         .ghost()
                                         .small()
-                                        .label(if dirty {
+                                        .label(if dirty && (failed || conflict) {
                                             "Discard edits"
                                         } else {
                                             "Back to preview"
@@ -1503,19 +1513,48 @@ mod tests {
         assert_eq!(std::fs::read(a.path().join("a.txt")).unwrap(), b"external");
         step!(w, app, {
             let editor = &view.read(app).editors[&view.read(app).key("a.txt")].0;
-            assert!(
-                editor
-                    .read(app)
-                    .error
-                    .as_ref()
-                    .unwrap()
-                    .contains("changed on disk")
-            );
+            assert!(editor.read(app).conflict, "both texts are kept");
+            assert!(w.try_find("file-changed-on-disk").is_some());
+            w.click("file-conflict-load", app);
+        });
+        step!(w, app, {
+            let editor = view.read(app).editors[&view.read(app).key("a.txt")]
+                .0
+                .clone();
+            assert_eq!(editor.read(app).input.read(app).text(), "external");
+            assert!(!editor.read(app).conflict && !editor.read(app).dirty);
+            w.input("!", app);
+        });
+        // Typing that stops is saved without a Save click.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        assert!(saved.contains('!') && saved.contains("external"), "{saved}");
+        std::fs::write(a.path().join("a.txt"), "external again").unwrap();
+        step!(w, app, {
+            w.input("mine ", app);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        step!(w, app, {
+            w.click("file-conflict-save", app);
+        });
+        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        assert!(saved.contains("mine "), "{saved}");
+        // Leaving the editor saves what the timer has not reached.
+        step!(w, app, {
+            w.input("?", app);
+        });
+        step!(w, app, {
             w.click("file-edit-back", app);
         });
         step!(w, app, {
             assert!(w.try_find("file-edit").is_some());
         });
+        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        assert!(saved.contains('?'), "{saved}");
     }
 
     fn fixture(name: &str) -> PathBuf {
