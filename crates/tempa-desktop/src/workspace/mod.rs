@@ -64,6 +64,13 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
+pub(crate) use shortcuts::{
+    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
+    FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
+    JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
+    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+};
+
 gpui_kit::actions!(
     tempa,
     [
@@ -241,7 +248,7 @@ struct OpenThread {
     scripts: Option<tempa_engine::WorktreeScripts>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
     Chat,
     Review,
@@ -468,6 +475,8 @@ pub struct Workspace {
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
+    keys: shortcuts::KeyState,
+    undo: undo::UndoState,
     settings: AppSettings,
     /// Next run of each scheduled workflow; only ticks while the app is open.
     scheduler: WorkflowScheduler,
@@ -477,6 +486,11 @@ pub struct Workspace {
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
     attachment_origins: composer_attachments::AttachmentOrigins,
+    areas: focus::Areas,
+    /// The window's title as last set.
+    window_title: String,
+    /// The preview of the sidebar chat being dragged, while it lasts.
+    dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -563,6 +577,8 @@ mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod drafts;
+mod drag;
+mod focus;
 mod git;
 mod header;
 mod identity;
@@ -589,8 +605,10 @@ mod rewind;
 mod scripts;
 mod scroll;
 mod ship;
+mod shortcuts;
 mod side_chat;
 mod sidebar;
+mod snooze;
 mod spec;
 mod split;
 mod spotlight;
@@ -598,6 +616,7 @@ mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
+mod undo;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -907,6 +926,9 @@ impl Workspace {
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
             attachment_origins: Default::default(),
+            areas: focus::Areas::new(cx),
+            window_title: String::new(),
+            dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
@@ -947,6 +969,8 @@ impl Workspace {
             side_chat_input,
             split: None,
             settings,
+            keys: Default::default(),
+            undo: Default::default(),
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
@@ -964,6 +988,9 @@ impl Workspace {
         this.start_ship_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
+        this.start_shortcuts(window, cx);
+        this.watch_window_title(window, cx);
+        this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
@@ -1049,6 +1076,7 @@ impl Workspace {
         }
         self.thread_providers = providers;
         self.working_since = working;
+        self.drop_working_order();
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1087,7 +1115,6 @@ impl Workspace {
             .find(|(_, live)| live.thread_id == view.thread.id && live.recorder.is_some());
         let permission = running.and_then(|(_, live)| live.permission());
         let running = running.map(|(key, _)| key.clone());
-        window.set_window_title(&format!("{} — Tempa", view.thread.title));
         self.scroll_anim = None;
         self.deferred_upward_wheel = None;
         self.park_view_position();
@@ -1346,6 +1373,10 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if this.revision != revision {
                     return;
+                }
+                if let (Some(open), Some(pr)) = (&this.open, &pr) {
+                    let (id, number, state) = (open.thread.id.clone(), pr.number, pr.state.clone());
+                    this.settle_for_pr(&id, number, &state);
                 }
                 let mut archive = None;
                 if let Some(open) = &mut this.open {
