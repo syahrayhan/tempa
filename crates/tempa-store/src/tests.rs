@@ -1848,6 +1848,33 @@ fn turning_off_recovery_atomically_clears_only_drafts() {
 }
 
 #[test]
+fn a_busy_log_is_reported_without_waiting_for_the_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tempa.db");
+    let store = Store::open(&path).unwrap();
+    store.set_setting("k", "v").unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM sqlite_master;")
+        .unwrap();
+    store.set_setting("k", "w").unwrap();
+
+    let started = std::time::Instant::now();
+    assert!(!store.truncate_wal().unwrap());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    store
+        .with_conn(|conn| {
+            let ms: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+            assert_eq!(ms, 5_000);
+            Ok(())
+        })
+        .unwrap();
+
+    drop(reader);
+    assert!(store.truncate_wal().unwrap());
+}
+
+#[test]
 fn a_replaced_value_is_gone_from_the_database_files() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("tempa.db")).unwrap();

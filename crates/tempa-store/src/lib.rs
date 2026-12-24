@@ -38,6 +38,8 @@ use std::time::Duration;
 /// How long a statement waits on a lock held by another connection or
 /// process before failing with `SQLITE_BUSY`.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+/// How long clearing the log waits for a reader.
+const CHECKPOINT_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Handle to the Tempa database. Cheap to share: wrap it in an `Arc`.
 #[derive(Debug)]
@@ -83,12 +85,21 @@ impl Store {
     }
 
     /// Moves the write-ahead log into the database and empties it, so replaced
-    /// values don't linger there. Does nothing for the log while another
-    /// process is reading it.
-    pub fn truncate_wal(&self) -> Result<()> {
+    /// values don't linger there. `false` when another process is reading it:
+    /// the log then stays until a later call.
+    pub fn truncate_wal(&self) -> Result<bool> {
         self.with_conn(|conn| {
-            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-            Ok(())
+            // Waiting for a reader would hold the connection from everyone else.
+            conn.busy_timeout(CHECKPOINT_TIMEOUT)?;
+            let busy = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            });
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            let done = busy? == 0;
+            if !done {
+                log::warn!("tempa-store: the database log is in use and was not cleared");
+            }
+            Ok(done)
         })
     }
 
