@@ -410,10 +410,11 @@ pub(super) enum SlashCommand {
     Ship,
     Update,
     Continue,
+    UsageLimits,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 28] = [
+    pub(super) const ALL: [SlashCommand; 29] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -442,6 +443,7 @@ impl SlashCommand {
         SlashCommand::Ship,
         SlashCommand::Update,
         SlashCommand::Continue,
+        SlashCommand::UsageLimits,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -474,6 +476,7 @@ impl SlashCommand {
             SlashCommand::Ship => "/ship",
             SlashCommand::Update => "/update",
             SlashCommand::Continue => "/continue",
+            SlashCommand::UsageLimits => "/usage-limits",
         }
     }
 
@@ -487,6 +490,7 @@ impl SlashCommand {
             SlashCommand::Explorer => "Toggle the file explorer",
             SlashCommand::Terminal => "Toggle the terminal",
             SlashCommand::Settings => "Open Settings",
+            SlashCommand::UsageLimits => "Show the current model's usage limits",
             SlashCommand::Fork => "Fork the current thread",
             SlashCommand::Push => "Push the current branch",
             SlashCommand::New => "Start a new chat",

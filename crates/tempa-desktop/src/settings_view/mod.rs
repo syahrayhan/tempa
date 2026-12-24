@@ -1,43 +1,49 @@
-//! Application settings surface (`Cmd+,` / `Ctrl+,`): a navigation rail and a
-//! scrollable pane.
-//! - **General**: composer, agent defaults, notifications, power & quit.
-//! - **Appearance**: colour mode, theme presets, typography, layout, custom colours.
-//! - **Providers**: ACP agents, accounts, registry, binary overrides, custom providers.
-//! - **Workspace**: threads, worktrees, sidebar, Git & PR, title prompt, permission rules.
-//! - **Integrations**: MCP servers, workflows, issue trackers.
-//! - **About**: app info, storage stats, maintenance, diagnostics.
+//! Settings (`Cmd+,` / `Ctrl+,`): a list of pages beside the open page, laid
+//! out like T3 Code's. The workspace draws it over whatever was open.
 
 mod appearance;
 mod browser;
+mod devices;
 mod diagnostics;
 mod keyboard;
 mod mcp;
 mod navigation;
+mod pages;
 mod portable;
 mod provider_instance;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
+pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod tabs;
+mod unfinished;
+mod usage_access;
 
 use crate::motion::Button;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _,
+    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    dialog::DialogButtonProps,
     h_flex,
-    input::{Input, InputEvent, InputState, TextareaState},
+    input::{Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_acp::AgentLaunch;
 use tempa_acp::AuthStatus;
@@ -46,11 +52,28 @@ use tempa_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
 
-use navigation::Group;
+use navigation::{Found, Group};
+use pages::SettingsTab;
 type Sections = Vec<(Group, AnyElement)>;
 
 use crate::terminal_view::TerminalView;
 use crate::theme;
+
+/// What happened to a sign-in.
+#[derive(Clone, Debug)]
+pub enum AccountStatus {
+    /// A sign-in or sign-out started or ended. `None`: a shell, which can
+    /// reach any agent.
+    Acted(Option<String>),
+    /// What a probe of one sign-in found.
+    Probed {
+        provider: String,
+        key: String,
+        status: AuthStatus,
+        /// The user asked for this check: "Refresh" or "Check status".
+        asked: bool,
+    },
+}
 
 /// Events emitted by [`SettingsView`].
 #[derive(Clone, Debug)]
@@ -62,82 +85,15 @@ pub enum SettingsEvent {
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
-    /// A scoped sign-in probe changed which profiles the composer can offer.
-    AccountStatusChanged,
+    /// A sign-in moved or was probed: the profiles the composer can offer and
+    /// the limits shown may be out of date.
+    AccountStatusChanged(AccountStatus),
+    /// Which agents' usage may be read changed.
+    UsageAccessChanged,
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    General,
-    Appearance,
-    Providers,
-    Browser,
-    Keybindings,
-    Workspace,
-    Integrations,
-    About,
-}
-
-impl SettingsTab {
-    const ALL: [SettingsTab; 8] = [
-        Self::General,
-        Self::Appearance,
-        Self::Providers,
-        Self::Workspace,
-        Self::Browser,
-        Self::Keybindings,
-        Self::Integrations,
-        Self::About,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Providers => "Providers",
-            Self::Workspace => "Workspace",
-            Self::Browser => "Browser",
-            Self::Keybindings => "Keybindings",
-            Self::Integrations => "Integrations",
-            Self::About => "About",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Self::General => "Composer, agent defaults, and notifications. Changes save as you go.",
-            Self::Appearance => "Themes and sizing apply immediately.",
-            Self::Providers => {
-                "Connect an agent, manage accounts, or find a provider in the ACP Registry."
-            }
-            Self::Workspace => {
-                "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
-            }
-            Self::Browser => "Set up the browser pane beside the chat. Changes save as you go.",
-            Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
-            Self::Integrations => {
-                "Add tools and workflows, or link the issue trackers used by your team."
-            }
-            Self::About => "View your version, copy diagnostics, or manage local storage.",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::General => IconName::Settings,
-            Self::Appearance => IconName::Palette,
-            Self::Providers => IconName::Bot,
-            Self::Workspace => IconName::GitBranch,
-            Self::Browser => IconName::Globe,
-            Self::Keybindings => IconName::SquareTerminal,
-            Self::Integrations => IconName::Plug,
-            Self::About => IconName::Info,
-        }
-    }
 }
 
 const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
@@ -156,6 +112,8 @@ struct Look {
     mono: SharedString,
     added: Hsla,
     faint: Hsla,
+    /// The row or section a search result led to.
+    target: Option<Target>,
 }
 
 impl Look {
@@ -175,7 +133,36 @@ impl Look {
             mono: theme.mono_font_family.clone(),
             added: palette.added,
             faint: palette.text_faint,
+            target: None,
         }
+    }
+
+    /// Whether the search led to the row or section titled `title`.
+    fn found(&self, title: &str) -> Option<Target> {
+        self.target.clone().filter(|target| target.title == title)
+    }
+}
+
+/// The row or section a search result leads to. It scrolls into view once and
+/// stays marked until another page opens.
+#[derive(Clone)]
+struct Target {
+    title: &'static str,
+    scroll: ScrollHandle,
+    reached: Rc<Cell<bool>>,
+}
+
+impl Target {
+    /// Moves the page so that `row` is in the middle of it.
+    fn reach(&self, row: Bounds<Pixels>, window: &mut Window) {
+        if self.reached.replace(true) {
+            return;
+        }
+        let mut offset = self.scroll.offset();
+        let middle = self.scroll.bounds().center().y - row.center().y;
+        offset.y = (offset.y + middle).clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(offset);
+        window.on_next_frame(|window, _| window.refresh());
     }
 }
 
@@ -203,19 +190,18 @@ fn section_with_action(
     body: AnyElement,
 ) -> AnyElement {
     v_flex()
-        .gap_2()
+        .gap_2p5()
         .child(
             h_flex()
-                .px_0p5()
+                .px_4()
+                .min_h(px(28.))
                 .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(look.muted)
-                        .child(title),
-                )
+                .when_some(look.found(title), |row, target| {
+                    row.rounded(look.radius)
+                        .bg(look.active)
+                        .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                })
+                .child(div().flex_1().text_base().font_semibold().child(title))
                 .when_some(action, |row, act| row.child(act)),
         )
         .child(body)
@@ -246,6 +232,7 @@ fn disclosure(
         cx.notify();
     });
     let content = open.then(|| body(cx));
+    let found = look.found(title);
     v_flex()
         .rounded(look.radius)
         .border_1()
@@ -261,6 +248,11 @@ fn disclosure(
                 .py_3()
                 .accessibility_label(title)
                 .aria_expanded(open)
+                .when_some(found, |header, target| {
+                    header
+                        .bg(look.active)
+                        .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                })
                 .on_click(toggle_listener)
                 .child(
                     h_flex()
@@ -308,6 +300,12 @@ fn labeled_field(look: &Look, label: &'static str, input: &Entity<InputState>) -
         .into_any_element()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The titles drawn so far, to check that the search knows them.
+    static ROWS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A settings row: title and optional description on the left, control on the right.
 fn setting_row(
     look: &Look,
@@ -315,22 +313,36 @@ fn setting_row(
     desc: Option<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    #[cfg(test)]
+    ROWS.with_borrow_mut(|rows| rows.push(title));
     let muted = look.muted;
+    let mark = look.active;
     h_flex()
         .px_4()
         .py_3()
         .flex_wrap()
-        .gap_x_4()
+        .gap_x_8()
         .gap_y_2()
         .items_center()
+        .when_some(look.found(title), |row, target| {
+            row.rounded(look.radius)
+                .bg(mark)
+                .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+        })
         .child(
             v_flex()
                 .flex_1()
-                .min_w(px(140.))
-                .gap_0p5()
-                .child(div().text_sm().child(title))
+                .min_w(px(200.))
+                .gap_1()
+                .child(div().text_sm().font_medium().child(title))
                 .when_some(desc, |this, desc| {
-                    this.child(div().text_xs().text_color(muted).child(desc))
+                    this.child(
+                        div()
+                            .max_w(px(672.))
+                            .text_xs()
+                            .text_color(muted)
+                            .child(desc),
+                    )
                 }),
         )
         .child(control)
@@ -343,6 +355,14 @@ fn read_text(input: &Entity<InputState>, cx: &App) -> String {
 
 fn clear_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<SettingsView>) {
     input.update(cx, |state, cx| state.set_value("", window, cx));
+}
+
+/// Escape empties a search box that has text; an empty one lets it close Settings.
+fn escape_clears(search: &Entity<InputState>, cx: &mut Context<SettingsView>) {
+    search.update(cx, |state, _| {
+        let typed = !state.value().is_empty();
+        state.set_clean_on_escape(typed);
+    });
 }
 
 fn new_input(
@@ -404,11 +424,18 @@ pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
     search: Entity<InputState>,
-    changed_settings_only: bool,
+    /// The search result Enter opens.
+    picked: usize,
     _search_changed: Subscription,
+    focus: FocusHandle,
+    trap: FocusHandle,
+    scroll: ScrollHandle,
+    nav_scroll: ScrollHandle,
+    /// The row or section the last search result led to.
+    target: Option<Target>,
     keyboard: keyboard::KeyboardEditor,
-    focused_group: Option<Group>,
     portable: portable::PortablePanel,
+    devices: devices::DevicePage,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -442,8 +469,12 @@ pub struct SettingsView {
     auth_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently being probed.
     probing: HashSet<String>,
+    /// Of those, the ones the user asked for.
+    asked: HashSet<String>,
     /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
+    /// The variables each status in `auth` was asked with, without their secrets.
+    probed_vars: HashMap<String, Vec<tempa_engine::EnvVar>>,
     /// Tempa's own accounts per managed provider id.
     accounts: HashMap<String, Vec<ProviderAccount>>,
     /// Auth key of the account whose removal awaits confirmation.
@@ -491,6 +522,8 @@ pub struct SettingsView {
     signout_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently signing out or being removed.
     signing_out: HashSet<String>,
+    /// Codex accounts that an API key is being stored for.
+    key_sign_ins: HashSet<String>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
     /// Neutral confirmation text.
@@ -505,6 +538,8 @@ pub struct SettingsView {
     show_quick_auth: bool,
     show_overrides: bool,
     show_add_custom_provider: bool,
+    /// A new provider being saved.
+    adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -553,15 +588,19 @@ impl SettingsView {
         let saved_settings = settings.clone();
         // Not in `saved_settings`: what the launch could not save goes out with the next save.
         theme::update_older_settings(&engine, &mut settings);
-        let search = new_input(window, cx, "Find a setting…", "");
+        let search = new_input(window, cx, "Search", "");
         let search_changed = cx.subscribe_in(
             &search,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.picked = 0;
+                    escape_clears(&this.search, cx);
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => {
-                    if let Some((group, _)) = this.search_results(cx).first() {
-                        this.open_group(*group, window, cx);
+                    if let Some(&found) = this.search_results(cx).get(this.picked) {
+                        this.open_found(found, window, cx);
                     }
                 }
                 _ => {}
@@ -596,8 +635,9 @@ impl SettingsView {
         let registry_search_changed = cx.subscribe_in(
             &registry_search,
             window,
-            |_, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+            |this: &mut Self, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
                 if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    escape_clears(&this.registry_search, cx);
                     cx.notify();
                 }
             },
@@ -677,11 +717,16 @@ impl SettingsView {
             engine,
             tab: SettingsTab::General,
             search,
-            changed_settings_only: false,
+            picked: 0,
             _search_changed: search_changed,
+            focus: cx.focus_handle(),
+            trap: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
+            target: None,
             keyboard: keyboard::KeyboardEditor::new(window, cx),
-            focused_group: None,
             portable: portable::PortablePanel::new(window, cx),
+            devices: devices::DevicePage::new(window, cx),
             saved_settings,
             settings,
             custom_providers,
@@ -705,7 +750,9 @@ impl SettingsView {
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
+            asked: HashSet::new(),
             confirm_signout: None,
+            probed_vars: HashMap::new(),
             accounts: HashMap::new(),
             confirm_remove: None,
             auth_terminal_target: None,
@@ -743,6 +790,7 @@ impl SettingsView {
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
+            key_sign_ins: HashSet::new(),
             notice: None,
             status: None,
             sign_in_only: false,
@@ -752,6 +800,7 @@ impl SettingsView {
             show_quick_auth: false,
             show_overrides: false,
             show_add_custom_provider: false,
+            adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
@@ -795,10 +844,21 @@ impl SettingsView {
             .collect();
     }
 
+    /// Opens the page of a section and scrolls to it.
     fn open_group(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_tab(group.tab(), window, cx);
-        self.focused_group = Some(group);
-        match group {
+        let title = group.title();
+        self.open_found(Found { group, title }, window, cx);
+    }
+
+    /// Opens the page of a search result, scrolls to it and marks it.
+    fn open_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(found.group.tab(), window, cx);
+        self.target = Some(Target {
+            title: found.title,
+            scroll: self.scroll.clone(),
+            reached: Rc::default(),
+        });
+        match found.group {
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
@@ -813,9 +873,10 @@ impl SettingsView {
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
+            escape_clears(&self.search, cx);
         }
-        self.focused_group = None;
-        self.changed_settings_only = false;
+        self.target = None;
+        self.scroll = ScrollHandle::new();
         self.usage.close();
         self.keyboard.pending = None;
         self.tab = tab;
@@ -823,22 +884,88 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         match tab {
-            SettingsTab::Providers | SettingsTab::Workspace | SettingsTab::About => {
+            SettingsTab::Providers => {
                 self.refresh_agents();
+                self.probe_all_auth(cx);
+                self.open_registry(cx);
+            }
+            SettingsTab::SourceControl => self.refresh_agents(),
+            SettingsTab::Appearance => self.restore_theme_editor(window, cx),
+            SettingsTab::Devices => self.check_devices(cx),
+            SettingsTab::Maintenance => {
+                self.refresh_stats(cx);
+                self.diagnostic_request(tempa_engine::diagnostics::DiagnosticControl::Preview, cx);
             }
             _ => {}
         }
-        if tab == SettingsTab::Providers {
-            self.probe_all_auth(cx);
-            self.open_registry(cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor in the search box; the keys `/` and find on this page do.
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Takes the keyboard without putting a ring on any control.
+    pub(crate) fn focus_surface(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    fn look(&self, cx: &App) -> Look {
+        Look {
+            target: self.target.clone(),
+            ..Look::new(cx)
         }
-        if tab == SettingsTab::Appearance {
-            self.restore_theme_editor(window, cx);
+    }
+
+    /// Asks before putting the interface preferences back, naming each of them.
+    fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let labels = Group::restore_all(&mut self.settings.clone());
+        if labels.is_empty() {
+            self.status = Some("Every preference already has its default.".into());
+            cx.notify();
+            return;
         }
-        if tab == SettingsTab::About {
-            self.refresh_stats(cx);
-            self.diagnostic_request(tempa_engine::diagnostics::DiagnosticControl::Preview, cx);
+        let view = cx.weak_entity();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title("Restore defaults?")
+                .description(format!("This resets: {}.", labels.join(", ")))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Restore defaults")
+                        .ok_variant(ButtonVariant::Danger)
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.restore_defaults(window, cx));
+                    true
+                })
+        });
+    }
+
+    fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.settings.clone();
+        Group::restore_all(&mut self.settings);
+        // The defaults follow the system: show the mode it has now.
+        if self.settings.follow_system_appearance {
+            self.settings.dark_mode = theme::system_is_dark(window);
         }
+        if !self.try_save_settings(cx) {
+            self.settings = before;
+            return;
+        }
+        clear_input(&self.terminal_shell.clone(), window, cx);
+        self.appearance.show_fonts(&self.settings, window, cx);
+        theme::apply_fonts(&self.settings, cx);
+        crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
+        self.apply_themes(window, cx);
+        theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
+        cx.emit(SettingsEvent::KeybindingsChanged(
+            self.settings.keybindings.clone(),
+        ));
+        self.status = Some("Defaults restored.".into());
         cx.notify();
     }
 
@@ -882,36 +1009,76 @@ impl SettingsView {
 
     // ----- Controls ----------------------------------------------------------
 
-    /// A calm pill-track segmented control. `apply` runs on click.
+    /// A drop-down with the value in use. `apply` runs on a pick.
     fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
+        label: &'static str,
         options: &[(&'static str, T)],
         current: T,
         apply: fn(&mut Self, T, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = Look::new(cx);
-        h_flex()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(7.))
-            .bg(look.bg)
-            .border_1()
-            .border_color(look.border)
-            .flex_wrap()
-            .children(options.iter().enumerate().map(|(ix, &(label, value))| {
-                let selected = value == current;
-                Button::new(SharedString::from(format!("{id}-{ix}")))
-                    .small()
-                    .ghost()
-                    .label(label)
-                    .toggled(selected)
-                    .when(selected, |b| b.bg(look.active).text_color(look.fg))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| apply(this, value, window, cx)),
-                    )
-            }))
+        let options = options
+            .iter()
+            .map(|&(name, value)| (name.into(), value))
+            .collect();
+        self.pick(id, label, options, current, apply, cx)
+    }
+
+    /// The drop-down behind [`Self::segmented`] and [`Self::choice`].
+    fn pick<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        options: Vec<(SharedString, T)>,
+        current: T,
+        apply: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = options
+            .iter()
+            .find(|(_, value)| *value == current)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
+        let muted = cx.theme().muted_foreground;
+        let view = cx.weak_entity();
+        Button::new(id)
+            .outline()
+            .small()
+            .h(px(32.))
+            .min_w(px(160.))
+            .accessibility_label(format!("{label}: {shown}"))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_sm().child(shown))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(14.))
+                            .text_color(muted),
+                    ),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                options.iter().fold(
+                    menu.scrollable(true).min_w(px(160.)).max_h(px(320.)),
+                    |menu, (name, value)| {
+                        let (view, value) = (view.clone(), value.clone());
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(value == current)
+                                .on_click(move |_, window, cx| {
+                                    let value = value.clone();
+                                    let _ =
+                                        view.update(cx, |this, cx| apply(this, value, window, cx));
+                                }),
+                        )
+                    },
+                )
+            })
             .into_any_element()
     }
 
@@ -1005,102 +1172,227 @@ impl SettingsView {
         }
         banners
     }
-    fn search_results(&self, cx: &App) -> Vec<(Group, Vec<&'static str>)> {
-        Group::search_results(
-            &read_text(&self.search, cx),
-            self.changed_settings_only,
-            &self.settings,
-        )
+    fn search_results(&self, cx: &App) -> Vec<Found> {
+        Group::search(&read_text(&self.search, cx))
     }
 
-    fn render_matches(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    /// Up and Down move through the results while the search box has the keyboard.
+    fn move_pick(&mut self, down: bool, cx: &mut Context<Self>) {
+        let count = self.search_results(cx).len();
+        if count == 0 {
+            cx.propagate();
+            return;
+        }
+        self.picked = if down {
+            (self.picked + 1) % count
+        } else {
+            (self.picked + count - 1) % count
+        };
+        self.nav_scroll.scroll_to_item(self.picked);
+        cx.notify();
+    }
+
+    fn render_results(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let results = self.search_results(cx);
-        let changed = self.changed_settings_only;
         if results.is_empty() {
-            return v_flex()
-                .gap_2()
-                .child(div().font_medium().child("No matching settings"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(look.muted)
-                        .child(if changed {
-                            "No changed interface preferences match. Accounts and other sensitive settings are excluded."
-                        } else {
-                            "Try a feature name like “notifications”, “worktree”, or “MCP”."
-                        }),
-                )
-                .child(
-                    h_flex().child(
-                        Button::new("settings-clear-search")
-                            .outline()
-                            .small()
-                            .label(if changed { "Show all settings" } else { "Clear search" })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.changed_settings_only = false;
-                                clear_input(&this.search.clone(), window, cx);
-                                cx.notify();
-                            })),
-                    ),
-                )
+            return div()
+                .px_2()
+                .py_6()
+                .text_center()
+                .text_xs()
+                .text_color(look.muted)
+                .child("No settings found")
                 .into_any_element();
         }
-        let mut groups = v_flex().gap_5();
-        for tab in SettingsTab::ALL {
-            let rows: Vec<_> = results
-                .iter()
-                .filter(|(group, _)| group.tab() == tab)
-                .map(|(group, labels)| {
-                    let group = *group;
-                    Button::new(SharedString::from(format!("find-{}", group.title())))
+        v_flex()
+            .id("settings-results")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
+            .children(results.into_iter().enumerate().map(|(ix, found)| {
+                let tab = found.group.tab();
+                Button::new(("settings-result", ix))
+                    .ghost()
+                    .flex_none()
+                    .w_full()
+                    .h(px(44.))
+                    .px_2()
+                    .accessibility_label(format!("{}, {}", found.title, tab.label()))
+                    .when(ix == self.picked, |b| b.bg(look.active))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_found(found, window, cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(tab.icon()).small().text_color(look.muted))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div().text_sm().font_medium().truncate().child(found.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(look.muted)
+                                            .truncate()
+                                            .child(tab.label()),
+                                    ),
+                            ),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    /// The list of pages, or what the search found.
+    fn render_nav(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let searching = !read_text(&self.search, cx).is_empty();
+        let search = h_flex()
+            .flex_none()
+            .h(px(32.))
+            .pr_1()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search)
+                        .appearance(false)
+                        .cleanable(true)
+                        .aria_label("Search settings")
+                        .prefix(Icon::new(IconName::Search).small().text_color(look.muted)),
+                ),
+            )
+            .when(!searching, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(look.border)
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child("/"),
+                )
+            });
+        let list = if searching {
+            self.render_results(look, cx)
+        } else {
+            v_flex()
+                .id("settings-pages")
+                .size_full()
+                .overflow_y_scroll()
+                .gap_4()
+                .children(SettingsTab::GROUPS.iter().map(|&(heading, tabs)| {
+                    let tabs: Vec<_> = tabs
+                        .iter()
+                        .map(|&tab| self.render_nav_item(tab, look, cx))
+                        .collect();
+                    v_flex()
+                        .flex_none()
+                        .gap_1()
+                        .when_some(heading, |group, heading| {
+                            group.child(
+                                div()
+                                    .px_2()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(look.muted)
+                                    .child(heading),
+                            )
+                        })
+                        .child(v_flex().children(tabs))
+                }))
+                .into_any_element()
+        };
+        v_flex()
+            .flex_none()
+            .w(theme::layout::settings_rail_w())
+            .h_full()
+            .p_2()
+            .gap_2()
+            // Inside the card's border; a fill is not clipped to its corners.
+            .rounded_l(px(15.))
+            .bg(look.sidebar)
+            .border_r_1()
+            .border_color(look.border)
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_pick(true, cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_pick(false, cx)))
+            .child(search)
+            .child(div().flex_1().min_h_0().child(list))
+            .into_any_element()
+    }
+
+    fn render_nav_item(&self, tab: SettingsTab, look: &Look, cx: &mut Context<Self>) -> Button {
+        let selected = self.tab == tab;
+        let color = if selected { look.fg } else { look.muted };
+        Button::new(SharedString::from(format!("tab-{}", tab.label())))
+            .ghost()
+            .accessibility_label(tab.label())
+            .toggled(selected)
+            .when(selected, |b| b.bg(look.active))
+            .w_full()
+            .h(px(32.))
+            .px_2()
+            .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .text_color(color)
+                    .child(Icon::new(tab.icon()).small())
+                    .child(div().text_sm().font_medium().truncate().child(tab.label())),
+            )
+    }
+
+    /// Where you are, and the way out.
+    fn render_header(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .h(px(48.))
+            .pl_5()
+            .pr_2()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(look.border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .text_sm()
+                    .child(div().text_color(look.muted).child("Settings"))
+                    .child(div().text_color(look.faint).child("/"))
+                    .child(div().font_medium().truncate().child(self.tab.label())),
+            )
+            .when(self.tab == SettingsTab::General, |header| {
+                header.child(
+                    Button::new("settings-restore")
                         .ghost()
-                        .w_full()
-                        .h_auto()
-                        .p_3()
-                        .accessibility_label(group.title())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_group(group, window, cx)
-                        }))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .items_center()
-                                .child(Icon::new(tab.icon()).small().text_color(look.muted))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(div().text_sm().child(group.title()))
-                                        .when(!labels.is_empty(), |section| {
-                                            section.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(look.muted)
-                                                    .child(labels.join(" · ")),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .xsmall()
-                                        .text_color(look.muted),
-                                ),
-                        )
-                        .into_any_element()
-                })
-                .collect();
-            if !rows.is_empty() {
-                groups = groups.child(section_with_action(
-                    look,
-                    tab.label(),
-                    None,
-                    card(look, rows),
-                ));
-            }
-        }
-        groups.into_any_element()
+                        .small()
+                        .icon(IconName::Undo2)
+                        .label("Restore defaults")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
+                        ),
+                )
+            })
+            .child(
+                Button::new("settings-close")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .accessibility_label("Close settings")
+                    .tooltip("Close (Esc)")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+            )
+            .into_any_element()
     }
 }
 
@@ -1119,159 +1411,67 @@ impl Render for SettingsView {
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
         }
-        let look = Look::new(cx);
-        let query = read_text(&self.search, cx);
-        let searching = !query.is_empty() || self.changed_settings_only;
-        let body = if searching {
-            self.render_matches(&look, cx)
-        } else {
-            let sections = match self.tab {
-                SettingsTab::General => self.render_general_tab(cx),
-                SettingsTab::Appearance => self.render_appearance_tab(cx),
-                SettingsTab::Providers => self.render_providers_tab(cx),
-                SettingsTab::Workspace => self.render_workspace_tab(cx),
-                SettingsTab::Browser => self.render_browser_tab(cx),
-                SettingsTab::Keybindings => self.render_keybindings_tab(cx),
-                SettingsTab::Integrations => self.render_integrations_tab(cx),
-                SettingsTab::About => self.render_about_tab(cx),
-            };
-            v_flex()
-                .gap_5()
-                .children(
-                    sections
-                        .into_iter()
-                        .filter(|(group, _)| {
-                            self.focused_group.is_none_or(|focused| focused == *group)
-                        })
-                        .map(|(_, body)| body),
-                )
-                .into_any_element()
-        };
-        // With the project's sidebar still open, a second fixed-width rail leaves
-        // little room for a form at the application's 820px minimum width.
-        let compact = window.viewport_size().width < px(1024.);
-        let search = Input::new(&self.search)
-            .small()
-            .cleanable(true)
-            .aria_label("Find a setting")
-            .prefix(Icon::new(IconName::Search).xsmall());
-        let mut heading = h_flex()
-            .gap_1p5()
-            .items_center()
-            .child(
-                Button::new("settings-back")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back to chat")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-            )
-            .child(div().text_sm().font_semibold().child("Settings"));
-        let mut rail = v_flex()
-            .flex_none()
-            .bg(look.sidebar)
-            .gap_1p5()
-            .border_color(look.border);
-        if compact {
-            heading = heading.child(div().flex_1().min_w_0().pl_2().child(search));
-            rail = rail.w_full().p_2().border_b_1().child(heading);
-        } else {
-            rail = rail
-                .w(theme::layout::settings_rail_w())
-                .h_full()
-                .p_3()
-                .border_r_1()
-                .child(heading.pb_3().px_1())
-                .child(search);
-        }
-        let rail = rail.child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .px_1()
-                .child(
-                    Switch::new("settings-changed-only")
-                        .accessibility_label("Changed from defaults")
-                        .checked(self.changed_settings_only)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.changed_settings_only = *checked;
-                            cx.notify();
-                        })),
-                )
-                .child(div().text_xs().child("Changed from defaults")),
-        );
-        let nav = if compact {
-            h_flex().flex_wrap().gap_1()
-        } else {
-            v_flex().flex_1().pt_2().gap_1()
-        };
-        let rail = rail
-            .child(nav.children(SettingsTab::ALL.iter().map(|&tab| {
-                let selected = !searching && self.tab == tab;
-                Button::new(SharedString::from(format!("tab-{}", tab.label())))
-                    .ghost()
-                    .accessibility_label(tab.label())
-                    .toggled(selected)
-                    .when(selected, |b| b.bg(look.active))
-                    .when(compact, |b| b.small().label(tab.label()))
-                    .when(!compact, |b| {
-                        b.w_full().h_auto().px_3().py_2().child(
-                            h_flex()
-                                .w_full()
-                                .gap_2p5()
-                                .items_center()
-                                .child(Icon::new(tab.icon()).small().text_color(if selected {
-                                    look.accent
-                                } else {
-                                    look.muted
-                                }))
-                                .child(div().text_sm().child(tab.label())),
-                        )
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)),
-                    )
-            })))
-            .when(!compact, |col| {
-                col.child(
-                    div()
-                        .px_2p5()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(look.faint)
-                        .child(format!("Tempa v{}", env!("CARGO_PKG_VERSION"))),
-                )
-            });
-        let shell = if compact { v_flex() } else { h_flex() };
-        shell
+        let look = self.look(cx);
+        let body = self
+            .render_page(self.tab, cx)
+            .into_iter()
+            .map(|(_, body)| body);
+        h_flex()
+            .id("settings")
+            .track_focus(&self.focus)
             .size_full()
             .min_h_0()
-            .child(rail)
+            .items_start()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.modified() || event.is_held {
+                    return;
+                }
+                match key.key.as_str() {
+                    "escape" => cx.emit(SettingsEvent::Close),
+                    // A text field keeps its slashes.
+                    "/" if !window
+                        .context_stack()
+                        .iter()
+                        .any(|context| context.contains("Input")) =>
+                    {
+                        this.focus_search(window, cx);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(self.render_nav(&look, cx))
             .child(
-                v_flex().flex_1().min_w_0().min_h_0().when(compact, |d| d.w_full()).when(!compact, |d| d.h_full())
-                // Notices stay visible even when an invalid form is far down the page.
-                .when(!banners.is_empty(), |col| col.child(v_flex().gap_1().px_4().pt_2().children(banners)))
-                .child(div()
-                    .id(SharedString::from(format!("settings-scroll-{}",
-                        if searching { "search" } else { self.focused_group.map_or(self.tab.label(), Group::title) })))
-                    .flex_1().min_h_0().w_full().overflow_y_scroll()
-                    .child(v_flex().w_full().max_w(theme::layout::page_max_w()).mx_auto().px_6().py_6().gap_5()
-                        .child(v_flex().gap_1()
-                            .when(!searching && self.focused_group.is_some(), |header| {
-                                let tab = self.tab;
-                                header.child(h_flex().child(Button::new("settings-all-sections").ghost().small()
-                                    .icon(IconName::ArrowLeft).label(format!("All {} settings", tab.label()))
-                                    .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))))
-                            })
-                            .child(div().text_lg().font_semibold().child(if searching { "Search settings" } else { self.tab.label() }))
-                            .child(div().text_xs().text_color(look.muted).child(if searching {
-                                if self.changed_settings_only {
-                                    "Interface preferences only. Choose a section to review."
-                                } else {
-                                    "Choose a section below. Enter opens the first match."
-                                }
-                            } else { self.tab.subtitle() })))
-                        .child(body))),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_header(&look, cx))
+                    // Notices stay visible even when an invalid form is far down the page.
+                    .when(!banners.is_empty(), |col| {
+                        col.child(v_flex().gap_1().px_6().pt_3().children(banners))
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("settings-{}", self.tab.label())))
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_w(theme::layout::page_max_w())
+                                    .mx_auto()
+                                    .px_6()
+                                    .pt_6()
+                                    .pb_12()
+                                    .gap_6()
+                                    .children(body),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -1280,7 +1480,7 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod changed_settings_ui_tests {
     use super::*;
-    use gpui_kit::{base::Root, test::TestWindowExt as _};
+    use gpui_kit::{base::Root, component::WindowExt as _, test::TestWindowExt as _};
 
     #[gpui_kit::test]
     fn settings_that_cannot_be_read_are_not_saved_over(cx: &mut gpui_kit::TestAppContext) {
@@ -1307,41 +1507,147 @@ mod changed_settings_ui_tests {
         assert_eq!(stored.as_deref(), Some("{broken"));
     }
 
-    #[gpui_kit::test]
-    fn changed_filter_opens_the_relevant_section_without_mutating_settings(
+    /// A Settings window over `settings`, drawn once.
+    fn open(
+        settings: &AppSettings,
         cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Engine,
+        Entity<SettingsView>,
+        gpui_kit::AnyWindowHandle,
     ) {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::open(data.path()).unwrap();
+        engine.save_settings(settings).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(740.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        cx.run_until_parked();
+        (data, engine, view.unwrap(), handle.into())
+    }
+
+    fn frame(
+        window: gpui_kit::AnyWindowHandle,
+        cx: &mut gpui_kit::TestAppContext,
+        act: impl FnOnce(&mut Window, &mut App),
+    ) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            act(window, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn search_opens_a_setting_by_keyboard_and_edits_nothing(cx: &mut gpui_kit::TestAppContext) {
         let settings = AppSettings {
             always_reduce_motion: true,
+            ..AppSettings::default()
+        };
+        let (_data, engine, view, window) = open(&settings, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |view, cx| view.focus_surface(w, cx));
+            w.press("/", app);
+            assert_eq!(view.read(app).search.read(app).value().as_ref(), "");
+            w.input("reduced mot", app);
+        });
+        frame(window, cx, |w, app| {
+            assert!(!view.read(app).search_results(app).is_empty());
+            // A slash typed into a field stays there.
+            w.input("/", app);
+        });
+        frame(window, cx, |w, app| {
+            assert_eq!(
+                view.read(app).search.read(app).value().as_ref(),
+                "reduced mot/"
+            );
+            w.press("backspace", app);
+        });
+        frame(window, cx, |w, app| w.press("enter", app));
+        frame(window, cx, |_, app| {
+            let view = view.read(app);
+            assert!(view.tab == SettingsTab::Appearance);
+            assert_eq!(view.target.as_ref().unwrap().title, "Reduced motion");
+            assert_eq!(view.search.read(app).value().as_ref(), "");
+        });
+        frame(window, cx, |_, app| {
+            assert!(view.read(app).target.as_ref().unwrap().reached.get());
+            assert_eq!(engine.settings().unwrap(), settings);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn restore_defaults_asks_first_and_leaves_agents_alone(cx: &mut gpui_kit::TestAppContext) {
+        let settings = AppSettings {
+            always_reduce_motion: true,
+            chat_width: 900,
             permission_rules: "private rule".into(),
             ..AppSettings::default()
         };
-        engine.save_settings(&settings).unwrap();
-        cx.update(gpui_kit::init);
-        let handle = cx.open_window(gpui_kit::size(px(900.), px(740.)), |window, app| {
-            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
-            Root::new(view, window, app)
-        });
-        cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, app| {
-            window.render_frame(app);
-            window.click("settings-changed-only", app);
-            window.render_frame(app);
-            window.click("find-Accessibility", app);
-            window.render_frame(app);
-            // The result leads to the real control; navigation did not edit it.
+        let (_data, engine, _, window) = open(&settings, cx);
+        frame(window, cx, |w, app| w.click("settings-restore", app));
+        frame(window, cx, |w, app| {
+            assert!(w.has_active_dialog(app));
             assert_eq!(engine.settings().unwrap(), settings);
-            window.click("motion-mode-0", app);
-            assert!(!engine.settings().unwrap().always_reduce_motion);
-            assert_eq!(
-                engine.settings().unwrap().permission_rules,
-                settings.permission_rules
-            );
-        })
-        .unwrap();
+            w.press("enter", app);
+        });
+        frame(window, cx, |_, _| {});
+        let saved = engine.settings().unwrap();
+        assert!(!saved.always_reduce_motion);
+        assert_eq!(saved.chat_width, AppSettings::default().chat_width);
+        assert_eq!(saved.permission_rules, settings.permission_rules);
     }
+
+    #[gpui_kit::test]
+    fn every_page_draws_and_names_what_the_search_finds(cx: &mut gpui_kit::TestAppContext) {
+        let settings = AppSettings {
+            separate_fonts: true,
+            browser_search_engine: tempa_engine::BrowserSearchEngine::Custom,
+            ..AppSettings::default()
+        };
+        let (_data, _, view, window) = open(&settings, cx);
+        for (_, tabs) in SettingsTab::GROUPS {
+            for tab in tabs.iter() {
+                frame(window, cx, |w, app| {
+                    view.update(app, |view, cx| view.select_tab(*tab, w, cx));
+                    ROWS.take();
+                    w.render_frame(app);
+                    for row in ROWS.take() {
+                        assert!(
+                            Group::search(row).iter().any(|f| f.group.tab() == *tab),
+                            "the search does not find {row} on {tab:?}"
+                        );
+                    }
+                    assert!(
+                        w.try_find(SharedString::from(format!("tab-{}", tab.label())))
+                            .is_some()
+                    );
+                });
+            }
+        }
+    }
+}
+
+/// Picks `label` in the open drop-down menu.
+#[cfg(test)]
+pub(crate) fn choose_menu_item(window: &mut Window, label: &str, app: &mut App) {
+    use gpui_kit::test::TestWindowExt as _;
+    let origin = window.find("popup-menu").bounds().origin;
+    let item = window.within("popup-menu").find_by_label(label);
+    assert!(item.visible());
+    let center = item.bounds().center();
+    window.click_at(
+        "popup-menu",
+        gpui_kit::point(center.x - origin.x, center.y - origin.y),
+        app,
+    );
 }
 
 fn slugify(input: &str) -> String {

@@ -258,13 +258,23 @@ mod tests {
             gpui_kit::init(app);
             app.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
         });
-        let handle = cx.open_window(size(px(1030.), px(900.)), |w, app| {
+        let handle = cx.open_window(size(px(1200.), px(1800.)), |w, app| {
             let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, w, cx));
             view = Some(entity.clone());
             Root::new(entity, w, app)
         });
         let view = view.unwrap();
-        frame(cx, handle, |w, app| w.click("tab-About", app));
+        frame(cx, handle, |w, app| {
+            // Build information is independent of diagnostics, opt-in, paths or profiles.
+            w.click("tab-About", app);
+            w.render_frame(app);
+            w.click("copy-build-info", app);
+            let info = app.read_from_clipboard().unwrap().text().unwrap();
+            assert_eq!(info, super::super::tabs::build_summary());
+            assert!(!info.contains("CANARY"));
+            app.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
+            w.click("tab-Maintenance", app);
+        });
         wait_for_preview(cx, &view);
         frame(cx, handle, |w, app| {
             assert!(w.try_find("copy-diagnostics").is_some());
@@ -281,11 +291,6 @@ mod tests {
                 app.read_from_clipboard().unwrap().text().as_deref(),
                 Some("existing clipboard")
             );
-            // Build information is independent of diagnostics, opt-in, paths or profiles.
-            w.click("copy-build-info", app);
-            let info = app.read_from_clipboard().unwrap().text().unwrap();
-            assert_eq!(info, super::super::tabs::build_summary());
-            assert!(!info.contains("CANARY"));
             w.click("local-diagnostics-enabled", app);
         });
         wait_for_preview(cx, &view);

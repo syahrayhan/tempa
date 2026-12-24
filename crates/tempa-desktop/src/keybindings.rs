@@ -12,8 +12,8 @@ use crate::workspace::{
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
     NavigateBack, NavigateForward, NewChat, NewPanelTab, NewScratchChat, NextThread,
-    OpenCommandPalette, OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
-    ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
+    OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel,
+    StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
     TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal,
     UndoThreadAction, ZoomWindow,
 };
@@ -46,6 +46,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Command Palette",
         default: "mod-k",
         action: &OpenCommandPalette,
+    },
+    Shortcut {
+        id: "usage.open",
+        label: "Usage",
+        default: "mod-u",
+        action: &OpenUsage,
     },
     Shortcut {
         id: "app.settings",
@@ -285,6 +291,11 @@ fn native_chord(chord: &str) -> String {
     }
 }
 
+/// The chord as keys of this platform, for a key cap.
+pub(crate) fn keystroke(chord: &str, cx: &App) -> Option<Keystroke> {
+    Keystroke::parse_with_os(&native_chord(chord), cx.platform_info().os).ok()
+}
+
 pub(crate) fn display_chord(chord: &str) -> String {
     let alt = if cfg!(target_os = "macos") {
         "Option"
@@ -442,7 +453,7 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
             "That combination is reserved for editing, the terminal, or the system.".into(),
         );
     }
-    let key = Keystroke::parse_with_os(&native_chord(chord), cx.platform_info().os).ok()?;
+    let key = keystroke(chord, cx)?;
     let bindings = cx.key_bindings();
     let keymap = bindings.borrow();
     // Every configurable action shares the Tempa workspace. A known local editor,
@@ -570,7 +581,10 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         // On Ctrl platforms a remap could consume readline, shell or editor keys
         // that a terminal handles as raw input. Only mask our changed action there,
         // and the defaults a shell can't do without.
-        if cfg!(not(target_os = "macos")) && (chord != item.default || SHELL_KEYS.contains(&chord))
+        // Usage never opens from a terminal, as in T3: Ctrl+U clears its line.
+        if item.id == "usage.open"
+            || (cfg!(not(target_os = "macos"))
+                && (chord != item.default || SHELL_KEYS.contains(&chord)))
         {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }

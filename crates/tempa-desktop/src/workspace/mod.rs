@@ -73,7 +73,7 @@ pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
     FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
-    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use util::local_clock;
 
@@ -134,6 +134,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
     clone_jobs::init(cx);
+    usage_page::init(cx);
     crate::review_view::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
@@ -272,6 +273,7 @@ enum Panel {
     Onboarding,
     Prs,
     Board,
+    Usage,
 }
 
 /// Only the new supported named providers get the strict disconnected
@@ -377,6 +379,8 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    /// What Settings lies over, to come back to.
+    behind_settings: Panel,
     board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
@@ -412,7 +416,7 @@ pub struct Workspace {
     pr_view: Option<(Entity<PrView>, Subscription)>,
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
-    device_view: Option<(Entity<DeviceView>, Subscription)>,
+    devices: devices::DeviceTabs,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -626,6 +630,8 @@ mod compare;
 mod composer_attachments;
 mod conflicts;
 mod cross_review;
+mod devices;
+pub use devices::stop_devices_on_quit;
 mod discover;
 mod drafts;
 mod drag;
@@ -666,6 +672,8 @@ mod right_panel;
 mod scratch;
 mod scripts;
 mod scroll;
+#[cfg(test)]
+mod settings_tests;
 mod ship;
 mod shortcuts;
 mod side_chat;
@@ -683,6 +691,8 @@ mod undo;
 #[cfg(test)]
 mod unsaved_tests;
 mod usage_overview;
+mod usage_page;
+mod usage_prices;
 mod util;
 mod view_position;
 
@@ -943,6 +953,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            behind_settings: Panel::Chat,
             board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
@@ -972,7 +983,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             pr_view: None,
             pull_requests: Vec::new(),
-            device_view: None,
+            devices: Default::default(),
             preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
@@ -1026,7 +1037,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
-            usage_overview: Default::default(),
+            usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,
@@ -1167,7 +1178,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
-                if self.panel == Panel::Board {
+                if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
             }

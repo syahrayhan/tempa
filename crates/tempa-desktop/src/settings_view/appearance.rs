@@ -18,12 +18,12 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, IntoElement as _,
     ParentElement as _, PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Task,
-    Window, WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
+    Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
-    AppSettings, CustomTheme, DiffColors, DiffLayout, Engine, ThemeColors, default_theme_colors,
-    normalize_color, parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name,
-    update_theme_color, vivid_theme_colors,
+    AppSettings, CustomTheme, Engine, ThemeColors, default_theme_colors, normalize_color,
+    parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name, update_theme_color,
+    vivid_theme_colors,
 };
 
 use super::{
@@ -256,6 +256,33 @@ impl AppearancePanel {
     }
 }
 
+impl AppearancePanel {
+    /// Shows the families `settings` name in the font lists.
+    pub(super) fn show_fonts(
+        &self,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        for (slot, select) in &self.fonts {
+            let family = match slot.family(settings).as_str() {
+                "" => DEFAULT_FONT.into(),
+                family => SharedString::from(family.to_owned()),
+            };
+            select.update(cx, |select, cx| {
+                select.set_selected_value(&family, window, cx)
+            });
+        }
+    }
+
+    /// Whether a pasted theme waits to be added.
+    pub(super) fn importing(&self, cx: &App) -> bool {
+        self.import
+            .as_ref()
+            .is_some_and(|text| !text.read(cx).value().trim().is_empty())
+    }
+}
+
 /// A theme being made or changed; nothing is saved until "Save".
 struct Editor {
     /// `None` while the theme is new.
@@ -347,6 +374,10 @@ impl SettingsView {
         self.recolor("canvas", hsla_of("#803030").unwrap(), window, cx);
     }
 
+    pub(crate) fn edits_a_theme(&self) -> bool {
+        self.appearance.editor.is_some()
+    }
+
     /// Opens Appearance and reads the name in the editor, if it is open.
     pub(crate) fn theme_in_editor(
         &mut self,
@@ -376,6 +407,9 @@ fn listed_themes(custom: &[CustomTheme]) -> Vec<Listed> {
     });
     presets.chain(own).collect()
 }
+
+/// The least width of a theme card.
+const CARD_W: gpui_kit::Pixels = px(240.);
 
 /// A small drawing of the app in a theme's colours.
 fn wireframe(p: Preview) -> AnyElement {
@@ -425,11 +459,11 @@ fn wireframe(p: Preview) -> AnyElement {
 }
 
 /// The wireframe in a frame; two panes split it light and dark.
-fn framed(panes: &[Preview], width: f32, border: Hsla) -> AnyElement {
+fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
     let frame = div()
         .relative()
-        .w(px(width))
-        .h(px(width * 0.52))
+        .w_full()
+        .h(px(height))
         .overflow_hidden()
         .rounded(px(6.))
         .border_1()
@@ -475,7 +509,7 @@ fn framed(panes: &[Preview], width: f32, border: Hsla) -> AnyElement {
 
 impl SettingsView {
     /// Puts the themes and the mode the settings name on screen.
-    fn apply_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = if self.settings.dark_mode {
             ThemeMode::Dark
         } else {
@@ -504,11 +538,7 @@ impl SettingsView {
 
     fn choose_mode(&mut self, choice: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.follow_system_appearance = choice.is_none();
-        let system = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        self.settings.dark_mode = choice.unwrap_or(system);
+        self.settings.dark_mode = choice.unwrap_or_else(|| theme::system_is_dark(window));
         self.apply_themes(window, cx);
         self.save_settings(cx);
     }
@@ -639,7 +669,10 @@ impl SettingsView {
 
     pub(super) fn restore_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = cx.default_global::<ParkedEditor>().0.take() {
+            // "Add theme" may be open next to the editor, with a pasted theme in it.
+            let import = self.appearance.import.take();
             self.open_editor(draft, window, cx);
+            self.appearance.import = import;
         }
     }
 
@@ -1017,9 +1050,10 @@ impl SettingsView {
             (Some(false), "Light", "Use light mode", vec![pane(false)]),
             (Some(true), "Dark", "Use dark mode", vec![pane(true)]),
         ];
-        h_flex()
+        div()
+            .grid()
+            .grid_cols(3)
             .gap_3()
-            .flex_wrap()
             .children(
                 tiles
                     .into_iter()
@@ -1035,9 +1069,10 @@ impl SettingsView {
                             .border_color(if selected { look.accent } else { look.border })
                             .child(
                                 v_flex()
+                                    .w_full()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(framed(&panes, 150., look.border))
+                                    .child(framed(&panes, 140., look.border))
                                     .child(
                                         div()
                                             .text_xs()
@@ -1129,14 +1164,15 @@ impl SettingsView {
                     .toggled(selected)
                     .h_auto()
                     .p_0()
-                    .child(framed(&panes, 196., look.border))
+                    .child(framed(&panes, 128., look.border))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_theme(&id, None, window, cx)
                     }))
             };
 
         v_flex()
-            .w(px(210.))
+            .flex_1()
+            .min_w(CARD_W)
             .p_1p5()
             .gap_1p5()
             .rounded(look.radius)
@@ -1222,6 +1258,7 @@ impl SettingsView {
         let present = editor.colors().is_some();
         let mode = self.segmented(
             "theme-editor-mode",
+            "Edit the look for",
             &[("Light", false), ("Dark", true)],
             editor.dark,
             |this, dark, window, cx| this.edit_mode(dark, window, cx),
@@ -1418,7 +1455,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
 
         let mode_tiles = self.render_mode_tiles(&look, cx);
         let cards: Vec<AnyElement> = listed_themes(&self.appearance.themes)
@@ -1427,10 +1464,12 @@ impl SettingsView {
             .collect();
         let grid = h_flex()
             .p_4()
-            .gap_2p5()
+            .gap_2()
             .flex_wrap()
             .items_start()
             .children(cards)
+            // Keep the cards of the last row as wide as the others.
+            .children((0..4).map(|_| div().flex_1().min_w(CARD_W)))
             .into_any_element();
         let actions = h_flex()
             .gap_2()
@@ -1475,6 +1514,7 @@ impl SettingsView {
 
         let motion = self.segmented(
             "motion-mode",
+            "Reduced motion",
             &[("Follow system", false), ("Always reduce", true)],
             self.settings.always_reduce_motion,
             |this, forced, _, cx| {
@@ -1505,6 +1545,7 @@ impl SettingsView {
 
         let ui_size = self.segmented(
             "ui-font",
+            "Interface font size (px)",
             &UI_FONT_SIZES,
             self.settings.font_size,
             |this, size, _, cx| {
@@ -1516,6 +1557,7 @@ impl SettingsView {
         );
         let mono_size = self.segmented(
             "mono-font",
+            "Monospace font size (px)",
             &MONO_FONT_SIZES,
             self.settings.mono_font_size,
             |this, size, _, cx| {
@@ -1527,60 +1569,10 @@ impl SettingsView {
         );
         let chat_width = self.segmented(
             "chat-width",
+            "Chat column width (px)",
             &CHAT_WIDTHS,
             self.settings.chat_width,
             |this, w, _, cx| this.set(cx, |s| s.chat_width = w),
-            cx,
-        );
-        let diff = self.segmented(
-            "diff-layout",
-            &[
-                ("Unified", DiffLayout::Unified),
-                ("Split", DiffLayout::Split),
-            ],
-            self.settings.default_diff_layout,
-            |this, v, _, cx| this.set(cx, |s| s.default_diff_layout = v),
-            cx,
-        );
-        let diff_colors = self.segmented(
-            "diff-colors",
-            &[
-                ("Red & green", DiffColors::RedGreen),
-                ("Blue & orange", DiffColors::BlueOrange),
-            ],
-            self.settings.diff_colors,
-            |this, v, _, cx| {
-                this.set(cx, |s| s.diff_colors = v);
-                theme::apply_diff_colors(v, cx);
-            },
-            cx,
-        );
-        let hide_whitespace = self.toggle(
-            "diff-whitespace",
-            "Hide whitespace changes",
-            self.settings.diff_ignore_whitespace,
-            |s, v| s.diff_ignore_whitespace = v,
-            cx,
-        );
-        let file_state = self.segmented(
-            "diff-file-state",
-            &[("Collapsed", true), ("Expanded", false)],
-            self.settings.diff_files_collapsed,
-            |this, v, _, cx| this.set(cx, |s| s.diff_files_collapsed = v),
-            cx,
-        );
-        let git_actions = self.toggle(
-            "show-git-actions",
-            "Git actions",
-            self.settings.show_git_actions,
-            |s, v| s.show_git_actions = v,
-            cx,
-        );
-        let open_changes = self.toggle(
-            "open-changes-proactively",
-            "Open the changes panel proactively",
-            self.settings.open_changes_proactively,
-            |s, v| s.open_changes_proactively = v,
             cx,
         );
         let mut type_rows = self.render_font_rows(&look, cx);
@@ -1588,17 +1580,6 @@ impl SettingsView {
             setting_row(&look, "Interface font size (px)", None, ui_size),
             setting_row(&look, "Monospace font size (px)", None, mono_size),
             setting_row(&look, "Chat column width (px)", None, chat_width),
-            setting_row(&look, "Default diff layout", None, diff),
-            setting_row(&look, "Diff colors", None, diff_colors),
-            setting_row(&look, "Hide whitespace changes", None, hide_whitespace),
-            setting_row(&look, "Default diff file state", None, file_state),
-            setting_row(&look, "Git actions", None, git_actions),
-            setting_row(
-                &look,
-                "Open the changes panel proactively",
-                None,
-                open_changes,
-            ),
         ]);
         let section_type =
             section_with_action(&look, Group::Type.title(), None, card(&look, type_rows));
@@ -1790,6 +1771,30 @@ mod tests {
         .unwrap();
         assert!(engine.custom_themes().unwrap().is_empty());
         assert_eq!(engine.settings().unwrap().theme_dark, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_theme_waits_while_settings_is_closed(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |view, window, cx| {
+                let file = r##"{"version":1,"name":"Ink","appearance":"dark","colors":{"canvas":"#000011"}}"##;
+                view.import_theme(file, window, cx);
+                view.edit_theme("custom:ink", false, window, cx);
+                view.toggle_import(window, cx);
+                let text = view.appearance.import.clone().unwrap();
+                text.update(cx, |text, cx| text.set_value("{pasted", window, cx));
+                view.park_theme_editor(cx);
+                view.restore_theme_editor(window, cx);
+                assert!(view.appearance.editor.is_some());
+                let text = view.appearance.import.clone().unwrap();
+                assert_eq!(text.read(cx).value().as_ref(), "{pasted");
+            })
+            .unwrap();
     }
 
     #[gpui_kit::test]
