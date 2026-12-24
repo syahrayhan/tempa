@@ -5,6 +5,7 @@ mod composer_controls;
 #[cfg(test)]
 mod compound_rows_test;
 pub(super) mod context_menu;
+mod timeline;
 mod transcript_actions;
 
 use super::*;
@@ -13,9 +14,6 @@ use composer_controls::{Controls, Primary};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
-
-/// The widest a user's message bubble grows, as a share of the chat column.
-const USER_BUBBLE_MAX_WIDTH: f32 = 0.85;
 
 impl Workspace {
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -80,11 +78,11 @@ impl Workspace {
         open: &OpenThread,
         item: &Item,
         row: usize,
+        roomy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = theme::palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
         let expanded = open.expanded.contains(&item.id);
         let item_id = item.id.clone();
         let toggle = cx.listener(move |this, _, _, cx| {
@@ -95,352 +93,14 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
 
         match item.kind {
-            ItemKind::UserMessage => {
-                // User turns sit on the right with an accent-tinted bubble; assistant
-                // replies sit on the left on a neutral surface so the two read apart
-                // immediately.
-                let bubble = div()
-                    .max_w(relative(USER_BUBBLE_MAX_WIDTH))
-                    .min_w_0()
-                    .px_4()
-                    .py_2p5()
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(palette.accent.opacity(0.35))
-                    .bg(palette.accent_surface)
-                    .shadow_xs()
-                    .text_sm()
-                    .children(self.render_sent_reply(item, open, cx))
-                    .child(item.text.clone())
-                    .children(self.render_sent_attachments(item, open, cx));
-                // Rewind and edit sit under the bubble while it is hovered.
-                let hover_key = SharedString::from(format!("user-{}", item.id));
-                let on_hover = cx.listener({
-                    let key = hover_key.clone();
-                    move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.hovered_row = Some(key.clone());
-                        } else if this.hovered_row.as_ref() == Some(&key) {
-                            this.hovered_row = None;
-                        } else {
-                            return;
-                        }
-                        cx.notify();
-                    }
-                });
-                let rewindable = item.run_id.is_some()
-                    && open.running.is_none()
-                    && !self.preparing.contains(&open.thread.id);
-                let actions =
-                    (rewindable && self.hovered_row.as_ref() == Some(&hover_key)).then(|| {
-                        let owner = cx.entity().downgrade();
-                        let drops_later = Self::rewind_drops_later_turns(open, &item.id);
-                        let edit_id = item.id.clone();
-                        let edit_owner = owner.clone();
-                        let files_id = item.id.clone();
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new(element_id("edit-from-here"))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Pencil)
-                                    .accessibility_label("Edit from here")
-                                    .tooltip(
-                                        "Take this message and everything after it out of the \
-                                         thread and edit it. Files stay as they are.",
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        Self::ask_rewind(
-                                            &edit_owner,
-                                            edit_id.clone(),
-                                            false,
-                                            drops_later,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new(element_id("rewind-files"))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Undo2)
-                                    .accessibility_label("Rewind chat and files")
-                                    .tooltip(
-                                        "Rewind the thread and put the files back to before \
-                                         this message",
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        Self::ask_rewind(
-                                            &owner,
-                                            files_id.clone(),
-                                            true,
-                                            drops_later,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
-                    });
-                let retry = self.retry_prompt_button(item, cx);
-                let reply = self.reply_action(item, cx);
-                let used = memories_used(item);
-                if used.is_empty() {
-                    return v_flex()
-                        .id(element_id("user-turn"))
-                        .w_full()
-                        .items_end()
-                        .gap_1()
-                        .on_hover(on_hover)
-                        .child(bubble)
-                        // Fixed-height action slot prevents layout shift on hover.
-                        .child(
-                            h_flex()
-                                .h(px(24.))
-                                .items_center()
-                                .justify_end()
-                                .children(reply)
-                                .children(retry)
-                                .children(actions),
-                        )
-                        .into_any_element();
-                }
-                let muted = cx.theme().muted_foreground;
-                let label = match used.len() {
-                    1 => "Used 1 project memory".to_string(),
-                    n => format!("Used {n} project memories"),
-                };
-                let pill = transcript_actions::disclosure(
-                    element_id("memories-used"),
-                    label.clone(),
-                    expanded,
-                )
-                .label(label)
-                .text_color(muted)
-                .on_click(toggle);
-                let card = expanded.then(|| {
-                    let rows = used.iter().map(|mem| {
-                        let forgettable = self.memories.iter().any(|m| m.id == mem.id);
-                        let forget_id = mem.id.clone();
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(div().text_xs().child(mem.text.clone()))
-                                    .when(mem.anchor_path.is_some() || mem.stale, |this| {
-                                        this.child(
-                                            h_flex()
-                                                .gap_2()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .when_some(mem.anchor_path.clone(), |this, path| {
-                                                    this.child(
-                                                        div().font_family(mono.clone()).child(path),
-                                                    )
-                                                })
-                                                .when(mem.stale, |this| {
-                                                    this.child(div().child("code changed"))
-                                                }),
-                                        )
-                                    }),
-                            )
-                            .when(forgettable, |this| {
-                                this.child(
-                                    Button::new(SharedString::from(format!(
-                                        "used-forget-{}-{}",
-                                        item.id, mem.id
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label("Forget memory")
-                                    .tooltip("Forget memory")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.forget_memory(&forget_id, cx)
-                                    })),
-                                )
-                            })
-                    });
-                    v_flex()
-                        .w(relative(USER_BUBBLE_MAX_WIDTH))
-                        .px_3()
-                        .py_2()
-                        .gap_2()
-                        .rounded(cx.theme().radius)
-                        .bg(palette.surface)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .children(rows)
-                });
-                // The memory label and its card belong to the user's turn, so they
-                // follow the bubble to the right edge.
-                v_flex()
-                    .id(element_id("user-turn"))
-                    .w_full()
-                    .items_end()
-                    .gap_1()
-                    .on_hover(on_hover)
-                    .child(bubble)
-                    .child(
-                        h_flex()
-                            .h(px(24.))
-                            .items_center()
-                            .px_1()
-                            .gap_2()
-                            .child(pill)
-                            .children(reply)
-                            .children(retry)
-                            .children(actions),
-                    )
-                    .children(card)
-                    .into_any_element()
-            }
-            ItemKind::AssistantMessage => {
-                let streaming = open.running.is_some() && item.status == ItemStatus::InProgress;
-                let text = if streaming {
-                    streamed_text(self.settings.streaming_mode, &item.text)
-                } else {
-                    &item.text
-                };
-                let text = SharedString::from(text.to_owned());
-                v_flex()
-                    .gap_1()
-                    .w_full()
-                    .px_4()
-                    .py_3()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(palette.surface)
-                    .text_sm()
-                    .children(self.render_assistant_image(item, open, window, cx))
-                    .when(!text.is_empty(), |this| {
-                        // Large replacements parse after the first layout. Keep
-                        // their placeholder height provisional so a cold message
-                        // can't make the outer list move the reading anchor.
-                        let state = open.transcript.wheel_markdown(&item.id).unwrap_or_else(|| {
-                            window.use_keyed_state(
-                                element_id("transcript-markdown"),
-                                cx,
-                                |_, cx| TextViewState::markdown(&text, cx),
-                            )
-                        });
-                        state.update(cx, |state, cx| state.set_text(&text, cx));
-                        open.transcript.note_markdown(row, &state, cx);
-                        this.child(inline_media::assistant_markdown(&state))
-                    })
-                    .when(!streaming && !text.is_empty(), |this| {
-                        this.child(
-                            h_flex()
-                                .justify_end()
-                                .gap_1()
-                                .children(self.reply_action(item, cx))
-                                .child(
-                                    gpui_kit::component::clipboard::Clipboard::new(element_id(
-                                        "copy-reply",
-                                    ))
-                                    .label("Copy")
-                                    .accessibility_label("Copy reply")
-                                    .tooltip("Copy the original reply as Markdown")
-                                    .value(text),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
-            ItemKind::Reasoning => transcript_actions::TraceLine {
-                verb: "Thought",
-                subject: None,
-                failed: false,
-            }
-            .disclosure(
-                element_id("thought"),
-                expanded.then(|| item.text.clone().into()),
-                toggle,
-                cx,
-            ),
-            ItemKind::CommandExecution => {
-                let title = item.text.lines().next().unwrap_or_default();
-                // Agents title these "Run `cmd`"; the row's verb already says that.
-                let command = title
-                    .strip_prefix("Run ")
-                    .unwrap_or(title)
-                    .trim_matches('`');
-                let output = item
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.get("output"))
-                    .and_then(|output| output.as_str())
-                    .map(str::to_owned);
-                let label = if item.status == ItemStatus::InProgress {
-                    "Running"
-                } else {
-                    "Ran"
-                };
-                transcript_actions::TraceLine {
-                    verb: label,
-                    subject: Some(command.to_owned().into()),
-                    failed: item.status == ItemStatus::Failed,
-                }
-                .disclosure(
-                    element_id("command"),
-                    expanded.then(|| {
-                        output
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or_else(|| "No output".into())
-                            .into()
-                    }),
-                    toggle,
-                    cx,
-                )
-            }
-            ItemKind::ToolCall => transcript_actions::TraceLine {
-                verb: "Used",
-                subject: Some(
-                    item.text
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                        .into(),
-                ),
-                failed: item.status == ItemStatus::Failed,
-            }
-            .caption(cx),
-            ItemKind::FileChange => {
-                let path = item
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.get("path"))
-                    .and_then(|path| path.as_str())
-                    .unwrap_or(&item.text)
-                    .to_string();
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(palette.text_secondary)
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .small()
-                            .text_color(palette.file),
-                    )
-                    .child(match item.status {
-                        ItemStatus::Completed => "Edited",
-                        ItemStatus::Failed => "Didn't edit",
-                        _ => "Editing",
-                    })
-                    .child(div().font_family(mono).text_xs().child(path))
-                    .into_any_element()
-            }
+            ItemKind::UserMessage => self.render_prompt(open, item, roomy, toggle, window, cx),
+            ItemKind::AssistantMessage => self.render_reply(open, item, row, window, cx),
+            ItemKind::Reasoning
+            | ItemKind::CommandExecution
+            | ItemKind::ToolCall
+            | ItemKind::FileChange => self.render_step(item, expanded, toggle, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
@@ -519,54 +179,6 @@ impl Workspace {
                 .into_any_element(),
             ItemKind::HandoffMarker => self.render_handoff(item, expanded, toggle, cx),
         }
-    }
-
-    /// The summary row of a folded run of trace steps; a click opens or folds it.
-    fn render_trace_header(
-        &self,
-        steps: &[Item],
-        folded: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let first = steps[0].id.clone();
-        let failures = trace_failures(steps);
-        let summary = trace_summary(steps);
-        let caption = h_flex()
-            .min_w_0()
-            .gap_1()
-            .text_color(palette.text_secondary)
-            .child(div().min_w_0().truncate().child(summary.clone()))
-            .when(failures > 0, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.removed)
-                        .child(format!("· {failures} failed")),
-                )
-            });
-        transcript_actions::activity_disclosure(
-            SharedString::from(format!("trace-run-{first}")),
-            if failures == 0 {
-                summary
-            } else {
-                format!("{summary} · {failures} failed")
-            },
-            !folded,
-            caption,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(open) = &mut this.open {
-                if let Some(i) = open.items.iter().position(|item| item.id == first) {
-                    open.transcript.changed(i);
-                }
-                if !open.expanded_runs.remove(&first) {
-                    open.expanded_runs.insert(first.clone());
-                }
-                cx.notify();
-            }
-        }))
-        .into_any_element()
     }
 
     /// The command palette floating over the work area, with a dimmed backdrop
@@ -714,146 +326,6 @@ impl Workspace {
                             this.child("The new agent can read left-out items on demand.")
                         }),
                 )
-            })
-            .into_any_element()
-    }
-
-    pub(super) fn render_changes_card(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
-        let count = open.changes.len();
-        let (total_add, total_del) = open.changes.iter().fold((0u64, 0u64), |(a, d), c| {
-            (a + u64::from(c.additions), d + u64::from(c.deletions))
-        });
-        let shown = 6;
-        let expanded = open.changes_expanded;
-        v_flex()
-            .rounded(cx.theme().radius_lg)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.surface)
-            .shadow_xs()
-            .child(
-                h_flex()
-                    .h(px(34.))
-                    .pl_3()
-                    .pr_1p5()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .xsmall()
-                            .text_color(palette.file),
-                    )
-                    .child(div().flex_1().child(format!(
-                        "{count} {} changed",
-                        if count == 1 { "file" } else { "files" }
-                    )))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1p5()
-                            .font_family(mono.clone())
-                            .when(total_add > 0, |this| {
-                                this.child(
-                                    div()
-                                        .text_color(palette.added)
-                                        .child(format!("+{total_add}")),
-                                )
-                            })
-                            .when(total_del > 0, |this| {
-                                this.child(
-                                    div()
-                                        .text_color(palette.removed)
-                                        .child(format!("\u{2212}{total_del}")),
-                                )
-                            }),
-                    )
-                    .child(
-                        Button::new("toggle-changes-card")
-                            .ghost()
-                            .xsmall()
-                            .label(if expanded { "Hide" } else { "Show" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = &mut this.open {
-                                    open.changes_expanded = !open.changes_expanded;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("review-changes")
-                            .ghost()
-                            .xsmall()
-                            .label("Review")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_review(window, cx)),
-                            ),
-                    ),
-            )
-            .when(expanded, |card| {
-                card.children(open.changes.iter().take(shown).map(|change| {
-                    h_flex()
-                        .h(px(30.))
-                        .px_3()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Icon::new(IconName::FileText)
-                                .xsmall()
-                                .text_color(palette.file),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .child(change.path.clone()),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap_2()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .when(change.additions > 0, |this| {
-                                    this.child(
-                                        div()
-                                            .text_color(palette.added)
-                                            .child(format!("+{}", change.additions)),
-                                    )
-                                })
-                                .when(change.deletions > 0, |this| {
-                                    this.child(
-                                        div()
-                                            .text_color(palette.removed)
-                                            .child(format!("\u{2212}{}", change.deletions)),
-                                    )
-                                }),
-                        )
-                }))
-                .when(count > shown, |this| {
-                    this.child(
-                        div()
-                            .h(px(28.))
-                            .px_3()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("and {} more", count - shown)),
-                    )
-                })
             })
             .into_any_element()
     }
@@ -2128,6 +1600,7 @@ impl Workspace {
         open: &OpenThread,
         rows: &transcript::Rows,
         ix: usize,
+        roomy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2136,31 +1609,37 @@ impl Workspace {
         let gap = px(theme::layout::TRANSCRIPT_GAP_PX);
         let column = |el: AnyElement| v_flex().w_full().max_w(width).mx_auto().px_6().child(el);
         let indented = |el| div().pl(px(18.)).child(el).into_any_element();
-        if let Some(row) = rows.entries.get(ix) {
-            let el = match *row {
-                Row::Item(i) => self.render_item(open, &open.items[i], ix, window, cx),
+        if let Some(&row) = rows.entries.get(ix) {
+            let el = match row {
+                Row::Item(i) => self.render_item(open, &open.items[i], ix, roomy, window, cx),
                 Row::Indented(i) => {
-                    indented(self.render_item(open, &open.items[i], ix, window, cx))
+                    indented(self.render_item(open, &open.items[i], ix, roomy, window, cx))
                 }
                 Row::Header { start, end, folded } => {
                     let steps = &open.items[start..end];
                     v_flex()
-                        .gap_3()
-                        .child(self.render_trace_header(steps, folded, cx))
+                        .gap_0p5()
+                        .child(self.render_trace_header(steps, start, folded, cx))
                         .when(!folded, |header| {
-                            header
-                                .child(indented(self.render_item(open, &steps[0], ix, window, cx)))
+                            header.child(indented(
+                                self.render_item(open, &steps[0], ix, roomy, window, cx),
+                            ))
                         })
                         .into_any_element()
                 }
+                Row::Fold { start, end, folded } => {
+                    self.render_turn_fold(open, start, end, folded, cx)
+                }
+                Row::Working { .. } => self.render_working(open, window, cx),
             };
+            let found = !matches!(row, Row::Fold { .. } | Row::Working { .. })
+                && self.is_find_selection(&open.thread.id, &open.items[row.item()].id);
             return div()
                 .w_full()
-                .when(ix != 0, |row| row.pt(gap))
-                .child(column(el).when(
-                    self.is_find_selection(&open.thread.id, &open.items[row.item()].id),
-                    |row| row.bg(theme::palette(cx).accent_surface),
-                ))
+                .when(ix != 0, |el| {
+                    el.pt(self.row_gap(open, rows.entries[ix - 1], row))
+                })
+                .child(column(el).when(found, |el| el.bg(theme::palette(cx).accent_surface)))
                 .into_any_element();
         }
 
@@ -2175,8 +1654,13 @@ impl Workspace {
                 .unwrap_or_else(|| "Starting agent…".to_owned());
             rows.push(row(transcript_actions::pending_status(label, cx)).into_any_element());
         }
-        if open.running.is_some() && open.permission.is_none() {
-            rows.push(row(transcript_actions::pending_status("Working", cx)).into_any_element());
+        // While a step or the reply is on its way, that row says it all.
+        let quiet = open
+            .items
+            .last()
+            .is_none_or(|item| item.status != ItemStatus::InProgress);
+        if open.running.is_some() && open.permission.is_none() && quiet {
+            rows.push(row(timeline::thinking(cx)).into_any_element());
         }
         if let Some(permission) = &open.permission {
             rows.push(row(self.render_permission(permission, cx)).into_any_element());
@@ -2268,6 +1752,8 @@ impl Workspace {
                         )
                 });
                 let thread = open.thread.id.clone();
+                // Rows can't ask the list for its size while it lays them out.
+                let roomy = timeline::is_roomy(self.transcript_scroll.viewport_bounds().size.width);
                 let scroll = gpui_kit::list(
                     self.transcript_scroll.clone(),
                     cx.processor(move |this, ix, window, cx| {
@@ -2275,7 +1761,7 @@ impl Workspace {
                         else {
                             return div().into_any_element();
                         };
-                        this.render_transcript_row(open, &rows, ix, window, cx)
+                        this.render_transcript_row(open, &rows, ix, roomy, window, cx)
                     }),
                 )
                 .size_full()

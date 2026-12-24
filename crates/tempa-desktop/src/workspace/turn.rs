@@ -874,6 +874,7 @@ impl Workspace {
         if let Ok(view) = self.engine.thread_view(&open.thread.id) {
             open.thread = view.thread;
             open.sessions = view.sessions;
+            open.runs = view.runs;
             if open.running.is_none() {
                 open.items = view.items;
                 open.transcript.changed(0);
