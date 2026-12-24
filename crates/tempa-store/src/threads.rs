@@ -180,8 +180,11 @@ impl Store {
                 "DELETE FROM kv WHERE key = ?1",
                 [format!("thread_moved.{id}")],
             )?;
-            // The chat's permission mode: nothing may run under it now.
-            tx.execute("DELETE FROM kv WHERE key = ?1", [format!("chat_mode:{id}")])?;
+            // The chat's permission and plan mode: nothing may run under them now.
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (?1, ?2)",
+                [format!("chat_mode:{id}"), format!("chat_interaction:{id}")],
+            )?;
             let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })

@@ -309,6 +309,16 @@ impl Workspace {
             Vec::new()
         };
         let interaction_mode = self.interaction_mode;
+        // Before anything is sent: a planning turn that can't be noted could
+        // have another chat work outside plan mode.
+        if let Err(error) = self
+            .engine
+            .record_chat_interaction(&thread_id, interaction_mode, typed)
+        {
+            self.fail("Couldn't save the chat's mode", error);
+            cx.notify();
+            return false;
+        }
         let provider = choice.provider.clone();
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
@@ -1699,6 +1709,14 @@ impl Workspace {
 
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
+        // The reply in progress moves with the switch, see `push_mode_to_live`.
+        if let Some(open) = self.open.as_ref().filter(|open| open.running.is_some())
+            && let Err(error) = self
+                .engine
+                .record_chat_interaction(&open.thread.id, mode, true)
+        {
+            self.fail("Couldn't save the chat's mode", error);
+        }
         if mode != InteractionMode::Plan
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
         {

@@ -199,6 +199,12 @@ fn chat_mode_key(id: &ThreadId) -> String {
     format!("chat_mode:{id}")
 }
 
+/// Holds how the chat's latest turn ran: `plan`, `default` when the user
+/// started it outside plan mode, or `agent` when only an agent or Tempa did.
+fn chat_plan_key(id: &ThreadId) -> String {
+    format!("chat_interaction:{id}")
+}
+
 impl Engine {
     /// The mode new chats of `project` start in: the project's own, else the
     /// one from Settings. Supervised when either can't be read.
@@ -256,6 +262,47 @@ impl Engine {
         })
     }
 
+    /// Notes the mode a turn of `chat` runs in, and whether the user started
+    /// it. Plan mode is one switch for the app, so this is what tells a chat
+    /// that still plans, and one the user runs outside plan mode.
+    pub fn record_chat_interaction(
+        &self,
+        chat: &ThreadId,
+        mode: InteractionMode,
+        by_user: bool,
+    ) -> Result<()> {
+        let key = chat_plan_key(chat);
+        let value = match mode {
+            InteractionMode::Plan => "plan",
+            _ if by_user => "default",
+            _ if self.store().get_setting(&key)?.as_deref() == Some("default") => "default",
+            _ => "agent",
+        };
+        Ok(self.store().set_setting(&key, value)?)
+    }
+
+    /// Why a planning `caller` may not have `target` (`None`: a new chat) run
+    /// a message now: it would work outside plan mode, and the user never
+    /// started it that way. As T3's `threadAccess.ts`.
+    pub(crate) fn plan_refusal(
+        &self,
+        caller: Option<&ThreadId>,
+        target: Option<&ThreadId>,
+    ) -> Option<String> {
+        let ran = |chat: &ThreadId| self.store().get_setting(&chat_plan_key(chat));
+        let planning = !matches!(ran(caller?), Ok(mode) if mode.as_deref() != Some("plan"));
+        let plans_too = self
+            .settings()
+            .is_ok_and(|settings| settings.interaction_mode == InteractionMode::Plan);
+        let users_choice =
+            target.is_some_and(|target| matches!(ran(target), Ok(Some(mode)) if mode == "default"));
+        (planning && !plans_too && !users_choice).then(|| {
+            "The chat that sent this is planning, so Tempa did not have another chat work outside \
+             plan mode. The user can send the message in that chat."
+                .into()
+        })
+    }
+
     /// Why the agent of `caller` may not have `target` run a message: the
     /// caller is gone, or the target would be allowed more than the caller is.
     pub(crate) fn caller_refusal(
@@ -263,7 +310,10 @@ impl Engine {
         caller: Option<&ThreadId>,
         target: &ThreadId,
     ) -> Option<String> {
-        if let Some(refusal) = self.gone_caller_refusal(caller) {
+        if let Some(refusal) = self
+            .gone_caller_refusal(caller)
+            .or_else(|| self.plan_refusal(caller, Some(target)))
+        {
             return Some(refusal);
         }
         let (limit, mode) = (

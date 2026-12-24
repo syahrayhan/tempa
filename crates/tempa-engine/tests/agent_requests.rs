@@ -357,3 +357,65 @@ fn a_queued_message_of_a_deleted_chat_does_not_run() {
         RuntimeMode::ApprovalRequired
     );
 }
+
+#[test]
+fn a_planning_chat_does_not_have_another_work_outside_plan_mode() {
+    use tempa_engine::InteractionMode::{Default, Plan};
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = || {
+        fx.engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    };
+    let (planner, users, agents, new) = (chat(), chat(), chat(), chat());
+    let ran = |chat: &ThreadId, mode, by_user| {
+        fx.engine
+            .record_chat_interaction(chat, mode, by_user)
+            .unwrap();
+    };
+    ran(&planner, Plan, true);
+    ran(&users, Default, true);
+    // An agent's turn later does not take the user's choice back.
+    ran(&users, Default, false);
+    ran(&agents, Default, false);
+    let send = |target: &ThreadId| {
+        call_as(
+            &fx.engine,
+            &cwd,
+            Some(&planner),
+            "send_message",
+            json!({"chat_id": target.as_str(), "message": "go"}),
+        )
+    };
+    for target in [&agents, &new] {
+        let (error, text) = send(target);
+        assert!(error && text.contains("is planning"), "{text}");
+    }
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&planner),
+        "create_chat",
+        json!({"title": "t", "message": "m", "worktree": false}),
+    );
+    assert!(error && text.contains("is planning"), "{text}");
+    let (error, text) = send(&users);
+    assert!(!error, "{text}");
+
+    // With plan mode on the other chat plans too, until the user turns it off.
+    fx.engine
+        .update_settings(|s| s.interaction_mode = Plan)
+        .unwrap();
+    let (error, text) = send(&new);
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    assert_eq!(fx.engine.agent_request_refusal(&request), None);
+    fx.engine
+        .update_settings(|s| s.interaction_mode = Default)
+        .unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(reason.contains("is planning"), "{reason}");
+}
