@@ -435,6 +435,8 @@ impl PreviewView {
         }
         let mut bar = h_flex()
             .items_center()
+            // Beside the tree the pane is narrow: the last controls go below.
+            .flex_wrap()
             .gap_2()
             .min_h(theme::layout::subbar_h())
             .px_4()

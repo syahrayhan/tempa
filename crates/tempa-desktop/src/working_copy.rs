@@ -354,7 +354,8 @@ impl WorkingCopy {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // In a narrow pane the buttons move below, not the words.
+                    .min_w(gpui_kit::px(200.))
                     .text_color(cx.theme().muted_foreground)
                     .child("Tempa kept text of this file that it could not save."),
             )
@@ -428,7 +429,8 @@ impl WorkingCopy {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // In a narrow pane the buttons move below, not the words.
+                    .min_w(gpui_kit::px(200.))
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.changed_again {
                         "The file changed on disk again. Saving replaces the newest change."
