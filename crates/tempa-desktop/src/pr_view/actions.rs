@@ -511,6 +511,8 @@ impl PrView {
     }
 
     /// A row that runs `action` on the second press.
+    /// A menu row that changes the pull request. It always takes two presses: a refresh moves
+    /// rows, so a press aimed at one can land on another.
     fn confirm_row(
         &self,
         row: Row,
@@ -628,32 +630,28 @@ impl PrView {
         rows.push(first.into_any_element());
 
         if change && detail.state == PrState::Open {
-            rows.push(
+            rows.push(self.confirm_row(
                 Row::new(
                     "pr-menu-draft",
                     "Convert to draft",
                     IconName::GitPullRequestDraft,
-                )
-                .disabled(self.busy())
-                .render(cx, |this, _, cx| {
-                    this.close_menu(cx);
-                    this.run(PrAction::Draft, cx);
-                }),
-            );
+                ),
+                "Confirm draft?",
+                PrAction::Draft,
+                cx,
+            ));
         }
         if change && detail.state == PrState::Draft && control != PrimaryControl::Ready {
-            rows.push(
+            rows.push(self.confirm_row(
                 Row::new(
                     "pr-menu-ready",
                     "Ready for review",
                     IconName::GitPullRequestArrow,
-                )
-                .disabled(self.busy())
-                .render(cx, |this, _, cx| {
-                    this.close_menu(cx);
-                    this.run(PrAction::Ready, cx);
-                }),
-            );
+                ),
+                "Confirm ready?",
+                PrAction::Ready,
+                cx,
+            ));
         }
         let method = self.merge_method(&detail);
         if let Some(method) = method.filter(|_| open && detail.can_write) {
@@ -673,18 +671,16 @@ impl PrView {
                 ));
             }
             if detail.auto_merge.is_some() {
-                rows.push(
+                rows.push(self.confirm_row(
                     Row::new(
                         "pr-menu-auto-off",
                         "Disable auto-merge",
                         IconName::CircleSlash,
-                    )
-                    .disabled(self.busy())
-                    .render(cx, |this, _, cx| {
-                        this.close_menu(cx);
-                        this.run(PrAction::DisableAutoMerge, cx);
-                    }),
-                );
+                    ),
+                    "Confirm disable?",
+                    PrAction::DisableAutoMerge,
+                    cx,
+                ));
             } else if detail.can_auto_merge && control != PrimaryControl::EnableAutoMerge {
                 rows.push(self.confirm_row(
                     Row::new("pr-menu-auto-on", "Enable auto-merge", IconName::GitMerge),
@@ -758,24 +754,12 @@ impl PrView {
                     cx,
                 ),
             ),
-            PrState::Closed if change => {
-                let key = ("pr-menu-reopen", Some(PrAction::Reopen));
-                let (label, icon) = if self.armed(&key) {
-                    ("Confirm reopen?", IconName::Check)
-                } else {
-                    ("Reopen pull request", IconName::RotateCcw)
-                };
-                last.push(
-                    Row::new("pr-menu-reopen", label, icon)
-                        .disabled(self.busy())
-                        .render(cx, move |this, _, cx| {
-                            if this.press_once(key.clone(), cx) {
-                                this.close_menu(cx);
-                                this.run(PrAction::Reopen, cx);
-                            }
-                        }),
-                )
-            }
+            PrState::Closed if change => last.push(self.confirm_row(
+                Row::new("pr-menu-reopen", "Reopen pull request", IconName::RotateCcw),
+                "Confirm reopen?",
+                PrAction::Reopen,
+                cx,
+            )),
             PrState::Merged if detail.can_write && host == PrHost::GitHub => {
                 last.push(self.confirm_row(
                     Row::new("pr-menu-revert", "Revert changes", IconName::RotateCcw).danger(),

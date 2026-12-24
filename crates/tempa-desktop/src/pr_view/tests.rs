@@ -606,6 +606,75 @@ fn a_press_aimed_at_close_never_reopens(cx: &mut TestAppContext) {
     });
 }
 
+/// Presses `aimed`, refreshes to `now`, then presses `hit`, which took its place.
+fn press_through_a_refresh(
+    cx: &mut TestAppContext,
+    was: PrDetail,
+    aimed: &'static str,
+    now: PrDetail,
+    hit: &'static str,
+) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(was), None), app);
+        view.update(app, |view, cx| {
+            view.reading.menu_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click(aimed, app);
+        assert!(view.read(app).confirm.any());
+        deliver(&view, loaded(Load::Ready(now), None), app);
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_none());
+    });
+    // Once the refresh has settled the row works, with two presses of its own.
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.disarm(cx));
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_none());
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_auto_merge_never_changes_the_draft_state(cx: &mut TestAppContext) {
+    let mut draft = detail(NUMBER, "a");
+    draft.state = PrState::Draft;
+    draft.can_auto_merge = true;
+    let ready = detail(NUMBER, "a");
+    press_through_a_refresh(cx, draft, "pr-menu-auto-on", ready, "pr-menu-draft");
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_auto_merge_never_disables_it(cx: &mut TestAppContext) {
+    let mut draft = detail(NUMBER, "a");
+    draft.state = PrState::Draft;
+    draft.can_auto_merge = true;
+    let mut armed = draft.clone();
+    armed.auto_merge = Some(MergeMethod::Squash);
+    press_through_a_refresh(cx, draft, "pr-menu-auto-on", armed, "pr-menu-auto-off");
+}
+
+#[gpui_kit::test]
+fn draft_and_ready_never_trade_places_under_a_press(cx: &mut TestAppContext) {
+    let mut open = detail(NUMBER, "a");
+    open.mergeable = Mergeability::Conflicting;
+    let mut draft = open.clone();
+    draft.state = PrState::Draft;
+    press_through_a_refresh(cx, open, "pr-menu-draft", draft, "pr-menu-ready");
+}
+
 #[gpui_kit::test]
 fn updating_a_branch_that_is_behind_takes_two_presses(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
