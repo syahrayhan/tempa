@@ -40,6 +40,8 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) secrets: crate::secrets::Secrets,
+    /// Stand-ins for the CLIs that write text, on an in-memory engine.
+    pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
 }
@@ -291,6 +293,7 @@ impl Engine {
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
                 secrets,
+                writer_clis: Mutex::default(),
                 builtin_mcp: Mutex::new(None),
             }),
         }

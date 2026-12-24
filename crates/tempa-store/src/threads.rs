@@ -6,7 +6,7 @@ use crate::{Result, Store};
 use rusqlite::{OptionalExtension, Row, params};
 use tempa_core::{
     ProjectId, ProviderSession, ProviderSessionId, Run, RunId, RunStatus, Thread, ThreadId,
-    TimestampMs,
+    ThreadStatus, TimestampMs,
 };
 
 const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
@@ -113,6 +113,35 @@ impl Store {
                 ],
             )?;
             expect_changed(changed, "thread", thread.id.as_str())
+        })
+    }
+
+    /// Names a thread `title` only while it is called `expected` and is not
+    /// archived; says whether it did.
+    pub fn replace_thread_title(&self, id: &ThreadId, expected: &str, title: &str) -> Result<bool> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE threads SET title = ?3
+                 WHERE id = ?1 AND title = ?2 AND status != ?4",
+                params![
+                    id.as_str(),
+                    expected,
+                    title,
+                    thread_status_str(ThreadStatus::Archived)
+                ],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Records the branch a thread's worktree was renamed to.
+    pub fn set_thread_branch(&self, id: &ThreadId, branch: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE threads SET branch = ?2 WHERE id = ?1",
+                params![id.as_str(), branch],
+            )?;
+            expect_changed(changed, "thread", id.as_str())
         })
     }
 

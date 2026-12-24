@@ -1,0 +1,553 @@
+//! Stand-in CLIs and a local HTTP server; nothing here reaches a provider.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use super::*;
+use crate::threads::Isolation;
+
+struct Fixture {
+    engine: Engine,
+    project: tempa_core::Project,
+    dir: tempfile::TempDir,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn repository(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.email", "t@example.com"]);
+    git(dir, &["config", "user.name", "T"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", "feat: start"]);
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("widget");
+    repository(&repo);
+    let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+    let project = engine.add_project(&repo).unwrap();
+    Fixture {
+        engine,
+        project,
+        dir,
+    }
+}
+
+impl Fixture {
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    /// Makes `provider`'s CLI a script that records its run and answers
+    /// `answer`.
+    #[cfg(unix)]
+    fn stand_in(&self, provider: &'static str, answer: &str, before: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = self.dir.path().display();
+        std::fs::write(self.path("answer"), answer).unwrap();
+        let record = format!(
+            "printf '%s\\n' \"$@\" >'{dir}/args'\nenv >'{dir}/env'\npwd >'{dir}/cwd'\n\
+             cat >'{dir}/stdin'\necho run >>'{dir}/runs'\n{before}"
+        );
+        let body = if provider == "codex" {
+            format!(
+                "case \" $* \" in *' mcp list '*)\n\
+                 echo '[{{\"name\":\"notes\",\"enabled\":true}},{{\"name\":\"old\",\"enabled\":false}}]'\n\
+                 exit 0;;\nesac\n{record}\n\
+                 while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=$2; shift; done\n\
+                 cat '{dir}/answer' >\"$out\""
+            )
+        } else {
+            format!(
+                "{record}\nprintf '{{\"type\":\"result\",\"structured_output\":%s}}' \"$(cat '{dir}/answer')\""
+            )
+        };
+        let path = self.path(&format!("fake-{provider}"));
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        self.engine
+            .inner
+            .writer_clis
+            .lock()
+            .unwrap()
+            .insert(provider, path);
+    }
+
+    fn agent(&self, provider: &str) -> AgentChoice {
+        self.engine
+            .workspace_agents()
+            .into_iter()
+            .find(|a| a.provider == provider)
+            .unwrap()
+    }
+
+    /// A chat whose first message went to `provider`.
+    fn chat(&self, provider: &str, isolation: Isolation) -> ThreadId {
+        let thread = self
+            .engine
+            .create_thread(&self.project.id, "New chat", isolation)
+            .unwrap();
+        let choice = self.agent(provider).with_model("big-model");
+        self.engine
+            .begin_turn(&thread.id, &choice, "Please add a search box", false)
+            .unwrap();
+        thread.id
+    }
+
+    fn title(&self, id: &ThreadId) -> String {
+        self.engine.thread_of(id).unwrap().title
+    }
+
+    fn settings(&self, change: impl FnOnce(&mut TextGenerationSettings)) {
+        self.engine
+            .update_settings(|s| change(&mut s.text_generation))
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_title_comes_from_the_chats_agent_without_tools_and_never_over_a_rename() {
+    let f = fixture();
+    f.stand_in(
+        "codex",
+        r#"{"title":" \"Search box\" ","needsRefinement":false}"#,
+        "",
+    );
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    f.engine
+        .update_settings(|s| s.custom_title_instructions = "Use French.".into())
+        .unwrap();
+
+    let title = f
+        .engine
+        .write_title(&id, "Please add a search box")
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("Search box"));
+    let args = f.read("args");
+    for wanted in [
+        "exec",
+        "--ephemeral",
+        "read-only",
+        "gpt-6-luna",
+        "features.hooks=false",
+        "features.plugins=false",
+        "mcp_servers.notes.enabled=false",
+    ] {
+        assert!(args.lines().any(|a| a == wanted), "{wanted}: {args}");
+    }
+    assert!(!args.contains("mcp_servers.old"));
+    let prompt = f.read("stdin");
+    assert!(prompt.contains("Please add a search box"));
+    assert!(prompt.contains("Title instructions from the user:\nUse French."));
+    // It runs in an empty folder of its own, not the user's checkout.
+    assert!(f.read("cwd").trim().ends_with("/empty"));
+
+    assert!(
+        f.engine
+            .replace_title(&id, "New chat", "Search box")
+            .unwrap()
+    );
+    f.engine.rename_thread(&id, "Mine").unwrap();
+    assert!(!f.engine.replace_title(&id, "Search box", "Other").unwrap());
+    f.engine.archive_thread(&id, false).unwrap();
+    assert!(!f.engine.replace_title(&id, "Mine", "Other").unwrap());
+    assert_eq!(f.title(&id), "Mine");
+    // No session, turn or item came of it.
+    assert_eq!(f.engine.store().list_runs(&id).unwrap().len(), 1);
+    assert_eq!(f.engine.store().list_items(&id).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn off_and_chats_of_agents_that_cannot_be_isolated_write_nothing() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"Never"}"#, "");
+    let demo = f.chat("tempa-demo", Isolation::ProjectRoot);
+    assert_eq!(f.engine.write_title(&demo, "hello").unwrap(), None);
+    assert!(f.engine.regenerate_title(&demo).is_err());
+
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    f.settings(|s| s.model = TextModel::Off);
+    assert_eq!(f.engine.write_title(&id, "hello").unwrap(), None);
+    let root = Path::new(&f.project.root_path);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    assert_eq!(
+        f.engine
+            .write_commit_message(Some(&id), root, false, FALLBACK_TIMEOUT)
+            .unwrap(),
+        None
+    );
+    assert_eq!(f.read("runs"), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_small_model_the_account_lacks_gives_way_to_the_chats_own() {
+    let f = fixture();
+    f.stand_in(
+        "codex",
+        r#"{"title":"Search box"}"#,
+        &format!(
+            "if grep -qx gpt-6-luna '{}'; then echo 'model not found' >&2; exit 1; fi",
+            f.path("args").display()
+        ),
+    );
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    assert_eq!(
+        f.engine.write_title(&id, "hi").unwrap().as_deref(),
+        Some("Search box")
+    );
+    assert!(f.read("args").lines().any(|a| a == "big-model"));
+    assert_eq!(f.read("runs").lines().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_runs_on_the_tempa_account_with_every_tool_off() {
+    let f = fixture();
+    let account = f
+        .engine
+        .add_provider_account("claude-code", "Work")
+        .unwrap();
+    f.stand_in("claude-code", r#"{"title":"Search box"}"#, "");
+    let id = f.chat("claude-code", Isolation::ProjectRoot);
+    assert_eq!(
+        f.engine.write_title(&id, "hi").unwrap().as_deref(),
+        Some("Search box")
+    );
+    let args = f.read("args");
+    let lines: Vec<&str> = args.lines().collect();
+    let after = |flag: &str| lines[lines.iter().position(|a| *a == flag).unwrap() + 1];
+    assert_eq!(after("--tools"), "");
+    assert_eq!(after("--model"), "claude-haiku-5-5");
+    assert_eq!(after("--settings"), r#"{"disableAllHooks":true}"#);
+    assert_eq!(after("--permission-mode"), "dontAsk");
+    assert!(lines.contains(&"--strict-mcp-config"));
+    assert!(lines.contains(&"--no-session-persistence"));
+    let home = f.engine.provider_account_dir(&account).unwrap();
+    assert!(
+        f.read("env")
+            .contains(&format!("CLAUDE_CONFIG_DIR={}", home.display()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_worktree_branch_takes_the_name_until_it_is_pushed() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"branch":"Add Search!"}"#, "");
+    let id = f.chat("codex", Isolation::Worktree);
+    let name = f.engine.write_branch(&id, "add a search box").unwrap();
+    assert_eq!(name.as_deref(), Some("tempa/add-search"));
+    let thread = f.engine.thread_of(&id).unwrap();
+    assert_eq!(thread.branch, name);
+    let head = tempa_git::Repo::discover(thread.worktree_path.unwrap())
+        .unwrap()
+        .current_branch()
+        .unwrap();
+    assert_eq!(head, name);
+    // Named once: not the placeholder any more.
+    assert_eq!(f.engine.write_branch(&id, "other").unwrap(), None);
+
+    // A pushed placeholder stays.
+    let pushed = f.chat("codex", Isolation::Worktree);
+    let branch = f.engine.thread_of(&pushed).unwrap().branch.unwrap();
+    git(
+        Path::new(&f.project.root_path),
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ],
+    );
+    assert_eq!(f.engine.write_branch(&pushed, "x").unwrap(), None);
+    assert_eq!(f.engine.thread_of(&pushed).unwrap().branch, Some(branch));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_message_is_cleaned_and_secrets_stay_home() {
+    let f = fixture();
+    f.stand_in(
+        "codex",
+        r#"{"subject":"feat: Add the second line.\nmore","body":" - two\u0007 "}"#,
+        "",
+    );
+    f.settings(|s| s.style = WritingStyle::ConventionalCommits);
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let root = Path::new(&f.project.root_path);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    std::fs::write(root.join(".env"), "TOKEN=hunter2\n").unwrap();
+    let message = f
+        .engine
+        .write_commit_message(Some(&id), root, false, FALLBACK_TIMEOUT)
+        .unwrap();
+    assert_eq!(
+        message.as_deref(),
+        Some("feat: add the second line\n\n- two")
+    );
+    let prompt = f.read("stdin");
+    assert!(prompt.contains("+two"));
+    assert!(prompt.contains("Conventional Commits"));
+    assert!(!prompt.contains("hunter2"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_can_be_cancelled() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"late"}"#, "sleep 30");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    let started = Instant::now();
+    let runs = f.path("runs");
+    let canceller = std::thread::spawn(move || {
+        while !runs.exists() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    let error = tempa_git::cancellable(cancel, || f.engine.write_title(&id, "hi")).unwrap_err();
+    canceller.join().unwrap();
+    assert!(error.to_string().contains("Cancelled."), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(25));
+}
+
+/// Serves `replies` in order as `(status line, extra header, body)` and keeps
+/// each request.
+fn server(replies: Vec<(&'static str, String, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let requests = seen.clone();
+    std::thread::spawn(move || {
+        for (status, header, body) in replies {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                // curl waits for this before a larger body.
+                if line.to_ascii_lowercase().starts_with("expect:") {
+                    let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                }
+                request.push_str(&line);
+            }
+            let mut sent = vec![0; length];
+            let _ = reader.read_exact(&mut sent);
+            request.push_str(&String::from_utf8_lossy(&sent));
+            requests.lock().unwrap().push(request);
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, seen)
+}
+
+fn ok(body: serde_json::Value) -> (&'static str, String, String) {
+    ("200 OK", String::new(), body.to_string())
+}
+
+const KEY: &str = "sk-test-\"quoted\\-secret";
+
+#[test]
+fn an_added_generator_writes_a_pull_request_and_its_key_stays_in_the_secret_store() {
+    let f = fixture();
+    let chat = |content: &str| {
+        ok(serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":content}}]}))
+    };
+    let models = || ok(serde_json::json!({"data":[{"id":"big"},{"id":"mini-1"}]}));
+    let (url, requests) = server(vec![
+        models(),
+        chat("OK"),
+        chat("Sure:\n```json\n{\"title\":\"Add a line\",\"body\":\"## Summary\\n- two\"}\n```"),
+    ]);
+    let id = f
+        .engine
+        .add_text_generator(GeneratorKind::Custom, "Local", &url, KEY)
+        .unwrap();
+    assert_eq!(f.engine.test_text_generator(&id, None).unwrap(), "mini-1");
+    f.settings(|s| {
+        s.source_control_model = Some(TextModel::Generator {
+            id: id.clone(),
+            model: "mini-1".into(),
+        })
+    });
+    let settings = f.engine.settings().unwrap();
+    assert_eq!(settings.text_generators[0].models, ["big", "mini-1"]);
+    assert!(!serde_json::to_string(&settings).unwrap().contains("secret"));
+
+    let root = Path::new(&f.project.root_path);
+    git(root, &["checkout", "-qb", "tempa/line"]);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qam", "feat: add a line"]);
+    let written = f
+        .engine
+        .write_pull_request(None, root, FALLBACK_TIMEOUT)
+        .unwrap();
+    assert_eq!(
+        written,
+        Some(("Add a line".into(), "## Summary\n- two".into()))
+    );
+    let requests = requests.lock().unwrap().clone();
+    assert!(
+        requests[0].starts_with("GET /v1/models "),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[2].starts_with("POST /v1/chat/completions "));
+    assert!(requests[2].contains(&format!("Authorization: Bearer {KEY}")));
+    assert!(requests[2].contains("Base branch: main"));
+    assert!(requests[2].contains("feat: add a line"));
+
+    let settings = f.engine.remove_text_generator(&id).unwrap();
+    assert_eq!(settings.text_generation.source_control_model, None);
+    assert!(settings.text_generators.is_empty());
+    assert_eq!(f.engine.fake_secret_count(), 0);
+}
+
+#[test]
+fn an_api_error_hides_the_key_and_a_redirect_is_not_followed() {
+    let f = fixture();
+    let (other, elsewhere) = server(vec![ok(serde_json::json!({"data":[]}))]);
+    let (url, _) = server(vec![
+        (
+            "401 Unauthorized",
+            String::new(),
+            serde_json::json!({"error":{"message":format!("Bad key {KEY}")}}).to_string(),
+        ),
+        (
+            "302 Found",
+            format!("Location: {other}/models\r\n"),
+            String::new(),
+        ),
+    ]);
+    let id = f
+        .engine
+        .add_text_generator(GeneratorKind::Custom, "Local", &url, KEY)
+        .unwrap();
+    let refused = f.engine.refresh_text_generator_models(&id).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Local rejected the API key: Bad key ***"
+    );
+    let moved = f.engine.refresh_text_generator_models(&id).unwrap_err();
+    assert!(moved.to_string().contains("HTTP 302"), "{moved}");
+    assert!(elsewhere.lock().unwrap().is_empty());
+}
+
+#[test]
+fn anthropic_requests_carry_its_headers_and_join_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, requests) = server(vec![ok(serde_json::json!({"stop_reason":"end_turn",
+        "content":[{"type":"text","text":"O"},{"type":"text","text":"K"}]}))]);
+    let api = run::Api {
+        kind: GeneratorKind::Anthropic,
+        base_url: &url,
+        key: "k",
+        label: "Anthropic",
+    };
+    assert_eq!(
+        api.generate(dir.path(), "m", "hi", FALLBACK_TIMEOUT)
+            .unwrap(),
+        "OK"
+    );
+    let request = requests.lock().unwrap()[0].clone();
+    assert!(request.starts_with("POST /v1/messages "));
+    assert!(request.contains("x-api-key: k"));
+    assert!(request.contains("anthropic-version: 2023-06-01"));
+}
+
+#[test]
+fn only_https_or_this_computer_gets_a_key() {
+    for good in [
+        "https://api.example.com/v1/",
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:1234",
+        "http://[::1]:80/v1",
+    ] {
+        assert!(run::base_url(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "http://example.com/v1",
+        "http://localhost.evil.com/v1",
+        "http://127.0.0.1@evil.com/v1",
+        "https://user:pass@example.com",
+        "ftp://localhost",
+        "https://example.com/v1?key=1",
+        "https://",
+        "file:///etc/passwd",
+        "http://[::1]@evil.com",
+    ] {
+        assert!(run::base_url(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn model_output_is_cleaned_before_it_names_anything() {
+    let branch = |raw, naming| prompts::clean_branch(raw, naming, "tempa");
+    assert_eq!(
+        branch("--upload-pack=x; rm", BranchNaming::Static).as_deref(),
+        Some("tempa/upload-pack-x-rm")
+    );
+    assert_eq!(
+        branch("tempa/add-search", BranchNaming::Static).as_deref(),
+        Some("tempa/add-search")
+    );
+    assert_eq!(
+        branch("feat/Add search\nnoise", BranchNaming::Semantic).as_deref(),
+        Some("feat/add-search")
+    );
+    assert_eq!(branch("../..", BranchNaming::Custom), None);
+    assert_eq!(prompts::clean_title("title"), None);
+    assert_eq!(
+        prompts::clean_title("{\"title\":\"Login\"}").as_deref(),
+        Some("Login")
+    );
+    assert_eq!(
+        prompts::clean_commit("GitHub: Fix.", "", true),
+        "GitHub: Fix"
+    );
+    assert_eq!(
+        prompts::clean_commit("fix: GitHub login", "", true),
+        "fix: GitHub login"
+    );
+    assert_eq!(
+        prompts::clean_commit("  ", "", false),
+        "Update project files"
+    );
+}

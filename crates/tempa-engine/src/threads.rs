@@ -54,7 +54,7 @@ pub struct ThreadReadChunk {
 }
 
 /// Characters of the thread id that end up in the branch name.
-const BRANCH_ID_CHARS: usize = 6;
+pub(crate) const BRANCH_ID_CHARS: usize = 6;
 
 impl Engine {
     /// Creates a thread in `project_id`. With [`Isolation::Worktree`] the

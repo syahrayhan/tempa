@@ -80,6 +80,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod text_generation;
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
@@ -168,6 +169,10 @@ pub use spec::{
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use text_generation::{
+    BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
+    TextModel, WRITE_TIMEOUT, WritingStyle,
+};
 pub use theme_color::{
     ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
     vivid_theme_colors,

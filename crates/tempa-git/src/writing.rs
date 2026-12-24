@@ -1,0 +1,353 @@
+//! What a model is shown to write commit and pull request text, and the
+//! rename of a branch nobody else has seen.
+
+use std::path::Path;
+
+use crate::git::{Git, TempIndex, absolute, diff_base};
+use crate::{Error, Result};
+
+/// Bytes of a patch that are read; the prompt keeps less.
+const PATCH_BYTES: u64 = 200 * 1024;
+/// Files whose content goes into one excerpt.
+const PATCH_FILES: usize = 400;
+
+/// The changes a model is asked to describe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangeContext {
+    /// Commit subjects, oldest last; empty for uncommitted work.
+    pub commits: String,
+    /// The changed files.
+    pub summary: String,
+    /// The diff, without files that look like they hold secrets.
+    pub patch: String,
+}
+
+/// Whether the content of `path` must never be sent to a model.
+pub fn is_secret_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with(".env")
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("secrets.")
+        || matches!(
+            name.as_str(),
+            "credentials"
+                | "credentials.json"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".git-credentials"
+        )
+        || [
+            ".env",
+            ".pem",
+            ".key",
+            ".p12",
+            ".pfx",
+            ".jks",
+            ".keystore",
+            ".p8",
+            ".ppk",
+        ]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+}
+
+/// The patch of `args` (a diff selection) over the files that are not secret.
+fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
+    let git = |extra: Vec<String>| {
+        let mut all: Vec<String> = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
+            .map(str::to_owned)
+            .to_vec();
+        all.extend(extra);
+        match index {
+            Some(index) => index.git(dir, all),
+            None => Git::new(dir, all),
+        }
+    };
+    let mut names: Vec<String> = vec!["--name-only".into(), "-z".into()];
+    names.extend(args.iter().map(|a| (*a).to_owned()));
+    let listed = git(names).limit(PATCH_BYTES).run()?.raw_text();
+    let files: Vec<String> = listed
+        .split('\0')
+        .filter(|path| !path.is_empty() && !is_secret_path(path))
+        .take(PATCH_FILES)
+        .map(str::to_owned)
+        .collect();
+    // No path at all would mean every path.
+    if files.is_empty() {
+        return Ok(String::new());
+    }
+    let mut full: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    full.push("--".into());
+    full.extend(files);
+    Ok(git(full).limit(PATCH_BYTES).run()?.raw_text())
+}
+
+/// What a commit of `worktree` would take: what is staged with `staged_only`,
+/// else every change. `None` when there is nothing. The real index is not
+/// touched.
+pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<ChangeContext>> {
+    let dir = absolute(worktree)?;
+    let index = if staged_only {
+        None
+    } else {
+        let index = TempIndex::new(&dir, true)?;
+        index.git(&dir, ["add", "-A"]).run()?;
+        Some(index)
+    };
+    let base = diff_base(&dir)?;
+    let selection = ["--cached", base.as_str()];
+    let names = ["diff", "--no-renames", "--name-status", "--cached", &base];
+    let summary = match &index {
+        Some(index) => index.git(&dir, names),
+        None => Git::new(&dir, names),
+    }
+    .limit(PATCH_BYTES)
+    .run()?
+    .text();
+    if summary.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ChangeContext {
+        commits: String::new(),
+        summary,
+        patch: patch(&dir, index.as_ref(), &selection)?,
+    }))
+}
+
+/// What the current branch changed since it left `base`, committed work only.
+/// `None` when it has no commit of its own.
+pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext>> {
+    let dir = absolute(worktree)?;
+    check_ref(base)?;
+    let commits = Git::new(
+        &dir,
+        [
+            "log",
+            "--oneline",
+            "--no-decorate",
+            "--no-show-signature",
+            "-n",
+            "200",
+            &format!("{base}..HEAD"),
+            "--",
+        ],
+    )
+    .run()?
+    .text();
+    if commits.is_empty() {
+        return Ok(None);
+    }
+    let range = format!("{base}...HEAD");
+    let summary = Git::new(&dir, ["diff", "--stat", "--no-ext-diff", &range, "--"])
+        .limit(PATCH_BYTES)
+        .run()?
+        .text();
+    Ok(Some(ChangeContext {
+        commits,
+        summary,
+        patch: patch(&dir, None, &[&range])?,
+    }))
+}
+
+/// Subjects of the latest commits, the newest first.
+pub fn recent_commit_subjects(worktree: &Path) -> Result<Vec<String>> {
+    let dir = absolute(worktree)?;
+    let out = Git::new(
+        &dir,
+        [
+            "log",
+            "-n",
+            "20",
+            "--no-merges",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "--pretty=format:%s",
+        ],
+    )
+    .limit(16 * 1024)
+    .run()?
+    .text();
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The repository's pull request template as `base` has it, so the branch
+/// under review cannot rewrite it.
+pub fn pull_request_template(worktree: &Path, base: &str) -> Option<String> {
+    let dir = absolute(worktree).ok()?;
+    check_ref(base).ok()?;
+    [
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/pull_request_template.md",
+        "PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.md",
+        "docs/PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.md",
+        ".gitlab/merge_request_templates/Default.md",
+    ]
+    .into_iter()
+    .find_map(|path| {
+        Git::new(&dir, ["show", &format!("{base}:{path}")])
+            .limit(32 * 1024)
+            .run()
+            .ok()
+            .map(|out| out.text())
+            .filter(|text| !text.is_empty())
+    })
+}
+
+fn check_ref(name: &str) -> Result<()> {
+    crate::branch::check_ref_arg(name, "branch")
+}
+
+/// Whether `refs/<kind>/<pattern>` names anything.
+fn has_ref(dir: &Path, pattern: &str) -> Result<bool> {
+    Ok(!Git::new(dir, ["for-each-ref", "--count=1", pattern])
+        .env("GIT_LITERAL_PATHSPECS", "0")
+        .run()?
+        .text()
+        .is_empty())
+}
+
+fn taken(dir: &Path, name: &str) -> Result<bool> {
+    Ok(has_ref(dir, &format!("refs/heads/{name}"))?
+        || has_ref(dir, &format!("refs/remotes/*/{name}"))?)
+}
+
+/// Whether `branch` was never pushed: no upstream and no remote branch of its
+/// name.
+pub fn unpushed(worktree: &Path, branch: &str) -> Result<bool> {
+    let dir = absolute(worktree)?;
+    check_ref(branch)?;
+    let upstream = Git::new(&dir, ["config", "--get", &format!("branch.{branch}.merge")])
+        .allow_exit(1)
+        .run()?;
+    Ok(upstream.code == 1 && !has_ref(&dir, &format!("refs/remotes/*/{branch}"))?)
+}
+
+/// Renames the checked-out branch `from` to `to`, with `-2`, `-3` … when the
+/// name is taken. `None`, and nothing changes, when the folder is on another
+/// branch or `from` was pushed.
+pub fn rename_unpushed_branch(worktree: &Path, from: &str, to: &str) -> Result<Option<String>> {
+    let dir = absolute(worktree)?;
+    check_ref(to)?;
+    if crate::is_protected_branch(to) {
+        return Ok(None);
+    }
+    let repo = crate::Repo::discover(&dir)?;
+    if repo.current_branch()?.as_deref() != Some(from) || !unpushed(&dir, from)? {
+        return Ok(None);
+    }
+    let mut name = to.to_owned();
+    for suffix in 2.. {
+        if !taken(&dir, &name)? {
+            break;
+        }
+        if suffix > 50 {
+            return Err(Error::InvalidInput(format!("`{to}` is taken")));
+        }
+        name = format!("{to}-{suffix}");
+    }
+    Git::new(&dir, ["branch", "-m", from, &name]).run()?;
+    Ok(Some(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        Git::new(dir, args).run().unwrap();
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        git(path, &["config", "user.email", "t@example.com"]);
+        git(path, &["config", "user.name", "T"]);
+        git(path, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(path.join("a.txt"), "one\n").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "feat: start"]);
+        dir
+    }
+
+    #[test]
+    fn secret_files_are_named_but_never_quoted() {
+        let dir = repo();
+        let path = dir.path();
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+        std::fs::write(path.join(".env.local"), "TOKEN=hunter2\n").unwrap();
+        std::fs::write(path.join("server.pem"), "PRIVATE hunter3\n").unwrap();
+
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.summary.contains(".env.local"));
+        assert!(all.patch.contains("+two"));
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
+        // The real index was not touched.
+        assert_eq!(commit_context(path, true).unwrap(), None);
+
+        git(path, &["add", ".env.local"]);
+        let staged = commit_context(path, true).unwrap().unwrap();
+        assert_eq!(staged.patch, "");
+
+        for name in [
+            "a/.ENV",
+            "prod.env",
+            "x/id_rsa.pub",
+            "k.P12",
+            "secrets.yaml",
+        ] {
+            assert!(is_secret_path(name), "{name}");
+        }
+        assert!(!is_secret_path("src/environment.rs"));
+    }
+
+    #[test]
+    fn a_branch_is_renamed_only_while_unpushed_and_never_over_another() {
+        let dir = repo();
+        let path = dir.path();
+        git(path, &["branch", "tempa/add-search"]);
+        git(path, &["checkout", "-qb", "tempa/new-chat-abc123"]);
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+        git(path, &["commit", "-qam", "more"]);
+
+        let range = range_context(path, "main").unwrap().unwrap();
+        assert!(range.commits.contains("more"));
+        assert!(range.patch.contains("+two"));
+        assert_eq!(
+            recent_commit_subjects(path).unwrap(),
+            ["more", "feat: start"]
+        );
+
+        assert_eq!(
+            rename_unpushed_branch(path, "tempa/other", "tempa/x").unwrap(),
+            None
+        );
+        assert_eq!(
+            rename_unpushed_branch(path, "tempa/new-chat-abc123", "tempa/add-search").unwrap(),
+            Some("tempa/add-search-2".to_owned())
+        );
+        git(
+            path,
+            &[
+                "update-ref",
+                "refs/remotes/origin/tempa/add-search-2",
+                "HEAD",
+            ],
+        );
+        assert!(!unpushed(path, "tempa/add-search-2").unwrap());
+        assert_eq!(
+            rename_unpushed_branch(path, "tempa/add-search-2", "tempa/y").unwrap(),
+            None
+        );
+    }
+}

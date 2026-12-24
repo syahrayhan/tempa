@@ -1,0 +1,455 @@
+//! The two ways to ask a model for text: one short run of an agent's own
+//! command line, with no tools, hooks, MCP servers or saved session, in an
+//! empty folder; or one request to a model API through `curl`, the key on its
+//! standard input. Both stop when [`tempa_git::cancellable`] says so.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempa_acp::AgentLaunch;
+
+use super::GeneratorKind;
+use super::prompts::{self, Prompt};
+
+/// Bytes of an answer that are accepted.
+const OUTPUT_BYTES: u64 = 512 * 1024;
+const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
+/// Effort for agents that take one; short text needs none.
+const EFFORT: &str = "low";
+
+/// A folder of one run, readable by the user only, removed on drop.
+struct RunDir(PathBuf);
+
+impl RunDir {
+    fn new(root: &Path) -> Result<Self, String> {
+        let dir = root.join(uuid::Uuid::now_v7().simple().to_string());
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&dir)
+            .map_err(|e| format!("Couldn't make a folder for the request: {e}."))?;
+        Ok(Self(dir))
+    }
+
+    /// An empty folder inside, where the program runs.
+    fn empty(&self) -> Result<PathBuf, String> {
+        let dir = self.0.join("empty");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Couldn't make a folder for the request: {e}."))?;
+        Ok(dir)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<PathBuf, String> {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).map_err(|e| format!("Couldn't write the request: {e}."))?;
+        Ok(path)
+    }
+}
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(
+    who: &str,
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    if input.is_none() {
+        command.stdin(Stdio::null());
+    }
+    let out =
+        tempa_git::run_with_input(command, input, timeout, OUTPUT_BYTES).map_err(|e| {
+            match e.kind() {
+                io::ErrorKind::Interrupted => "Cancelled.".to_owned(),
+                io::ErrorKind::TimedOut => format!("{who} took too long to respond."),
+                io::ErrorKind::NotFound => format!("{who} is not installed."),
+                _ => format!("Couldn't run {who}: {e}."),
+            }
+        })?;
+    if out.stdout.len() as u64 > OUTPUT_BYTES {
+        return Err(format!("{who} returned too much text."));
+    }
+    Ok(out)
+}
+
+/// The first line of `text`, short enough for a notice.
+fn brief(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default();
+    line.chars().filter(|c| !c.is_control()).take(300).collect()
+}
+
+fn command(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Command {
+    let mut command = Command::new(cli);
+    for name in &launch.env_remove {
+        command.env_remove(name);
+    }
+    command
+        .env("PATH", tempa_acp::login_path())
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd);
+    command
+}
+
+/// One run of Claude Code with every tool off.
+pub(super) fn claude(
+    cli: &Path,
+    launch: &AgentLaunch,
+    root: &Path,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let dir = RunDir::new(root)?;
+    let mut command = command(cli, launch, &dir.empty()?);
+    command.args(["-p", "--output-format", "json", "--json-schema"]);
+    command
+        .arg(prompt.schema().to_string())
+        .args(["--model", model]);
+    if !model.contains("haiku") {
+        command.args(["--effort", EFFORT]);
+    }
+    command.args([
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+    ]);
+    let out = run(
+        "Claude Code",
+        &mut command,
+        Some(prompt.text.clone().into_bytes()),
+        timeout,
+    )?;
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let messages = match &reply {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    let failed = messages
+        .iter()
+        .find(|m| m["is_error"] == true)
+        .and_then(|m| m["result"].as_str());
+    if !out.status.success() || failed.is_some() {
+        let detail = failed.map_or_else(
+            || String::from_utf8_lossy(&out.stderr).into_owned(),
+            str::to_owned,
+        );
+        return Err(format!("Claude Code failed: {}", brief(&detail)));
+    }
+    messages
+        .iter()
+        .find_map(|m| {
+            let found = &m["structured_output"];
+            (!found.is_null()).then(|| found.clone())
+        })
+        .ok_or_else(|| "Claude Code returned no structured output.".to_owned())
+}
+
+/// Codex features that add MCP servers or run commands around a turn.
+const CODEX_OFF: [&str; 3] = [
+    "features.connectors=false",
+    "features.plugins=false",
+    "features.apps=false",
+];
+
+/// The enabled MCP servers, which a run has to turn off one by one.
+fn codex_mcp_servers(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Vec<String>, String> {
+    const FAILED: &str = "Codex could not list its MCP servers to turn them off for this request.";
+    let mut command = command(cli, launch, cwd);
+    for off in CODEX_OFF {
+        command.args(["--config", off]);
+    }
+    command.args(["mcp", "list", "--json"]);
+    let out = run("Codex", &mut command, None, MCP_LIST_TIMEOUT)?;
+    let servers: Vec<Value> = out
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&out.stdout).ok())
+        .flatten()
+        .ok_or(FAILED)?;
+    Ok(servers
+        .iter()
+        .filter(|server| server["enabled"] != false)
+        .filter_map(|server| server["name"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// One ephemeral, read-only `codex exec`.
+pub(super) fn codex(
+    cli: &Path,
+    launch: &AgentLaunch,
+    root: &Path,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let dir = RunDir::new(root)?;
+    let cwd = dir.empty()?;
+    let schema = dir.write("schema.json", &prompt.schema().to_string())?;
+    let output = dir.0.join("answer.json");
+    let servers = codex_mcp_servers(cli, launch, &cwd)?;
+
+    let mut command = command(cli, launch, &cwd);
+    command.arg("exec");
+    if !servers.is_empty() {
+        let table: Vec<String> = servers
+            .iter()
+            .map(|name| format!("{}={{enabled=false}}", json!(name)))
+            .collect();
+        command.args(["--config", &format!("mcp_servers={{{}}}", table.join(","))]);
+    }
+    for off in CODEX_OFF {
+        command.args(["--config", off]);
+    }
+    for name in servers.iter().filter(|n| !n.contains(['.', '='])) {
+        command.args(["--config", &format!("mcp_servers.{name}.enabled=false")]);
+    }
+    command.args([
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        "--model",
+        model,
+        "--config",
+        &format!("model_reasoning_effort=\"{EFFORT}\""),
+        "--config",
+        "features.codex_hooks=false",
+        "--config",
+        "features.hooks=false",
+        "--config",
+        "daybreak=false",
+    ]);
+    command.arg("--output-schema").arg(&schema);
+    command.arg("--output-last-message").arg(&output);
+    command.arg("-");
+    let out = run(
+        "Codex",
+        &mut command,
+        Some(prompt.text.clone().into_bytes()),
+        timeout,
+    )?;
+    if !out.status.success() {
+        return Err(format!(
+            "Codex failed: {}",
+            brief(&String::from_utf8_lossy(&out.stderr))
+        ));
+    }
+    let text = std::fs::metadata(&output)
+        .ok()
+        .filter(|meta| meta.len() <= OUTPUT_BYTES)
+        .and_then(|_| std::fs::read_to_string(&output).ok())
+        .ok_or("Codex returned no answer.")?;
+    prompts::answer(&text, prompt.fields)
+        .ok_or_else(|| "Codex returned invalid structured output.".to_owned())
+}
+
+/// Where an API is reached and the key to it.
+pub(super) struct Api<'a> {
+    pub kind: GeneratorKind,
+    pub base_url: &'a str,
+    pub key: &'a str,
+    /// Names it in errors.
+    pub label: &'a str,
+}
+
+/// Whether `url` names this computer.
+pub(super) fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The base URL without a trailing slash. Only `https`, or `http` to this
+/// computer; no sign-in, query or fragment in the address.
+pub(super) fn base_url(url: &str) -> Result<String, String> {
+    let url = url.trim().trim_end_matches('/');
+    let refused = || {
+        Err("Enter a base URL that starts with https://, or http:// for this computer.".to_owned())
+    };
+    if url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || url.contains(['?', '#', '"', '\\'])
+    {
+        return refused();
+    }
+    let (secure, rest) = match url.split_once("://") {
+        Some(("https", rest)) => (true, rest),
+        Some(("http", rest)) => (false, rest),
+        _ => return refused(),
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        _ => authority,
+    };
+    let bracketed = host.starts_with('[') && host.ends_with(']');
+    if host.is_empty() || authority.contains('@') || (host.contains(':') && !bracketed) {
+        return refused();
+    }
+    if !secure && !is_loopback(host) {
+        return refused();
+    }
+    Ok(url.to_owned())
+}
+
+/// A string of a `curl` configuration file.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+impl Api<'_> {
+    /// One request; anything but a 2xx JSON answer becomes a readable error.
+    fn request(
+        &self,
+        root: &Path,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let base = base_url(self.base_url)?;
+        if self.key.chars().any(char::is_control) {
+            return Err("The API key has characters that can't be sent.".to_owned());
+        }
+        let dir = RunDir::new(root)?;
+        let mut config = format!("url = {}\n", quoted(&format!("{base}{path}")));
+        let mut header = |text: String| config.push_str(&format!("header = {}\n", quoted(&text)));
+        match self.kind {
+            GeneratorKind::Anthropic => {
+                header(format!("x-api-key: {}", self.key));
+                header("anthropic-version: 2023-06-01".to_owned());
+            }
+            _ if !self.key.is_empty() => header(format!("Authorization: Bearer {}", self.key)),
+            _ => {}
+        }
+        if let Some(body) = body {
+            header("content-type: application/json".to_owned());
+            let file = dir.write("body.json", &body.to_string())?;
+            config.push_str(&format!(
+                "data-binary = {}\n",
+                quoted(&format!("@{}", file.display()))
+            ));
+        }
+        let secure = base.starts_with("https://");
+        let mut command = Command::new(if Path::new("/usr/bin/curl").is_file() {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        });
+        // `-q` first: no user curlrc. Redirects are never followed.
+        command.args(["-q", "--silent", "--globoff", "--config", "-"]);
+        command.args(["--proto", if secure { "=https" } else { "=http" }]);
+        command.args(["--noproxy", "localhost,127.0.0.1,::1"]);
+        command.args(["--max-time", &timeout.as_secs().max(1).to_string()]);
+        command.args(["--max-filesize", &OUTPUT_BYTES.to_string()]);
+        command.args(["--write-out", "\n%{http_code}"]);
+        let label = self.label;
+        let out = run(label, &mut command, Some(config.into_bytes()), timeout)?;
+        if !out.status.success() {
+            return Err(format!(
+                "Couldn't reach {label}. Check the base URL and your connection."
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
+        let reply: Option<Value> = serde_json::from_str(body).ok();
+        let status: u16 = status.trim().parse().unwrap_or(0);
+        if !(200..300).contains(&status) {
+            let reason = match status {
+                401 | 403 => "rejected the API key".to_owned(),
+                404 => "couldn't find that model or endpoint".to_owned(),
+                429 => "is rate-limiting requests".to_owned(),
+                _ => format!("returned HTTP {status}"),
+            };
+            let mut said = reply
+                .as_ref()
+                .and_then(|r| r["error"]["message"].as_str())
+                .map(brief)
+                .unwrap_or_default();
+            // Some APIs quote the key back.
+            if !self.key.is_empty() {
+                said = said.replace(self.key, "***");
+            }
+            return Err(match said.is_empty() {
+                true => format!("{label} {reason}."),
+                false => format!("{label} {reason}: {said}"),
+            });
+        }
+        reply.ok_or_else(|| format!("{label} returned a reply Tempa couldn't read."))
+    }
+
+    /// The text the model answers `prompt` with.
+    pub(super) fn generate(
+        &self,
+        root: &Path,
+        model: &str,
+        prompt: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let label = self.label;
+        let messages = json!([{ "role": "user", "content": prompt }]);
+        let (text, cut) = if self.kind == GeneratorKind::Anthropic {
+            let body = json!({ "model": model, "max_tokens": 8192, "messages": messages });
+            let reply = self.request(root, "/messages", Some(&body), timeout)?;
+            let text: String = reply["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect();
+            (text, reply["stop_reason"] == "max_tokens")
+        } else {
+            let body = json!({ "model": model, "messages": messages });
+            let reply = self.request(root, "/chat/completions", Some(&body), timeout)?;
+            let choice = &reply["choices"][0];
+            let text = choice["message"]["content"].as_str().unwrap_or_default();
+            (text.to_owned(), choice["finish_reason"] == "length")
+        };
+        if cut {
+            return Err(format!("{label} reached its output limit."));
+        }
+        match text.trim() {
+            "" => Err(format!("{label} returned no text.")),
+            text => Ok(text.to_owned()),
+        }
+    }
+
+    /// The models the key can use, sorted.
+    // shortcut: one page of up to 1000 models; page when an API lists more.
+    pub(super) fn models(&self, root: &Path) -> Result<Vec<String>, String> {
+        let path = match self.kind {
+            GeneratorKind::Anthropic => "/models?limit=1000",
+            _ => "/models",
+        };
+        let reply = self.request(root, path, None, MODELS_TIMEOUT)?;
+        let mut models: Vec<String> = reply["data"]
+            .as_array()
+            .ok_or_else(|| format!("{} returned a reply Tempa couldn't read.", self.label))?
+            .iter()
+            .filter_map(|entry| entry["id"].as_str().map(str::trim))
+            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+            .take(1000)
+            .map(str::to_owned)
+            .collect();
+        models.sort();
+        models.dedup();
+        Ok(models)
+    }
+}
