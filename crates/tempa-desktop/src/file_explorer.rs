@@ -99,6 +99,8 @@ pub struct FileExplorerView {
     remembered: HashMap<PathBuf, HashSet<String>>,
     /// Listing per directory (`""` is the root), filled on first expand.
     listings: Listings,
+    /// The tree laid out as rows, until something in it changes.
+    flat: Option<tree::FlatRows>,
     tree_scroll: UniformListScrollHandle,
     /// The row to scroll to once its folder is listed.
     reveal: Option<String>,
@@ -165,6 +167,7 @@ impl FileExplorerView {
             cx.subscribe_in(&filter, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = state.read(cx).value().to_string();
+                    this.rows_changed();
                     this.refresh_matches(cx);
                     cx.notify();
                 }
@@ -188,6 +191,7 @@ impl FileExplorerView {
             expanded: HashSet::new(),
             remembered: HashMap::new(),
             listings: HashMap::new(),
+            flat: None,
             tree_scroll: UniformListScrollHandle::new(),
             reveal: None,
             filter,
@@ -240,6 +244,7 @@ impl FileExplorerView {
         self.changes = change_map(&changes);
         self.reveal = None;
         self.matches.clear();
+        self.rows_changed();
         self.selected = None;
         self.preview = None;
         self.preview_revision += 1;
@@ -309,6 +314,7 @@ impl FileExplorerView {
         let query = self.query.trim().to_string();
         if query.is_empty() {
             self.matches.clear();
+            self.rows_changed();
             self.searching = false;
             self._search_task = Task::ready(());
             return;
@@ -322,6 +328,7 @@ impl FileExplorerView {
             let _ = this.update(cx, |this, cx| {
                 if this.search_revision == revision {
                     this.matches = matches;
+                    this.rows_changed();
                     this.searching = false;
                     cx.notify();
                 }
@@ -817,6 +824,7 @@ impl FileExplorerView {
                 for part in parents {
                     dir = join_rel(&dir, part);
                     self.expanded.insert(dir.clone());
+                    self.rows_changed();
                 }
                 match renamed {
                     Some(from) => self.follow_rename(from, rel, window, cx),
@@ -847,6 +855,7 @@ impl FileExplorerView {
         let open: Vec<String> = self.expanded.iter().filter_map(|dir| moved(dir)).collect();
         self.expanded.retain(|dir| moved(dir).is_none());
         self.expanded.extend(open);
+        self.rows_changed();
         if let Some(path) = self.selected.as_deref().and_then(moved) {
             self.select_file(&path, window, cx);
         }

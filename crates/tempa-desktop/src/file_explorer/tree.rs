@@ -267,8 +267,23 @@ pub(super) fn match_tree(matches: &[Entry]) -> (Listings, HashSet<String>) {
     (listings, open)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a tree was laid out into rows on this thread.
+    static FLATTENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows kept between frames: laying out a large tree takes longer than a frame.
+pub(super) struct FlatRows {
+    pub rows: Rc<Vec<Row>>,
+    /// Every folder on show that git does not ignore is open.
+    all_open: bool,
+}
+
 /// The rows of the open tree.
 pub(super) fn flatten(listings: &Listings, expanded: &HashSet<String>) -> Vec<Row> {
+    #[cfg(test)]
+    FLATTENED.set(FLATTENED.get() + 1);
     let mut rows = Vec::new();
     push_rows(listings, expanded, "", 0, &mut rows);
     rows
@@ -341,6 +356,7 @@ impl FileExplorerView {
     /// Lists `rels` in the background. What a folder held stays on screen until the new
     /// answer is in, and an answer for another root is dropped.
     pub(super) fn load_dirs(&mut self, rels: Vec<String>, cx: &mut Context<Self>) {
+        self.rows_changed();
         for rel in &rels {
             self.listings.entry(rel.clone()).or_insert(Listing::Loading);
         }
@@ -364,6 +380,7 @@ impl FileExplorerView {
         if self.root != root {
             return;
         }
+        self.rows_changed();
         for (rel, entries) in listed {
             let listing = match entries {
                 Ok(entries) => Listing::Ready(entries),
@@ -388,6 +405,7 @@ impl FileExplorerView {
         let Some(deepest) = chain.last() else {
             return;
         };
+        self.rows_changed();
         if self.expanded.contains(deepest) {
             for rel in chain {
                 self.expanded.remove(rel);
@@ -404,6 +422,7 @@ impl FileExplorerView {
         if Path::new(rel).is_absolute() {
             return;
         }
+        self.rows_changed();
         let missing: Vec<String> = rel
             .match_indices('/')
             .map(|(end, _)| rel[..end].to_string())
@@ -414,18 +433,9 @@ impl FileExplorerView {
         }
     }
 
-    fn all_expanded(&self) -> bool {
-        let mut any = false;
-        let all = flatten(&self.listings, &self.expanded)
-            .iter()
-            .filter(|row| row.entry.is_dir && !row.entry.ignored)
-            .inspect(|_| any = true)
-            .all(|row| row.open);
-        any && all
-    }
-
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        if self.all_expanded() {
+        if self.flat_rows().1 {
+            self.rows_changed();
             self.expanded.clear();
             cx.notify();
             return;
@@ -449,13 +459,34 @@ impl FileExplorerView {
         .detach();
     }
 
-    /// The rows to draw: the matches of the search, or the open tree.
-    pub(super) fn rows(&self) -> Vec<Row> {
-        if self.query.trim().is_empty() {
-            return flatten(&self.listings, &self.expanded);
+    /// What the last layout of the rows is made of has changed.
+    pub(super) fn rows_changed(&mut self) {
+        self.flat = None;
+    }
+
+    /// The rows to draw, the matches of the search or the open tree, and whether every
+    /// folder of the tree is open.
+    pub(super) fn flat_rows(&mut self) -> (Rc<Vec<Row>>, bool) {
+        if self.flat.is_none() {
+            let open_tree = flatten(&self.listings, &self.expanded);
+            let mut folders = open_tree
+                .iter()
+                .filter(|row| row.entry.is_dir && !row.entry.ignored)
+                .peekable();
+            let all_open = folders.peek().is_some() && folders.all(|row| row.open);
+            let rows = if self.query.trim().is_empty() {
+                open_tree
+            } else {
+                let (listings, open) = match_tree(&self.matches);
+                flatten(&listings, &open)
+            };
+            self.flat = Some(FlatRows {
+                rows: Rc::new(rows),
+                all_open,
+            });
         }
-        let (listings, open) = match_tree(&self.matches);
-        flatten(&listings, &open)
+        let flat = self.flat.as_ref().expect("laid out above");
+        (flat.rows.clone(), flat.all_open)
     }
 
     fn render_row(&self, row: &Row, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -621,7 +652,7 @@ impl FileExplorerView {
     pub(super) fn render_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let filtering = !self.query.trim().is_empty();
-        let rows = Rc::new(self.rows());
+        let (rows, collapses) = self.flat_rows();
         if let Some(rel) = self.reveal.as_ref()
             && let Some(ix) = rows.iter().position(|row| &row.entry.rel == rel)
         {
@@ -637,7 +668,6 @@ impl FileExplorerView {
             _ => None,
         };
         let no_match = filtering && !self.searching && rows.is_empty();
-        let collapses = self.all_expanded();
         let toggle_label = if collapses {
             "Collapse all folders"
         } else {
@@ -857,6 +887,48 @@ mod tests {
             .map(|(rel, _)| rel)
             .collect();
         assert_eq!(all, ["", "src"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_rows_are_laid_out_once_per_change(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = folder(&["sub/a.rs", "sub/b.rs", "c.txt"]);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        let mut draw = || {
+            cx.update_window(handle.into(), |_, window, app| {
+                view.update(app, |_, cx| cx.notify());
+                window.render_frame(app);
+            })
+            .unwrap();
+        };
+        draw();
+        let laid_out = FLATTENED.get();
+        draw();
+        draw();
+        assert_eq!(FLATTENED.get(), laid_out, "a frame reuses the rows");
+        cx.update_window(handle.into(), |_, window, app| {
+            window.click("file-row-sub", app)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(
+                window.try_find("file-row-sub/a.rs").is_some(),
+                "and follows"
+            );
+        })
+        .unwrap();
+        assert!(FLATTENED.get() > laid_out);
     }
 
     #[test]

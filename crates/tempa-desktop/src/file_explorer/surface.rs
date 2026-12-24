@@ -387,6 +387,7 @@ impl FileExplorerView {
         }
         self.open_ancestors(rel, cx);
         self.expanded.insert(rel.to_string());
+        self.rows_changed();
         self.load_dirs(vec![rel.to_string()], cx);
         self.reveal = Some(rel.to_string());
         if !self.chrome.prefs.explorer_open {
