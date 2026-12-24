@@ -456,53 +456,68 @@ impl SettingsView {
         .detach();
     }
 
-    /// Picks the provider to override and loads its saved override into the form.
-    fn select_override_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self
+    /// The saved binary path and arguments of provider `id`, as the form
+    /// writes them.
+    pub(super) fn saved_override(&self, id: &str) -> (String, String) {
+        let saved = self
             .settings
             .provider_overrides
             .iter()
-            .find(|o| o.provider_id == id)
-            .cloned();
-        let path = existing
-            .as_ref()
-            .and_then(|o| o.binary_path.clone())
-            .unwrap_or_default();
-        let args = existing.map(|o| o.extra_args.join(" ")).unwrap_or_default();
-        self.override_provider = Some(id.to_owned());
-        self.override_path
+            .find(|o| o.provider_id == id);
+        (
+            saved
+                .and_then(|o| o.binary_path.clone())
+                .unwrap_or_default(),
+            saved.map(|o| o.extra_args.join(" ")).unwrap_or_default(),
+        )
+    }
+
+    /// Picks the provider to override and loads its saved override into the form.
+    fn select_override_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, args) = self.saved_override(id);
+        self.instance.override_provider = Some(id.to_owned());
+        self.instance.loaded.path.clone_from(&path);
+        self.instance.loaded.args.clone_from(&args);
+        self.instance
+            .override_path
             .update(cx, |s, cx| s.set_value(path, window, cx));
-        self.override_args
+        self.instance
+            .override_args
             .update(cx, |s, cx| s.set_value(args, window, cx));
         cx.notify();
     }
 
     /// Saves the override form for the selected provider; `reset` removes it.
-    fn save_override(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.override_provider.clone() else {
+    pub(super) fn save_override(
+        &mut self,
+        reset: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.instance.override_provider.clone() else {
             self.notice = Some("Select a provider first.".into());
             cx.notify();
             return;
         };
-        let path = read_text(&self.override_path, cx);
-        let extra_args: Vec<String> = read_text(&self.override_args, cx)
+        self.catch_up(window, cx);
+        let path = read_text(&self.instance.override_path, cx);
+        let extra_args: Vec<String> = read_text(&self.instance.override_args, cx)
             .split_whitespace()
             .map(str::to_owned)
             .collect();
         self.settings
             .provider_overrides
             .retain(|o| o.provider_id != id);
-        if reset {
-            clear_input(&self.override_path.clone(), window, cx);
-            clear_input(&self.override_args.clone(), window, cx);
-        } else if !path.is_empty() || !extra_args.is_empty() {
+        if !reset && (!path.is_empty() || !extra_args.is_empty()) {
             self.settings.provider_overrides.push(ProviderOverride {
-                provider_id: id,
+                provider_id: id.clone(),
                 binary_path: (!path.is_empty()).then_some(path),
                 extra_args,
             });
         }
-        self.save_settings(cx);
+        if self.try_save_settings(cx) {
+            self.select_override_provider(&id, window, cx);
+        }
         self.refresh_agents();
         self.probe_all_auth(cx);
         cx.emit(SettingsEvent::ProvidersChanged);

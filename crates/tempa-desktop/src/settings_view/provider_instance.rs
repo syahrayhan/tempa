@@ -103,52 +103,126 @@ impl VarRows {
     }
 }
 
-/// The per-agent forms of the picked provider.
+/// The forms of one provider. While another one is shown, unsaved ones are kept
+/// aside with what was typed, secrets included: in memory only.
 pub(super) struct ProviderInstancePanel {
-    provider: Option<String>,
+    pub(super) provider: Option<String>,
+    pub(super) override_provider: Option<String>,
+    pub(super) override_path: Entity<InputState>,
+    pub(super) override_args: Entity<InputState>,
     pub(super) env: VarRows,
     model: Entity<InputState>,
     compact: Entity<InputState>,
+    pub(super) loaded: Loaded,
+}
+
+/// The saved values the forms were loaded with: "edited" is measured against
+/// these, not against what is saved now.
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub(super) path: String,
+    pub(super) args: String,
+    env: Vec<EnvVar>,
+    compact: String,
+}
+
+/// Moves an input the user left alone to what is saved now.
+fn follow(
+    input: &Entity<InputState>,
+    loaded: &mut String,
+    saved: String,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    if *loaded == saved {
+        return;
+    }
+    if read_text(input, cx) == loaded.trim() {
+        input.update(cx, |state, cx| state.set_value(saved.clone(), window, cx));
+    }
+    *loaded = saved;
 }
 
 impl ProviderInstancePanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
             provider: None,
+            override_provider: None,
+            override_path: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Binary path (blank = default)")),
+            override_args: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Extra args (e.g. --verbose)")),
             env: VarRows::default(),
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
             compact: cx.new(|cx| InputState::new(window, cx).placeholder("Agent default")),
+            loaded: Loaded::default(),
         }
     }
 }
 
 impl ProviderInstancePanel {
+    /// Whether the binary path or the arguments were edited and not saved.
+    fn override_typed(&self, cx: &App) -> bool {
+        self.override_provider.is_some()
+            && (read_text(&self.override_path, cx) != self.loaded.path.trim()
+                || !read_text(&self.override_args, cx)
+                    .split_whitespace()
+                    .eq(self.loaded.args.split_whitespace()))
+    }
+
     /// Whether a form holds something that is not saved yet.
-    pub(super) fn typed(&self, settings: &AppSettings, cx: &App) -> bool {
-        if !read_text(&self.model, cx).is_empty() {
-            return true;
-        }
-        let Some(provider) = &self.provider else {
-            return false;
-        };
+    pub(super) fn typed(&self, cx: &App) -> bool {
         let parts = |vars: &[EnvVar]| -> Vec<(String, String, bool)> {
             vars.iter()
                 .map(|v| (v.name.clone(), v.value.clone(), v.sensitive))
                 .collect()
         };
-        let saved = settings.provider_env.get(provider);
-        let window = settings
-            .claude_auto_compact_window
-            .map(|w| w.to_string())
-            .unwrap_or_default();
-        parts(&self.env.read(cx)) != parts(saved.map_or(&[], Vec::as_slice))
-            || read_text(&self.compact, cx) != window
+        self.override_typed(cx)
+            || self.provider.is_some()
+                && (!read_text(&self.model, cx).is_empty()
+                    || parts(&self.env.read(cx)) != parts(&self.loaded.env)
+                    || read_text(&self.compact, cx) != self.loaded.compact)
     }
 }
 
 impl VarRows {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Brings in what was saved elsewhere since the rows were loaded. A row the
+    /// user left alone follows it, an edited or added one stays as typed, and
+    /// what the user removed stays removed.
+    fn rebase(
+        &mut self,
+        loaded: &[EnvVar],
+        saved: &[EnvVar],
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let find = |vars: &'_ [EnvVar], name: &str| vars.iter().position(|v| v.name == name);
+        let mut names = HashSet::new();
+        let mut rows = Vec::new();
+        for row in std::mem::take(&mut self.0) {
+            let name = row.name.read(cx).value().trim().to_owned();
+            names.insert(name.clone());
+            let untouched = find(loaded, &name).map(|ix| &loaded[ix]).filter(|old| {
+                old.value == row.value.read(cx).value().as_ref() && old.sensitive == row.sensitive
+            });
+            match (untouched, find(saved, &name).map(|ix| &saved[ix])) {
+                (Some(old), Some(new)) if old != new => {
+                    rows.push(VarRow::new(new, true, window, cx));
+                }
+                (Some(_), None) => {}
+                _ => rows.push(row),
+            }
+        }
+        for new in saved {
+            if find(loaded, &new.name).is_none() && !names.contains(&new.name) {
+                rows.push(VarRow::new(new, true, window, cx));
+            }
+        }
+        self.0 = rows;
     }
 }
 
@@ -277,6 +351,16 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn saved_env(&self, provider: &str) -> Vec<EnvVar> {
+        let saved = self.settings.provider_env.get(provider);
+        saved.cloned().unwrap_or_default()
+    }
+
+    fn saved_compact(&self) -> String {
+        let window = self.settings.claude_auto_compact_window;
+        window.map(|w| w.to_string()).unwrap_or_default()
+    }
+
     /// Loads the saved values of `provider` into the form.
     pub(super) fn select_instance(
         &mut self,
@@ -284,23 +368,76 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vars = self
-            .settings
-            .provider_env
-            .get(provider)
-            .cloned()
-            .unwrap_or_default();
+        let vars = self.saved_env(provider);
         self.instance.env = VarRows::new(&vars, true, window, cx);
+        self.instance.loaded.env = vars;
         self.instance.provider = Some(provider.to_owned());
-        let window_text = self
-            .settings
-            .claude_auto_compact_window
-            .map(|w| w.to_string())
-            .unwrap_or_default();
+        let compact = self.saved_compact();
+        self.instance.loaded.compact.clone_from(&compact);
         self.instance
             .compact
-            .update(cx, |s, cx| s.set_value(window_text, window, cx));
+            .update(cx, |s, cx| s.set_value(compact, window, cx));
         cx.notify();
+    }
+
+    /// Shows the variables of `provider` as just saved.
+    fn reload_env(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.instance.provider.as_deref() != Some(provider) {
+            return;
+        }
+        let vars = self.saved_env(provider);
+        self.instance.env = VarRows::new(&vars, true, window, cx);
+        self.instance.loaded.env = vars;
+    }
+
+    /// Takes what was saved elsewhere into the settings and the forms the user
+    /// did not edit, so that a save here does not put old values back.
+    pub(super) fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(latest) = self.engine.settings() {
+            self.settings =
+                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &latest);
+            self.saved_settings = latest;
+        }
+        self.rebase_forms(window, cx);
+    }
+
+    /// Moves the shown forms from the values they were loaded with to the
+    /// settings as they are now, keeping what the user typed.
+    pub(super) fn rebase_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.instance.override_provider.clone() {
+            let (path, args) = self.saved_override(&id);
+            let forms = &mut self.instance;
+            follow(
+                &forms.override_path,
+                &mut forms.loaded.path,
+                path,
+                window,
+                cx,
+            );
+            follow(
+                &forms.override_args,
+                &mut forms.loaded.args,
+                args,
+                window,
+                cx,
+            );
+        }
+        if let Some(id) = self.instance.provider.clone() {
+            let saved = self.saved_env(&id);
+            let compact = self.saved_compact();
+            let forms = &mut self.instance;
+            if forms.loaded.env != saved {
+                forms.env.rebase(&forms.loaded.env, &saved, window, cx);
+                forms.loaded.env = saved;
+            }
+            follow(
+                &forms.compact,
+                &mut forms.loaded.compact,
+                compact,
+                window,
+                cx,
+            );
+        }
     }
 
     /// Takes over what an engine call already saved, so this view and the chat
@@ -322,6 +459,7 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
+        self.catch_up(window, cx);
         let rows = self.instance.env.read(cx);
         let engine = self.engine.clone();
         let id = provider.clone();
@@ -338,9 +476,7 @@ impl SettingsView {
                         this.probe_provider(&provider, cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
-                        if this.instance.provider.as_deref() == Some(provider.as_str()) {
-                            this.select_instance(&provider, window, cx);
-                        }
+                        this.reload_env(&provider, window, cx);
                     }
                     Err(error) => {
                         this.status = None;
@@ -364,6 +500,7 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
+        self.catch_up(window, cx);
         let mut models = self
             .settings
             .custom_models
@@ -455,27 +592,33 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn save_compact_window(&mut self, cx: &mut Context<Self>) {
+    fn save_compact_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up(window, cx);
         let typed = self
             .instance
             .compact
             .read(cx)
             .value()
             .replace([',', '_', ' '], "");
-        let window = match typed.as_str() {
+        let tokens = match typed.as_str() {
             "" => Ok(None),
             text => text.parse().map(Some),
         };
-        let result = match window {
-            Ok(window) => self.engine.set_claude_auto_compact_window(window),
+        let result = match tokens {
+            Ok(tokens) => self.engine.set_claude_auto_compact_window(tokens),
             Err(_) => Err(tempa_engine::Error::Invalid(
                 "Enter the window as a number of tokens.".into(),
             )),
         };
         match result {
             Ok(saved) => {
-                let window = saved.claude_auto_compact_window;
-                self.adopt_saved(|s| s.claude_auto_compact_window = window, cx);
+                let tokens = saved.claude_auto_compact_window;
+                self.adopt_saved(|s| s.claude_auto_compact_window = tokens, cx);
+                let text = self.saved_compact();
+                self.instance.loaded.compact.clone_from(&text);
+                self.instance
+                    .compact
+                    .update(cx, |s, cx| s.set_value(text, window, cx));
                 self.notice = None;
                 self.status = Some("Auto-compact saved. New agent sessions use it.".into());
             }
@@ -504,7 +647,9 @@ impl SettingsView {
                     .outline()
                     .small()
                     .label("Save window")
-                    .on_click(cx.listener(|this, _, _, cx| this.save_compact_window(cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_compact_window(window, cx)),
+                    ),
             );
         setting_row(
             look,
@@ -602,6 +747,7 @@ impl SettingsView {
 mod tests {
     use super::*;
     use gpui_kit::{base::Root, px, size};
+    use tempa_engine::Engine;
 
     #[gpui_kit::test]
     fn a_sensitive_row_is_saved_without_its_value(cx: &mut gpui_kit::TestAppContext) {
@@ -639,5 +785,96 @@ mod tests {
             assert_eq!(this.instance.env.read(app)[0].value, "");
         })
         .unwrap();
+    }
+
+    /// Settings on `provider`'s page, with no vendor CLI probed.
+    fn on_page(
+        provider: &str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Engine,
+        Entity<SettingsView>,
+        gpui_kit::AnyWindowHandle,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1200.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.refresh_agents();
+                this.show_provider(provider, cx);
+                this.sync_provider_page(window, cx);
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        (data, engine, view.unwrap(), frame.into())
+    }
+
+    fn plain(name: &str) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            value: "1".into(),
+            ..EnvVar::default()
+        }
+    }
+
+    fn names(vars: &[EnvVar]) -> Vec<&str> {
+        let mut names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_form_does_not_delete_what_was_saved_elsewhere(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        engine
+            .set_provider_env("codex", vec![plain("THEIRS")])
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                // Kept for other text: the untouched forms show the new values.
+                this.resume(None, false, window, cx);
+                this.sync_provider_page(window, cx);
+                assert_eq!(names(&this.instance.env.read(cx)), ["THEIRS"]);
+                assert!(!this.instance.typed(cx));
+
+                // The user drops one row and adds one; another window adds more.
+                this.instance.env = VarRows::new(&[plain("MINE")], false, window, cx);
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+            });
+        })
+        .unwrap();
+        engine
+            .set_provider_env("codex", vec![plain("THEIRS"), plain("LATER")])
+            .unwrap();
+        engine
+            .update_settings(|s| {
+                s.provider_overrides.push(tempa_engine::ProviderOverride {
+                    provider_id: "codex".into(),
+                    binary_path: Some("/opt/theirs".into()),
+                    extra_args: Vec::new(),
+                });
+            })
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.save_instance_env(window, cx);
+                this.save_override(false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved = engine.settings().unwrap();
+        assert_eq!(names(&saved.provider_env["codex"]), ["LATER", "MINE"]);
+        let over = &saved.provider_overrides[0];
+        assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
+        assert_eq!(over.extra_args, ["--mine"]);
     }
 }

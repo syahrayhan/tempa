@@ -20,12 +20,12 @@ const ADD: &str = "add-provider";
 pub(in crate::settings_view) struct ProviderPage {
     /// An agent id or [`ADD`]; `None` is the first row.
     picked: Option<String>,
-    /// The agent whose saved values the forms hold.
+    /// The agent whose forms are shown.
     loaded: Option<String>,
-    rows: HashMap<String, FocusHandle>,
-    narrow: Rc<Cell<bool>>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
+    rows: HashMap<String, FocusHandle>,
+    narrow: Rc<Cell<bool>>,
     viewport_h: f32,
     list_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
@@ -160,8 +160,8 @@ impl SettingsView {
         }
     }
 
-    /// Before the page draws: a focus handle per row, and the saved values of
-    /// the shown agent in the forms.
+    /// Before the page draws: a focus handle per row, and the forms of the
+    /// shown agent.
     pub(in crate::settings_view) fn sync_provider_page(
         &mut self,
         window: &mut Window,
@@ -175,7 +175,11 @@ impl SettingsView {
                 .or_insert_with(|| cx.focus_handle());
         }
         let shown = self.shown_id();
-        if shown == ADD || self.page.loaded.as_ref() == Some(&shown) {
+        let agent = (shown != ADD).then_some(&shown);
+        if self.page.loaded.as_ref() == agent {
+            return;
+        }
+        if shown == ADD {
             return;
         }
         if self
@@ -185,28 +189,10 @@ impl SettingsView {
         {
             self.select_override_provider(&shown, window, cx);
         } else {
-            self.override_provider = None;
+            self.instance.override_provider = None;
         }
         self.select_instance(&shown, window, cx);
         self.page.loaded = Some(shown);
-    }
-
-    /// Whether the binary path or the arguments were edited and not saved.
-    pub(in crate::settings_view) fn override_typed(&self, cx: &App) -> bool {
-        let Some(id) = &self.override_provider else {
-            return false;
-        };
-        let saved = self
-            .settings
-            .provider_overrides
-            .iter()
-            .find(|o| &o.provider_id == id);
-        let path = saved.and_then(|o| o.binary_path.as_deref());
-        let args = saved.map_or(&[][..], |o| &o.extra_args);
-        read_text(&self.override_path, cx) != path.unwrap_or_default().trim()
-            || !read_text(&self.override_args, cx)
-                .split_whitespace()
-                .eq(args.iter().map(String::as_str))
     }
 
     /// The one status line of an agent.
@@ -656,13 +642,13 @@ impl SettingsView {
                 look,
                 "Binary path",
                 Some("Path to the agent's program. Leave empty to use the one on PATH.".into()),
-                field(&self.override_path, "Binary path"),
+                field(&self.instance.override_path, "Binary path"),
             ));
             rows.push(setting_row(
                 look,
                 "Launch arguments",
                 Some("Extra arguments the agent starts with.".into()),
-                field(&self.override_args, "Launch arguments"),
+                field(&self.instance.override_args, "Launch arguments"),
             ));
             rows.push(
                 h_flex()
@@ -946,7 +932,6 @@ impl SettingsView {
         });
         // A sign-in the detail pane does not show: a shell, a registry agent,
         // or a provider that is not the picked one.
-        let shown = self.shown_id();
         let in_detail = self
             .auth_terminal_target
             .as_ref()
@@ -1209,6 +1194,16 @@ mod tests {
         }
     }
 
+    fn show(
+        view: &Entity<SettingsView>,
+        id: &str,
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| view.update(app, |this, cx| this.show_provider(id, cx)));
+        frame(window, cx, |_, _| {});
+    }
+
     #[gpui_kit::test]
     fn a_search_result_reaches_its_section_on_a_narrow_page(cx: &mut TestAppContext) {
         let (_data, view, window) = page_sized(900., 600., cx);
@@ -1223,16 +1218,6 @@ mod tests {
         frame(window, cx, |w, _| {
             assert!(w.find("compact-window-save").visible());
         });
-    }
-
-    fn show(
-        view: &Entity<SettingsView>,
-        id: &str,
-        window: AnyWindowHandle,
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|app| view.update(app, |this, cx| this.show_provider(id, cx)));
-        frame(window, cx, |_, _| {});
     }
 
     #[gpui_kit::test]
@@ -1278,16 +1263,19 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, cx| {
                 assert!(!this.unfinished(cx));
-                let provider_id = this.override_provider.clone().unwrap();
+                let provider_id = this.instance.override_provider.clone().unwrap();
                 this.settings.provider_overrides.push(ProviderOverride {
                     provider_id,
                     binary_path: None,
                     extra_args: vec!["-a".into(), "-b".into()],
                 });
-                this.override_args
+                this.rebase_forms(w, cx);
+                this.instance
+                    .override_args
                     .update(cx, |s, cx| s.set_value("-a   -b", w, cx));
                 assert!(!this.unfinished(cx), "spacing is not an edit");
-                this.override_path
+                this.instance
+                    .override_path
                     .update(cx, |s, cx| s.set_value("/opt/codex", w, cx));
                 assert!(this.unfinished(cx));
             });

@@ -452,9 +452,7 @@ pub struct SettingsView {
     new_program: Entity<InputState>,
     new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
-    override_provider: Option<String>,
-    override_path: Entity<InputState>,
-    override_args: Entity<InputState>,
+    /// The forms of the shown provider.
     instance: provider_instance::ProviderInstancePanel,
     /// Which provider the Providers page shows.
     page: providers::ProviderPage,
@@ -614,8 +612,6 @@ impl SettingsView {
                 .placeholder("One argument per line, e.g.\n--profile\nacp")
         });
         let new_model = new_input(window, cx, "Default model (default)", "");
-        let override_path = new_input(window, cx, "Binary path (blank = default)", "");
-        let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
         let auth_code_input = new_input(window, cx, "Paste verification code or callback URL…", "");
         let auth_code_enter = cx.subscribe_in(
             &auth_code_input,
@@ -735,9 +731,6 @@ impl SettingsView {
             new_program,
             new_args,
             new_model,
-            override_provider: None,
-            override_path,
-            override_args,
             instance: provider_instance::ProviderInstancePanel::new(window, cx),
             page: Default::default(),
             auth_terminal: None,

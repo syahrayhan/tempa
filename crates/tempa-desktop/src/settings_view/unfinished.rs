@@ -23,7 +23,7 @@ impl SettingsView {
                 .values()
                 .any(|state| matches!(state, SignIn::Loading | SignIn::Waiting(_)));
         // These forms hold saved values: only a change counts.
-        let edited = self.override_typed(cx) || self.instance.typed(settings, cx);
+        let edited = self.instance.typed(cx);
         let typed = [
             &self.new_label,
             &self.new_program,
@@ -65,11 +65,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(latest) = self.engine.settings() {
-            self.settings =
-                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &latest);
-            self.saved_settings = latest;
-        }
+        self.catch_up(window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.current_project = current_project;
         self.projects = self.engine.projects().unwrap_or_default();
