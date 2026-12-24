@@ -36,6 +36,13 @@ pub enum Error {
     #[error("nothing to commit")]
     NothingToCommit,
 
+    /// A stopped commit left `HEAD` on a commit that cannot be told to be ours.
+    #[error("Stopped. A new commit is on this branch: {commit}. Check whether it is yours.")]
+    UnprovenCommit {
+        /// The short id and subject of the commit.
+        commit: String,
+    },
+
     /// The host has no pull request with this number, or this account cannot see it.
     #[error("pull request #{0} not found")]
     PrNotFound(u64),

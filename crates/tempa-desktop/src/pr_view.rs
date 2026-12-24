@@ -32,6 +32,7 @@ use tempa_git::{
     RepoId, check_failed,
 };
 
+use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme::{self, Palette};
 
 /// How many open PRs the left pane asks for.
@@ -474,16 +475,28 @@ impl PrView {
         if self.action_busy() {
             return;
         }
+        let busy = git_busy(cx);
+        let worktree = self.worktree.clone();
+        let claimed = worktree.clone();
+        if !busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(claimed.clone())
+        }) {
+            self.status = Some((true, ANOTHER_GIT_STEP.into()));
+            cx.notify();
+            return;
+        }
         self.checking_out = Some(number);
         self.status = None;
         let action = self.action_revision;
-        let worktree = self.worktree.clone();
-        self._action_task = cx.spawn(async move |this, cx| {
+        // Detached: the folder is freed even when this view is gone.
+        cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     tempa_git::checkout_pr(&worktree, number).map_err(|e| e.to_string())
                 })
                 .await;
+            release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
                 if this.action_revision != action {
                     return;
@@ -501,7 +514,8 @@ impl PrView {
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1601,6 +1615,31 @@ fn check_row(ix: usize, check: &PrCheck, palette: &Palette, cx: &mut App) -> Any
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        // No repository, so the checkout itself fails at once.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        let busy = cx.update(git_busy);
+        busy.update(cx, |busy, _| busy.insert(path.clone()));
+        let window = cx.add_window(|window, cx| PrView::new(path.clone(), window, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.checkout(7, cx);
+                assert_eq!(view.status, Some((true, ANOTHER_GIT_STEP.into())));
+                assert_eq!(view.checking_out, None);
+                assert!(busy.read(cx).contains(&path), "the other step keeps it");
+                busy.update(cx, |busy, _| busy.clear());
+                view.checkout(7, cx);
+                assert!(busy.read(cx).contains(&path));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+    }
 
     #[test]
     fn check_states_map_to_tones() {

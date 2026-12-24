@@ -60,7 +60,9 @@ use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
-use crate::review_view::{GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git};
+use crate::review_view::{
+    ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
+};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;

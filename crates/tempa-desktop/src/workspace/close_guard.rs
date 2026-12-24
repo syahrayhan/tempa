@@ -45,17 +45,10 @@ impl Workspace {
             .reviews
             .iter()
             .any(|(_, view)| view.read(cx).has_commit_message(cx));
-        let why = match (running, typed) {
-            (false, false) => return true,
-            (true, false) => {
-                "A git step is still running. It keeps running, but you can't cancel it or see \
-                 its result."
-            }
-            (false, true) => "The commit message you typed will be lost.",
-            (true, true) => {
-                "A git step is still running. It keeps running, but you can't cancel it or see \
-                 its result. The commit message you typed will be lost."
-            }
+        // Elsewhere than macOS, closing the last window quits (see `main.rs`).
+        let quits = !cfg!(target_os = "macos");
+        let Some(why) = close_warning(running, typed, quits) else {
+            return true;
         };
         crate::motion::alert(window, cx, move |alert, _, _| {
             alert
@@ -70,5 +63,48 @@ impl Workspace {
                 })
         });
         false
+    }
+}
+
+/// What closing the window would lose, if anything. `quits` where that ends Tempa, and so
+/// may end a git step with it.
+fn close_warning(running: bool, typed: bool, quits: bool) -> Option<&'static str> {
+    Some(match (running, typed, quits) {
+        (false, false, _) => return None,
+        (false, true, _) => "The commit message you typed will be lost.",
+        (true, false, false) => {
+            "A git step is still running. It keeps running, but you can't cancel it or see its \
+             result."
+        }
+        (true, true, false) => {
+            "A git step is still running. It keeps running, but you can't cancel it or see its \
+             result. The commit message you typed will be lost."
+        }
+        (true, false, true) => {
+            "A git step is still running. Closing the window quits Tempa, so the step may stop \
+             partway and you won't see its result."
+        }
+        (true, true, true) => {
+            "A git step is still running. Closing the window quits Tempa, so the step may stop \
+             partway and you won't see its result. The commit message you typed will be lost."
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::close_warning;
+
+    #[test]
+    fn a_step_is_only_said_to_keep_running_where_tempa_stays_open() {
+        for typed in [false, true] {
+            let stays = close_warning(true, typed, false).unwrap();
+            let quits = close_warning(true, typed, true).unwrap();
+            assert!(stays.contains("keeps running"), "{stays}");
+            assert!(!quits.contains("keeps running"), "{quits}");
+            assert!(quits.contains("quits Tempa"), "{quits}");
+            assert_eq!(quits.contains("commit message"), typed);
+        }
+        assert_eq!(close_warning(false, false, true), None);
     }
 }

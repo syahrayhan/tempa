@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commit and push results stay visible, a failed or cancelled commit is never reported as committed, and what was staged is put back.
 - Commits, pushes and reverts in one folder take turns, also after the window is reopened. Closing the window asks first while a git step runs or a commit message is typed.
 - Review comments stay with their chat and keep the lines they quoted.
+- Rewind, branch switch, pull request checkout and update from base wait for a running git step in the same folder.
+- A failed commit no longer stages the reverse of a commit made meanwhile, and a stopped commit that may have landed says so.
+- Deleting recovered text asks first, and half-written copies can be deleted.
 - "Latest turn" shows the turn of the open chat, and settings no longer reset after a failed read.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
 

@@ -219,6 +219,55 @@ fn a_setting_is_not_saved_over_settings_that_cannot_be_read(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn files_are_not_rewritten_while_git_works_in_the_folder(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let branch = || {
+        let repo = tempa_git::Repo::discover(chats.repo.path()).unwrap();
+        repo.current_branch().unwrap().unwrap()
+    };
+    tempa_git::create_branch(chats.repo.path(), "other", None).unwrap();
+    tempa_git::checkout_branch(chats.repo.path(), "feature").unwrap();
+    let project = chats.engine.projects().unwrap().remove(0);
+    let tree = chats
+        .engine
+        .create_thread(&project.id, "Tree", Isolation::Worktree)
+        .unwrap()
+        .id;
+    let (window, ws) = open_workspace(&chats, cx);
+    let busy = ws.read_with(cx, |ws, _| ws.git_busy.clone());
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            let refused = |ws: &mut Workspace, what: &str| {
+                let notice = ws.notice.take().unwrap_or_default();
+                assert_eq!(notice, ANOTHER_GIT_STEP, "{what}");
+            };
+            for (thread, step) in [(&tree, "update"), (&chats.a, "rewind and checkout")] {
+                ws.open_thread(thread, window, cx);
+                let workdir = ws.open.as_ref().unwrap().workdir.clone();
+                busy.update(cx, |busy, _| busy.insert(workdir));
+                if step == "update" {
+                    ws.update_from_base(window, cx);
+                    refused(ws, step);
+                } else {
+                    ws.rewind_to(&ItemId::generate(), true, window, cx);
+                    refused(ws, "rewind");
+                    ws.checkout("other".into(), cx);
+                    refused(ws, "checkout");
+                }
+                busy.update(cx, |busy, _| busy.clear());
+            }
+            // A free folder is taken for as long as the checkout runs.
+            ws.checkout("other".into(), cx);
+            assert!(busy.read(cx).contains(&ws.open.as_ref().unwrap().workdir));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(branch(), "other");
+    busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+}
+
+#[gpui_kit::test]
 fn closing_the_window_asks_while_something_would_be_lost(cx: &mut TestAppContext) {
     let chats = two_chats();
     let (window, ws) = open_workspace(&chats, cx);
@@ -287,10 +336,77 @@ fn recovered_edits_of_a_missing_file_can_be_copied_and_deleted(cx: &mut TestAppC
         cx.run_until_parked();
     };
     click("notice-recovered", cx);
-    click("recovered-copy-0", cx);
+    click("recovered-copy-00000000000000000001-1-0.txt", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("SECRET=1"));
     assert!(entry.exists());
-    click("recovered-delete-0", cx);
+    click("recovered-delete-00000000000000000001-1-0.txt", cx);
+    assert!(entry.exists(), "the first click only asks");
+    click("recovered-delete-00000000000000000001-1-0.txt", cx);
     assert!(!entry.exists());
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_delete_removes_one_recovered_text(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let dir = chats.data.path().join("recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let [first, second] = [1, 2].map(|n| {
+        let file = dir.join(format!("0000000000000000000{n}-1-0.txt"));
+        std::fs::write(&file, "{\"root\":\"/gone\",\"path\":\"a\"}\ntext").unwrap();
+        file
+    });
+    // Left by a run that died while writing.
+    let part = dir.join("00000000000000000003-1-0.part");
+    std::fs::write(&part, "{\"root\":\"/gone\",\"path\":\".env\"}\nSEC").unwrap();
+    let (window, _) = open_workspace(&chats, cx);
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click("notice-recovered", cx);
+    for _ in 0..2 {
+        click("recovered-delete-00000000000000000001-1-0.txt", cx);
+    }
+    assert!(!first.exists() && second.exists() && part.exists());
+    // The next row is where the first was: one click there only asks.
+    click("recovered-delete-00000000000000000002-1-0.txt", cx);
+    assert!(second.exists());
+    for _ in 0..2 {
+        click("recovered-delete-00000000000000000003-1-0.part", cx);
+    }
+    assert!(!part.exists() && second.exists());
+}
+
+#[gpui_kit::test]
+fn a_half_written_copy_on_its_own_can_still_be_deleted(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let part = chats
+        .data
+        .path()
+        .join("recovery/00000000000000000001-1-0.part");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "SECRET=").unwrap();
+    let (window, ws) = open_workspace(&chats, cx);
+    ws.read_with(cx, |ws, _| {
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("did not finish keeping"), "{notice}");
+    });
+    for id in [
+        "notice-recovered",
+        "recovered-delete-00000000000000000001-1-0.part",
+        "recovered-delete-00000000000000000001-1-0.part",
+    ] {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(!part.exists());
 }

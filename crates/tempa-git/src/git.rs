@@ -383,6 +383,14 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// The tree `HEAD` points at, or `None` for a repository without commits.
+pub(crate) fn head_tree(dir: &Path) -> Result<Option<String>> {
+    let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+        .allow_exit(1)
+        .run()?;
+    Ok((out.code == 0).then(|| out.text()))
+}
+
 /// What the index holds: mode, blob, stage and path of every entry.
 pub(crate) fn index_entries(dir: &Path) -> Result<Vec<u8>> {
     Ok(Git::new(dir, ["ls-files", "--stage", "-z"]).run()?.stdout)
@@ -449,9 +457,10 @@ impl TempIndex {
     }
 
     /// Puts the real index back as it was when this seeded copy was taken, unless it no
-    /// longer holds `left` because someone staged meanwhile. Works under git's own lock, so
-    /// no git command writes it meanwhile or reads half of it.
-    pub fn restore(&self, dir: &Path, left: &[u8]) -> Result<()> {
+    /// longer holds `left` because someone staged meanwhile, or `HEAD` no longer has `tree`
+    /// because someone committed: the old index would then stage the reverse of that commit.
+    /// Works under git's own lock, so no git command writes it meanwhile or reads half of it.
+    pub fn restore(&self, dir: &Path, left: &[u8], tree: Option<&str>) -> Result<()> {
         let mut lock = self.real.clone().into_os_string();
         lock.push(".lock");
         let lock = PathBuf::from(lock);
@@ -461,8 +470,8 @@ impl TempIndex {
             .open(&lock)?;
         let replaced = (|| -> Result<bool> {
             let mut file = file;
-            if index_entries(dir)? != left {
-                log::warn!("the index changed during the commit; leaving it as it is");
+            if head_tree(dir)?.as_deref() != tree || index_entries(dir)? != left {
+                log::warn!("the repository changed during the commit; leaving the index as it is");
                 return Ok(false);
             }
             if !self.path.is_file() {
