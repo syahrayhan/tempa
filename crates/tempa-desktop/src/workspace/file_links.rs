@@ -185,4 +185,46 @@ mod tests {
             assert_eq!(files.read(app).cursor_line("a.txt", app), Some(2));
         });
     }
+
+    #[gpui_kit::test]
+    fn a_file_outside_the_folder_opens_read_only(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = elsewhere.path().join("page.html");
+        std::fs::write(&file, "<p>hello</p>").unwrap();
+        let url = format!("{}:1", file.display());
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_file_link(&url, window, cx));
+            });
+        });
+        step(&|_, _| {});
+        step(&|window, _| {
+            assert!(window.try_find("file-crumbs").is_some(), "the file shows");
+            assert!(
+                window.try_find("file-browser").is_none(),
+                "loads nothing beside it"
+            );
+            assert!(window.try_find("file-explorer-toggle").is_none());
+            assert!(window.try_find("file-edit-save").is_none(), "no editor");
+        });
+        step(&|window, app| {
+            // Source shows the lines, still with no editor.
+            window.click("file-rendered", app);
+        });
+        step(&|_, _| {});
+        step(&|window, _| {
+            assert!(window.try_find("file-edit-save").is_none(), "no editor");
+        });
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "<p>hello</p>");
+    }
 }

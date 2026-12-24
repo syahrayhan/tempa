@@ -513,6 +513,10 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A file outside the folder is read only; it keeps its lines view.
+        if outside(&key.path) {
+            return;
+        }
         if let Some(location) = location {
             // An editor without edits is read again: the file may have changed since.
             if let Some(editor) = self.unwritten_editor(&key, cx) {
@@ -1115,6 +1119,11 @@ fn delete_entry(root: &Path, rel: &str) -> Result<(), String> {
 }
 
 /// Reads at most [`PREVIEW_BYTES`] and [`PREVIEW_LINES`] of `path`.
+/// Whether `rel` names a file that is not in the folder on show.
+fn outside(rel: &str) -> bool {
+    Path::new(rel).is_absolute()
+}
+
 fn read_preview(path: &Path) -> Preview {
     match std::fs::metadata(path) {
         Ok(meta) if !meta.is_file() => return Preview::Failed("Not a regular file".to_string()),

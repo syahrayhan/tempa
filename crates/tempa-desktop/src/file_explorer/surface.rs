@@ -232,7 +232,8 @@ impl FileExplorerView {
             .children(self.render_detached_box(cx))
             .child(body)
             .into_any_element();
-        let split = if self.chrome.prefs.explorer_open {
+        // A file from elsewhere has no place in this folder's tree.
+        let split = if self.chrome.prefs.explorer_open && !outside(rel) {
             let tree = self.render_tree(cx);
             let owner = cx.entity().downgrade();
             h_resizable("file-split")
@@ -275,6 +276,21 @@ impl FileExplorerView {
     }
 
     fn render_crumbs(&self, rel: &str, cx: &mut Context<Self>) -> AnyElement {
+        if outside(rel) {
+            // Its whole path, and no folders to step through.
+            return div()
+                .id("file-crumbs")
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_start()
+                .child(rel.to_string())
+                .test_support()
+                .into_any_element();
+        }
         let root = self
             .root
             .file_name()
@@ -497,7 +513,11 @@ impl FileExplorerView {
             );
         }
         // The preview browser is the macOS web view.
-        if cfg!(target_os = "macos") && matches!(kind, PreviewKind::Html | PreviewKind::Pdf) {
+        // The browser would load what lies beside an HTML file, so only the folder's own.
+        if cfg!(target_os = "macos")
+            && !outside(rel)
+            && matches!(kind, PreviewKind::Html | PreviewKind::Pdf)
+        {
             let file = self.root.join(rel);
             bar = bar.child(
                 icon_button(
@@ -534,6 +554,17 @@ impl FileExplorerView {
                             saved.update(cx, |edit, cx| edit.save(cx))
                         })),
                 );
+        }
+        if outside(rel) {
+            return bar
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Read only"),
+                )
+                .into_any_element();
         }
         let shown = self.chrome.prefs.explorer_open;
         let label = if shown {
@@ -627,7 +658,13 @@ impl FileExplorerView {
         let body = match &self.preview {
             Some(Preview::Text { lines, .. }) => self.render_lines(rel, lines, palette, cx),
             Some(Preview::Binary) => centered("Binary file", palette),
-            Some(Preview::Failed(error)) => centered(&format!("Can't read file: {error}"), palette),
+            Some(Preview::Failed(error)) => v_flex()
+                .child(centered(&format!("Can't read file: {error}"), palette))
+                .child(centered(
+                    &format!("Attempted path: {}", self.root.join(rel).display()),
+                    palette,
+                ))
+                .into_any_element(),
             _ => centered("Loading\u{2026}", palette),
         };
         let wrap = self.chrome.wrap.unwrap_or_else(theme::code_wrap);
