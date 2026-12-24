@@ -806,7 +806,8 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.usage.close();
-        self.agents = self.engine.agents();
+        let before = std::mem::replace(&mut self.agents, self.engine.agents());
+        self.keep_removed(before);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {

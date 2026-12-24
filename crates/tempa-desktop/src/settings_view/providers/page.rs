@@ -1,7 +1,11 @@
 //! Settings → Providers, laid out like T3 Code's: the providers in a list and
 //! the picked one's settings beside it, or under it on a narrow page.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
@@ -22,6 +26,8 @@ pub(in crate::settings_view) struct ProviderPage {
     picked: Option<String>,
     /// The agent whose forms are shown.
     loaded: Option<String>,
+    /// Agents removed elsewhere that keep their row for their unsaved forms.
+    removed: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,
@@ -76,7 +82,22 @@ fn flat_section(look: &Look, group: Group, rows: Vec<AnyElement>) -> AnyElement 
 
 impl SettingsView {
     fn is_builtin(&self, agent: &AgentChoice) -> bool {
-        !agent.offline && !self.custom_providers.iter().any(|c| c.id == agent.id)
+        !agent.offline
+            && !self.page.removed.contains(&agent.id)
+            && !self.custom_providers.iter().any(|c| c.id == agent.id)
+    }
+
+    /// Keeps the row of an agent that another part of the app removed, while
+    /// this view holds forms for it. `before` is the list until now.
+    pub(in crate::settings_view) fn keep_removed(&mut self, before: Vec<AgentChoice>) {
+        self.page.removed.clear();
+        for agent in before {
+            let held = self.page.loaded.as_ref() == Some(&agent.id);
+            if held && !self.agents.iter().any(|a| a.id == agent.id) {
+                self.page.removed.insert(agent.id.clone());
+                self.agents.push(agent);
+            }
+        }
     }
 
     /// The agents in the order of the list: installed first.
@@ -168,6 +189,14 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.page.viewport_h = window.viewport_size().height.into();
+        // A removed agent leaves once nothing typed for it is left.
+        if let Some(id) = self.page.loaded.clone()
+            && self.page.removed.contains(&id)
+            && !self.instance.typed(cx)
+        {
+            self.agents.retain(|a| a.id != id);
+            self.page.removed.remove(&id);
+        }
         for id in self.row_ids() {
             self.page
                 .rows
@@ -176,6 +205,10 @@ impl SettingsView {
         }
         let shown = self.shown_id();
         let agent = (shown != ADD).then_some(&shown);
+        if agent.is_some() {
+            // The order of the list can change; the shown agent must not.
+            self.page.picked = Some(shown.clone());
+        }
         if self.page.loaded.as_ref() == agent {
             return;
         }
@@ -198,6 +231,9 @@ impl SettingsView {
     /// The one status line of an agent.
     fn row_status(&self, agent: &AgentChoice, facts: &AgentFacts) -> (Tone, String) {
         let say = |tone, text: &str| (tone, text.to_owned());
+        if self.page.removed.contains(&agent.id) {
+            return say(Tone::Warning, "Removed");
+        }
         if agent.offline {
             return say(Tone::Neutral, "Works offline");
         }
@@ -985,12 +1021,13 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::provider_instance::VarRows;
     use super::super::super::{ROWS, SettingsTab};
     use super::*;
     use gpui_kit::{
         AnyWindowHandle, Entity, TestAppContext, base::Root, size, test::TestWindowExt as _,
     };
-    use tempa_engine::Engine;
+    use tempa_engine::{Engine, EnvVar};
 
     /// The page with a signed-in Codex, an OpenCode that is not installed and
     /// Claude Code with one account.
@@ -1204,6 +1241,26 @@ mod tests {
         frame(window, cx, |_, _| {});
     }
 
+    fn type_args(
+        view: &Entity<SettingsView>,
+        text: &str,
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+    ) {
+        let text = text.to_owned();
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value(text, w, cx));
+            });
+        });
+    }
+
+    fn typed_args(view: &Entity<SettingsView>, cx: &mut TestAppContext) -> String {
+        cx.update(|app| read_text(&view.read(app).instance.override_args, app))
+    }
+
     #[gpui_kit::test]
     fn a_search_result_reaches_its_section_on_a_narrow_page(cx: &mut TestAppContext) {
         let (_data, view, window) = page_sized(900., 600., cx);
@@ -1217,6 +1274,62 @@ mod tests {
         settle(window, cx);
         frame(window, cx, |w, _| {
             assert!(w.find("compact-window-save").visible());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_shown_provider_stays_when_the_order_changes(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        frame(window, cx, |_, _| {});
+        let first = cx.update(|app| view.read(app).shown_id());
+        assert_ne!(first, "opencode");
+        type_args(&view, "--typed", window, cx);
+        // A late probe finds OpenCode, which then leads the list.
+        cx.update(|app| {
+            view.update(app, |this, cx| {
+                for agent in &mut this.agents {
+                    agent.available = true;
+                }
+                cx.notify();
+            })
+        });
+        frame(window, cx, |_, app| {
+            assert_eq!(view.read(app).row_ids()[0], "opencode");
+            assert_eq!(view.read(app).shown_id(), first);
+        });
+        assert_eq!(typed_args(&view, cx), "--typed");
+    }
+
+    #[gpui_kit::test]
+    fn a_provider_removed_elsewhere_keeps_its_page_while_text_waits(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        show(&view, "mine", window, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                let vars = [EnvVar {
+                    name: "TYPED".into(),
+                    value: "1".into(),
+                    ..EnvVar::default()
+                }];
+                this.instance.env = VarRows::new(&vars, false, w, cx);
+                this.engine.remove_custom_provider("mine").unwrap();
+                this.custom_providers = this.engine.custom_providers().unwrap();
+                this.refresh_agents();
+                cx.notify();
+            });
+        });
+        frame(window, cx, |w, app| {
+            assert_eq!(view.read(app).shown_id(), "mine");
+            assert!(w.find("provider-row-mine").visible());
+            view.update(app, |this, cx| {
+                this.instance.env = VarRows::default();
+                cx.notify();
+            });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, app| {
+            assert_ne!(view.read(app).shown_id(), "mine");
+            assert!(w.try_find("provider-row-mine").is_none());
         });
     }
 
