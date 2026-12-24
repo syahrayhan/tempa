@@ -415,6 +415,75 @@ fn written_text_keeps_no_invisible_or_direction_characters() {
 
 #[cfg(unix)]
 #[test]
+fn text_never_goes_to_another_provider_than_the_chosen_one() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"Never"}"#, "");
+    f.engine
+        .update_settings(|s| s.default_provider_id = Some("codex".into()))
+        .unwrap();
+    // The chat's agent cannot write; the default one is not asked for it.
+    let demo = f.chat("tempa-demo", Isolation::ProjectRoot);
+    assert_eq!(f.engine.write_title(&demo, "hi").unwrap(), None);
+
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let generator = f
+        .engine
+        .add_text_generator(GeneratorKind::Custom, "Local", "http://127.0.0.1:9", "")
+        .unwrap();
+    f.settings(|s| {
+        s.model = TextModel::Generator {
+            id: generator.clone(),
+            model: "m".into(),
+        }
+    });
+    f.engine
+        .set_text_generator_enabled(&generator, false)
+        .unwrap();
+    assert_eq!(f.engine.write_title(&id, "hi").unwrap(), None);
+    f.engine.remove_text_generator(&generator).unwrap();
+    assert_eq!(f.engine.write_title(&id, "hi").unwrap(), None);
+    assert_eq!(f.read("runs"), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_changed_during_a_run_drop_its_answer_and_stop_the_retry() {
+    let f = fixture();
+    let (go, started) = (f.path("go"), f.path("started"));
+    let wait = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+        started.display(),
+        go.display()
+    );
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let turn_off_during_the_run = || {
+        let _ = std::fs::remove_file(&started);
+        let _ = std::fs::remove_file(&go);
+        f.settings(|s| s.model = TextModel::Chat);
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| f.engine.write_title(&id, "hi"));
+            let limit = Instant::now() + Duration::from_secs(20);
+            while !started.exists() && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            f.settings(|s| s.model = TextModel::Off);
+            std::fs::write(&go, "").unwrap();
+            run.join().unwrap()
+        })
+    };
+
+    f.stand_in("codex", r#"{"title":"Late"}"#, &wait);
+    assert_eq!(turn_off_during_the_run().unwrap(), None);
+
+    // The small model fails: the chat's own is not tried any more.
+    f.stand_in("codex", r#"{"title":"Late"}"#, &format!("{wait}; exit 1"));
+    std::fs::remove_file(f.path("runs")).unwrap();
+    assert_eq!(turn_off_during_the_run().unwrap(), None);
+    assert_eq!(f.read("runs").lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_run_can_be_cancelled() {
     let f = fixture();
     f.stand_in("codex", r#"{"title":"late"}"#, "sleep 30");
@@ -535,7 +604,11 @@ fn an_added_generator_writes_a_pull_request_and_its_key_stays_in_the_secret_stor
     assert!(requests[2].contains("feat: add a line"));
 
     let settings = f.engine.remove_text_generator(&id).unwrap();
-    assert_eq!(settings.text_generation.source_control_model, None);
+    // Not handed to the chat's agent instead.
+    assert_eq!(
+        settings.text_generation.source_control_model,
+        Some(TextModel::Off)
+    );
     assert!(settings.text_generators.is_empty());
     assert_eq!(f.engine.fake_secret_count(), 0);
 }

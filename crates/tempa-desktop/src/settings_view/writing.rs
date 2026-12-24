@@ -223,7 +223,7 @@ impl SettingsView {
             setting_row(
                 look,
                 "Text generation model",
-                Some("For thread titles, branch names and other generated text. Source control has its own setting.".into()),
+                Some("For thread titles, branch names and other generated text. Source control has its own setting. Text only goes to the provider you choose, never to another one.".into()),
                 model,
             ),
             setting_row(

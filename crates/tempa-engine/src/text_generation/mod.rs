@@ -188,11 +188,21 @@ enum Writer {
 }
 
 impl Writer {
-    /// Whether `other` is another model of the same sign-in, so a failure may
-    /// try it.
-    fn same_sign_in(&self, other: &Writer) -> bool {
-        matches!((self, other), (Self::Agent(a, _), Self::Agent(b, _)) if a.id == b.id)
+    /// What a later read of the settings must still name. The account counts:
+    /// an agent's id can pass to another account when one is removed.
+    fn identity(&self) -> (&str, Option<&str>, &str) {
+        match self {
+            Self::Agent(a, model) => (&a.id, a.account_id(), model),
+            Self::Api(g, model) => (&g.id, None, model),
+        }
     }
+}
+
+/// What text is wanted for, so who may write it can be asked again.
+#[derive(Clone, Copy)]
+struct Purpose<'a> {
+    source_control: bool,
+    thread: Option<&'a ThreadId>,
 }
 
 fn scope(id: &str) -> String {
@@ -227,26 +237,6 @@ impl Engine {
         !choice.offline && !choice.needs_account && self.writer_cli(&choice.provider).is_some()
     }
 
-    /// The chat that last ran in `dir`.
-    fn chat_in(&self, dir: &Path) -> Option<ThreadId> {
-        let mut latest: Option<(i64, ThreadId)> = None;
-        for project in self.projects().ok()? {
-            for thread in self.inner.store.list_threads(&project.id).ok()? {
-                let at = thread
-                    .worktree_path
-                    .as_deref()
-                    .unwrap_or(&project.root_path);
-                if Path::new(at) == dir
-                    && thread.active_session_id.is_some()
-                    && latest.as_ref().is_none_or(|l| l.0 < thread.updated_at)
-                {
-                    latest = Some((thread.updated_at, thread.id));
-                }
-            }
-        }
-        latest.map(|(_, id)| id)
-    }
-
     /// The chat's agent as it last ran, and the model it used.
     fn chat_agent(&self, thread: &ThreadId, agents: &[AgentChoice]) -> Option<AgentChoice> {
         let thread = self.thread_of(thread).ok()?;
@@ -263,22 +253,20 @@ impl Engine {
             .map(|a| a.with_model(session.model))
     }
 
-    /// Who may write, the best first: the chosen model, then the chat's agent,
-    /// then the default one. All of them are the user's own choices.
-    fn writers(
-        &self,
-        settings: &AppSettings,
-        selection: &TextModel,
-        thread: Option<&ThreadId>,
-        dir: Option<&Path>,
-    ) -> Vec<Writer> {
-        if *selection == TextModel::Off {
-            return Vec::new();
-        }
-        let agents = self.workspace_agents();
+    /// Who may write, from the settings as they are now: the chosen model, or
+    /// the chat's agent. Text never goes to anyone else.
+    fn writers(&self, purpose: Purpose) -> Result<Vec<Writer>> {
+        let settings = self.settings()?;
+        let selection = if purpose.source_control {
+            settings.text_generation.source_control()
+        } else {
+            &settings.text_generation.model
+        };
         let mut writers = Vec::new();
         match selection {
+            TextModel::Off => {}
             TextModel::Agent { agent, model } => {
+                let agents = self.workspace_agents();
                 if let Some(choice) = agents.iter().find(|a| a.id == *agent)
                     && self.can_write(choice)
                 {
@@ -299,33 +287,24 @@ impl Engine {
                     writers.push(Writer::Api(generator.clone(), model.clone()));
                 }
             }
-            TextModel::Chat | TextModel::Off => {}
-        }
-        let chat = thread
-            .cloned()
-            .or_else(|| dir.and_then(|dir| self.chat_in(dir)))
-            .and_then(|id| self.chat_agent(&id, &agents));
-        let default = settings.default_provider_id.as_ref().and_then(|id| {
-            agents
-                .iter()
-                .find(|a| a.id == *id || a.provider == *id)
-                .cloned()
-        });
-        for (choice, own_model) in [(chat, true), (default, false)] {
-            let Some(choice) = choice.filter(|c| self.can_write(c)) else {
-                continue;
-            };
-            let Some(small) = small_model(&choice.provider) else {
-                continue;
-            };
-            writers.push(Writer::Agent(Box::new(choice.clone()), small.to_owned()));
-            // An account may not have the small model; its chat model works.
-            if own_model && choice.model != small && choice.model != "default" {
-                let model = choice.model.clone();
-                writers.push(Writer::Agent(Box::new(choice), model));
+            TextModel::Chat => {
+                let chat = purpose
+                    .thread
+                    .and_then(|id| self.chat_agent(id, &self.workspace_agents()))
+                    .filter(|c| self.can_write(c));
+                if let Some(choice) = chat
+                    && let Some(small) = small_model(&choice.provider)
+                {
+                    writers.push(Writer::Agent(Box::new(choice.clone()), small.to_owned()));
+                    // An account may not have the small model; its chat model works.
+                    if choice.model != small && choice.model != "default" {
+                        let model = choice.model.clone();
+                        writers.push(Writer::Agent(Box::new(choice), model));
+                    }
+                }
             }
         }
-        writers
+        Ok(writers)
     }
 
     fn ask(&self, writer: &Writer, prompt: &Prompt, timeout: Duration) -> Result<Value> {
@@ -364,23 +343,20 @@ impl Engine {
         answer.map_err(Error::Invalid)
     }
 
-    /// The first writer's answer; `None` when there is no writer.
-    fn write(
-        &self,
-        writers: &[Writer],
-        prompt: &Prompt,
-        timeout: Duration,
-    ) -> Result<Option<Value>> {
-        let Some(first) = writers.first() else {
-            return Ok(None);
+    /// The first answer of those who may write; `None` when there is nobody,
+    /// or the settings stopped naming one while it ran.
+    fn write(&self, purpose: Purpose, prompt: &Prompt, timeout: Duration) -> Result<Option<Value>> {
+        let allowed = |writer: &Writer| -> Result<bool> {
+            let now = self.writers(purpose)?;
+            Ok(now.iter().any(|w| w.identity() == writer.identity()))
         };
         let mut failed = None;
-        for writer in writers
-            .iter()
-            .take_while(|w| std::ptr::eq(*w, first) || first.same_sign_in(w))
-        {
-            match self.ask(writer, prompt, timeout) {
-                Ok(value) => return Ok(Some(value)),
+        for writer in self.writers(purpose)? {
+            if !allowed(&writer)? {
+                return Ok(None);
+            }
+            match self.ask(&writer, prompt, timeout) {
+                Ok(value) => return Ok(allowed(&writer)?.then_some(value)),
                 Err(error) => {
                     let stop = error.to_string().ends_with(CANCELLED);
                     failed = Some(error);
@@ -401,9 +377,8 @@ impl Engine {
         thread_id: &ThreadId,
         message: &str,
         previous: Option<&str>,
-        writers: &[Writer],
-        settings: &AppSettings,
     ) -> Result<Option<String>> {
+        let settings = self.settings()?;
         let project = self.project_of(&self.thread_of(thread_id)?.project_id)?;
         let prompt = prompts::title(
             message,
@@ -411,24 +386,25 @@ impl Engine {
             previous,
             &settings.custom_title_instructions,
         );
+        let purpose = Purpose {
+            source_control: false,
+            thread: Some(thread_id),
+        };
         Ok(self
-            .write(writers, &prompt, WRITE_TIMEOUT)?
+            .write(purpose, &prompt, WRITE_TIMEOUT)?
             .and_then(|v| v["title"].as_str().and_then(prompts::clean_title)))
     }
 
     /// A title for a chat's first `message`; `None` when nothing writes one.
     pub fn write_title(&self, thread_id: &ThreadId, message: &str) -> Result<Option<String>> {
-        let settings = self.settings()?;
-        let writers = self.writers(
-            &settings,
-            &settings.text_generation.model,
-            Some(thread_id),
-            None,
-        );
-        if writers.is_empty() {
+        let purpose = Purpose {
+            source_control: false,
+            thread: Some(thread_id),
+        };
+        if self.writers(purpose)?.is_empty() {
             return Ok(None);
         }
-        self.title_from_model(thread_id, message, None, &writers, &settings)
+        self.title_from_model(thread_id, message, None)
     }
 
     /// A new title from the whole chat, with the one it replaces; `None` when
@@ -447,17 +423,14 @@ impl Engine {
                 "This chat has no messages to title yet.".to_owned(),
             ));
         }
-        let writers = self.writers(
-            &settings,
-            &settings.text_generation.model,
-            Some(thread_id),
-            None,
-        );
-        if writers.is_empty() {
+        let purpose = Purpose {
+            source_control: false,
+            thread: Some(thread_id),
+        };
+        if self.writers(purpose)?.is_empty() {
             return Err(Error::Invalid(NO_WRITER.to_owned()));
         }
-        let title =
-            self.title_from_model(thread_id, &context, Some(&previous), &writers, &settings)?;
+        let title = self.title_from_model(thread_id, &context, Some(&previous))?;
         Ok(title
             .filter(|title| *title != previous)
             .map(|title| (previous, title)))
@@ -502,12 +475,15 @@ impl Engine {
             return Ok(None);
         }
         let text = &settings.text_generation;
-        let writers = self.writers(&settings, text.source_control(), Some(thread_id), None);
-        if writers.is_empty() {
+        let purpose = Purpose {
+            source_control: true,
+            thread: Some(thread_id),
+        };
+        if self.writers(purpose)?.is_empty() {
             return Ok(None);
         }
         let prompt = prompts::branch(message, text.branch_naming, &text.branch_instructions);
-        let Some(name) = self.write(&writers, &prompt, WRITE_TIMEOUT)?.and_then(|v| {
+        let Some(name) = self.write(purpose, &prompt, WRITE_TIMEOUT)?.and_then(|v| {
             prompts::clean_branch(
                 v["branch"].as_str()?,
                 text.branch_naming,
@@ -579,21 +555,6 @@ impl Engine {
         }
     }
 
-    fn source_control_writers(
-        &self,
-        thread: Option<&ThreadId>,
-        dir: &Path,
-    ) -> Result<(AppSettings, Vec<Writer>)> {
-        let settings = self.settings()?;
-        let writers = self.writers(
-            &settings,
-            settings.text_generation.source_control(),
-            thread,
-            Some(dir),
-        );
-        Ok((settings, writers))
-    }
-
     /// A commit message for what `dir` would commit: what is staged, or with
     /// `staged_only` off every change. `None` when nothing writes one or there
     /// is nothing to commit.
@@ -604,10 +565,15 @@ impl Engine {
         staged_only: bool,
         timeout: Duration,
     ) -> Result<Option<String>> {
-        let (settings, writers) = self.source_control_writers(thread, dir)?;
+        let purpose = Purpose {
+            source_control: true,
+            thread,
+        };
+        let writers = self.writers(purpose)?;
         if writers.is_empty() {
             return Ok(None);
         }
+        let settings = self.settings()?;
         let Some(changes) = tempa_git::commit_context(dir, staged_only)? else {
             return Ok(None);
         };
@@ -615,7 +581,7 @@ impl Engine {
             Self::writing_style(&settings.text_generation, dir, is_claude(&writers));
         let branch = tempa_git::Repo::discover(dir)?.current_branch()?;
         let prompt = prompts::commit(branch.as_deref(), &changes, &own);
-        Ok(self.write(&writers, &prompt, timeout)?.map(|v| {
+        Ok(self.write(purpose, &prompt, timeout)?.map(|v| {
             prompts::clean_commit(
                 v["subject"].as_str().unwrap_or_default(),
                 v["body"].as_str().unwrap_or_default(),
@@ -665,10 +631,15 @@ impl Engine {
         dir: &Path,
         timeout: Duration,
     ) -> Result<Option<(String, String)>> {
-        let (settings, writers) = self.source_control_writers(thread, dir)?;
+        let purpose = Purpose {
+            source_control: true,
+            thread,
+        };
+        let writers = self.writers(purpose)?;
         if writers.is_empty() {
             return Ok(None);
         }
+        let settings = self.settings()?;
         let Some(base) = tempa_git::branch_base(dir)? else {
             return Ok(None);
         };
@@ -690,7 +661,7 @@ impl Engine {
             &own,
             custom,
         );
-        Ok(self.write(&writers, &prompt, timeout)?.map(|v| {
+        Ok(self.write(purpose, &prompt, timeout)?.map(|v| {
             prompts::clean_pull_request(
                 v["title"].as_str().unwrap_or_default(),
                 v["body"].as_str().unwrap_or_default(),
@@ -782,8 +753,8 @@ impl Engine {
         })
     }
 
-    /// Removes a text generator and its key; settings that named it go back to
-    /// the default.
+    /// Removes a text generator and its key. Settings that named it are turned
+    /// off: nobody else gets the text the user sent there.
     pub fn remove_text_generator(&self, id: &str) -> Result<AppSettings> {
         let generator = self.generator(id)?;
         let _secrets = self.secrets_write();
@@ -794,10 +765,10 @@ impl Engine {
             s.text_generators.retain(|g| g.id != id);
             let text = &mut s.text_generation;
             if names(&text.model) {
-                text.model = TextModel::Chat;
+                text.model = TextModel::Off;
             }
             if text.source_control_model.as_ref().is_some_and(names) {
-                text.source_control_model = None;
+                text.source_control_model = Some(TextModel::Off);
             }
         })
     }
