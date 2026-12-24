@@ -1842,6 +1842,7 @@ impl Workspace {
             SlashCommand::Explorer => self.toggle_file_explorer(window, cx),
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),
+            SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),

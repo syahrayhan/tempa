@@ -84,6 +84,16 @@ impl SettingsView {
 
 #[cfg(all(test, unix))]
 impl SettingsView {
+    /// As while a probe of the Codex `account` runs, or after it.
+    pub(crate) fn fixture_probing(&mut self, account: &str, probing: bool) {
+        let key = format!("codex/{account}");
+        if probing {
+            self.probing.insert(key);
+        } else {
+            self.probing.remove(&key);
+        }
+    }
+
     pub(crate) fn usage_fixture(
         engine: tempa_engine::Engine,
         cli: PathBuf,

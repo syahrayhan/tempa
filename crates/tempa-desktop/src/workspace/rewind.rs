@@ -120,19 +120,31 @@ impl Workspace {
         }
         self.reload_open_thread();
         self.reply_draft = reply;
-        let text = rewind
-            .text
-            .strip_prefix(PLAN_PREFIX)
-            .unwrap_or(&rewind.text)
-            .to_string();
-        self.composer.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.focus(window, cx);
-        });
-        self.flush_composer_draft(cx);
+        self.put_back_in_composer(&rewind.text, window, cx);
         self.notice = Some(rewind_notice(&rewind, restore_files).into());
         self.revision += 1;
         cx.notify();
+    }
+
+    /// Puts a sent message in the composer to change it: its words, and its comments as chips.
+    pub(super) fn put_back_in_composer(
+        &mut self,
+        sent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = sent.strip_prefix(PLAN_PREFIX).unwrap_or(sent);
+        let (text, comments) = crate::review_comment::split_comments(text);
+        self.review_comments.update(cx, |list, cx| {
+            list.splice(0..0, comments);
+            cx.notify();
+        });
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text.to_owned(), window, cx);
+            state.set_selected_range(text.len()..text.len(), cx);
+            state.focus(window, cx);
+        });
+        self.flush_composer_draft(cx);
     }
 }
 

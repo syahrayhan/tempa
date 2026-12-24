@@ -1,4 +1,4 @@
-//! Settings → Integrations → Tempa tools: what "Always allow in this project"
+//! Settings → Tools → Always allowed tools: what "Always allow in this project"
 //! kept, with a way to take each back.
 
 use super::*;
@@ -120,7 +120,7 @@ mod ui_tests {
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, app| {
             owner.update(app, |view, cx| {
-                view.select_tab(SettingsTab::Integrations, window, cx)
+                view.select_tab(SettingsTab::Tools, window, cx)
             });
             window.render_frame(app);
             window.click(("revoke-tool-approval", 0usize), app);

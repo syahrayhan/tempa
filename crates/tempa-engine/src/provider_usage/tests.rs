@@ -81,6 +81,7 @@ fn fixture(dir: &Path, body: &str) -> std::path::PathBuf {
 fn scoped_engine_reads_never_follow_active_selection_or_unknown_ids() {
     let temp = tempfile::tempdir().unwrap();
     let engine = Engine::open(temp.path()).unwrap();
+    allow(&engine, crate::UsageProvider::Codex);
     let work = engine.add_provider_account("codex", "Work").unwrap();
     let personal = engine.add_provider_account("codex", "Personal").unwrap();
     engine
@@ -182,4 +183,346 @@ fn replaced_directory_invalidates_in_flight_profile_identity() {
     let link = root.path().join("account2");
     std::os::unix::fs::symlink(&dir, &link).unwrap();
     assert!(ProfileGuard::open(&link).is_none());
+}
+
+fn allow(engine: &Engine, provider: crate::UsageProvider) {
+    let mut settings = engine.settings().unwrap();
+    settings.usage.access.insert(provider.id().into(), true);
+    engine.save_settings(&settings).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_terminal_login_reads_limits_with_the_variables_set_in_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let account = engine.add_provider_account("claude-code", "Work").unwrap();
+    allow(&engine, crate::UsageProvider::Claude);
+    let row = crate::EnvVar {
+        name: "CLAUDE_CONFIG_DIR".into(),
+        value: "/set/in/settings".into(),
+        ..Default::default()
+    };
+    engine.set_provider_env("claude-code", vec![row]).unwrap();
+    let seen = temp.path().join("seen");
+    let cli = fixture(
+        temp.path(),
+        &format!("echo \"$CLAUDE_CONFIG_DIR\" >> '{}'", seen.display()),
+    );
+    engine.provider_usage("claude-code", None, &cli);
+    engine.provider_usage("claude-code", Some(&account.id), &cli);
+    let seen = std::fs::read_to_string(seen).unwrap();
+    let folders: Vec<&str> = seen.lines().collect();
+    assert_eq!(folders[0], "/set/in/settings");
+    assert!(folders[1].contains("/accounts/claude-code/"), "{seen}");
+    // OpenCode is asked without its command.
+    let set = [("OPENCODE_API_KEY".to_owned(), "work".to_owned())];
+    let auth = limits::OpenCodeAuth::of(None, &set);
+    assert_eq!(auth.api_key.as_deref(), Some("work"));
+    let account = limits::OpenCodeAuth::of(Some(temp.path()), &set);
+    assert_eq!(account.api_key, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_limits_need_access_and_use_no_model_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let account = engine.add_provider_account("claude-code", "Work").unwrap();
+    let cli = fixture(
+        temp.path(),
+        r#"
+case "${CLAUDE_CONFIG_DIR-}" in ""|*/accounts/claude-code/*) :;; *) exit 11;; esac
+case "$*" in *'--settings {"disableAllHooks":true}'*) :;; *) exit 14;; esac
+case "$*" in *--strict-mcp-config*--no-session-persistence*) :;; *) exit 15;; esac
+[ "$ENABLE_CLAUDEAI_MCP_SERVERS" = false ] || exit 16
+IFS= read -r first; case "$first" in *'"subtype":"initialize"'*) :;; *) exit 12;; esac
+echo '{"type":"system","subtype":"init"}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"tempa-init","response":{}}}'
+IFS= read -r second; case "$second" in *'"subtype":"get_usage"'*) :;; *) exit 13;; esac
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"tempa-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":25,"resets_at":"2026-01-02T03:04:05Z"},"model_scoped":[{"display_name":"Fable","utilization":150,"resets_at":null}],"spend":{"enabled":true,"used":{"amount_minor":50,"currency":"USD","exponent":2},"limit":{"amount_minor":200,"currency":"USD","exponent":2}}}}}}'
+"#,
+    );
+    assert_eq!(
+        engine.provider_usage("claude-code", Some(&account.id), &cli),
+        ProviderUsage::Unsupported
+    );
+    allow(&engine, crate::UsageProvider::Claude);
+    // The terminal login has limits too.
+    assert!(matches!(
+        engine.provider_usage("claude-code", None, &cli),
+        ProviderUsage::Reported { .. }
+    ));
+    assert_eq!(
+        engine.provider_usage("claude-code", Some(&account.id), &cli),
+        ProviderUsage::Reported {
+            source: "Claude account usage",
+            windows: vec![
+                win("Session", 25., Some(300), Some(1_767_323_045)),
+                win("Fable", 100., Some(10_080), None),
+                win("Monthly spend", 25., None, None),
+            ]
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_limits_use_a_private_copy_of_the_sign_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let account = temp.path().join("account");
+    let homes = limits::AgyHomes::new(temp.path().join("agy-temp"));
+    std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
+    let cli = fixture(
+        temp.path(),
+        r#"
+[ "$3 $4" = "usage --json" ] || exit 8
+copy="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+[ -z "${GEMINI_HOME+x}" ] && [ -f "$copy" ] && [ ! -L "$copy" ] || exit 9
+case "$(ls -l "$copy")" in -rw-------*) :;; *) exit 10;; esac
+echo changed > "$copy"
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"1970-01-01T00:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5}]}]}}}'
+"#,
+    );
+    let timeout = Duration::from_secs(10);
+    assert!(matches!(
+        limits::antigravity(&homes, &account, &cli, timeout),
+        ProviderUsage::Unavailable { reason } if reason.starts_with("Sign in")
+    ));
+    let token = account.join("antigravity-acp/antigravity-oauth-token");
+    std::fs::write(&token, "synthetic").unwrap();
+    assert_eq!(
+        limits::antigravity(&homes, &account, &cli, timeout),
+        ProviderUsage::Reported {
+            source: "Antigravity account usage",
+            windows: vec![
+                win("Session", 25., Some(300), None),
+                win("Claude and GPT weekly", 50., Some(10_080), None),
+            ]
+        }
+    );
+    assert_eq!(std::fs::read_to_string(&token).unwrap(), "synthetic");
+    let old = fixture(
+        temp.path(),
+        r#"echo 'error: unexpected argument "usage"' >&2; exit 2"#,
+    );
+    assert!(matches!(
+        limits::antigravity(&homes, &account, &old, timeout),
+        ProviderUsage::Unavailable { reason } if reason.starts_with("Update")
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let account = temp.path().join("account");
+    let homes = limits::AgyHomes::new(temp.path().join("agy-temp"));
+    std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
+    let token = account.join("antigravity-acp/antigravity-oauth-token");
+    std::fs::write(&token, "synthetic").unwrap();
+    let seen = temp.path().join("home");
+    let note = format!("echo \"$HOME\" > '{}'", seen.display());
+    let gone = || {
+        let home = std::fs::read_to_string(&seen).unwrap();
+        std::fs::remove_file(&seen).unwrap();
+        !Path::new(home.trim()).exists()
+    };
+    for (end, timeout) in [("exit 1", 10_000), ("sleep 30", 2_000)] {
+        let cli = fixture(temp.path(), &format!("{note}\n{end}"));
+        assert!(matches!(
+            limits::antigravity(&homes, &account, &cli, Duration::from_millis(timeout)),
+            ProviderUsage::Unavailable { .. }
+        ));
+        assert!(gone(), "{end}");
+    }
+    let answer = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[{"remaining_fraction":0.5}]}]}}}"#;
+    let cli = fixture(
+        temp.path(),
+        &format!(
+            "{note}\necho other > '{}'\necho '{answer}'",
+            token.display()
+        ),
+    );
+    assert!(matches!(
+        limits::antigravity(&homes, &account, &cli, Duration::from_secs(10)),
+        ProviderUsage::Unavailable { .. }
+    ));
+    assert!(gone());
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_started_before_access_is_allowed_or_after_it_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let started = temp.path().join("started");
+    let cli = fixture(temp.path(), &format!("touch '{}'", started.display()));
+    let accounts: Vec<_> = ["codex", "claude-code", "antigravity", "opencode"]
+        .into_iter()
+        .map(|p| (p, engine.add_provider_account(p, "Work").unwrap()))
+        .collect();
+    let read_all = || {
+        for (provider, account) in &accounts {
+            for id in [None, Some(account.id.as_str())] {
+                assert_eq!(
+                    engine.provider_usage(provider, id, &cli),
+                    ProviderUsage::Unsupported
+                );
+            }
+        }
+        assert!(!started.exists());
+    };
+    // Not asked yet.
+    read_all();
+    for (provider, _) in &accounts {
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert((*provider).into(), false);
+            })
+            .unwrap();
+    }
+    read_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_behind_sign_in_copy_is_swept_a_used_one_is_not_and_quitting_removes_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let homes = engine.data_dir().join("agy-temp");
+    let stale = homes.join("stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("antigravity-oauth-token"), "synthetic").unwrap();
+    engine.sweep_sign_in_copies();
+    assert!(!stale.exists());
+
+    let account = engine.add_provider_account("antigravity", "Work").unwrap();
+    let dir = engine.provider_account_dir(&account).unwrap();
+    std::fs::create_dir_all(dir.join("antigravity-acp")).unwrap();
+    std::fs::write(
+        dir.join("antigravity-acp/antigravity-oauth-token"),
+        "synthetic",
+    )
+    .unwrap();
+    allow(&engine, crate::UsageProvider::Antigravity);
+    let started = temp.path().join("started");
+    let cli = fixture(
+        temp.path(),
+        &format!(
+            "sleep 60 &\necho \"$HOME $!\" > '{0}.new'\nmv '{0}.new' '{0}'\nwait",
+            started.display()
+        ),
+    );
+    let reading = {
+        let (engine, id, cli) = (engine.clone(), account.id.clone(), cli.clone());
+        std::thread::spawn(move || engine.provider_usage("antigravity", Some(&id), &cli))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !started.exists() {
+        assert!(std::time::Instant::now() < deadline, "agy never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let said = std::fs::read_to_string(&started).unwrap();
+    let (home, helper) = said.trim().rsplit_once(' ').unwrap();
+    let home = Path::new(home);
+    assert!(home.starts_with(&homes));
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&homes).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    // A second Tempa on the same data folder starts while this one reads.
+    Engine::open(temp.path()).unwrap().sweep_sign_in_copies();
+    assert!(home.exists());
+
+    let asked = std::time::Instant::now();
+    engine.stop_usage_reads();
+    assert!(!home.exists());
+    assert!(matches!(
+        reading.join().unwrap(),
+        ProviderUsage::Unavailable { .. }
+    ));
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "agy kept running"
+    );
+    let alive = || {
+        Command::new("/bin/kill")
+            .args(["-0", helper])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    while alive() {
+        assert!(asked.elapsed() < Duration::from_secs(20), "helper survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Nothing starts while quitting.
+    std::fs::remove_file(&started).unwrap();
+    engine.provider_usage("antigravity", Some(&account.id), &cli);
+    assert!(!started.exists());
+}
+
+#[test]
+fn an_inline_opencode_sign_in_replaces_the_stored_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = rusqlite::Connection::open(temp.path().join("opencode.db")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER);
+             INSERT INTO credential VALUES ('1','opencode','{\"type\":\"key\",\"key\":\"stored\"}',1,1);",
+        )
+        .unwrap();
+    let auth = limits::OpenCodeAuth {
+        data: temp.path().into(),
+        content: Some(r#"{"opencode-go":{"type":"api","key":"inline"}}"#.into()),
+        ..Default::default()
+    };
+    assert_eq!(auth.keys(), ["inline"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_limits_send_the_key_on_stdin_to_its_own_host_without_redirects() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let database = rusqlite::Connection::open(data.join("opencode.db")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER);
+             INSERT INTO credential VALUES ('1','opencode','{\"type\":\"key\",\"key\":\"stale\"}',1,1);
+             INSERT INTO credential VALUES ('2','opencode-go','{\"type\":\"key\",\"key\":\"other\",\"metadata\":{\"server\":\"https://example.test\"}}',1,1);",
+        )
+        .unwrap();
+    std::fs::write(
+        data.join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"file-key"}}"#,
+    )
+    .unwrap();
+    let auth = limits::OpenCodeAuth {
+        data,
+        ..Default::default()
+    };
+    // A key for another server is never sent to OpenCode's host.
+    assert_eq!(auth.keys(), ["stale", "file-key"]);
+    let curl = fixture(
+        temp.path(),
+        r#"
+case "$*" in *key*|*stale*|*--location*) exit 8;; esac
+case "$1 $*" in "-q "*"--proto =https"*"https://opencode.ai/zen/go/v1/usage") :;; *) exit 9;; esac
+IFS= read -r header
+case "$header" in
+  "Authorization: Bearer file-key") printf '{"usage":{"rolling":{"percent":12,"resetsAt":"2026-01-02T03:04:05Z"}}}\n200';;
+  *) printf '{}\n401';;
+esac
+"#,
+    );
+    assert_eq!(
+        limits::opencode(&auth, &curl, Duration::from_secs(5)),
+        ProviderUsage::Reported {
+            source: "OpenCode Go usage",
+            windows: vec![win("Go session", 12., Some(300), Some(1_767_323_045))]
+        }
+    );
 }

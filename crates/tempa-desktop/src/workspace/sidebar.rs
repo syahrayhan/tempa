@@ -706,7 +706,7 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let has_open = self.open.is_some();
         let memories = self.memories.len();
-        let tools_active = matches!(self.panel, Panel::Board | Panel::Memory);
+        let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
         h_flex()
             .flex_none()
             .p_2()
@@ -722,8 +722,8 @@ impl Workspace {
             )
             .child(
                 icon_button("open-pull-requests", IconName::GitPullRequest)
-                    .toggled(self.panel == Panel::Prs)
-                    .selected(self.panel == Panel::Prs)
+                    .toggled(self.page() == Panel::Prs)
+                    .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
                     .accessibility_label("Pull requests")
                     .tooltip("Pull requests")
@@ -731,11 +731,11 @@ impl Workspace {
             )
             .child(
                 icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                    .toggled(self.panel == Panel::Usage)
+                    .selected(self.panel == Panel::Usage)
                     .accessibility_label("Usage")
-                    .tooltip("Usage")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_usage_overview(window, cx)),
-                    ),
+                    .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx))),
             )
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
@@ -769,7 +769,7 @@ impl Workspace {
                             PopupMenuItem::new("Devices").disabled(!has_open).on_click(
                                 move |_, window, cx| {
                                     let _ = devices.update(cx, |this, cx| {
-                                        this.open_surface(Surface::Device, window, cx)
+                                        this.open_surface(Surface::Device(0), window, cx)
                                     });
                                 },
                             ),
