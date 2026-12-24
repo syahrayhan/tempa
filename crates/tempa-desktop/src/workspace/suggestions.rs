@@ -105,7 +105,8 @@ fn slash_skill_score(name: &str, description: &str, query: &str) -> Option<usize
     score(name, description, wanted).or_else(|| "skill".starts_with(query).then_some(usize::MAX))
 }
 
-/// The rows that fit, best first. Without a query they keep their order.
+/// The rows that fit, best first, each name once. Without a query they keep
+/// their order.
 fn ranked(
     rows: impl Iterator<Item = Suggestion>,
     query: &str,
@@ -116,7 +117,11 @@ fn ranked(
     if !query.is_empty() {
         rows.sort_by_key(|(score, _)| *score);
     }
-    rows.into_iter().map(|(_, row)| row).collect()
+    let mut named = std::collections::HashSet::new();
+    rows.into_iter()
+        .map(|(_, row)| row)
+        .filter(|row| named.insert(row.id()))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,7 +174,7 @@ impl Suggestion {
 pub(super) struct SuggestionMenu {
     /// The highlighted row and the word it was highlighted for. Typing goes
     /// back to the first row.
-    active: Option<(Trigger, Pick)>,
+    active: Option<(Trigger, SharedString)>,
     /// Where the word starts whose list was put away.
     pub(super) dismissed: Option<usize>,
     scroll: ScrollHandle,
@@ -292,8 +297,9 @@ impl Workspace {
 
     /// The row the user went to with the arrows or the pointer.
     fn chosen_suggestion(&self, trigger: &Trigger, rows: &[Suggestion]) -> Option<usize> {
-        let (at, pick) = self.suggestion_menu.active.as_ref()?;
-        (at == trigger).then(|| rows.iter().position(|row| row.pick == *pick))?
+        // By name: a skill's details can change while its folders are read.
+        let (at, id) = self.suggestion_menu.active.as_ref()?;
+        (at == trigger).then(|| rows.iter().position(|row| row.id() == *id))?
     }
 
     /// The row Enter picks: the chosen one, or the first when it fits by name.
@@ -379,7 +385,7 @@ impl Workspace {
             (_, false) => 0,
             (_, true) => last,
         };
-        self.suggestion_menu.active = Some((trigger, rows[next].pick.clone()));
+        self.suggestion_menu.active = Some((trigger, rows[next].id()));
         self.suggestion_menu.scroll.scroll_to_item(next);
         cx.notify();
         true
@@ -549,7 +555,7 @@ impl Workspace {
         } else {
             let trigger_kind = trigger.kind;
             let rows = rows.into_iter().enumerate().map(|(ix, row)| {
-                let at = (trigger.clone(), row.pick.clone());
+                let at = (trigger.clone(), row.id());
                 let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if Some(ix) != active {
                         this.suggestion_menu.active = Some(at.clone());
@@ -926,6 +932,20 @@ mod tests {
         assert!(!view.read_with(cx, |view, _| view.model_menu_open));
     }
 
+    #[test]
+    fn a_name_is_offered_once() {
+        let row = |label: &str| Suggestion {
+            label: label.to_owned(),
+            description: String::new(),
+            pick: Pick::Agent(label.to_owned()),
+        };
+        let rows = [row("/dup"), row("/dup"), row("/dupz")];
+        let rows = ranked(rows.into_iter(), "dup", |row| {
+            score(&row.label[1..], "", "dup")
+        });
+        assert_eq!(rows, [row("/dup"), row("/dupz")]);
+    }
+
     #[gpui_kit::test]
     fn the_model_search_box_keeps_its_keys(cx: &mut TestAppContext) {
         let (view, window, _dirs) = typed(cx, "/re");
@@ -1070,6 +1090,16 @@ mod tests {
         agent("codex", cx);
         write("fix $tempa-test", cx);
         assert!(found("skill-tempa-test-ship", cx));
+        // The highlight stays on a skill whose details were read again.
+        view.update(cx, |view, cx| {
+            let trigger = view.suggestion_trigger(cx).unwrap();
+            let mut rows = view.suggestions(&trigger, cx);
+            view.suggestion_menu.active = Some((trigger.clone(), rows[0].id()));
+            if let Pick::Skill(skill) = &mut rows[0].pick {
+                skill.source = "Provider";
+            }
+            assert_eq!(view.chosen_suggestion(&trigger, &rows), Some(0));
+        });
         cx.update_window(window, |_, w, app| w.press("enter", app))
             .unwrap();
         cx.run_until_parked();
