@@ -154,7 +154,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar",
+                "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
             Self::Diagnostics => (
                 SettingsTab::About,
@@ -249,6 +249,7 @@ impl Group {
                 auto_settle_days => "Settle quiet chats",
             },
             Self::Browser => compare! {
+                browser_link_target => "Open links in",
                 browser_viewport => "Default browser viewport",
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",

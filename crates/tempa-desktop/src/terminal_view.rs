@@ -20,6 +20,7 @@ use tempa_terminal::{
     TerminalEvent, ansi_palette, encode_key,
 };
 
+use crate::links::LinkOpener;
 use crate::theme::{Palette, palette};
 
 actions!(
@@ -181,6 +182,9 @@ pub struct TerminalView {
     /// When enabled (Interactive Auth Terminal), automatically opens newly
     /// printed sign-in URLs in the system browser after output settles.
     auto_open_urls: bool,
+    /// The link under the last press, followed on release.
+    pressed_link: Option<String>,
+    link_opener: Option<LinkOpener>,
     /// Last URL auto-opened for the current process, to avoid opening it twice.
     last_auto_opened_url: Option<String>,
     /// Debounce task waiting for a streamed URL to finish printing.
@@ -301,6 +305,8 @@ impl TerminalView {
             selecting: false,
             all_selected: false,
             auto_open_urls: false,
+            pressed_link: None,
+            link_opener: None,
             last_auto_opened_url: None,
             _url_open_task: Task::ready(()),
             focus_handle: cx.focus_handle(),
@@ -310,6 +316,11 @@ impl TerminalView {
 
     /// Enables or disables automatically opening newly printed sign-in URLs
     /// in the system browser (used by the Interactive Auth Terminal).
+    /// Where a clicked link goes; without one it opens in the default browser.
+    pub(crate) fn set_link_opener(&mut self, open: LinkOpener) {
+        self.link_opener = Some(open);
+    }
+
     pub fn set_auto_open_urls(&mut self, enabled: bool) {
         self.auto_open_urls = enabled;
     }
@@ -684,18 +695,10 @@ impl TerminalView {
             return;
         };
 
-        #[cfg(target_os = "macos")]
-        let open_modifier = event.modifiers.platform;
-        #[cfg(not(target_os = "macos"))]
-        let open_modifier = event.modifiers.control;
-
-        if open_modifier && let Some(url) = url_at(&self.screen.rows, pt) {
-            cx.open_url(&url);
-            self.clear_selection();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
+        // macOS treats Ctrl+click as a secondary click, so it never follows a link.
+        let secondary = cfg!(target_os = "macos") && event.modifiers.control;
+        self.pressed_link = url_at(&self.screen.rows, pt)
+            .filter(|_| event.click_count == 1 && !event.modifiers.shift && !secondary);
 
         if event.click_count == 2 {
             self.selection = select_token_at(&self.screen.rows, pt);
@@ -731,7 +734,7 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
             return;
         }
@@ -740,6 +743,28 @@ impl TerminalView {
             self.selection = None;
         }
         cx.notify();
+        // A drag selects text; only a click that stays on the link follows it.
+        let Some(url) = self.pressed_link.take() else {
+            return;
+        };
+        if self.selection.is_some()
+            || self
+                .grid_point(event.position, window, cx)
+                .and_then(|pt| url_at(&self.screen.rows, pt))
+                != Some(url.clone())
+        {
+            return;
+        }
+        match self.link_opener.clone() {
+            Some(open) => {
+                let default_browser = event.modifiers.platform || event.modifiers.control;
+                // Deferred: the opener updates the workspace, which may read this view.
+                window.defer(cx, move |window, cx| {
+                    open(&url, default_browser, window, cx)
+                });
+            }
+            None => cx.open_url(&url),
+        }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1852,5 +1877,105 @@ mod tests {
             assert!(copied.starts_with("1\n2\n") && copied.ends_with("199\n200"));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_plain_click_follows_a_link_and_a_drag_or_shift_click_does_not(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+            Point, point, px, size,
+        };
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use super::TerminalView;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(300.)), |window, app| {
+            let view = app.new(|cx| {
+                TerminalView::with_command(
+                    dir.path().into(),
+                    "/bin/sh",
+                    &["-c", "echo https://example.com/x; sleep 30"],
+                    window,
+                    cx,
+                )
+            });
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !cx.read(|app| view.read(app).recent_text(10).contains("example.com")) {
+            assert!(std::time::Instant::now() < deadline, "no output");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.update_window(frame.into(), |_, window, app| window.render_frame(app))
+            .unwrap();
+        cx.run_until_parked();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |view, _| {
+                view.refresh();
+                view.set_link_opener(Arc::new(move |url, default_browser, _, _| {
+                    seen.lock().unwrap().push((url.to_owned(), default_browser));
+                }));
+            });
+            let metrics = CellMetrics::measure(window, app);
+            let origin = view.read(app).grid_origin.get();
+            let cell = |col: f32| {
+                point(
+                    origin.x + metrics.width * (col + 0.5),
+                    origin.y + metrics.height * 0.5,
+                )
+            };
+            let held = |command: bool, shift: bool| Modifiers {
+                platform: command && cfg!(target_os = "macos"),
+                control: command && !cfg!(target_os = "macos"),
+                shift,
+                ..Default::default()
+            };
+            let mut press = |from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers| {
+                view.update(app, |view, cx| {
+                    let down = MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: from,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    view.on_mouse_down(&down, window, cx);
+                    let drag = MouseMoveEvent {
+                        position: to,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers,
+                    };
+                    view.on_mouse_move(&drag, window, cx);
+                    let up = MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: to,
+                        modifiers,
+                        click_count: 1,
+                    };
+                    view.on_mouse_up(&up, window, cx);
+                });
+            };
+            press(cell(2.), cell(2.), held(false, false));
+            press(cell(2.), cell(9.), held(false, false));
+            press(cell(2.), cell(2.), held(false, true));
+            press(cell(2.), cell(2.), held(true, false));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let url = "https://example.com/x".to_owned();
+        assert_eq!(*opened.lock().unwrap(), [(url.clone(), false), (url, true)]);
     }
 }

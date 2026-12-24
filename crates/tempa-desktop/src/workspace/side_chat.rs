@@ -551,7 +551,10 @@ impl Workspace {
                                             SharedString::from(format!("side-answer-{ix}")),
                                             text.clone(),
                                         )
-                                        .selectable(true),
+                                        .selectable(true)
+                                        .on_link_click(
+                                            crate::links::on_click(Workspace::link_opener(cx)),
+                                        ),
                                     )
                                     .into_any_element(),
                                 SideEntry::Note(text) => div()

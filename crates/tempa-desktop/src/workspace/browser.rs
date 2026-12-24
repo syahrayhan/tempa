@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::browser_view::{BrowserEvent, BrowserView};
+use crate::links::LinkOpener;
 
 /// How often the pane looks at the Run tab for a dev server address.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -73,6 +74,45 @@ impl Workspace {
             },
         );
         self.browser = Some((view, subscription));
+    }
+
+    /// Where a clicked chat or terminal link goes.
+    pub(super) fn open_link(
+        &mut self,
+        url: &str,
+        default_browser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The embedded browser exists on macOS only, and belongs to a thread.
+        if cfg!(target_os = "macos")
+            && self.open.is_some()
+            && tempa_engine::link_opens_in_app(
+                url,
+                default_browser,
+                self.settings.browser_link_target,
+            )
+        {
+            self.browser_urls
+                .insert(self.terminal_dir(), url.to_owned());
+            self.show_browser(window, cx);
+            self.sync_browser(cx);
+        } else {
+            cx.open_url(url);
+        }
+    }
+
+    /// [`Self::open_link`] for chat Markdown and terminals to call on click.
+    pub(super) fn link_opener(cx: &mut Context<Self>) -> LinkOpener {
+        let this = cx.weak_entity();
+        std::sync::Arc::new(move |url, default_browser, window, cx| {
+            let opened = this.update(cx, |this, cx| {
+                this.open_link(url, default_browser, window, cx);
+            });
+            if opened.is_err() {
+                cx.open_url(url);
+            }
+        })
     }
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
@@ -298,5 +338,53 @@ mod tests {
             assert!(view.live.is_empty());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_link_opens_in_the_pane_only_when_the_setting_says_so(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Links", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let workspace = workspace.unwrap();
+        let url = "http://127.0.0.1:43821/page";
+        cx.update_window(frame.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_thread(&thread, window, cx);
+                // The default is the default browser.
+                workspace.open_link(url, false, window, cx);
+                assert_ne!(workspace.right_dock, Some(RightDockTab::Browser));
+                workspace.settings.browser_link_target = tempa_engine::BrowserLinkTarget::App;
+                workspace.open_link(url, true, window, cx);
+                assert_ne!(workspace.right_dock, Some(RightDockTab::Browser));
+                workspace.open_link(url, false, window, cx);
+                assert_eq!(workspace.right_dock, Some(RightDockTab::Browser));
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                assert_eq!(browser.read(cx).url(), Some(url));
+            });
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
     }
 }

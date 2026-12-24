@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use serde::{Deserialize, Serialize};
 
 use crate::preview::normalize_address;
+use crate::settings::BrowserLinkTarget;
 
 /// Smallest and largest side of a sized viewport, and its largest area.
 pub const VIEWPORT_MIN_SIDE: u16 = 240;
@@ -164,6 +165,16 @@ pub fn step_zoom(current: u16, zoom_in: bool) -> u16 {
         levels.rfind(|&level| level < current)
     };
     next.unwrap_or(current)
+}
+
+/// Whether a clicked link opens in the browser pane: a web link, when the
+/// user chose that and did not ask for the default browser by holding a key.
+pub fn link_opens_in_app(url: &str, default_browser: bool, target: BrowserLinkTarget) -> bool {
+    let web = ["http://", "https://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    !default_browser && target == BrowserLinkTarget::App && web
 }
 
 /// Whether a custom search URL is an http(s) URL with `%s` where the query
@@ -446,5 +457,17 @@ mod tests {
         assert_eq!(step_zoom(105, false), 100);
         assert_eq!(step_zoom(500, true), 500);
         assert_eq!(step_zoom(25, false), 25);
+    }
+
+    #[test]
+    fn links_open_in_the_pane_only_when_chosen_plain_and_on_the_web() {
+        use BrowserLinkTarget::{App, System};
+        assert!(link_opens_in_app("https://example.com/a", false, App));
+        assert!(link_opens_in_app("HTTP://localhost:3000", false, App));
+        assert!(!link_opens_in_app("https://example.com/a", true, App));
+        assert!(!link_opens_in_app("https://example.com/a", false, System));
+        assert!(!link_opens_in_app("mailto:a@example.com", false, App));
+        assert!(!link_opens_in_app("file:///tmp/a.html", false, App));
+        assert_eq!(BrowserLinkTarget::default(), System);
     }
 }

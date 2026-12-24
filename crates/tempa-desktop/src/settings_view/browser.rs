@@ -11,8 +11,8 @@ use gpui_kit::{
     AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 use tempa_engine::{
-    AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance, BrowserSearchEngine, BrowserViewport,
-    RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, is_search_template,
+    AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine,
+    BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, is_search_template,
 };
 
 use super::{Group, Look, Sections, SettingsView, card, section_with_action, setting_row};
@@ -43,6 +43,16 @@ impl SettingsView {
                 .collect::<Vec<_>>(),
             s.browser_appearance,
             |this, v, _, cx| this.set(cx, |s| s.browser_appearance = v),
+            cx,
+        );
+        let links = self.segmented(
+            "browser-link-target",
+            &BrowserLinkTarget::ALL
+                .iter()
+                .map(|&value| (value.label(), value))
+                .collect::<Vec<_>>(),
+            s.browser_link_target,
+            |this, v, _, cx| this.set(cx, |s| s.browser_link_target = v),
             cx,
         );
         let engine = self.choice(
@@ -125,6 +135,16 @@ impl SettingsView {
             .child(viewport)
             .children(sized);
         let mut rows = vec![
+            setting_row(
+                &look,
+                "Open links in",
+                Some(
+                    "Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking \
+                     a link to open it in your default browser either way."
+                        .into(),
+                ),
+                links,
+            ),
             setting_row(
                 &look,
                 "Default browser viewport",

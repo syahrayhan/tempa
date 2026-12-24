@@ -197,6 +197,15 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// Where links clicked in chat and terminals open.
+    BrowserLinkTarget {
+        #[default]
+        System => ("system", "Your default browser"),
+        App => ("app", "Tempa"),
+    }
+}
+
+settings_enum! {
     /// What the address bar searches with when the input is not an address.
     BrowserSearchEngine {
         #[default]
@@ -490,6 +499,7 @@ pub struct AppSettings {
     /// Page zoom in percent the browser pane starts with.
     pub browser_zoom: u16,
     pub browser_appearance: BrowserAppearance,
+    pub browser_link_target: BrowserLinkTarget,
     pub browser_search_engine: BrowserSearchEngine,
     /// The template for [`BrowserSearchEngine::Custom`], `%s` standing for
     /// the query. Kept when another engine is chosen.
@@ -589,6 +599,7 @@ impl Default for AppSettings {
             terminal_shell: String::new(),
             browser_zoom: 100,
             browser_appearance: BrowserAppearance::default(),
+            browser_link_target: BrowserLinkTarget::default(),
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
