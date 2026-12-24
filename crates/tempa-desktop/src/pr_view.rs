@@ -276,6 +276,8 @@ impl PrView {
             || self.commenting
             || self.merging.is_some()
             || self.checking_out.is_some()
+            // An error nobody has seen yet.
+            || matches!(self.status, Some((true, _)))
             || !self.comment_input.read(cx).value().is_empty()
             || (self.form_open
                 && !(self.title_input.read(cx).value().is_empty()

@@ -183,6 +183,7 @@ impl Workspace {
             format!("{}\n\n{text}", current.trim_end())
         };
         self.panel = Panel::Chat;
+        self.uncover_chat(window, cx);
         self.composer.update(cx, |state, cx| {
             state.set_value(joined, window, cx);
             state.focus(window, cx);

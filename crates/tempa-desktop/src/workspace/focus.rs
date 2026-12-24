@@ -118,7 +118,7 @@ impl Workspace {
         }
     }
 
-    fn area_handle(&self, area: Area, cx: &App) -> FocusHandle {
+    pub(super) fn area_handle(&self, area: Area, cx: &App) -> FocusHandle {
         match area {
             Area::Sidebar => self.areas.sidebar.clone(),
             Area::Conversation => self.areas.conversation.clone(),

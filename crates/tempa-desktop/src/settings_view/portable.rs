@@ -8,6 +8,17 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use tempa_engine::DiffLayout;
 
+/// The keys that had an action in every version that could export a preset.
+const FIRST_KEYS: [&str; 8] = [
+    "mod-n",
+    "mod-k",
+    "mod-,",
+    "mod-\\",
+    "mod-b",
+    "mod-j",
+    "mod-;",
+    "mod-shift-l",
+];
 const PRESET_MAX_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -84,10 +95,13 @@ impl PortablePreset {
             return Err("The preset contains an unsupported font size or chat width.");
         }
         let keys = crate::keybindings::effective(&preset.keybindings, cx);
-        // It must name the shortcuts that give up their key for its choices.
-        let unnamed_loss = crate::keybindings::SHORTCUTS
-            .iter()
-            .any(|item| keys[item.id].is_none() && !preset.keybindings.contains_key(item.id));
+        // It must name the shortcuts that give up their key for its choices, except
+        // the ones its version may not have known.
+        let unnamed_loss = crate::keybindings::SHORTCUTS.iter().any(|item| {
+            keys[item.id].is_none()
+                && FIRST_KEYS.contains(&item.default)
+                && !preset.keybindings.contains_key(item.id)
+        });
         if unnamed_loss {
             return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
         }
@@ -414,6 +428,13 @@ mod tests {
                         .is_err()
                 );
             }
+            // A key that a shortcut added since then has as its default.
+            let mut older = preset.clone();
+            older
+                .keybindings
+                .insert("chat.new".into(), Some("mod-d".into()));
+            let older = serde_json::to_string(&older).unwrap();
+            assert!(PortablePreset::decode(&older, app).is_ok());
             let mut future = preset.clone();
             future.version = 2;
             assert!(PortablePreset::decode(&serde_json::to_string(&future).unwrap(), app).is_err());

@@ -186,7 +186,9 @@ impl Workspace {
     }
 
     pub(super) fn ensure_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview_view.is_none() {
+        if let Some((view, _)) = &self.preview_view {
+            view.update(cx, |view, cx| view.reload_if_changed(cx));
+        } else {
             let file = self.tabs_mut().and_then(|tabs| tabs.file.clone());
             self.show_file(file, window, cx);
         }
@@ -202,6 +204,11 @@ impl Workspace {
             |this, _, event: &PreviewEvent, window, cx| {
                 match event {
                     PreviewEvent::Close => this.close_surface(Surface::Preview, window, cx),
+                    PreviewEvent::Picked(path) => {
+                        if let Some(tabs) = this.tabs_mut() {
+                            tabs.file = Some(path.clone());
+                        }
+                    }
                     PreviewEvent::MentionFile(rel) => {
                         this.mention_file(rel, window, cx);
                         this.uncover_chat(window, cx);
@@ -451,8 +458,8 @@ impl Workspace {
     }
 
     pub(super) fn ensure_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_explorer.is_some() {
-            return;
+        if let Some((explorer, _)) = &self.file_explorer {
+            return explorer.update(cx, |explorer, cx| explorer.refresh(cx));
         }
         let Some(open) = &self.open else { return };
         let (root, changes) = (open.workdir.clone(), open.changes.clone());

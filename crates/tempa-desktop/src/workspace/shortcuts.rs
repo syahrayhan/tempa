@@ -363,7 +363,7 @@ impl Workspace {
     }
 
     fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.behind_palette(cx) || self.panel != Panel::Chat {
             return;
         }
         let Some(open) = &self.open else { return };

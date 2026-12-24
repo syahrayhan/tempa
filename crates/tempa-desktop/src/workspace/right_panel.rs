@@ -1,6 +1,7 @@
 //! The panel beside the chat: a strip of tabs, one per surface, and the
 //! surface on show. Every chat keeps its own tabs while Tempa runs.
 
+use super::focus::Area;
 use super::*;
 use crate::motion::FadeIn as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -252,7 +253,10 @@ impl Workspace {
                 .any(|thread| thread.parent_thread_id.as_ref() == Some(&open.thread.id))
         };
         match surface {
-            Surface::Diff | Surface::PullRequest if open.repository == Some(false) => {
+            Surface::Diff | Surface::PullRequest
+                if open.repository == Some(false)
+                    && (surface != Surface::Diff || !open.linked_repositories) =>
+            {
                 Some("Available for Git repositories.")
             }
             Surface::Subagents if open.thread.parent_thread_id.is_none() && !children() => {
@@ -498,7 +502,8 @@ impl Workspace {
     }
 
     /// Before each frame: drops a menu whose chat or panel left the screen,
-    /// and notes whether a dialog covers the browser's native page.
+    /// notes whether a dialog covers the browser's native page, and takes the
+    /// focus out of a chat the panel covers.
     pub(super) fn settle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self
             .open
@@ -514,6 +519,14 @@ impl Workspace {
             self.right.menu = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
+        let hidden = [Area::Composer, Area::Conversation, Area::Terminal];
+        if self.chat_covered(window)
+            && hidden
+                .into_iter()
+                .any(|area| self.area_handle(area, cx).contains_focused(window, cx))
+        {
+            self.areas.dock.focus(window, cx);
+        }
     }
 
     fn surface_title(&self, surface: Surface, cx: &App) -> SharedString {
@@ -1320,9 +1333,28 @@ mod tests {
                 view.close_surface(Surface::Preview, window, cx)
             });
             window.render_frame(app);
+            // Not from a page over the chat.
+            owner.update(app, |view, _| view.panel = Panel::Settings);
+            window.press(&main_key("shift-t"), app);
+            owner.update(app, |view, _| {
+                assert_eq!(view.panel, Panel::Settings);
+                view.panel = Panel::Chat;
+            });
             window.press(&main_key("shift-t"), app);
             window.render_frame(app);
             assert_eq!(title(app), "notes.md");
+            let preview = owner.read(app).preview_view.as_ref().unwrap().0.clone();
+            preview.update(app, |_, cx| {
+                cx.emit(PreviewEvent::Picked(dirs[1].path().join("other.md")))
+            });
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+                view.open_thread(&ids[0], window, cx);
+            });
+            assert_eq!(title(app), "other.md");
         })
         .unwrap();
     }
@@ -1467,14 +1499,21 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_narrow_window_lays_the_panel_over_the_chat(cx: &mut TestAppContext) {
-        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
         cx.simulate_window_resize(window, size(px(900.), px(640.)));
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                view.open_surface(Surface::Files, window, cx)
+                view.open_surface(Surface::Files, window, cx);
+                view.open_thread(&ids[1], window, cx);
             });
             window.render_frame(app);
+            assert!(window.try_find("right-panel-backdrop").is_none());
+            // The covered message box must not take what is typed.
+            owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx));
+            window.render_frame(app);
+            window.render_frame(app);
             assert!(window.try_find("right-panel-backdrop").is_some());
+            assert_eq!(owner.read(app).focused_area(window, app), Some(Area::Dock));
             window.press("escape", app);
             window.render_frame(app);
             assert!(!owner.read(app).right_panel_shown());
