@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 /// Logs every request. The word in `<log>.how` says how it treats plan mode:
 /// `confirm` or `refuse` a switch, stay `silent` about it, or offer `noplan`. A `mute`
 /// one never starts a session.
-const AGENT: &str = r#"while IFS= read -r line; do
+pub(super) const AGENT: &str = r#"while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
@@ -27,8 +27,8 @@ esac
 done"#;
 
 pub(super) struct Fake {
-    _data: tempfile::TempDir,
-    folder: tempfile::TempDir,
+    pub(super) _data: tempfile::TempDir,
+    pub(super) folder: tempfile::TempDir,
     log: PathBuf,
     pub(super) thread: ThreadId,
     pub(super) choice: AgentChoice,

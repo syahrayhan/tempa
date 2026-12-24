@@ -1,7 +1,8 @@
 //! The send keys that move on: background start, and send and go to next.
 
-use super::prompt_tests::Fake;
+use super::prompt_tests::{AGENT, Fake};
 use super::*;
+use crate::workspace::multi_model::ModelPick;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use tempa_engine::SendShortcut;
@@ -107,4 +108,103 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
     fake.press(cx, &primary("shift-enter"));
     assert_eq!(fake.open_id(cx), draft);
     assert_eq!(fake.prompts().len(), 2);
+}
+
+/// Makes the fake project a Git repository with a commit.
+fn commit(folder: &std::path::Path) {
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+}
+
+#[gpui_kit::test]
+fn several_models_each_get_the_prompt_in_a_worktree_of_their_own(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    commit(fake.folder.path());
+    let log = fake._data.path().join("second");
+    std::fs::write(log.with_extension("how"), "confirm").unwrap();
+    let other = fake.workspace.read_with(cx, |ws, _| {
+        ws.engine
+            .add_custom_provider(tempa_engine::CustomProviderConfig {
+                id: String::new(),
+                label: "Other".into(),
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), AGENT.into(), log.display().to_string()],
+                env: Vec::new(),
+                default_model: "default".into(),
+                enabled: true,
+                registry: None,
+            })
+            .unwrap()
+    });
+    fake.act(cx, |ws, _, cx| {
+        ws.reload_agents();
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.open.as_mut().unwrap().repository = Some(true);
+        let second = ws.agents.iter().find(|a| a.provider == other).unwrap();
+        let pick = ModelPick {
+            scope: second.provider_scope(),
+            model: "default".into(),
+            label: "Other model".into(),
+        };
+        // A model that is not set up fails alone.
+        ws.toggle_model_pick(pick, cx);
+        ws.toggle_model_pick(
+            ModelPick {
+                scope: "gone".into(),
+                model: "x".into(),
+                label: "Gone".into(),
+            },
+            cx,
+        );
+        assert_eq!(ws.several_models().unwrap().len(), 3);
+    });
+    fake.type_message(cx, "compare this");
+    fake.act(cx, |ws, w, cx| {
+        assert!(ws.send(w, cx));
+        // Held while the worktrees are made: a second send does nothing.
+        assert!(!ws.send(w, cx));
+    });
+    let second = |log: &std::path::Path| {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .matches("\"method\":\"session/prompt\"")
+            .count()
+    };
+    fake.wait(cx, |ws| {
+        ws.preparing.is_empty() && fake.prompts().len() == 1 && second(&log) == 1
+    });
+    fake.workspace.read_with(cx, |ws, cx| {
+        // The prompt comes back for the one that could not start.
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "compare this");
+        let notice = ws.notice.clone().unwrap_or_default();
+        assert!(notice.contains("Started 2 chats"), "{notice}");
+        assert!(notice.contains("Couldn't start Gone"), "{notice}");
+        let made = ws
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .filter(|thread| thread.worktree_path.is_some())
+            .count();
+        assert_eq!(made, 2);
+        assert!(
+            ws.engine
+                .store()
+                .list_items(&fake.thread)
+                .unwrap()
+                .is_empty()
+        );
+    });
 }

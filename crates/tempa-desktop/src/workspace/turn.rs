@@ -134,6 +134,10 @@ impl Workspace {
             }
             return false;
         }
+        if self.several_models().is_some() {
+            self.send_to_models(draft, window, cx);
+            return true;
+        }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
         let (images, _) = split_images(&draft.files, &open.workdir);

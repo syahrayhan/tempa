@@ -494,6 +494,8 @@ pub struct Workspace {
     moving_draft: Option<ThreadId>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
+    /// The new chat that sends to several models, and which.
+    multi_models: Option<(ThreadId, Vec<multi_model::ModelPick>)>,
     /// The chat whose folder was last found missing.
     missing_folder: Option<ThreadId>,
     /// Projects whose folder is being looked through for repositories.
@@ -653,6 +655,7 @@ mod mentions;
 mod merged;
 mod missing_folder;
 mod move_project;
+mod multi_model;
 mod multitask;
 mod needs_you;
 mod open_in;
@@ -908,7 +911,7 @@ impl Workspace {
                         this.model_query = state.read(cx).value().trim().to_lowercase();
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.pick_first_match(cx),
+                    InputEvent::PressEnter { shift, .. } => this.pick_first_match(*shift, cx),
                     _ => {}
                 },
             ),
@@ -1020,6 +1023,7 @@ impl Workspace {
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
             carried_pick: None,
+            multi_models: None,
             missing_folder: None,
             scanning: HashSet::new(),
             clones: Vec::new(),

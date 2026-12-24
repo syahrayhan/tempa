@@ -100,6 +100,30 @@ impl Workspace {
         self.open_script_tab(SETUP_TAB, &setup, scripts.env.clone(), window, cx);
     }
 
+    /// [`Self::start_setup`] for a chat that is not on screen.
+    pub(super) fn start_setup_in(
+        &mut self,
+        thread_id: &ThreadId,
+        workdir: PathBuf,
+        scripts: &WorktreeScripts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(setup) = scripts.setup.clone() else {
+            return;
+        };
+        if !scripts.trusted {
+            self.setup_waiting.insert(thread_id.clone());
+            return;
+        }
+        let env = scripts.env.clone();
+        let cwd = workdir.clone();
+        let view = cx.new(|cx| TerminalView::script(cwd, SETUP_TAB, &setup, env, window, cx));
+        cx.subscribe(&view, |_, _, _: &TerminalExited, cx| cx.notify())
+            .detach();
+        self.terminals.entry(workdir).or_default().push(view);
+    }
+
     /// Allows the open project's `tempa.json` scripts to run by themselves,
     /// and runs a setup script that was waiting for it.
     pub(super) fn allow_project_scripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {

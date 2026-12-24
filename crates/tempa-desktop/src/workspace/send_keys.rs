@@ -45,7 +45,10 @@ impl Workspace {
             }
             return;
         }
-        if open.items.is_empty() {
+        // Several models start in the background anyway; this chat stays.
+        if self.several_models().is_some() {
+            self.send(window, cx);
+        } else if open.items.is_empty() {
             self.send_in_background(window, cx);
         } else {
             self.send_and_go_to_next(window, cx);
