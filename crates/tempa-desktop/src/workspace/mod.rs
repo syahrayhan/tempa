@@ -517,6 +517,10 @@ pub struct Workspace {
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
     details_over_chat: bool,
+    /// Room the card took from the messages at the last render.
+    card_inset: Cell<Pixels>,
+    /// Chats whose branch is being committed, pushed or opened as a PR.
+    publishing: HashSet<ThreadId>,
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
@@ -604,7 +608,9 @@ mod util;
 mod view_position;
 
 use drafts::{ComposerDraft, TurnMessage};
+use git::has_open_pr;
 pub use header::traffic_light_position;
+use turn::catalog_scope;
 use util::*;
 
 /// An effort / thinking style option and its allowed values.
@@ -789,11 +795,13 @@ impl Workspace {
             cx.subscribe_in(
                 &model_search,
                 window,
-                |this, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this, state, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
                         this.model_query = state.read(cx).value().trim().to_lowercase();
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => this.pick_first_match(cx),
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -922,6 +930,8 @@ impl Workspace {
             hovered_row: None,
             chat_area: Rc::default(),
             details_over_chat: false,
+            card_inset: Cell::new(px(0.)),
+            publishing: HashSet::new(),
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
@@ -959,7 +969,11 @@ impl Workspace {
         this.start_browser_watch(window, cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async { read_local_offset() }).await;
+            cx.background_spawn(async {
+                read_local_offset();
+                open_in::find_installed();
+            })
+            .await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();

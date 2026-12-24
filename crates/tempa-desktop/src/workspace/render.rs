@@ -1031,6 +1031,10 @@ impl Workspace {
     fn render_conversation(&self, open: &OpenThread, cx: &mut Context<Self>) -> gpui_kit::Div {
         let max_width = self.chat_max_width();
         let inset = self.details_inset();
+        if self.card_inset.replace(inset) != inset {
+            // Messages wrap at another width; heights kept from before are off.
+            self.transcript_scroll.remeasure();
+        }
         let empty = open.items.is_empty() && !self.preparing_open();
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         v_flex()
@@ -1689,14 +1693,8 @@ impl Render for Workspace {
             .page
             .frame(Some((self.panel, chat_id)), window, cx);
         let model_frame = self.motion.model_picker.frame_if(
-            (self.model_menu_open
-                && self.panel == Panel::Chat
-                && !self.preparing_open()
-                && self
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.running.is_none()))
-            .then_some(()),
+            (self.model_menu_open && self.panel == Panel::Chat && self.open.is_some())
+                .then_some(()),
             !browser,
             window,
             cx,
