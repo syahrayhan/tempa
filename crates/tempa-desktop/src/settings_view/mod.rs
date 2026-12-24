@@ -441,7 +441,7 @@ pub struct SettingsView {
     release_checks: provider_updates::ReleaseChecks,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
-    new_args: Entity<InputState>,
+    new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
     override_provider: Option<String>,
     override_path: Entity<InputState>,
@@ -586,7 +586,11 @@ impl SettingsView {
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
-        let new_args = new_input(window, cx, "Args (e.g. --acp)", "");
+        let new_args = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("One argument per line, e.g.\n--profile\nacp")
+        });
         let new_model = new_input(window, cx, "Default model (default)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");

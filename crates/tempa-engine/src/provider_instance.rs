@@ -1,5 +1,5 @@
 //! What the user sets per agent: environment variables applied when the agent
-//! starts.
+//! starts, and model ids it does not list itself.
 
 use tempa_acp::AgentLaunch;
 
@@ -10,6 +10,14 @@ use crate::settings::AppSettings;
 
 fn scope(provider: &str) -> String {
     format!("env/{provider}")
+}
+
+/// One literal argument per line; nothing is split on spaces or expanded.
+pub fn literal_args(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Engine {
@@ -86,6 +94,14 @@ mod tests {
             .into_iter()
             .find(|a| a.id == "codex")
             .expect("codex preset")
+    }
+
+    #[test]
+    fn literal_args_keep_spaces_quotes_and_variables() {
+        assert_eq!(
+            literal_args("--profile\r\n\nmy work\n\"$HOME\"\n  \n"),
+            ["--profile", "my work", "\"$HOME\""]
+        );
     }
 
     #[test]

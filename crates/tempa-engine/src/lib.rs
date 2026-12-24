@@ -75,6 +75,7 @@ mod tour;
 mod turn;
 mod worktree_setup;
 
+pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 
