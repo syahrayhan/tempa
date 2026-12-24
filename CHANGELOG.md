@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Providers settings keep each provider's unsaved text, and mark its row.
 - Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
 - Drag the sidebar's edge far enough in to hide it, and bring it back with the handle at the window's edge. Its width and whether it is hidden are remembered.
+- Sidebar rows show running terminals and subagents. Settings → General → Sidebar thread rows → Customize arranges what a row shows on its three lines, with a live preview, by dragging or with the arrow keys.
+- The snooze button of a sidebar row opens the times in a menu, and "Discard draft" removes an unsent message from the row, with undo.
+- Project folders in the sidebar list their first six chats with "Show more", tell with a dot what is out of sight, and stay folded after a restart.
 - New chat asks which project to use when several are open. `Shift`-click, or `Cmd+Shift+N` (`Ctrl+Shift+N` elsewhere), starts in the current project.
 - Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
@@ -73,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Sidebar rows look like T3 Code's: project and time on top, the title below with the agent's icon. The branch is hidden until you add it under "Customize", which replaces "Sidebar density".
+- The undo notice sits in the sidebar's footer, where it covers nothing.
+- A folded project folder no longer lists the chats that wait for you; its dot tells. The folder's menu opens with a right click or `Shift+F10`.
 - Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.

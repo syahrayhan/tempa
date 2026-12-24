@@ -18,6 +18,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
+mod row_layout;
 mod tabs;
 mod unfinished;
 mod usage_access;

@@ -1397,6 +1397,7 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
+        self.sync_snoozing_row();
         self.areas.note_focused_row(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(

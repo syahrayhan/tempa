@@ -199,15 +199,6 @@ settings_enum! {
 }
 
 settings_enum! {
-    /// Row spacing of the sidebar thread list.
-    SidebarDensity {
-        #[default]
-        Comfortable => ("comfortable", "Comfortable"),
-        Compact => ("compact", "Compact"),
-    }
-}
-
-settings_enum! {
     /// Sort order of projects in the sidebar.
     ProjectOrder {
         #[default]
@@ -424,6 +415,16 @@ fn default_model_name() -> String {
     "default".to_owned()
 }
 
+/// A value of the wrong shape is its default, not the end of all settings.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -623,7 +624,9 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
-    pub sidebar_density: SidebarDensity,
+    /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
+    #[serde(deserialize_with = "or_default")]
+    pub sidebar_row_layout: crate::StoredRowLayout,
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
@@ -756,7 +759,7 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
-            sidebar_density: SidebarDensity::default(),
+            sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
@@ -1280,6 +1283,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_damaged_row_layout_leaves_the_other_settings() {
+        for layout in [r#""x""#, r#"{"top":null}"#, r#"{"keep":true}"#, "7"] {
+            let raw = format!(r#"{{"sidebar_row_layout":{layout},"font_size":17}}"#);
+            let settings: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert!(settings.sidebar_row_layout.is_empty(), "{layout}");
+            assert_eq!(settings.font_size, 17);
+        }
+    }
+
+    #[test]
     fn merging_keeps_changes_saved_elsewhere() {
         let base = AppSettings::default();
         let mut ours = base.clone();
@@ -1607,12 +1620,6 @@ mod tests {
             DiffLayout::from_id,
         );
         check(
-            SidebarDensity::ALL,
-            SidebarDensity::id,
-            SidebarDensity::label,
-            SidebarDensity::from_id,
-        );
-        check(
             ProjectOrder::ALL,
             ProjectOrder::id,
             ProjectOrder::label,
@@ -1839,7 +1846,7 @@ mod tests {
             confirm_archive: true,
             confirm_delete: false,
             custom_title_instructions: "short titles".into(),
-            sidebar_density: SidebarDensity::Compact,
+            sidebar_row_layout: [("top".to_owned(), vec!["title".to_owned()])].into(),
             project_order: ProjectOrder::Recent,
             pinned_threads: vec!["t1".into()],
             snoozed_threads: vec!["t2".into()],
