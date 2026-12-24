@@ -649,7 +649,9 @@ impl PrView {
             }
             // A failed refresh keeps what is on screen.
             Load::Failed(error) if matches!(self.detail, Load::Ready(_)) => {
-                self.refresh_error = Some(error);
+                if self.refresh_error.replace(error).is_none() {
+                    self.settle(cx);
+                }
             }
             other => {
                 self.reset_reading();
@@ -742,7 +744,7 @@ impl PrView {
     fn show_activity(&mut self, activity: Load<PrActivity>, cx: &mut Context<Self>) {
         let same =
             matches!((&self.activity, &activity), (Load::Ready(a), Load::Ready(b)) if a == b);
-        if matches!(self.activity, Load::Ready(_)) && !same {
+        if !matches!(self.activity, Load::Loading) && !same {
             self.settle(cx);
         }
         self.activity = activity;

@@ -702,6 +702,11 @@ fn a_press_aimed_at_a_resolved_conversation_never_resolves_the_next(cx: &mut Tes
         window.click("pr-resolve-B", app);
         assert!(view.read(app).pending.is_none());
     });
+    // The read of its own that this view started fails: show the conversations again.
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.show_activity(activity(true), cx));
+    });
     cx.executor().advance_clock(SETTLE_FOR);
     cx.run_until_parked();
     update(window, cx, |window, app| {
