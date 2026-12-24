@@ -70,6 +70,38 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
     }
 }
 
+/// `text` nobody typed never starts like a command: agents read a leading `/`
+/// or `$` as one.
+pub(super) fn as_plain_message(typed: bool, text: String) -> String {
+    // Blank and invisible characters in front don't hide a command. Hangul
+    // fillers count as letters but show nothing.
+    let seen = text.trim_start_matches(|c: char| {
+        !(c.is_ascii_graphic() || c.is_alphanumeric())
+            || matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    });
+    if !typed && seen.starts_with(['/', '$']) {
+        format!("Message from another agent:\n{text}")
+    } else {
+        text
+    }
+}
+
+fn is_plan_mode(mode: &tempa_acp::ModeOption) -> bool {
+    mode.id.to_lowercase().contains("plan") || mode.name.to_lowercase().contains("plan")
+}
+
+/// Whether the agent has a plan mode of its own.
+pub(super) fn has_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(is_plan_mode)
+}
+
+/// Whether the session says it is in its plan mode now.
+pub(super) fn in_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(|mode| {
+        is_plan_mode(mode) && config.current_mode_id.as_deref() == Some(mode.id.as_str())
+    })
+}
+
 /// The option id to pick for a permission request the runtime mode answers on
 /// its own, or `None` when the user must decide.
 ///
@@ -1188,6 +1220,28 @@ mod tests {
             "fix it"
         );
         assert_eq!(title_from(&once), "fix it");
+    }
+
+    #[test]
+    fn hidden_characters_do_not_hide_a_command_from_others() {
+        for lead in [
+            "",
+            " \n",
+            "\u{feff}",
+            "\u{200b}\u{2060}",
+            " \u{ad}\u{202e}",
+            "\u{3164}",
+        ] {
+            for command in ["/deploy", "$deploy"] {
+                let text = format!("{lead}{command}");
+                let sent = as_plain_message(false, text.clone());
+                assert!(sent.starts_with("Message from another agent:"), "{text:?}");
+                assert_eq!(as_plain_message(true, text.clone()), text);
+            }
+        }
+        for text in ["run /deploy", "\u{200b}hello"] {
+            assert_eq!(as_plain_message(false, text.into()), text);
+        }
     }
 
     #[test]

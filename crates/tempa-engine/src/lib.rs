@@ -47,6 +47,8 @@ mod fork;
 mod import;
 mod interrupted;
 mod limits;
+mod mcp_config;
+mod mcp_import;
 mod mcp_server;
 mod memory;
 mod merged;
@@ -54,6 +56,7 @@ mod multitask;
 mod permission_rules;
 mod preview;
 mod project_defaults;
+mod provider_instance;
 mod provider_usage;
 mod recorder;
 mod references;
@@ -63,11 +66,13 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod schedule;
+mod secrets;
 mod settings;
 mod sha256;
 mod ship;
 mod side_chat;
 mod sidebar;
+mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -80,7 +85,12 @@ mod tour;
 mod turn;
 mod worktree_setup;
 
+pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_import::FoundMcpServer;
+pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secrets::EnvVar;
+pub use skills::Skill;
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,

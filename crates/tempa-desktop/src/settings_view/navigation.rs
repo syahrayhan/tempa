@@ -16,6 +16,7 @@ pub(super) enum Group {
     Custom,
     Registry,
     Overrides,
+    Environment,
     Login,
     Threads,
     Sidebar,
@@ -95,6 +96,11 @@ impl Group {
                 SettingsTab::Providers,
                 "Binary Path Overrides",
                 "CLI executable program binary path extra arguments reset",
+            ),
+            Self::Environment => (
+                SettingsTab::Providers,
+                "Environment & models",
+                "environment variables API keys endpoint secret sensitive router custom model id per agent",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -188,6 +194,7 @@ impl Group {
         Self::Custom,
         Self::Registry,
         Self::Overrides,
+        Self::Environment,
         Self::Login,
         Self::Threads,
         Self::Sidebar,

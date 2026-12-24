@@ -116,7 +116,7 @@ impl SettingsView {
         let result = (|| {
             // Always validate against and patch the latest stored settings, not the
             // Settings page's snapshot. Provider/account saves keep their fields.
-            let mut latest = self.engine.settings().map_err(|e| e.to_string())?;
+            let latest = self.engine.settings().map_err(|e| e.to_string())?;
             let next = match choice {
                 Choice::Record => Some(
                     self.keyboard
@@ -131,13 +131,15 @@ impl SettingsView {
             if let Some(ref chord) = next {
                 keybindings::validate(item, chord, &latest.keybindings, cx)?;
             }
-            if next.as_deref() == Some(item.default) {
-                latest.keybindings.remove(item.id);
-            } else {
-                latest.keybindings.insert(item.id.into(), next);
-            }
-            self.engine
-                .save_settings(&latest)
+            let latest = self
+                .engine
+                .update_settings(|latest| {
+                    if next.as_deref() == Some(item.default) {
+                        latest.keybindings.remove(item.id);
+                    } else {
+                        latest.keybindings.insert(item.id.into(), next);
+                    }
+                })
                 .map_err(|e| e.to_string())?;
             self.settings =
                 tempa_engine::merge_settings(&self.saved_settings, &self.settings, &latest);

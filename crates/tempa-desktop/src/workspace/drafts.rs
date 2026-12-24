@@ -36,6 +36,8 @@ impl ComposerDraft {
 /// editor also carries the original whitespace and removable attachment chips.
 pub(super) enum TurnMessage {
     Text(String),
+    /// Words the user wrote somewhere else than the chat's composer.
+    Typed(String),
     Composer(ComposerDraft),
     /// The user decided to send earlier, but automatic dispatch is not a fresh
     /// scroll gesture and must not move a reader who has since navigated.
@@ -49,9 +51,15 @@ impl From<String> for TurnMessage {
 }
 
 impl TurnMessage {
+    /// Only what the user typed may run a command or skill: never a prompt
+    /// Tempa or another agent wrote.
+    pub(super) fn is_typed(&self) -> bool {
+        !matches!(self, Self::Text(_))
+    }
+
     pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
         match self {
-            Self::Text(text) => (text, None, true),
+            Self::Text(text) | Self::Typed(text) => (text, None, true),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
             Self::Queued(draft) => (draft.prompt(), Some(draft), false),
         }
@@ -293,6 +301,13 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_tempa_or_an_agent_wrote_is_never_typed() {
+        assert!(!TurnMessage::from("/deploy".to_owned()).is_typed());
+        assert!(TurnMessage::Typed("/deploy".into()).is_typed());
+        assert!(TurnMessage::Composer(ComposerDraft::default()).is_typed());
+    }
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
 
     #[gpui_kit::test]

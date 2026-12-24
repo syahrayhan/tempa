@@ -196,6 +196,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
                     recorder: Some(rec),
                     stop_requested: false,
                     pending_prompt: None,
+                    held_for_plan: false,
                     submitted_draft: None,
                     pending_images: vec![],
                     answered: Default::default(),

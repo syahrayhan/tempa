@@ -1,0 +1,348 @@
+//! What reaches an agent: read back from a fake agent that logs every request.
+
+use super::*;
+use gpui_kit::base::Root;
+use std::time::{Duration, Instant};
+
+/// Logs every request. The word in `<log>.how` says how it treats plan mode:
+/// `confirm` or `refuse` a switch, stay `silent` about it, or offer `noplan`. A `mute`
+/// one never starts a session.
+const AGENT: &str = r#"while IFS= read -r line; do
+printf '%s\n' "$line" >> "$0"
+how=$(cat "$0.how")
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}'
+[ "$how" = noplan ] && modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}'
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+*'"method":"session/new"'*) [ "$how" = mute ] || reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
+*'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
+*'"method":"session/set_mode"'*) case "$how" in
+    confirm) reply '"result":{}' ;;
+    refuse) reply '"error":{"code":-32603,"message":"not now"}' ;;
+  esac ;;
+*'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
+esac
+done"#;
+
+struct Fake {
+    _data: tempfile::TempDir,
+    folder: tempfile::TempDir,
+    log: PathBuf,
+    thread: ThreadId,
+    choice: AgentChoice,
+    key: String,
+    workspace: Entity<Workspace>,
+    frame: gpui_kit::AnyWindowHandle,
+}
+
+impl Fake {
+    fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let log = data.path().join("requests");
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let id = engine
+            .add_custom_provider(tempa_engine::CustomProviderConfig {
+                id: String::new(),
+                label: "Fake".into(),
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), AGENT.into(), log.display().to_string()],
+                env: Vec::new(),
+                default_model: "default".into(),
+                enabled: true,
+                registry: None,
+            })
+            .unwrap();
+        let choice = engine
+            .workspace_agents()
+            .into_iter()
+            .find(|a| a.provider == id)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let fake = Self {
+            key: live_key(&thread, &choice),
+            workspace: workspace.unwrap(),
+            frame: frame.into(),
+            _data: data,
+            folder,
+            log,
+            thread,
+            choice,
+        };
+        fake.how("confirm");
+        fake.act(cx, |ws, w, cx| {
+            ws.open_thread(&fake.thread, w, cx);
+            // The agent is known to offer a plan mode and one command.
+            let plans = SessionConfig {
+                available_modes: vec![tempa_acp::ModeOption {
+                    id: "plan".into(),
+                    name: "Plan".into(),
+                    description: None,
+                }],
+                ..Default::default()
+            };
+            ws.remember_config(&catalog_scope(&fake.choice), &plans);
+            let deploy = tempa_acp::AgentCommand {
+                name: "deploy".into(),
+                description: String::new(),
+            };
+            ws.remember_commands(&fake.thread, &fake.key, &[deploy]);
+        });
+        fake
+    }
+
+    fn how(&self, how: &str) {
+        std::fs::write(self.log.with_extension("how"), how).unwrap();
+    }
+
+    fn act(
+        &self,
+        cx: &mut gpui_kit::TestAppContext,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        cx.update_window(self.frame, |_, w, app| {
+            self.workspace.update(app, |ws, cx| f(ws, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn send(&self, cx: &mut gpui_kit::TestAppContext, message: TurnMessage) {
+        let target = TurnTarget {
+            thread_id: self.thread.clone(),
+            workdir: self.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        let choice = self.choice.clone();
+        self.act(cx, |ws, w, cx| {
+            ws.interaction_mode = InteractionMode::Plan;
+            assert!(ws.launch_turn(target, choice, message, Vec::new(), w, cx));
+        });
+    }
+
+    fn deploy(&self, cx: &mut gpui_kit::TestAppContext) {
+        self.send(cx, TurnMessage::Typed("/deploy now".into()));
+    }
+
+    fn requests(&self, method: &str) -> Vec<String> {
+        let method = format!("\"method\":\"{method}\"");
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(&method))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.requests("session/prompt")
+    }
+
+    fn wait(&self, cx: &mut gpui_kit::TestAppContext, done: impl Fn(&Workspace) -> bool) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if self.workspace.read_with(cx, |ws, _| done(ws)) {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn idle(&self, ws: &Workspace) -> bool {
+        !ws.preparing.contains(&self.thread)
+            && ws
+                .live
+                .get(&self.key)
+                .is_none_or(|live| live.recorder.as_ref().is_none_or(|r| r.is_finished()))
+    }
+
+    /// Waits until the command is held and the switch was asked for.
+    fn wait_held(&self, cx: &mut gpui_kit::TestAppContext, switches: usize) {
+        self.wait(cx, |ws| {
+            ws.live
+                .get(&self.key)
+                .is_some_and(|live| live.held_for_plan)
+                && self.requests("session/set_mode").len() >= switches
+        });
+    }
+
+    /// The held command came back to the composer, unsent, with `reason`.
+    fn assert_returned(&self, cx: &mut gpui_kit::TestAppContext, reason: &str) {
+        self.wait(cx, |ws| {
+            self.idle(ws) && ws.notice.as_ref().is_some_and(|n| n.contains(reason))
+        });
+        cx.run_until_parked();
+        self.act(cx, |ws, w, cx| {
+            assert_eq!(ws.composer.read(cx).value().as_ref(), "/deploy now");
+            assert!(ws.open.as_ref().unwrap().running.is_none());
+            ws.composer
+                .update(cx, |state, cx| state.set_value("", w, cx));
+            ws.notice = None;
+        });
+    }
+
+    fn end_session(&self, cx: &mut gpui_kit::TestAppContext) {
+        self.act(cx, |ws, _, _| {
+            ws.live.remove(&self.key).unwrap().connection.shutdown();
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn commands_reach_an_agent_only_when_typed_and_allowed(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+
+    // A new session confirms plan mode, then gets the command, once.
+    fake.deploy(cx);
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    let sent = fake.prompts().remove(0);
+    assert!(sent.contains("\"text\":\"/deploy now\""), "{sent}");
+    assert!(!fake.requests("session/set_mode").is_empty());
+
+    // Another agent's `/deploy` is not one.
+    fake.send(cx, TurnMessage::from("/deploy now".to_owned()));
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let sent = fake.prompts().remove(1);
+    assert!(
+        sent.contains("Message from another agent:\\n/deploy now"),
+        "{sent}"
+    );
+    assert!(!sent.contains("\"text\":\"/"), "{sent}");
+
+    // An ordinary message goes, asking for a plan in words.
+    fake.send(cx, TurnMessage::Typed("tidy up".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 3 && fake.idle(ws));
+    let sent = fake.prompts().remove(2);
+    let asked = serde_json::to_string(&format!("{PLAN_PREFIX}tidy up")).unwrap();
+    assert!(sent.contains(asked.trim_matches('"')), "{sent}");
+}
+
+#[gpui_kit::test]
+fn a_new_session_without_the_plan_mode_gets_no_command(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("noplan");
+    fake.deploy(cx);
+    fake.assert_returned(cx, "offers no plan mode");
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_command_waits_for_the_session_to_confirm_plan_mode(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+
+    // A new session that refuses the switch.
+    fake.how("refuse");
+    fake.deploy(cx);
+    fake.assert_returned(cx, "did not switch to plan mode");
+    assert!(fake.prompts().is_empty());
+
+    // The running session never answers: Stop gives the command back.
+    fake.how("silent");
+    fake.deploy(cx);
+    fake.wait_held(cx, 2);
+    fake.act(cx, |ws, _, cx| ws.stop(cx));
+    fake.assert_returned(cx, "Stopped before");
+
+    // So does turning plan mode off. What was to follow the command waits.
+    fake.deploy(cx);
+    fake.wait_held(cx, 3);
+    fake.act(cx, |ws, _, cx| {
+        assert!(!ws.queue.is_paused(&fake.thread), "a pause ends when empty");
+        ws.queue
+            .push(fake.thread.clone(), "remove the old files".into());
+        ws.set_interaction_mode(InteractionMode::Default, cx)
+    });
+    fake.assert_returned(cx, "turned off");
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.queue.is_paused(&fake.thread) && ws.queue.has(&fake.thread));
+        ws.queue.clear();
+    });
+
+    // And the session ending.
+    fake.deploy(cx);
+    fake.wait_held(cx, 4);
+    fake.act(cx, |ws, _, _| {
+        ws.live.get(&fake.key).unwrap().connection.shutdown()
+    });
+    fake.assert_returned(cx, "ended before");
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_restored_session_confirms_plan_mode_before_a_command(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("hello".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+
+    fake.end_session(cx);
+    fake.how("silent");
+    fake.deploy(cx);
+    fake.wait_held(cx, 2);
+    assert_eq!(fake.requests("session/load").len(), 1);
+    assert_eq!(fake.prompts().len(), 1);
+    fake.act(cx, |ws, _, cx| ws.stop(cx));
+    fake.assert_returned(cx, "Stopped before");
+
+    fake.end_session(cx);
+    fake.how("confirm");
+    fake.deploy(cx);
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert_eq!(fake.requests("session/load").len(), 2);
+    assert_eq!(fake.requests("session/new").len(), 1);
+    let sent = fake.prompts().remove(1);
+    assert!(sent.contains("\"text\":\"/deploy now\""), "{sent}");
+}
+
+#[gpui_kit::test]
+fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_kit::TestAppContext) {
+    for session_started in [false, true] {
+        let fake = Fake::new(cx);
+        fake.how("mute");
+        fake.deploy(cx);
+        fake.wait(cx, |ws| {
+            ws.live
+                .get(&fake.key)
+                .is_some_and(|live| live.held_for_plan)
+        });
+        fake.how("confirm");
+        fake.act(cx, |ws, w, cx| {
+            let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+            ws.agent_ix = ws.agents.iter().position(mine).unwrap();
+            let id = ws.queue.push(fake.thread.clone(), "do this instead".into());
+            ws.steer_queued(id, w, cx);
+            // Its last words come before it is gone.
+            let live = ws.live.get_mut(&fake.key).unwrap();
+            assert!(live.stop_requested && live.held_for_plan);
+            let generation = live.generation;
+            if session_started {
+                live.native = Some("s1".into());
+                ws.drop_held_command(&fake.key, plan_hold::NOT_SWITCHED, cx);
+            } else {
+                let message = "too late".into();
+                ws.on_agent_event(&fake.key, generation, AgentEvent::Error { message }, cx);
+            }
+            assert!(!ws.queue.is_paused(&fake.thread));
+        });
+        // The one that was shut down cannot take it, so a new agent does.
+        fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+        assert!(fake.prompts()[0].contains("do this instead"));
+        fake.act(cx, |ws, _, _| assert!(!ws.queue.has(&fake.thread)));
+    }
+}

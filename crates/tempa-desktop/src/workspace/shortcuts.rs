@@ -342,13 +342,12 @@ impl Workspace {
             let settings = self.settings.clone();
             view.update(cx, |view, cx| view.sync_appearance(&settings, cx));
         }
-        let saved = self.engine.settings().and_then(|mut settings| {
+        let saved = self.engine.update_settings(|settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
             settings.theme_light = self.settings.theme_light.clone();
             settings.theme_dark = self.settings.theme_dark.clone();
             settings.dark_mode = self.settings.dark_mode;
             settings.follow_system_appearance = self.settings.follow_system_appearance;
-            self.engine.save_settings(&settings)
         });
         if let Err(error) = saved {
             self.fail("Couldn't save the appearance", error);

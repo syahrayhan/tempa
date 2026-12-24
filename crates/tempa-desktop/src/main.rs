@@ -84,6 +84,7 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<tempa_acp::McpServerSp
             "TEMPA_DATA_DIR".to_owned(),
             data_dir.to_string_lossy().into_owned(),
         )],
+        ..Default::default()
     })
 }
 
