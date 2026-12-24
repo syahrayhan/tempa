@@ -111,7 +111,7 @@ pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
-pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
+pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, find_agy};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
