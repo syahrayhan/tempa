@@ -15,13 +15,35 @@ pub(super) enum Row {
         end: usize,
         folded: bool,
     },
+    /// The work of a finished turn: everything before its last reply, which
+    /// is item `end`.
+    Fold {
+        start: usize,
+        end: usize,
+        folded: bool,
+    },
+    /// How long the running turn has been going, below its prompt.
+    Working {
+        prompt: usize,
+    },
 }
 
 impl Row {
     pub fn item(self) -> usize {
         match self {
-            Self::Item(i) | Self::Indented(i) => i,
-            Self::Header { start, .. } => start,
+            Self::Item(i) | Self::Indented(i) | Self::Working { prompt: i } => i,
+            Self::Header { start, .. } | Self::Fold { start, .. } => start,
+        }
+    }
+
+    /// Whether this row draws `item` or hides it in a fold.
+    fn covers(self, item: usize) -> bool {
+        match self {
+            Self::Item(i) | Self::Indented(i) => i == item,
+            Self::Header { start, end, .. } | Self::Fold { start, end, .. } => {
+                (start..end).contains(&item)
+            }
+            Self::Working { .. } => false,
         }
     }
 }
@@ -33,44 +55,133 @@ pub(super) struct Rows {
     pub bookmarked: Vec<usize>,
 }
 
+/// What a finished turn keeps in sight besides its last reply.
+fn stays_out_of_fold(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Error | ItemKind::HandoffMarker | ItemKind::ProposedPlan
+    )
+}
+
 impl Rows {
     fn new(items: &[Item], running: bool, expanded: &HashSet<ItemId>) -> Self {
-        let mut entries = Vec::new();
-        let mut cursor = 0;
-        for run in trace_runs(items, TRACE_RUN_MIN) {
-            entries.extend((cursor..run.start).map(Row::Item));
+        let mut rows = Self {
+            entries: Vec::new(),
+            markers: markers::marker_positions(items),
+            bookmarked: Vec::new(),
+        };
+        let prompts: Vec<usize> = (0..items.len())
+            .filter(|&i| items[i].kind == ItemKind::UserMessage)
+            .collect();
+        rows.push_steps(
+            items,
+            0..prompts.first().copied().unwrap_or(items.len()),
+            running,
+            expanded,
+        );
+        for (nth, &prompt) in prompts.iter().enumerate() {
+            let start = prompt + 1;
+            let end = prompts.get(nth + 1).copied().unwrap_or(items.len());
+            let latest = end == items.len();
+            rows.entries.push(Row::Item(prompt));
+            if latest && running {
+                rows.entries.push(Row::Working { prompt });
+            }
+            let turn = &items[start..end];
+            // The latest turn stays open while it works, and after a stop so
+            // the reader sees where it got to.
+            let open = turn
+                .iter()
+                .any(|item| item.status == ItemStatus::InProgress)
+                || latest
+                    && (running
+                        || turn
+                            .iter()
+                            .any(|item| item.kind == ItemKind::RunInterruptResult));
+            let reply = turn
+                .iter()
+                .rposition(|item| item.kind == ItemKind::AssistantMessage)
+                .map(|ix| start + ix)
+                .filter(|&reply| {
+                    !open
+                        && items[start..reply]
+                            .iter()
+                            .any(|item| !stays_out_of_fold(item))
+                });
+            let Some(reply) = reply else {
+                rows.push_steps(items, start..end, running, expanded);
+                continue;
+            };
+            let folded = !expanded.contains(&items[reply].id);
+            rows.entries.push(Row::Fold {
+                start,
+                end: reply,
+                folded,
+            });
+            if folded {
+                rows.entries.extend(
+                    (start..reply)
+                        .filter(|&i| stays_out_of_fold(&items[i]))
+                        .map(Row::Item),
+                );
+            } else {
+                rows.push_steps(items, start..reply, running, expanded);
+            }
+            rows.push_steps(items, reply..end, running, expanded);
+        }
+        rows
+    }
+
+    /// Items as they are, with long stretches of tool calls behind a header.
+    fn push_steps(
+        &mut self,
+        items: &[Item],
+        range: std::ops::Range<usize>,
+        running: bool,
+        expanded: &HashSet<ItemId>,
+    ) {
+        let mut cursor = range.start;
+        for run in trace_runs(&items[range.clone()], TRACE_RUN_MIN) {
+            let run = range.start + run.start..range.start + run.end;
+            self.entries.extend((cursor..run.start).map(Row::Item));
             let live = (running && run.end == items.len())
                 || items[run.clone()]
                     .iter()
                     .any(|item| item.status == ItemStatus::InProgress);
             if live {
-                entries.extend(run.clone().map(Row::Item));
+                self.entries.extend(run.clone().map(Row::Item));
             } else {
                 let folded = !expanded.contains(&items[run.start].id);
-                entries.push(Row::Header {
+                self.entries.push(Row::Header {
                     start: run.start,
                     end: run.end,
                     folded,
                 });
                 if !folded {
-                    entries.extend((run.start + 1..run.end).map(Row::Indented));
+                    self.entries
+                        .extend((run.start + 1..run.end).map(Row::Indented));
                 }
             }
             cursor = run.end;
         }
-        entries.extend((cursor..items.len()).map(Row::Item));
-        Self {
-            entries,
-            markers: markers::marker_positions(items),
-            bookmarked: Vec::new(),
-        }
+        self.entries.extend((cursor..range.end).map(Row::Item));
     }
 
-    // Prompts always have their own row. Interior trace steps map to their header.
+    /// The row that draws `item`, or the fold that hides it.
     pub fn row_for(&self, item: usize) -> usize {
-        self.entries
-            .partition_point(|row| row.item() <= item)
-            .saturating_sub(1)
+        let last = self.entries.partition_point(|row| row.item() <= item);
+        self.entries[..last]
+            .iter()
+            .rposition(|row| row.covers(item))
+            .unwrap_or(last.saturating_sub(1))
+    }
+
+    /// The reply whose fold hides `item`, if one does.
+    pub fn folded_under(&self, item: usize) -> Option<usize> {
+        match self.entries.get(self.row_for(item)) {
+            Some(Row::Fold { end, .. }) => Some(*end),
+            _ => None,
+        }
     }
 }
 
@@ -682,5 +793,50 @@ mod tests {
             &Rows::new(&items, false, &HashSet::new()).entries[..3],
             &live
         );
+    }
+
+    #[test]
+    fn a_finished_turn_folds_to_its_last_reply_and_a_running_one_stays_open() {
+        let mut items = vec![
+            item(ItemKind::UserMessage),
+            item(ItemKind::AssistantMessage),
+            item(ItemKind::Error),
+            item(ItemKind::CommandExecution),
+            item(ItemKind::AssistantMessage),
+            item(ItemKind::UserMessage),
+            item(ItemKind::CommandExecution),
+            item(ItemKind::AssistantMessage),
+        ];
+        let first = [
+            Row::Item(0),
+            Row::Fold {
+                start: 1,
+                end: 4,
+                folded: true,
+            },
+            Row::Item(2),
+            Row::Item(4),
+            Row::Item(5),
+        ];
+        let running = Rows::new(&items, true, &HashSet::new());
+        assert_eq!(running.entries[..5], first);
+        assert_eq!(
+            running.entries[5..],
+            [Row::Working { prompt: 5 }, Row::Item(6), Row::Item(7)]
+        );
+        // An error stays in sight; the steps around it lead to the fold.
+        assert_eq!([1, 2, 3, 4].map(|i| running.row_for(i)), [1, 2, 1, 3]);
+        assert_eq!(running.folded_under(3), Some(4));
+        assert_eq!(running.folded_under(2), None);
+
+        let opened = Rows::new(&items, false, &HashSet::from([items[4].id.clone()]));
+        assert_eq!(opened.row_for(3), 4);
+        assert_eq!(opened.folded_under(3), None);
+        assert_eq!(opened.folded_under(6), Some(7));
+
+        // After a stop the reader sees how far the turn got.
+        items.push(item(ItemKind::RunInterruptResult));
+        let stopped = Rows::new(&items, false, &HashSet::new());
+        assert_eq!(stopped.folded_under(6), None);
     }
 }

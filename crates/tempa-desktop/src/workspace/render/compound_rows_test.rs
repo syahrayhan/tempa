@@ -82,6 +82,9 @@ fn project_disclosure_thread_navigation_and_filtered_model_choice(
             workspace.read(app).selected_model.as_deref(),
             Some("row-test")
         );
+        // The popup stays for the model's options; a click elsewhere closes it.
+        assert!(workspace.read(app).model_menu_open);
+        w.click("model-picker-button", app);
         assert!(!workspace.read(app).model_menu_open);
         assert!(w.try_find("model-picker-surface").is_none());
     })

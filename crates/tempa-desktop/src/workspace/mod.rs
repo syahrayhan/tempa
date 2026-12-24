@@ -7,6 +7,7 @@
 //! the engine's [`TurnRecorder`].
 
 use crate::motion::{Button, Surface};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -90,8 +91,6 @@ const UNTITLED: &str = "New chat";
 const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
 const PINNED_SECTION: &str = "pinned";
-/// Sentinel menu value of the "pin / unpin current model" entry.
-const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
 /// Label of the "show in file manager" project menu entry.
 #[cfg(target_os = "macos")]
 const REVEAL_LABEL: &str = "Reveal in Finder";
@@ -219,6 +218,7 @@ struct OpenThread {
     project: Project,
     workdir: PathBuf,
     items: Vec<Item>,
+    runs: Vec<tempa_core::Run>,
     transcript: transcript::Index,
     sessions: Vec<ProviderSession>,
     changes: Vec<FileChange>,
@@ -232,12 +232,15 @@ struct OpenThread {
     spotlight: Option<tempa_engine::Spotlight>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
-    /// Folded trace runs the reader opened, keyed by the run's first item.
+    /// What the reader unfolded: trace runs by their first item, the work of
+    /// a finished turn by its last reply.
     expanded_runs: HashSet<ItemId>,
     /// Prompts the reader bookmarked from the marker rail.
     bookmarks: HashSet<ItemId>,
-    /// Whether the changed-files summary card in the chat is expanded.
+    /// Whether the folders of the changed-files card are open by default.
     changes_expanded: bool,
+    /// Folders of that card the reader flipped away from the default.
+    change_folders: HashSet<String>,
     permission: Option<Permission>,
     /// Key into [`Workspace::live`] while a turn is running.
     running: Option<String>,
@@ -446,6 +449,9 @@ pub struct Workspace {
     model_search: Entity<InputState>,
     model_query: String,
     model_menu_open: bool,
+    /// What the picker's rail shows instead of the picked agent's models:
+    /// another agent's scope, or the favorites.
+    model_rail: Option<String>,
     runtime_mode: RuntimeMode,
     interaction_mode: InteractionMode,
     /// Shells per working directory, kept while their thread is off screen.
@@ -507,6 +513,10 @@ pub struct Workspace {
     renaming_in_header: bool,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
     hovered_row: Option<SharedString>,
+    /// Width of the chat's area at its last layout.
+    chat_area: Rc<Cell<Pixels>>,
+    /// The details card is open over a chat too narrow to sit beside.
+    details_over_chat: bool,
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
@@ -565,6 +575,7 @@ mod mentions;
 mod merged;
 mod multitask;
 mod needs_you;
+mod open_in;
 mod panels;
 mod plan;
 mod project_defaults;
@@ -596,14 +607,6 @@ use drafts::{ComposerDraft, TurnMessage};
 pub use header::traffic_light_position;
 use util::*;
 
-/// One entry of a composer dropdown.
-struct MenuChoice {
-    value: String,
-    label: SharedString,
-    checked: bool,
-    disabled: bool,
-}
-
 /// An effort / thinking style option and its allowed values.
 struct OptionSpec {
     id: String,
@@ -632,7 +635,7 @@ impl Workspace {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask the agent to change, explain or run something")
+                .placeholder("Ask anything. @ files, / commands")
         });
         let memory_text = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
@@ -640,7 +643,7 @@ impl Workspace {
         let memory_edit_input = cx.new(|cx| InputState::new(window, cx));
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
         let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
         let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
@@ -880,6 +883,7 @@ impl Workspace {
             model_search,
             model_query: String::new(),
             model_menu_open: false,
+            model_rail: None,
             runtime_mode: settings.runtime_mode,
             interaction_mode: settings.interaction_mode,
             terminals: HashMap::new(),
@@ -916,6 +920,8 @@ impl Workspace {
             renaming_thread: None,
             renaming_in_header: false,
             hovered_row: None,
+            chat_area: Rc::default(),
+            details_over_chat: false,
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
@@ -1199,6 +1205,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            runs: view.runs,
             transcript: transcript::Index::default(),
             sessions: view.sessions,
             changes: Vec::new(),
@@ -1211,6 +1218,7 @@ impl Workspace {
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
+            change_folders: HashSet::new(),
             permission,
             running,
             scripts: None,

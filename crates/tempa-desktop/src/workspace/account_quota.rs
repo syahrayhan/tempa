@@ -418,6 +418,9 @@ while IFS= read -r more; do exit 1; done"#;
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
             assert!(window.try_find("hide-live-account-quota").is_none());
+            if window.try_find("details-card").is_none() {
+                window.click("toggle-details", app);
+            }
             window.click("live-account-quota", app);
         })
         .unwrap();

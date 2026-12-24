@@ -25,7 +25,10 @@ enum Section {
 pub(super) struct ThreadFlags {
     pub(super) pinned: bool,
     pub(super) snoozed: bool,
+    /// Put away, and in no other section that explains why it is out of sight.
     pub(super) settled: bool,
+    /// Works or waits for the user, so it can't be settled.
+    pub(super) busy: bool,
     pub(super) confirm_archive: bool,
     pub(super) confirm_delete: bool,
 }
@@ -79,14 +82,22 @@ type Listed<'a> = (&'a Thread, &'a Project);
 impl Workspace {
     pub(super) fn thread_flags(&self, thread: &Thread) -> ThreadFlags {
         let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
+        let pinned = listed(&self.settings.pinned_threads);
+        let snoozed = listed(&self.settings.snoozed_threads);
         ThreadFlags {
-            pinned: listed(&self.settings.pinned_threads),
-            snoozed: listed(&self.settings.snoozed_threads),
-            settled: tempa_engine::is_settled(
-                thread,
-                self.settings.settle_marks.get(thread.id.as_str()).copied(),
-                self.settings.auto_settle_days,
-                now_ms(),
+            pinned,
+            snoozed,
+            settled: !pinned
+                && !snoozed
+                && tempa_engine::is_settled(
+                    thread,
+                    self.settings.settle_marks.get(thread.id.as_str()).copied(),
+                    self.settings.auto_settle_days,
+                    now_ms(),
+                ),
+            busy: matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval
             ),
             confirm_archive: self.settings.confirm_archive,
             confirm_delete: self.settings.confirm_delete,
@@ -138,14 +149,18 @@ impl Workspace {
         let query = self.sidebar_query.as_str();
         let searching = !query.is_empty();
         let folders = self.settings.project_folders;
-        let shown = |entry: &&ProjectEntry| {
+        let in_scope = |project: &ProjectId| {
             self.project_scope
                 .as_ref()
-                .is_none_or(|scope| *scope == entry.project.id)
+                .is_none_or(|scope| scope == project)
         };
         // In the order of `Section`.
         let mut sections: [Vec<Listed>; 5] = Default::default();
-        for entry in self.projects.iter().filter(shown) {
+        for entry in self
+            .projects
+            .iter()
+            .filter(|entry| in_scope(&entry.project.id))
+        {
             for thread in &entry.threads {
                 let matches = !searching
                     || entry.project.name.to_lowercase().contains(query)
@@ -233,11 +248,16 @@ impl Workspace {
                 }
             }
         }
-        if !self.archived.is_empty() && !searching {
+        let archived: Vec<_> = self
+            .archived
+            .iter()
+            .filter(|(project, _)| in_scope(&project.id))
+            .collect();
+        if !archived.is_empty() && !searching {
             let open = self.archived_open;
-            rows.push(self.section_header("archived", "Archived", self.archived.len(), open, cx));
+            rows.push(self.section_header("archived", "Archived", archived.len(), open, cx));
             if open {
-                for (project, thread) in &self.archived {
+                for (project, thread) in archived {
                     rows.push(self.render_archived_row(project, thread, cx));
                 }
             }
@@ -277,13 +297,14 @@ impl Workspace {
             }
             let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
             rows.push(self.render_project_header(entry, collapsed, cx));
-            if collapsed {
-                continue;
-            }
-            if entry.threads.is_empty() {
+            if entry.threads.is_empty() && !collapsed {
                 rows.push(self.empty_line("No chats yet", cx));
             }
             for chat in chats {
+                // A folded folder still shows the chats that wait for the user.
+                if collapsed && chat.0.status != ThreadStatus::NeedsApproval {
+                    continue;
+                }
                 rows.push(self.render_thread_row(chat, "thread", RowKind::Folder, cx));
             }
         }
@@ -754,7 +775,7 @@ impl Workspace {
                     }))
                     .child(body)
                     .context_menu(move |menu, _, _| {
-                        Self::thread_menu(menu, &menu_owner, &menu_id, flags)
+                        Self::thread_menu(menu, &menu_owner, &menu_id, flags, false)
                     }),
             )
             .into_any_element()
@@ -774,10 +795,6 @@ impl Workspace {
         flags: ThreadFlags,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let busy = matches!(
-            thread.status,
-            ThreadStatus::Running | ThreadStatus::NeedsApproval
-        );
         let (snooze_id, settle_id) = (thread.id.clone(), thread.id.clone());
         let button = |action: &str, icon| {
             Button::new(SharedString::from(format!(
@@ -813,7 +830,7 @@ impl Workspace {
                         ),
                 )
             })
-            .when(!busy && !flags.snoozed, |this| {
+            .when(!flags.busy && !flags.snoozed, |this| {
                 this.child(
                     button("settle", settle_icon)
                         .accessibility_label(settle_label)
@@ -1128,11 +1145,13 @@ impl Workspace {
         owner: &WeakEntity<Self>,
         thread_id: &ThreadId,
         flags: ThreadFlags,
+        in_header: bool,
     ) -> PopupMenu {
         let ThreadFlags {
             pinned,
             snoozed,
             settled,
+            busy,
             confirm_archive,
             confirm_delete,
         } = flags;
@@ -1168,6 +1187,7 @@ impl Workspace {
             } else {
                 "Settle thread"
             })
+            .disabled(busy)
             .on_click(move |_, _, cx| {
                 let _ = settle_owner
                     .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
@@ -1176,7 +1196,7 @@ impl Workspace {
         .item(
             context_menu::command("Rename thread").on_click(move |_, window, cx| {
                 let _ = rename_owner.update(cx, |this, cx| {
-                    this.start_rename(rename_id.clone(), window, cx)
+                    this.start_rename(rename_id.clone(), in_header, window, cx)
                 });
             }),
         )
@@ -1250,6 +1270,57 @@ mod tests {
         assert_eq!(section_of(Idle, settled, true), Section::Settled);
         assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
         assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[gpui_kit::test]
+    fn removing_the_filtered_project_shows_the_others_and_back_skips_the_open_chat(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let (kept_dir, gone_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let engine = Engine::open(data.path()).unwrap();
+        let kept = engine.add_project(kept_dir.path()).unwrap();
+        let gone = engine.add_project(gone_dir.path()).unwrap();
+        let chat = |project: &Project, title: &str| {
+            engine
+                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .unwrap()
+        };
+        let (first, second, doomed) = (
+            chat(&kept, "First"),
+            chat(&kept, "Second"),
+            chat(&gone, "Doomed"),
+        );
+        engine
+            .settle_threads(&[first.id.as_str()], true)
+            .and_then(|_| engine.settings())
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut ws = None;
+        let frame = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            ws = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            ws.update(app, |view, cx| {
+                // A pinned or snoozed chat is never also "settled".
+                assert!(view.thread_flags(&first).settled);
+                view.toggle_pin(&first.id, cx);
+                assert!(!view.thread_flags(&first).settled);
+
+                view.open_thread(&second.id, window, cx);
+                view.visited_before = vec![first.id.clone(), second.id.clone(), doomed.id.clone()];
+                view.project_scope = Some(gone.id.clone());
+                view.remove_project(gone.id.clone(), window, cx);
+                assert_eq!(view.project_scope, None);
+                view.visit_history(true, window, cx);
+                assert_eq!(view.open.as_ref().unwrap().thread.id, first.id);
+            });
+        })
+        .unwrap();
     }
 
     #[test]
