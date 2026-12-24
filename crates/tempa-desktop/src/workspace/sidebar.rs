@@ -706,7 +706,7 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let has_open = self.open.is_some();
         let memories = self.memories.len();
-        let tools_active = matches!(self.panel, Panel::Board | Panel::Memory | Panel::Devices);
+        let tools_active = matches!(self.panel, Panel::Board | Panel::Memory);
         h_flex()
             .flex_none()
             .p_2()
@@ -766,10 +766,13 @@ impl Workspace {
                                 }),
                         )
                         .item(
-                            PopupMenuItem::new("Devices").on_click(move |_, window, cx| {
-                                let _ =
-                                    devices.update(cx, |this, cx| this.open_devices(window, cx));
-                            }),
+                            PopupMenuItem::new("Devices").disabled(!has_open).on_click(
+                                move |_, window, cx| {
+                                    let _ = devices.update(cx, |this, cx| {
+                                        this.open_surface(Surface::Device, window, cx)
+                                    });
+                                },
+                            ),
                         )
                     }),
             )

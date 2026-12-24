@@ -933,7 +933,9 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let child_threads = self.render_child_threads(open, cx);
+        let child_threads = (self.surface() != Some(Surface::Subagents))
+            .then(|| self.render_child_threads(open, cx))
+            .flatten();
         v_flex()
             .id("chat-drop")
             .key_context("TempaChat")
@@ -1359,9 +1361,6 @@ impl Workspace {
     }
 
     pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.terminal_open {
-            return None;
-        }
         let cwd = &self.terminal_dir();
         let terminal = self.active_terminal_view()?;
         let tabs = self.terminals.get(cwd)?.len();
@@ -1386,7 +1385,7 @@ impl Workspace {
         Some(
             v_flex()
                 .size_full()
-                .border_t_1()
+                .when(self.terminal_open, |this| this.border_t_1())
                 .border_color(cx.theme().border)
                 .bg(palette.terminal)
                 .child(
@@ -1488,17 +1487,19 @@ impl Workspace {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(short_path(cwd)),
                         )
-                        .child(
-                            Button::new("terminal-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .accessibility_label("Hide terminal")
-                                .tooltip("Hide terminal")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_terminal(window, cx)
-                                })),
-                        ),
+                        .when(self.terminal_open, |this| {
+                            this.child(
+                                Button::new("terminal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label("Hide terminal")
+                                    .tooltip("Hide terminal")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_terminal(window, cx)
+                                    })),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1511,116 +1512,17 @@ impl Workspace {
                 .into_any_element(),
         )
     }
-
-    /// Unified single-slot right inspector dock (`Files`, `SideChat`, `Browser`).
-    fn render_right_dock(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active = self
-            .right_dock
-            .filter(|_| self.panel != Panel::Onboarding)?;
-        let content: AnyElement = match active {
-            RightDockTab::Files => self
-                .file_explorer
-                .as_ref()
-                .map(|(view, _)| view.clone().into_any_element())
-                .unwrap_or_else(|| div().into_any_element()),
-            RightDockTab::SideChat => self
-                .render_side_chat(cx)
-                .unwrap_or_else(|| div().into_any_element()),
-            RightDockTab::Browser => self
-                .browser
-                .as_ref()
-                .map(|(view, _)| view.clone().into_any_element())
-                .unwrap_or_else(|| div().into_any_element()),
-        };
-
-        let dock_tab = |id: &'static str,
-                        icon: IconName,
-                        label: &'static str,
-                        tab: RightDockTab,
-                        disabled: bool| {
-            let selected = active == tab;
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .label(label)
-                .toggled(selected)
-                .selected(selected)
-                .disabled(disabled)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.open_dock_tab(tab, window, cx)),
-                )
-        };
-
-        Some(
-            v_flex()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .child(header::column_header(
-                    "dock-header",
-                    false,
-                    true,
-                    h_flex()
-                        .child(dock_tab(
-                            "dock-tab-files",
-                            IconName::Folder,
-                            "Files",
-                            RightDockTab::Files,
-                            self.open.is_none(),
-                        ))
-                        .child(dock_tab(
-                            "dock-tab-side-chat",
-                            IconName::MessageSquareText,
-                            "Side",
-                            RightDockTab::SideChat,
-                            self.open.is_none(),
-                        ))
-                        .child(dock_tab(
-                            "dock-tab-browser",
-                            IconName::Globe,
-                            "Web",
-                            RightDockTab::Browser,
-                            false,
-                        ))
-                        .child(div().flex_1().min_w_0())
-                        .child(
-                            Button::new("dock-close")
-                                .ghost()
-                                .xsmall()
-                                .flex_none()
-                                .icon(IconName::X)
-                                .accessibility_label("Close inspector")
-                                .tooltip("Close inspector")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_right_dock(window, cx)
-                                })),
-                        ),
-                    window,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(content),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
+        self.settle_right_panel(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
-        self.note_closed_panels();
         self.areas.note_focused_row(window, cx);
-        let browser = self.right_dock == Some(RightDockTab::Browser);
+        let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
                 .then_some(()),
@@ -1658,21 +1560,9 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::Devices) => match &self.device_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
-            (_, Panel::Preview) => match &self.preview_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
             (_, Panel::Board) => self.render_board(cx),
             (None, _) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
-            (Some(open), Panel::Review) => match &self.review {
-                Some((review, _)) => review.clone().into_any_element(),
-                None => self.render_chat(open, cx),
-            },
             (Some(open), Panel::Chat) => match self.render_split(cx) {
                 Some(split) => h_resizable("chat-split")
                     .child(
@@ -1689,8 +1579,24 @@ impl Render for Workspace {
                 None => self.render_chat(open, cx),
             },
         };
-        let terminal = self.render_terminal(cx);
-        let right_dock = self.render_right_dock(window, cx);
+        let terminal = self
+            .terminal_open
+            .then(|| self.render_terminal(cx))
+            .flatten();
+        // The panel is a column beside the chat, takes the chat's place, or
+        // lies over it in a narrow window.
+        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
+        let mut notice = self
+            .notice
+            .clone()
+            .map(|notice| self.render_notice(notice, &notice_frame, cx));
+        let mut panel =
+            self.render_right_panel(notice.take_if(|_| self.chat_covered(window)), window, cx);
+        let maximized = panel.take_if(|_| self.right_panel_maximized());
+        let floating = panel
+            .take_if(|_| self.right_panel_floats(window))
+            .map(|panel| self.render_floating_panel(panel, window, cx));
+        let right_dock = panel;
         // A panel that starts hidden comes back at its smallest size, so these
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
@@ -1717,7 +1623,7 @@ impl Render for Workspace {
             self.motion
                 .terminal
                 .frame(terminal.is_some().then_some(()), window, cx);
-        let dock = self.right_dock.filter(|_| right_dock.is_some());
+        let dock = self.surface().filter(|_| right_dock.is_some());
         // The macOS webview is composited outside GPUI. Don't layer a GPUI
         // dock transition or palette exit underneath an already visible page.
         let dock_frame = self
@@ -1730,7 +1636,6 @@ impl Render for Workspace {
             window,
             cx,
         );
-        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
         // Track permission by request, outside the virtual list. Scrolling a
         // request back into view or receiving stream deltas cannot replay it.
         let permission = self.open.as_ref().and_then(|open| {
@@ -1741,6 +1646,49 @@ impl Render for Workspace {
         self.motion
             .permission
             .frame_if(permission, self.panel == Panel::Chat, window, cx);
+        let middle = match maximized {
+            Some(panel) => div()
+                .size_full()
+                .track_focus(&self.areas.dock)
+                .child(panel)
+                .into_any_element(),
+            None => v_flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(main_header)
+                .children(notice)
+                .child(
+                    div().flex_1().min_h_0().child(
+                        v_resizable("tempa-terminal-split")
+                            .with_state(&self.rows)
+                            .child(
+                                resizable_panel().size_range(px(160.)..px(8000.)).child(
+                                    div()
+                                        .size_full()
+                                        .track_focus(&self.areas.conversation)
+                                        .child(page_frame.present(main)),
+                                ),
+                            )
+                            .when(terminal_mounted, |rows| {
+                                rows.child(
+                                    resizable_panel()
+                                        .visible(terminal.is_some())
+                                        .size(px(280.))
+                                        .size_range(px(140.)..px(560.))
+                                        .children(terminal.map(|body| {
+                                            div()
+                                                .size_full()
+                                                .track_focus(&self.areas.terminal)
+                                                .child(terminal_frame.present(body))
+                                        })),
+                                )
+                            }),
+                    ),
+                )
+                .into_any_element(),
+        };
         let accent = cx.theme().primary;
         v_flex()
             .id("tempa")
@@ -1771,11 +1719,11 @@ impl Render for Workspace {
                 this.toggle_appearance(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
-                this.toggle_file_explorer(window, cx)
+                this.surface_key(Surface::Files, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
+                this.surface_key(Surface::Browser, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
                 if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
                     this.open_thread_find(window, cx);
@@ -1796,6 +1744,28 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewPanelTab, window, cx| this.new_panel_tab(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
+                if !this.behind_palette(cx) {
+                    this.toggle_right_panel(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanelSize, window, cx| {
+                if !this.behind_palette(cx) {
+                    this.toggle_panel_size(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDiff, window, cx| {
+                this.surface_key(Surface::Diff, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| {
+                if this.panel == Panel::Chat && this.open.is_some() {
+                    this.toggle_details(cx)
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &FocusNextArea, window, cx| {
                     this.cycle_area(true, window, cx)
@@ -1804,11 +1774,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousArea, window, cx| {
                 this.cycle_area(false, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &ToggleSideChat, window, cx| {
-                    this.toggle_side_chat(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                this.surface_key(Surface::SideChat, window, cx)
+            }))
             .map(|root| self.on_shortcuts(root, cx))
             .child(
                 div()
@@ -1832,60 +1800,9 @@ impl Render for Workspace {
                                     .child(sidebar_frame.present(sidebar)),
                             )
                             .child(
-                                resizable_panel().size_range(CHAT_MIN_W..px(8000.)).child(
-                                    v_flex()
-                                        .size_full()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .child(main_header)
-                                        .when_some(self.notice.clone(), |this, notice| {
-                                            this.child(self.render_notice(
-                                                notice,
-                                                &notice_frame,
-                                                cx,
-                                            ))
-                                        })
-                                        .child(
-                                            div().flex_1().min_h_0().child(
-                                                v_resizable("tempa-terminal-split")
-                                                    .with_state(&self.rows)
-                                                    .child(
-                                                        resizable_panel()
-                                                            .size_range(px(160.)..px(8000.))
-                                                            .child(
-                                                                div()
-                                                                    .size_full()
-                                                                    .track_focus(
-                                                                        &self.areas.conversation,
-                                                                    )
-                                                                    .child(
-                                                                        page_frame.present(main),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .when(terminal_mounted, |rows| {
-                                                        rows.child(
-                                                            resizable_panel()
-                                                                .visible(terminal.is_some())
-                                                                .size(px(280.))
-                                                                .size_range(px(140.)..px(560.))
-                                                                .children(terminal.map(|body| {
-                                                                    div()
-                                                                        .size_full()
-                                                                        .track_focus(
-                                                                            &self.areas.terminal,
-                                                                        )
-                                                                        .child(
-                                                                            terminal_frame
-                                                                                .present(body),
-                                                                        )
-                                                                })),
-                                                        )
-                                                    }),
-                                            ),
-                                        ),
-                                ),
+                                resizable_panel()
+                                    .size_range(CHAT_MIN_W..px(8000.))
+                                    .child(middle),
                             )
                             .when(dock_mounted, |columns| {
                                 columns.child(
@@ -1912,6 +1829,8 @@ impl Render for Workspace {
                     .children(split_frame.seam(Edge::Left, accent))
                     .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
+                    .children(floating)
+                    .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
                     .children(self.render_clone_jobs(cx))
                     .children(self.render_palette_overlay(palette_frame, cx)),
@@ -2013,11 +1932,11 @@ mod motion_tests {
         let ws = ws.unwrap();
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
-            window.click("toggle-explorer", app);
-            assert!(window.try_find("dock-close").is_some());
-            window.click("dock-close", app);
+            window.click("toggle-right-panel", app);
+            assert!(window.try_find("surface-files").is_some());
+            window.click("toggle-right-panel", app);
             assert!(
-                window.try_find("dock-close").is_none(),
+                window.try_find("surface-files").is_none(),
                 "the exit must not keep controls live"
             );
             // The fake clock doesn't move here: these clicks are mid-transition.

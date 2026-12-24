@@ -244,7 +244,7 @@ impl Workspace {
         let Some(problem) = result.problems.get(index).cloned() else {
             return;
         };
-        self.open_dock_tab(RightDockTab::Files, window, cx);
+        self.open_surface(Surface::Files, window, cx);
         if let Some((explorer, _)) = &self.file_explorer {
             explorer.update(cx, |files, cx| files.open_problem(&problem, window, cx));
         }

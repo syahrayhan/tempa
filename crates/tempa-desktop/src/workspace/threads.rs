@@ -639,6 +639,7 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
+        self.drop_right_panels(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         if self.project_scope.as_ref() == Some(&project_id) {
@@ -707,6 +708,7 @@ impl Workspace {
                     Ok(()) => {
                         this.thread_removed(&thread_id, window, cx);
                         if delete {
+                            this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
                         } else if let Some(before) = before {

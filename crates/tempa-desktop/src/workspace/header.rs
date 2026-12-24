@@ -57,7 +57,7 @@ pub(super) fn column_header(
 }
 
 impl Workspace {
-    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
+    pub(super) fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
         icon_button("toggle-sidebar", IconName::PanelLeft)
             .toggled(self.sidebar_open)
             .accessibility_label("Toggle sidebar")
@@ -164,28 +164,12 @@ impl Workspace {
                         .toggled(self.details_shown())
                         .selected(self.details_shown())
                         .accessibility_label("Thread details")
-                        .tooltip("Thread details: folder, branch, changes and use")
+                        .tooltip_with_action("Thread details", &ToggleDetails, Some(KEY_CONTEXT))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                 )
             })
-            .child(
-                icon_button("toggle-terminal", IconName::PanelBottom)
-                    .toggled(self.terminal_open)
-                    .selected(self.terminal_open)
-                    .accessibility_label("Terminal")
-                    .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-            )
-            .child(
-                icon_button("toggle-explorer", IconName::PanelRight)
-                    .toggled(self.right_dock.is_some())
-                    .selected(self.right_dock.is_some())
-                    .accessibility_label("Right panel")
-                    .tooltip("Right panel: files, side chat and browser")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
-                    ),
-            );
+            // An open panel has them in its own header, at the same place.
+            .when(rightmost, |this| this.children(self.panel_toggles(cx)));
         column_header(
             "main-header",
             !self.sidebar_open,
@@ -193,6 +177,32 @@ impl Workspace {
             content,
             window,
         )
+    }
+
+    /// The terminal and right panel buttons, at the window's top right.
+    pub(super) fn panel_toggles(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        let shown = self.right_panel_shown();
+        let mut toggles = vec![
+            icon_button("toggle-terminal", IconName::PanelBottom)
+                .toggled(self.terminal_open)
+                .selected(self.terminal_open)
+                .accessibility_label("Terminal")
+                .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+        ];
+        if self.panel == Panel::Chat && self.open.is_some() {
+            toggles.push(
+                icon_button("toggle-right-panel", IconName::PanelRight)
+                    .toggled(shown)
+                    .selected(shown)
+                    .accessibility_label("Right panel")
+                    .tooltip_with_action("Right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
+                    ),
+            );
+        }
+        toggles
     }
 
     /// `project / chat title`; the project starts a new chat, the title opens
@@ -203,9 +213,8 @@ impl Workspace {
             Panel::Settings => Some("Settings"),
             Panel::Onboarding => Some("Welcome"),
             Panel::Prs => Some("Pull requests"),
-            Panel::Devices => Some("Devices"),
             Panel::Board => Some("Board"),
-            Panel::Chat | Panel::Review | Panel::Memory | Panel::Preview => None,
+            Panel::Chat | Panel::Memory => None,
         };
         let (Some(open), None) = (&self.open, page) else {
             return div()

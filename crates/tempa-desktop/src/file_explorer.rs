@@ -16,7 +16,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
@@ -215,9 +215,36 @@ impl FileExplorerView {
         self.reload(cx);
         // Keep the current preview on screen while the file is read again.
         if let Some(rel) = self.selected.clone() {
+            self.close_stale_editor(self.key(&rel), cx);
             self.load_preview(rel, cx);
         }
         cx.notify();
+    }
+
+    /// Closes an editor without edits whose file is another one on disk by now, so the
+    /// preview shows the new text.
+    fn close_stale_editor(&self, key: FileKey, cx: &mut Context<Self>) {
+        if !self.editors.contains_key(&key) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let request = key.clone();
+            let read = cx.background_spawn(async move { request.read() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let stale = this.editors.get(&key).is_some_and(|(editor, _)| {
+                    let copy = editor.read(cx);
+                    !copy.dirty && !copy.saving && !matches!(&read, Ok((_, text)) if copy.is(text))
+                });
+                if stale {
+                    this.editors.remove(&key);
+                    if this.root == key.root && this.selected.as_ref() == Some(&key.path) {
+                        this.load_preview(key.path.clone(), cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -376,6 +403,13 @@ impl FileExplorerView {
         });
     }
 
+    /// The open editor of a file whose text is not on disk yet.
+    fn unwritten_editor(&self, key: &FileKey, cx: &App) -> Option<Entity<WorkingCopy>> {
+        let (editor, _) = self.editors.get(key)?;
+        let copy = editor.read(cx);
+        (copy.dirty || copy.saving).then(|| editor.clone())
+    }
+
     fn open_working_copy(
         &mut self,
         key: FileKey,
@@ -383,15 +417,16 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((editor, _)) = self.editors.get(&key) {
-            if let Some(location) = location {
-                let editor = editor.clone();
+        if let Some(location) = location {
+            // An editor without edits is read again: the file may have changed since.
+            if let Some(editor) = self.unwritten_editor(&key, cx) {
                 self._open_editor = Task::ready(());
                 self.opening_editor = false;
                 self.edit_error = None;
                 self.activate_problem(&key, &editor, location, window, cx);
-                cx.notify();
+                return cx.notify();
             }
+        } else if self.editors.contains_key(&key) {
             return;
         }
         self.opening_editor = true;
@@ -408,6 +443,18 @@ impl FileExplorerView {
                 this.opening_editor = false;
                 match result {
                     Ok((file, text)) => {
+                        // Typed while the file was read: that text wins. An editor that
+                        // has the file as it is keeps its undo history.
+                        let open = this.unwritten_editor(&key, cx).or_else(|| {
+                            let (editor, _) = this.editors.get(&key)?;
+                            editor.read(cx).is(&text).then(|| editor.clone())
+                        });
+                        if let Some(editor) = open {
+                            if let Some(location) = location {
+                                this.activate_problem(&key, &editor, location, window, cx);
+                            }
+                            return cx.notify();
+                        }
                         let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
                         let root = key.root.clone();
                         let sub = cx.subscribe(&editor, move |_, _, event, cx| {
@@ -1410,8 +1457,44 @@ mod tests {
             );
             w.click("file-edit-back", app);
         });
+        // An editor without edits follows the file; with the same text it stays open.
         step!(w, app, {
+            w.click("file-edit", app);
+        });
+        step!(w, app, {
+            view.update(app, |files, cx| files.refresh(cx));
+        });
+        step!(w, app, {
+            assert_eq!(view.read(app).editors.len(), 1);
+            std::fs::write(a.path().join("a.txt"), "external again").unwrap();
+            view.update(app, |files, cx| files.refresh(cx));
+        });
+        step!(w, app, {
+            assert!(view.read(app).editors.is_empty());
             assert!(w.try_find("file-edit").is_some());
+            w.click("file-edit", app);
+        });
+        // A check problem in a file that changed meanwhile opens the new text at its line.
+        step!(w, app, {
+            std::fs::write(a.path().join("a.txt"), "one\ntwo\n").unwrap();
+            let problem = tempa_engine::CheckProblem {
+                severity: tempa_engine::Severity::Error,
+                path: "a.txt".into(),
+                line: 2,
+                column: 1,
+                code: String::new(),
+                message: String::new(),
+            };
+            view.update(app, |files, cx| {
+                files.refresh(cx);
+                files.open_problem(&problem, w, cx);
+            });
+        });
+        step!(w, app, {
+            let editor = &view.read(app).editors[&view.read(app).key("a.txt")].0;
+            let input = editor.read(app).input.read(app);
+            assert_eq!(input.text().to_string(), "one\ntwo\n");
+            assert_eq!(input.cursor_position().line, 1);
         });
     }
 
