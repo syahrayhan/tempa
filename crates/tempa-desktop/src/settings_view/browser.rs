@@ -1,28 +1,20 @@
 //! The Browser tab.
 
-use gpui_kit::component::{
-    Sizable as _,
-    button::ButtonVariants as _,
-    h_flex,
-    input::Input,
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
-use gpui_kit::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
-};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _, h_flex, input::Input};
+use gpui_kit::{AnyElement, Context, ParentElement as _, SharedString, Styled as _, div, px};
 use tempa_engine::{
     AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine,
     BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, is_search_template,
 };
 
-use super::{Group, Look, Sections, SettingsView, card, section_with_action, setting_row};
+use super::{Group, Sections, SettingsView, card, section_with_action, setting_row};
 use crate::motion::Button;
 use crate::theme;
 use gpui_kit::assets::IconName;
 
 impl SettingsView {
     pub(super) fn render_browser_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let s = &self.settings;
         let zoom = self.choice(
             "browser-zoom",
@@ -37,6 +29,7 @@ impl SettingsView {
         );
         let appearance = self.segmented(
             "browser-appearance",
+            "Default browser appearance",
             &BrowserAppearance::ALL
                 .iter()
                 .map(|&value| (value.label(), value))
@@ -47,6 +40,7 @@ impl SettingsView {
         );
         let links = self.segmented(
             "browser-link-target",
+            "Open links in",
             &BrowserLinkTarget::ALL
                 .iter()
                 .map(|&value| (value.label(), value))
@@ -214,35 +208,13 @@ impl SettingsView {
         apply: fn(&mut AppSettings, T),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let shown = options
-            .iter()
-            .find(|(_, value)| *value == current)
-            .map(|(name, _)| name.clone())
-            .unwrap_or_default();
-        let view = cx.weak_entity();
-        Button::new(id)
-            .outline()
-            .small()
-            .label(shown)
-            .accessibility_label(label)
-            .dropdown_menu(move |menu, _, _| {
-                options.iter().fold(
-                    menu.scrollable(true).max_h(px(320.)),
-                    |menu, (name, value)| {
-                        let (view, value) = (view.clone(), value.clone());
-                        menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(value == current)
-                                .on_click(move |_, _, cx| {
-                                    let value = value.clone();
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.set(cx, |s| apply(s, value));
-                                    });
-                                }),
-                        )
-                    },
-                )
-            })
-            .into_any_element()
+        self.pick(
+            id,
+            label,
+            options,
+            current,
+            move |this, value, _, cx| this.set(cx, |s| apply(s, value)),
+            cx,
+        )
     }
 }

@@ -8,7 +8,7 @@ use gpui_kit::component::{
     input::Textarea, input::TextareaState, switch::Switch, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{AppSettings, FoundMcpServer, McpServerConfig, literal_args, replaced_by};
@@ -63,6 +63,18 @@ impl McpPanel {
             found: None,
             looking: false,
         }
+    }
+}
+
+impl McpPanel {
+    /// Whether the form for a new server holds anything.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        [&self.name, &self.command, &self.url]
+            .into_iter()
+            .any(|input| !read_text(input, cx).is_empty())
+            || !self.args.read(cx).value().trim().is_empty()
+            || !self.env.is_empty()
+            || !self.headers.is_empty()
     }
 }
 

@@ -112,6 +112,43 @@ impl WritingPanel {
         }
     }
 
+    /// Puts what `settings` hold into the fields that save as you type.
+    pub(super) fn show(
+        &self,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let text = &settings.text_generation;
+        for (input, saved) in [
+            (
+                &self.title_instructions,
+                &settings.custom_title_instructions,
+            ),
+            (&self.prefix, &text.branch_prefix),
+        ] {
+            if read_text(input, cx) != saved.trim() {
+                input.update(cx, |input, cx| input.set_value(saved.clone(), window, cx));
+            }
+        }
+        for (area, saved) in [
+            (&self.branch_instructions, &text.branch_instructions),
+            (&self.custom_instructions, &text.custom_instructions),
+        ] {
+            if area.read(cx).value() != saved.as_str() {
+                area.update(cx, |area, cx| area.set_value(saved.clone(), window, cx));
+            }
+        }
+    }
+
+    /// Whether closing would lose a generator that is typed or still asked.
+    pub(super) fn unfinished(&self, cx: &App) -> bool {
+        !self.busy.is_empty()
+            || [&self.name, &self.base_url, &self.key]
+                .into_iter()
+                .any(|input| !read_text(input, cx).is_empty())
+    }
+
     pub(super) fn refresh_agents(&mut self, engine: &Engine) {
         self.agents = engine.workspace_agents();
     }
@@ -193,7 +230,7 @@ impl SettingsView {
         models
     }
 
-    /// The model, the title instructions' neighbours: how branches are named.
+    /// The model that writes, and what it is told about titles.
     pub(super) fn text_generation_rows(
         &self,
         look: &Look,
@@ -208,18 +245,7 @@ impl SettingsView {
             |s, v| s.text_generation.model = v,
             cx,
         );
-        let naming = self.segmented(
-            "branch-naming",
-            &[
-                ("Static prefix", BranchNaming::Static),
-                ("Semantic prefix", BranchNaming::Semantic),
-                ("Custom instructions", BranchNaming::Custom),
-            ],
-            text.branch_naming,
-            |this, v, _, cx| this.set(cx, |s| s.text_generation.branch_naming = v),
-            cx,
-        );
-        let mut rows = vec![
+        vec![
             setting_row(
                 look,
                 "Text generation model",
@@ -236,13 +262,34 @@ impl SettingsView {
                         .h(theme::layout::input_h()),
                 ),
             ),
-            setting_row(
-                look,
-                "Worktree branch naming",
-                Some("How new worktree branches are named from your first message.".into()),
-                naming,
-            ),
-        ];
+        ]
+    }
+
+    /// How new worktree branches are named.
+    pub(super) fn branch_naming_rows(
+        &self,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let text = &self.settings.text_generation;
+        let naming = self.segmented(
+            "branch-naming",
+            "Worktree branch naming",
+            &[
+                ("Static prefix", BranchNaming::Static),
+                ("Semantic prefix", BranchNaming::Semantic),
+                ("Custom instructions", BranchNaming::Custom),
+            ],
+            text.branch_naming,
+            |this, v, _, cx| this.set(cx, |s| s.text_generation.branch_naming = v),
+            cx,
+        );
+        let mut rows = vec![setting_row(
+            look,
+            "Worktree branch naming",
+            Some("How new worktree branches are named from your first message.".into()),
+            naming,
+        )];
         match text.branch_naming {
             BranchNaming::Static => rows.push(setting_row(
                 look,
@@ -264,11 +311,11 @@ impl SettingsView {
     }
 
     /// Who writes commit messages and pull requests, and in which style.
-    pub(super) fn source_control_writing_card(
+    pub(super) fn source_control_writing_rows(
         &self,
         look: &Look,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let text = &self.settings.text_generation;
         let mut options = vec![("Use the text generation model".into(), None)];
         options.extend(
@@ -286,6 +333,7 @@ impl SettingsView {
         );
         let style = self.segmented(
             "writing-style",
+            "Commit and pull request writing",
             &[
                 ("Repository conventions", WritingStyle::RepoConventions),
                 ("Conventional Commits", WritingStyle::ConventionalCommits),
@@ -341,11 +389,15 @@ impl SettingsView {
             Some("Use the repository's pull request template when it has one.".into()),
             templates,
         ));
-        card(look, rows)
+        rows
     }
 
     /// The added model APIs and the form that adds one.
-    pub(super) fn text_generators_card(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn text_generator_rows(
+        &self,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = self
             .settings
             .text_generators
@@ -353,7 +405,7 @@ impl SettingsView {
             .map(|generator| self.generator_row(look, generator, cx))
             .collect();
         rows.push(self.add_generator_form(look, cx));
-        card(look, rows)
+        rows
     }
 
     fn generator_row(
@@ -473,6 +525,7 @@ impl SettingsView {
             .collect();
         let kind = self.segmented(
             "generator-kind",
+            "Kind of text generator",
             &kinds,
             panel.kind,
             |this, v, _, cx| {

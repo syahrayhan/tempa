@@ -379,6 +379,8 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    /// What Settings lies over, to come back to.
+    behind_settings: Panel,
     board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
@@ -414,7 +416,7 @@ pub struct Workspace {
     pr_view: Option<(Entity<PrView>, Subscription)>,
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
-    device_view: Option<(Entity<DeviceView>, Subscription)>,
+    devices: devices::DeviceTabs,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -630,6 +632,8 @@ mod compare;
 mod composer_attachments;
 mod conflicts;
 mod cross_review;
+mod devices;
+pub use devices::stop_devices_on_quit;
 mod discover;
 mod drafts;
 mod drag;
@@ -670,6 +674,8 @@ mod right_panel;
 mod scratch;
 mod scripts;
 mod scroll;
+#[cfg(test)]
+mod settings_tests;
 mod ship;
 mod shortcuts;
 mod side_chat;
@@ -950,6 +956,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            behind_settings: Panel::Chat,
             board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
@@ -979,7 +986,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             pr_view: None,
             pull_requests: Vec::new(),
-            device_view: None,
+            devices: Default::default(),
             preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
@@ -1175,7 +1182,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
-                if self.panel == Panel::Board {
+                if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
             }

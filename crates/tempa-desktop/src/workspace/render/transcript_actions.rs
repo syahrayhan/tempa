@@ -210,13 +210,7 @@ impl Workspace {
                             thread: thread.clone(),
                             source,
                         });
-                    this.composer.update(cx, |state, cx| {
-                        let end = text.len();
-                        state.set_value(text, window, cx);
-                        state.set_selected_range(end..end, cx);
-                        state.focus(window, cx);
-                    });
-                    this.flush_composer_draft(cx);
+                    this.put_back_in_composer(&text, window, cx);
                     cx.notify();
                 })),
         )

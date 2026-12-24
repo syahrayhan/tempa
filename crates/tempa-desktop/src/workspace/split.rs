@@ -229,21 +229,25 @@ fn split_row(
     let palette = theme::palette(cx);
     let id = |prefix: &str| SharedString::from(format!("split-{prefix}-{}", item.id));
     let row = match item.kind {
-        ItemKind::UserMessage => h_flex()
-            .w_full()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(relative(0.85))
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(12.))
-                    .bg(palette.accent_surface)
-                    .text_sm()
-                    .child(item.text.clone()),
-            )
-            .into_any_element(),
+        ItemKind::UserMessage => {
+            let (prompt, comments) = crate::review_comment::split_comments(&item.text);
+            h_flex()
+                .w_full()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w(relative(0.85))
+                        .min_w_0()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(12.))
+                        .bg(palette.accent_surface)
+                        .text_sm()
+                        .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
+                        .children(review_comments::sent_comments(&item.id, comments, cx)),
+                )
+                .into_any_element()
+        }
         ItemKind::AssistantMessage => {
             let text = if running && item.status == ItemStatus::InProgress {
                 streamed_text(streaming, &item.text)

@@ -13,8 +13,8 @@ mod timeline;
 mod transcript_actions;
 
 use super::*;
-use crate::motion::Row;
-use gpui_kit::base::TestSupportExt as _;
+use crate::motion::{FadeIn as _, Row};
+use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
@@ -228,6 +228,63 @@ impl Workspace {
                         .child(view.clone())
                         .child(frame.capture()),
                 )
+                .into_any_element(),
+        )
+    }
+
+    /// Settings on a card over the window; a press beside it closes it.
+    fn render_settings_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (view, _) = self
+            .settings_view
+            .as_ref()
+            .filter(|_| self.panel == Panel::Settings)?;
+        let side = if window.viewport_size().width >= px(1024.) {
+            px(40.)
+        } else {
+            px(24.)
+        };
+        Some(
+            div()
+                .id("settings-overlay")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(side)
+                .pb(side)
+                // The window's own buttons stay clear of the card.
+                .pt(px(theme::layout::TOPBAR_H_PX))
+                .bg(gpui_kit::hsla(0., 0., 0., 0.32))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                )
+                .child(
+                    div()
+                        .id("settings-card")
+                        .role(gpui_kit::Role::Dialog)
+                        .aria_label("Settings")
+                        .size_full()
+                        .max_w(px(1280.))
+                        .max_h(px(960.))
+                        .overflow_hidden()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .shadow_2xl()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(view.clone())
+                        .reveal("settings-reveal"),
+                )
+                .focus_trap("settings-trap", &view.read(cx).trap())
                 .into_any_element(),
         )
     }
@@ -1343,22 +1400,20 @@ impl Render for Workspace {
         self.areas.note_focused_row(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
-            (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
+            (self.page() == Panel::Chat && self.open.is_some() && self.split.is_some())
                 .then_some(()),
             window,
             cx,
         );
         // Chat-to-chat navigation changes the destination too. Streaming edits
         // and selection changes behind other panels must not replay the fade.
-        let chat_id = if self.panel == Panel::Chat {
+        let page = self.page();
+        let chat_id = if page == Panel::Chat {
             self.open.as_ref().map(|open| open.thread.id.clone())
         } else {
             None
         };
-        let page_frame = self
-            .motion
-            .page
-            .frame(Some((self.panel, chat_id)), window, cx);
+        let page_frame = self.motion.page.frame(Some((page, chat_id)), window, cx);
         let model_frame = self.motion.model_picker.frame_if(
             (self.model_menu_open && self.panel == Panel::Chat && self.open.is_some())
                 .then_some(()),
@@ -1366,11 +1421,7 @@ impl Render for Workspace {
             window,
             cx,
         );
-        let main = match (&self.open, self.panel) {
-            (_, Panel::Settings) => match &self.settings_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
+        let main = match (&self.open, page) {
             (_, Panel::Onboarding) => match &self.onboarding {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
@@ -1381,7 +1432,7 @@ impl Render for Workspace {
             },
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
-            (None, _) => self.render_welcome(cx),
+            (None, _) | (_, Panel::Settings) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
             (Some(open), Panel::Chat) => match self.render_split(cx) {
                 Some(split) => h_resizable("chat-split")
@@ -1417,6 +1468,11 @@ impl Render for Workspace {
             .take_if(|_| self.right_panel_floats(window))
             .map(|panel| self.render_floating_panel(panel, window, cx));
         let right_dock = panel;
+        let dock_w = match self.columns.read(cx).sizes().get(2) {
+            Some(width) if right_dock.is_some() => *width,
+            _ => px(0.),
+        };
+        let floating_device = self.render_floating_device(dock_w, window, cx);
         // A panel that starts hidden comes back at its smallest size, so these
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
@@ -1465,7 +1521,7 @@ impl Render for Workspace {
         });
         self.motion
             .permission
-            .frame_if(permission, self.panel == Panel::Chat, window, cx);
+            .frame_if(permission, page == Panel::Chat, window, cx);
         let middle = match maximized {
             Some(panel) => div()
                 .size_full()
@@ -1517,16 +1573,20 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(
-                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                if !this.covered(cx) {
                     this.toggle_terminal(window, cx)
-                }),
-            )
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
-                this.cycle_terminal_tab(1, window, cx)
+                if !this.covered(cx) {
+                    this.cycle_terminal_tab(1, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                this.cycle_terminal_tab(-1, window, cx)
+                if !this.covered(cx) {
+                    this.cycle_terminal_tab(-1, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(
@@ -1534,7 +1594,11 @@ impl Render for Workspace {
                     this.new_scratch_chat(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if !this.covered(cx) {
+                    this.toggle_sidebar(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
                 this.toggle_appearance(window, cx)
             }))
@@ -1571,12 +1635,12 @@ impl Render for Workspace {
                 cx.listener(|this, _: &NewPanelTab, window, cx| this.new_panel_tab(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
-                if !this.behind_palette(cx) {
+                if !this.covered(cx) {
                     this.toggle_right_panel(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePanelSize, window, cx| {
-                if !this.behind_palette(cx) {
+                if !this.covered(cx) {
                     this.toggle_panel_size(window, cx)
                 }
             }))
@@ -1652,8 +1716,10 @@ impl Render for Workspace {
                     .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
                     .children(floating)
+                    .children(floating_device)
                     .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
+                    .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
@@ -1808,7 +1874,7 @@ mod motion_tests {
             );
 
             app.set_reduce_motion(true);
-            window.click("settings-back", app);
+            window.click("settings-close", app);
         })
         .unwrap();
         cx.run_until_parked();

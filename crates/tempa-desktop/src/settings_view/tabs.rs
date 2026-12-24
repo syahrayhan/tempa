@@ -1,28 +1,20 @@
-//! General, Appearance, Workspace, Integrations and About tabs.
+//! Workflows, issue trackers, About and storage.
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _,
-    h_flex,
-    input::{Input, Textarea},
-    switch::Switch,
-    v_flex,
+    Disableable as _, ElementExt as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
+    h_flex, switch::Switch, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{
-    InteractionMode, PowerProfile, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig, WorkflowSchedule,
-    parse_permission_rules,
-};
+use tempa_engine::{WorkflowConfig, WorkflowSchedule};
 
 use super::{
-    Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, disclosure,
-    format_bytes, labeled_field, read_text, section_with_action, setting_row, slugify,
+    Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, format_bytes,
+    labeled_field, read_text, section_with_action, setting_row, slugify,
 };
 use crate::theme::{self};
 
@@ -195,620 +187,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn render_general_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
-        let s = &self.settings;
-
-        let send = self.segmented(
-            "send",
-            &[
-                ("Enter", SendShortcut::Enter),
-                (
-                    if cfg!(target_os = "macos") {
-                        "Cmd+Enter"
-                    } else {
-                        "Ctrl+Enter"
-                    },
-                    SendShortcut::CmdEnter,
-                ),
-            ],
-            s.send_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.send_shortcut = v),
-            cx,
-        );
-        let streaming = self.segmented(
-            "stream",
-            &[
-                ("Live", StreamingMode::Live),
-                ("Paragraphs", StreamingMode::Paragraphs),
-                ("On finish", StreamingMode::OnFinish),
-            ],
-            s.streaming_mode,
-            |this, v, _, cx| this.set(cx, |s| s.streaming_mode = v),
-            cx,
-        );
-        let slash = self.toggle(
-            "slash-menu",
-            "Show slash menu",
-            s.show_slash_menu,
-            |s, v| s.show_slash_menu = v,
-            cx,
-        );
-        let queue = self.toggle(
-            "queue",
-            "Queue follow-ups",
-            s.queue_follow_ups,
-            |s, v| s.queue_follow_ups = v,
-            cx,
-        );
-
-        let recover = self.toggle(
-            "recover-composer-drafts",
-            "Recover unsent drafts",
-            s.recover_composer_drafts,
-            |s, v| s.recover_composer_drafts = v,
-            cx,
-        );
-
-        let runtime_options: Vec<(&'static str, RuntimeMode)> =
-            RuntimeMode::ALL.iter().map(|&m| (m.label(), m)).collect();
-        let runtime = self.segmented(
-            "runtime",
-            &runtime_options,
-            s.runtime_mode,
-            |this, v, _, cx| this.set(cx, |s| s.runtime_mode = v),
-            cx,
-        );
-        let interaction_options: Vec<(&'static str, InteractionMode)> = InteractionMode::ALL
-            .iter()
-            .map(|&m| (m.label(), m))
-            .collect();
-        let interaction = self.segmented(
-            "interaction",
-            &interaction_options,
-            s.interaction_mode,
-            |this, v, _, cx| this.set(cx, |s| s.interaction_mode = v),
-            cx,
-        );
-        let check = self.toggle(
-            "check-after-turn",
-            "Check after each turn",
-            s.check_after_turn,
-            |s, v| s.check_after_turn = v,
-            cx,
-        );
-        let resume = self.toggle(
-            "resume-after-limit",
-            "Continue after usage limit",
-            s.resume_after_limit,
-            |s, v| s.resume_after_limit = v,
-            cx,
-        );
-        let continue_interrupted = self.toggle(
-            "continue-interrupted-turns",
-            "Continue interrupted turns",
-            s.continue_interrupted_turns,
-            |s, v| s.continue_interrupted_turns = v,
-            cx,
-        );
-        let share_chats = self.toggle(
-            "share-chats-with-agents",
-            "Share chat history with agents",
-            s.share_chats_with_agents,
-            |s, v| s.share_chats_with_agents = v,
-            cx,
-        );
-        let manage_chats = self.toggle(
-            "agents-manage-chats",
-            "Let agents start and message chats",
-            s.agents_manage_chats,
-            |s, v| s.agents_manage_chats = v,
-            cx,
-        );
-
-        let desktop = h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Button::new("notify-test")
-                    .ghost()
-                    .small()
-                    .label("Test")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings.desktop_notifications {
-                            crate::notify_desktop(
-                                cx,
-                                &this.engine,
-                                "Tempa",
-                                "Notifications are working.",
-                                this.settings.notification_sound,
-                            );
-                            this.status = Some("Test notification sent.".into());
-                        } else {
-                            this.status = Some("Turn on desktop notifications first.".into());
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(self.toggle(
-                "notify-desktop",
-                "Desktop notifications",
-                s.desktop_notifications,
-                |s, v| s.desktop_notifications = v,
-                cx,
-            ));
-        let completed = self.toggle(
-            "notify-completed",
-            "Completed",
-            s.notify_on_completed,
-            |s, v| s.notify_on_completed = v,
-            cx,
-        );
-        let approval = self.toggle(
-            "notify-approval",
-            "Approval needed",
-            s.notify_on_approval,
-            |s, v| s.notify_on_approval = v,
-            cx,
-        );
-        let failed = self.toggle(
-            "notify-failed",
-            "Failed",
-            s.notify_on_failed,
-            |s, v| s.notify_on_failed = v,
-            cx,
-        );
-        let background = self.toggle(
-            "notify-background-only",
-            "Only when Tempa is in the background",
-            s.notify_only_in_background,
-            |s, v| s.notify_only_in_background = v,
-            cx,
-        );
-        let sound = self.toggle(
-            "notify-sound",
-            "Notification sound",
-            s.notification_sound,
-            |s, v| s.notification_sound = v,
-            cx,
-        );
-        let power = self.segmented(
-            "power",
-            &[
-                ("Balanced", PowerProfile::Balanced),
-                ("Performance", PowerProfile::Performance),
-                ("Battery", PowerProfile::BatterySaver),
-            ],
-            s.power_profile,
-            |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
-            cx,
-        );
-        let quit = self.segmented(
-            "quit",
-            &[
-                ("Direct", QuitShortcut::Direct),
-                ("Double press", QuitShortcut::DoublePress),
-            ],
-            s.quit_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.quit_shortcut = v),
-            cx,
-        );
-
-        let section_composer = section_with_action(
-                &look,
-                Group::Composer.title(),
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(&look, "Send shortcut", Some("Choose how to submit a message from the composer.".into()), send),
-                        setting_row(&look, "Response streaming", Some("Show replies as they arrive, one paragraph at a time, or only when complete.".into()), streaming),
-                        setting_row(
-                            &look,
-                            "Show / slash menu",
-                            Some("Open the command menu when typing / in the composer".into()),
-                            slash,
-                        ),
-                        setting_row(
-                            &look,
-                            "Queue follow-ups",
-                            Some("Hold messages sent while the agent is busy".into()),
-                            queue,
-                        ),
-                        setting_row(
-                            &look,
-                            "Recover unsent drafts",
-                            Some("Keep draft text and replies on this device, not attachments or queued messages. Turning this off clears saved copies.".into()),
-                            recover,
-                        ),
-                    ],
-                ),
-            );
-        let section_agents = section_with_action(
-            &look,
-            Group::Agents.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(
-                        &look,
-                        "Runtime mode",
-                        Some(s.runtime_mode.description().into()),
-                        runtime,
-                    ),
-                    setting_row(&look, "Interaction mode", None, interaction),
-                    setting_row(
-                        &look,
-                        "Check after each turn",
-                        Some("Run the \"check\" script from tempa.json after edits".into()),
-                        check,
-                    ),
-                    setting_row(
-                        &look,
-                        "Continue after usage limit",
-                        Some("Resume automatically when a rate limit resets".into()),
-                        resume,
-                    ),
-                    setting_row(
-                        &look,
-                        "Continue interrupted turns",
-                        Some("At launch, carry on turns that stopped because Tempa closed".into()),
-                        continue_interrupted,
-                    ),
-                    setting_row(
-                        &look,
-                        "Share chat history with agents",
-                        Some("Expose Tempa's MCP server so agents can search past chats".into()),
-                        share_chats,
-                    ),
-                    setting_row(
-                        &look,
-                        "Let agents start and message chats",
-                        Some(
-                            "Agents can open chats in their project, hand them work and \
-                                 wait for the reply"
-                                .into(),
-                        ),
-                        manage_chats,
-                    ),
-                ],
-            ),
-        );
-        let shell_note = if s.terminal_shell.is_empty() || s.terminal_shell_program().is_some() {
-            "Executable name or full path, without arguments. Used for new terminals when the project does not choose one."
-        } else {
-            "That shell was not found. New terminals use your login shell."
-        };
-        let shell = div().w(px(220.)).child(
-            Input::new(&self.terminal_shell)
-                .aria_label("Terminal shell")
-                .h(theme::layout::input_h()),
-        );
-        let section_system = section_with_action(
-            &look,
-            Group::System.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(
-                        &look,
-                        "Desktop notifications",
-                        Some("Controls system alerts. In-app status and approval prompts are always shown.".into()),
-                        desktop,
-                    ),
-                    setting_row(&look, "Completed", None, completed),
-                    setting_row(&look, "Approval needed", None, approval),
-                    setting_row(&look, "Failed", None, failed),
-                    setting_row(
-                        &look,
-                        "Only when Tempa is in the background",
-                        Some("Mutes automatic alerts while Tempa is in front. Does not apply to Test.".into()),
-                        background,
-                    ),
-                    setting_row(&look, "Notification sound", None, sound),
-                    setting_row(&look, "Power profile", None, power),
-                    setting_row(
-                        &look,
-                        "Quit shortcut",
-                        Some(
-                            "Quit on the first press or require a second press to confirm.".into(),
-                        ),
-                        quit,
-                    ),
-                    setting_row(&look, "Terminal shell", Some(shell_note.into()), shell),
-                ],
-            ),
-        );
-        vec![
-            (Group::Composer, section_composer),
-            (Group::Agents, section_agents),
-            (Group::System, section_system),
-        ]
-    }
-
-    pub(super) fn render_workspace_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
-        let s = &self.settings;
-
-        let isolation = self.segmented(
-            "isolation",
-            &[("Git Worktree", true), ("Project Root", false)],
-            s.default_worktree,
-            |this, v, _, cx| this.set(cx, |s| s.default_worktree = v),
-            cx,
-        );
-        let from_remote = self.toggle(
-            "from-remote",
-            "Start worktrees from remote",
-            s.start_worktree_from_remote,
-            |s, v| s.start_worktree_from_remote = v,
-            cx,
-        );
-        let archive_merged = self.toggle(
-            "archive-merged",
-            "Archive chats when a pull request merges",
-            s.archive_merged_chats,
-            |s, v| s.archive_merged_chats = v,
-            cx,
-        );
-        let confirm_archive = self.toggle(
-            "confirm-archive",
-            "Confirm before archiving",
-            s.confirm_archive,
-            |s, v| s.confirm_archive = v,
-            cx,
-        );
-        let confirm_delete = self.toggle(
-            "confirm-delete",
-            "Confirm before deleting",
-            s.confirm_delete,
-            |s, v| s.confirm_delete = v,
-            cx,
-        );
-        let density = self.segmented(
-            "density",
-            &[
-                ("Comfortable", SidebarDensity::Comfortable),
-                ("Compact", SidebarDensity::Compact),
-            ],
-            s.sidebar_density,
-            |this, v, _, cx| this.set(cx, |s| s.sidebar_density = v),
-            cx,
-        );
-        let order = self.segmented(
-            "order",
-            &[
-                ("Oldest", ProjectOrder::Oldest),
-                ("Name", ProjectOrder::Name),
-                ("Recent", ProjectOrder::Recent),
-            ],
-            s.project_order,
-            |this, v, _, cx| this.set(cx, |s| s.project_order = v),
-            cx,
-        );
-        let working_section = self.toggle(
-            "working-section",
-            "Working section",
-            s.working_section,
-            |s, v| s.working_section = v,
-            cx,
-        );
-        let project_folders = self.toggle(
-            "project-folders",
-            "Group chats by project",
-            s.project_folders,
-            |s, v| s.project_folders = v,
-            cx,
-        );
-        let auto_settle = self.segmented(
-            "auto-settle",
-            &[("Off", 0u32), ("3 days", 3), ("7 days", 7), ("14 days", 14)],
-            s.auto_settle_days,
-            |this, v, _, cx| this.set(cx, |s| s.auto_settle_days = v),
-            cx,
-        );
-
-        let fetch = self.segmented(
-            "fetch",
-            &[("Off", 0u32), ("60s", 60), ("300s", 300)],
-            s.auto_fetch_secs,
-            |this, v, _, cx| this.set(cx, |s| s.auto_fetch_secs = v),
-            cx,
-        );
-        let open_pr = self.toggle(
-            "open-pr",
-            "Open pull requests in browser",
-            s.open_pr_in_browser,
-            |s, v| s.open_pr_in_browser = v,
-            cx,
-        );
-        let cli_badges =
-            h_flex()
-                .flex_wrap()
-                .gap_3()
-                .children(self.clis.iter().map(|&(tool, available)| {
-                    let color = if available { look.added } else { look.faint };
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(div().text_xs().font_family(look.mono.clone()).child(tool))
-                        .child(div().text_xs().text_color(color).child(if available {
-                            "Installed"
-                        } else {
-                            "Missing"
-                        }))
-                }));
-
-        let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
-        let rules_badge = (!parsed_rules.is_empty())
-            .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
-        let rules_disclosure = disclosure(
-            "toggle-permission-rules",
-            "Permission Rules",
-            rules_badge,
-            self.show_permission_rules,
-            |this, _| this.show_permission_rules = !this.show_permission_rules,
-            |cx| self.render_permission_rules(&look, cx),
-            &look,
-            cx,
-        );
-
-        let section_threads = section_with_action(
-                &look,
-                Group::Threads.title(),
-                None,
-                card(
-                    &look,
-                    vec![
-                        setting_row(&look, "Where new threads work", Some("A worktree uses a separate checkout. Project root uses the files in your open folder.".into()), isolation),
-                        setting_row(
-                            &look,
-                            "Start worktrees from remote",
-                            Some("Branch new worktrees from the remote default branch".into()),
-                            from_remote,
-                        ),
-                        setting_row(
-                            &look,
-                            "Archive chats when PR merges",
-                            Some(
-                                "Removes clean worktrees automatically while keeping the branch"
-                                    .into(),
-                            ),
-                            archive_merged,
-                        ),
-                        setting_row(&look, "Confirm before archiving", None, confirm_archive),
-                        setting_row(&look, "Confirm before deleting", None, confirm_delete),
-                    ],
-                ),
-            );
-        let section_sidebar = section_with_action(
-            &look,
-            Group::Sidebar.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(&look, "Sidebar density", None, density),
-                    setting_row(
-                        &look,
-                        "Group chats by project",
-                        Some("Folders in place of one list with the newest chat first".into()),
-                        project_folders,
-                    ),
-                    setting_row(&look, "Project order", None, order),
-                    setting_row(
-                        &look,
-                        "Working section",
-                        Some("Collect running chats below the ones that wait for you".into()),
-                        working_section,
-                    ),
-                    setting_row(
-                        &look,
-                        "Settle quiet chats",
-                        Some("Move chats without activity to Settled".into()),
-                        auto_settle,
-                    ),
-                ],
-            ),
-        );
-        let section_git = section_with_action(
-            &look,
-            Group::Git.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(
-                        &look,
-                        "Auto-fetch interval",
-                        Some("Run git fetch in the background".into()),
-                        fetch,
-                    ),
-                    setting_row(
-                        &look,
-                        "Open PRs in browser",
-                        Some("Open a pull request right after creating it".into()),
-                        open_pr,
-                    ),
-                    setting_row(
-                        &look,
-                        "CLI tools",
-                        Some("git for repos; gh and glab for PRs/MRs".into()),
-                        cli_badges,
-                    ),
-                ],
-            ),
-        );
-        vec![
-            (Group::Threads, section_threads),
-            (Group::Sidebar, section_sidebar),
-            (Group::Git, section_git),
-            (
-                Group::Titles,
-                section_with_action(
-                    &look,
-                    Group::Titles.title(),
-                    None,
-                    card(&look, self.text_generation_rows(&look, cx)),
-                ),
-            ),
-            (
-                Group::Writing,
-                section_with_action(
-                    &look,
-                    Group::Writing.title(),
-                    None,
-                    self.source_control_writing_card(&look, cx),
-                ),
-            ),
-            (Group::Rules, rules_disclosure),
-        ]
-    }
-
-    fn render_permission_rules(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let saved = &self.settings.permission_rules;
-        let (rules, errors) = parse_permission_rules(saved);
-        let summary = if saved.trim().is_empty() {
-            "Each line is allow or deny, a tool kind (execute, edit, delete, any), and a pattern where * matches anything.".to_owned()
-        } else {
-            let allow = rules
-                .iter()
-                .filter(|r| r.action == RuleAction::Allow)
-                .count();
-            let deny = rules.len() - allow;
-            format!(
-                "{allow} allow and {deny} deny rule(s). Deny wins; chained shell commands (; && | >) are never auto-allowed."
-            )
-        };
-        v_flex()
-            .gap_2p5()
-            .child(div().text_xs().text_color(look.muted).child(summary))
-            .child(Textarea::new(&self.permission_rules).p_1())
-            .children(errors.iter().map(|error| {
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(format!("Line {}: {}.", error.line, error.message))
-            }))
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("save-permission-rules")
-                        .primary()
-                        .small()
-                        .label("Save rules")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let text = this.permission_rules.read(cx).value().to_string();
-                            this.set(cx, |s| s.permission_rules = text);
-                        })),
-                ),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_integrations_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+    pub(super) fn scheduled_page(&self, cx: &mut Context<Self>) -> Sections {
+        let look = self.look(cx);
         let muted = look.muted;
 
         let workflow_rows: Vec<AnyElement> = self
@@ -877,29 +257,6 @@ impl SettingsView {
             })
             .collect();
 
-        let linear_url = (!self.settings.linear_workspace.is_empty())
-            .then(|| format!("https://linear.app/{}", self.settings.linear_workspace));
-        let jira_url = (!self.settings.jira_site.is_empty()).then(|| {
-            let site = &self.settings.jira_site;
-            if site.starts_with("http://") || site.starts_with("https://") {
-                site.clone()
-            } else {
-                format!("https://{site}")
-            }
-        });
-
-        let form_box = |children: Vec<AnyElement>| {
-            v_flex()
-                .p_4()
-                .gap_3()
-                .rounded(look.radius)
-                .border_1()
-                .border_color(look.border)
-                .bg(look.surface)
-                .children(children)
-                .into_any_element()
-        };
-
         let empty_row = |text: &'static str| {
             div()
                 .p_4()
@@ -932,8 +289,6 @@ impl SettingsView {
             }))
             .into_any_element();
 
-        let section_mcp = self.render_mcp_section(&look, cx);
-
         let section_workflows = section_with_action(
                 &look,
                 Group::Workflows.title(),
@@ -946,7 +301,7 @@ impl SettingsView {
                         card(&look, workflow_rows)
                     })
                     .when(self.show_add_workflow, |this| {
-                        this.child(form_box(vec![
+                        this.child(form_box(&look, vec![
                             div().text_xs().text_color(muted).child("Enter a name and prompt, then set a slash command, a schedule, or both. A matching name replaces the existing workflow.").into_any_element(),
                             h_flex().flex_wrap().items_end()
                                 .gap_2p5()
@@ -977,67 +332,81 @@ impl SettingsView {
                     })
                     .into_any_element(),
             );
-        let section_trackers = section_with_action(
-            &look,
-            Group::Trackers.title(),
-            None,
-            form_box(vec![
-                h_flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2p5()
-                    .child(labeled_field(&look, "Linear workspace", &self.linear))
-                    .child(labeled_field(&look, "Jira site", &self.jira))
-                    .into_any_element(),
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("trackers-save")
-                            .primary()
-                            .small()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let linear = read_text(&this.linear, cx);
-                                let jira = read_text(&this.jira, cx);
-                                this.set(cx, |s| {
-                                    s.linear_workspace = linear;
-                                    s.jira_site = jira;
-                                });
-                            })),
-                    )
-                    .when_some(linear_url, |row, url| {
-                        row.child(
-                            Button::new("open-linear")
-                                .outline()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .label("Linear")
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                        )
-                    })
-                    .when_some(jira_url, |row, url| {
-                        row.child(
-                            Button::new("open-jira")
-                                .outline()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .label("Jira")
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                        )
-                    })
-                    .into_any_element(),
-            ]),
-        );
-        vec![
-            (Group::Mcp, section_mcp),
-            (Group::Workflows, section_workflows),
-            (Group::Trackers, section_trackers),
-        ]
+        vec![(Group::Workflows, section_workflows)]
     }
 
-    pub(super) fn render_about_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+    /// Links to the team's issue trackers.
+    pub(super) fn trackers_section(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let linear_url = (!self.settings.linear_workspace.is_empty())
+            .then(|| format!("https://linear.app/{}", self.settings.linear_workspace));
+        let jira_url = (!self.settings.jira_site.is_empty()).then(|| {
+            let site = &self.settings.jira_site;
+            if site.starts_with("http://") || site.starts_with("https://") {
+                site.clone()
+            } else {
+                format!("https://{site}")
+            }
+        });
+
+        section_with_action(
+            look,
+            Group::Trackers.title(),
+            None,
+            form_box(
+                look,
+                vec![
+                    h_flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_2p5()
+                        .child(labeled_field(look, "Linear workspace", &self.linear))
+                        .child(labeled_field(look, "Jira site", &self.jira))
+                        .into_any_element(),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new("trackers-save")
+                                .primary()
+                                .small()
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let linear = read_text(&this.linear, cx);
+                                    let jira = read_text(&this.jira, cx);
+                                    this.set(cx, |s| {
+                                        s.linear_workspace = linear;
+                                        s.jira_site = jira;
+                                    });
+                                })),
+                        )
+                        .when_some(linear_url, |row, url| {
+                            row.child(
+                                Button::new("open-linear")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("Linear")
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        })
+                        .when_some(jira_url, |row, url| {
+                            row.child(
+                                Button::new("open-jira")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("Jira")
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        })
+                        .into_any_element(),
+                ],
+            ),
+        )
+    }
+
+    pub(super) fn about_page(&self, cx: &mut Context<Self>) -> Sections {
+        let look = self.look(cx);
         let muted = look.muted;
 
         let about = h_flex()
@@ -1049,6 +418,10 @@ impl SettingsView {
             .border_1()
             .border_color(look.border)
             .bg(look.surface)
+            .when_some(look.found(Group::About.title()), |card, target| {
+                card.bg(look.active)
+                    .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+            })
             .child(img(theme::logo_image()).size(px(52.)).rounded(px(12.)))
             .child(
                 v_flex()
@@ -1088,9 +461,27 @@ impl SettingsView {
             )
             .into_any_element();
 
+        vec![(Group::About, about)]
+    }
+
+    pub(super) fn prune_worktrees_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("prune-worktrees")
+            .outline()
+            .small()
+            .label(if self.pruning {
+                "Removing…"
+            } else {
+                "Remove unused"
+            })
+            .disabled(self.pruning)
+            .on_click(cx.listener(|this, _, _, cx| this.prune_worktrees(cx)))
+    }
+
+    pub(super) fn storage_section(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let muted = look.muted;
         let stat_row = |label: &'static str, value: String| {
             setting_row(
-                &look,
+                look,
                 label,
                 None,
                 div()
@@ -1121,49 +512,52 @@ impl SettingsView {
             )],
         };
 
-        let maintenance = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                Button::new("prune-worktrees")
-                    .outline()
+        let mut rows = stat_rows;
+        rows.push(setting_row(
+            look,
+            "Device screenshots",
+            Some(
+                "Remove the screenshots of simulators and emulators from Tempa's data folder."
+                    .into(),
+            ),
+            Button::new("prune-screenshots")
+                .outline()
+                .small()
+                .label("Clear screenshots")
+                .disabled(self.pruning)
+                .on_click(cx.listener(|this, _, _, cx| this.prune_screenshots(cx))),
+        ));
+        section_with_action(
+            look,
+            Group::Storage.title(),
+            Some(
+                Button::new("refresh-storage")
+                    .ghost()
                     .small()
-                    .label(if self.pruning {
-                        "Pruning…"
+                    .icon(IconName::RefreshCw)
+                    .label(if self.stats_error.is_some() {
+                        "Retry"
                     } else {
-                        "Prune unused worktrees"
+                        "Refresh"
                     })
-                    .disabled(self.pruning)
-                    .on_click(cx.listener(|this, _, _, cx| this.prune_worktrees(cx))),
-            )
-            .child(
-                Button::new("prune-screenshots")
-                    .outline()
-                    .small()
-                    .label("Clear screenshots")
-                    .disabled(self.pruning)
-                    .on_click(cx.listener(|this, _, _, cx| this.prune_screenshots(cx))),
-            );
-
-        let section_storage = section_with_action(
-                &look,
-                Group::Storage.title(),
-                Some(Button::new("refresh-storage").ghost().small().icon(IconName::RefreshCw)
-                    .label(if self.stats_error.is_some() { "Retry" } else { "Refresh" })
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_stats(cx))).into_any_element()),
-                v_flex()
-                    .gap_2p5()
-                    .child(card(&look, stat_rows))
-                    .child(div().text_xs().text_color(muted).child("Pruning keeps active or modified worktrees. Clearing removes device screenshots from Tempa’s data folder."))
-                    .child(maintenance)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_stats(cx)))
                     .into_any_element(),
-            );
-        vec![
-            (Group::About, about),
-            (Group::Diagnostics, self.render_diagnostics(&look, cx)),
-            (Group::Storage, section_storage),
-        ]
+            ),
+            card(look, rows),
+        )
     }
+}
+
+fn form_box(look: &Look, children: Vec<AnyElement>) -> AnyElement {
+    v_flex()
+        .p_4()
+        .gap_3()
+        .rounded(look.radius)
+        .border_1()
+        .border_color(look.border)
+        .bg(look.surface)
+        .children(children)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1186,24 +580,24 @@ mod accessibility_tests {
             Root::new(view, window, app)
         });
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, w, app| {
-            w.render_frame(app);
-            assert!(!engine.settings().unwrap().always_reduce_motion);
-            w.click("motion-mode-1", app);
-            assert!(app.reduce_motion());
-            assert!(
-                Engine::open(data.path())
-                    .unwrap()
-                    .settings()
-                    .unwrap()
-                    .always_reduce_motion
-            );
-            w.render_frame(app);
-            w.click("motion-mode-0", app);
-            assert!(!engine.settings().unwrap().always_reduce_motion);
-            assert!(!app.reduce_motion());
-        })
-        .unwrap();
+        for (label, forced) in [("Always reduce", true), ("Follow system", false)] {
+            cx.update_window(handle.into(), |_, w, app| {
+                w.render_frame(app);
+                assert_ne!(engine.settings().unwrap().always_reduce_motion, forced);
+                w.click("motion-mode", app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, w, app| {
+                w.render_frame(app);
+                super::super::choose_menu_item(w, label, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|app| assert_eq!(app.reduce_motion(), forced));
+            let reopened = Engine::open(data.path()).unwrap().settings().unwrap();
+            assert_eq!(reopened.always_reduce_motion, forced);
+        }
     }
 }
 

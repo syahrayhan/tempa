@@ -980,6 +980,12 @@ impl SettingsView {
             terminal.set_auto_open_urls(true);
             terminal
         });
+        // No exit event would end this sign-in.
+        if let Some(reason) = view.read(cx).start_error() {
+            self.notice = Some(format!("Could not start {program}: {reason}").into());
+            cx.notify();
+            return;
+        }
         let probe_target = target.clone();
         let supported = guarded.is_some();
         let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {
@@ -1604,7 +1610,7 @@ impl SettingsView {
     /// with the active guided sign-in card right at the top and unavailable/demo
     /// agents tucked into a collapsible disclosure in full Settings.
     pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let mut visible_cards = Vec::new();
         let mut installed = 0usize;
         let mut signed_in = 0usize;
@@ -1977,7 +1983,7 @@ impl SettingsView {
 
     /// Quick sign-in shortcuts and the terminal a sign-in or sign-out runs in (used by onboarding).
     pub(super) fn render_auth_terminal_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let muted = look.muted;
         let quick_auth = h_flex()
             .gap_2()
@@ -2006,7 +2012,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let mono = look.mono.clone();
         let muted = look.muted;
 
@@ -2284,21 +2290,13 @@ impl SettingsView {
                 .into_any_element(),
         );
 
-        let section_providers = v_flex()
-            .gap_4()
-            .child(self.render_agents_section(cx))
-            .child(self.render_usage_access(cx))
-            .into_any_element();
         vec![
-            (Group::Providers, section_providers),
-            (
+            (Group::Providers, self.render_agents_section(cx)),
+            (Group::UsageAccess, self.render_usage_access(cx)),
+            self.section(
+                &look,
                 Group::Generators,
-                section_with_action(
-                    &look,
-                    Group::Generators.title(),
-                    None,
-                    self.text_generators_card(&look, cx),
-                ),
+                self.text_generator_rows(&look, cx),
             ),
             (Group::Custom, custom_section),
             (Group::Registry, registry_disclosure),
