@@ -57,7 +57,7 @@ use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
-use crate::pr_view::{PrView, PrViewEvent};
+use crate::pr_view::{PrLayout, PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::review_view::{
@@ -573,6 +573,9 @@ pub struct Workspace {
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
+    suggestion_menu: suggestions::SuggestionMenu,
+    /// The sent message the up arrow brought back into the composer.
+    recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
     /// Chats whose last turn Tempa's closing cut off, until it is continued
@@ -664,6 +667,7 @@ mod header;
 mod identity;
 mod import;
 mod inline_media;
+pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod markers;
 mod mentions;
@@ -679,6 +683,7 @@ mod proactive;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
+mod prompt_history;
 mod publish_repository;
 mod queue;
 mod references;
@@ -701,6 +706,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod suggestions;
 mod thread_find;
 mod threads;
 mod transcript;
@@ -838,11 +844,7 @@ impl Workspace {
                     }
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
-                        let typed = this.composer.read(cx).value().to_string();
-                        if mentions::mention_query(&typed).is_some() {
-                            this.load_mention_files(cx);
-                        }
-                        this.load_skills(&typed, cx);
+                        this.composer_word_changed(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -1079,6 +1081,8 @@ impl Workspace {
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
+            suggestion_menu: Default::default(),
+            recalled_prompt: None,
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

@@ -18,7 +18,7 @@ const IMAGE_REFERENCE: &str = "tempa-unverified-image";
 // Stable even if the reply grows: cap how far into it diagrams are compiled.
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
 
-pub(super) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
+pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         MarkdownExtensions::default()

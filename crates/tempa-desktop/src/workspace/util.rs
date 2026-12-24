@@ -427,7 +427,7 @@ impl SlashCommand {
             SlashCommand::Clear => "Clear the composer and attachments",
             SlashCommand::Rename => "Rename the open thread",
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
-            SlashCommand::Model => "List models, or switch with /model <name>",
+            SlashCommand::Model => "Pick a model, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
             SlashCommand::Goal => {
                 "Work until the project check passes: /goal <task>, or /goal to stop"
@@ -460,6 +460,17 @@ impl SlashCommand {
         }
     }
 
+    /// Whether the command does nothing useful without text after its name.
+    pub(super) fn needs_text(self) -> bool {
+        matches!(
+            self,
+            SlashCommand::Goal
+                | SlashCommand::Btw
+                | SlashCommand::Multitask
+                | SlashCommand::Remember
+        )
+    }
+
     /// Whether the command reads text after its name.
     pub(super) fn takes_args(self) -> bool {
         matches!(
@@ -480,19 +491,6 @@ impl SlashCommand {
                 | SlashCommand::Ship
         )
     }
-}
-
-/// The commands `text` could still become: one line, starting with `/`, no
-/// space yet.
-pub(super) fn slash_matches(text: &str) -> Vec<SlashCommand> {
-    let typed = text.trim().to_lowercase();
-    if !typed.starts_with('/') || typed.contains(char::is_whitespace) {
-        return Vec::new();
-    }
-    SlashCommand::ALL
-        .into_iter()
-        .filter(|command| command.name().starts_with(&typed))
-        .collect()
 }
 
 /// The command `text` spells out in full.
@@ -1159,22 +1157,6 @@ mod tests {
         for text in ["run /deploy", "\u{200b}hello"] {
             assert_eq!(as_plain_message(false, text.into()), text);
         }
-    }
-
-    #[test]
-    fn slash_menu_matches_by_prefix_on_one_word() {
-        assert_eq!(slash_matches("/").len(), SlashCommand::ALL.len());
-        assert_eq!(slash_matches("/pl"), [SlashCommand::Plan]);
-        assert_eq!(slash_matches("  /PL"), [SlashCommand::Plan]);
-        assert_eq!(
-            slash_matches("/p"),
-            [SlashCommand::Plan, SlashCommand::Push]
-        );
-        assert!(slash_matches("/nope").is_empty());
-        assert!(slash_matches("plan").is_empty());
-        assert!(slash_matches("/plan it").is_empty());
-        assert!(slash_matches("/plan\nmore").is_empty());
-        assert!(slash_matches("").is_empty());
     }
 
     #[test]

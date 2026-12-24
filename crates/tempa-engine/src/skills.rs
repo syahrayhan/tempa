@@ -14,6 +14,8 @@ const MAX_BYTES: u64 = 256 * 1024;
 pub struct Skill {
     pub name: String,
     pub description: String,
+    /// It belongs to the project, not to the person's own agent.
+    pub project: bool,
 }
 
 /// The `name` and `description` of a SKILL.md front matter.
@@ -47,7 +49,7 @@ fn front_matter(text: &str) -> (Option<String>, String) {
 }
 
 /// Adds the skills under `root`, keeping names already listed.
-fn read_dir(root: &Path, skills: &mut Vec<Skill>) {
+fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -69,7 +71,11 @@ fn read_dir(root: &Path, skills: &mut Vec<Skill>) {
         if name.contains(char::is_whitespace) || skills.iter().any(|s| s.name == name) {
             continue;
         }
-        skills.push(Skill { name, description });
+        skills.push(Skill {
+            name,
+            description,
+            project,
+        });
     }
 }
 
@@ -86,7 +92,7 @@ impl Engine {
             };
         let mut skills = Vec::new();
         for folder in project_folders {
-            read_dir(&workdir.join(folder), &mut skills);
+            read_dir(&workdir.join(folder), true, &mut skills);
         }
         let settings = self.settings().unwrap_or_default();
         // The config folder the agent will be started with.
@@ -106,7 +112,7 @@ impl Engine {
             .or_else(|| std::env::var_os(home_var).map(PathBuf::from))
             .or_else(|| std::env::home_dir().map(|home| home.join(home_folder)));
         if let Some(home) = home {
-            read_dir(&home.join("skills"), &mut skills);
+            read_dir(&home.join("skills"), false, &mut skills);
         }
         skills
     }
@@ -150,6 +156,11 @@ mod tests {
         choice.provider = "claude-code".into();
         choice.account = None;
         let skills = engine.skills(&choice, work.path());
+        assert!(
+            skills
+                .iter()
+                .all(|s| s.project == s.name.starts_with("tempa"))
+        );
         let own: Vec<(&str, &str)> = skills
             .iter()
             .filter(|s| s.name.starts_with("tempa"))
