@@ -3,10 +3,48 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use gpui_kit::Global;
 use tempa_git::{CloneProgress, CloneStage};
 
 use super::*;
+
+/// How long quitting waits for clones: within GPUI's 200 ms for quit handlers,
+/// and past the 50 ms in which a clone notices it was cancelled.
+const QUIT_WAIT: Duration = Duration::from_millis(150);
+
+/// Every clone still running, held by the app: one can outlive its window.
+/// The channel closes when the clone's background work has ended.
+#[derive(Default)]
+struct RunningClones(Vec<(Arc<AtomicBool>, async_channel::Receiver<()>)>);
+
+impl Global for RunningClones {}
+
+/// Makes quitting cancel the running clones and wait for git to be stopped.
+pub(super) fn init(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let running = std::mem::take(&mut cx.default_global::<RunningClones>().0);
+        for (cancel, _) in &running {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let deadline = cx.background_executor().timer(QUIT_WAIT);
+        let ends: Vec<_> = running.iter().map(|(_, ended)| ended.clone()).collect();
+        let give_up = cx.background_executor().spawn(async move {
+            deadline.await;
+            for ended in ends {
+                ended.close();
+            }
+        });
+        async move {
+            for (_, ended) in running {
+                let _ = ended.recv().await;
+            }
+            drop(give_up);
+        }
+    })
+    .detach();
+}
 
 /// Where a clone has got to.
 #[derive(Debug)]
@@ -55,7 +93,13 @@ impl Workspace {
         });
         let engine = self.engine.clone();
         let (report, progress) = async_channel::unbounded();
+        let (running, ended) = async_channel::bounded::<()>(1);
+        let clones = &mut cx.default_global::<RunningClones>().0;
+        clones.retain(|(_, ended)| !ended.is_closed());
+        clones.push((cancel.clone(), ended));
         let done = cx.background_spawn(async move {
+            // Dropped when the clone ends, which closes the channel.
+            let _running = running;
             engine.clone_project(&url, &destination, &cancel, &mut |progress| {
                 let _ = report.try_send(progress);
             })
@@ -229,6 +273,26 @@ mod tests {
         drop(owner);
         cx.update(|_| {});
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[gpui_kit::test(iterations = 20)]
+    fn quitting_waits_until_running_clones_have_stopped(cx: &mut TestAppContext) {
+        let into = tempfile::tempdir().unwrap();
+        let parent = into.path().join("made");
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let to = parent.join("copy").to_string_lossy().into_owned();
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.start_clone("/nowhere/at/all".into(), to, cx)
+            })
+        });
+        // A clone outlives the window that started it by up to one poll.
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(owner);
+        cx.update(|app| app.shutdown());
+        // The clone ran to its end: it made the parent and removed its staging.
+        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
     }
 
     #[gpui_kit::test]

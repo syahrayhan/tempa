@@ -95,7 +95,8 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
             "Make a first commit before publishing.".into(),
         ));
     }
-    let head = Git::new(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    // The full ref: a tag of the branch's name makes the short form `heads/name`.
+    let head = Git::new(dir, ["symbolic-ref", "--quiet", "HEAD"])
         .allow_exit(1)
         .run()?;
     if head.code != 0 {
@@ -103,7 +104,7 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
             "Check out a branch before publishing.".into(),
         ));
     }
-    let branch = head.text();
+    let head_ref = head.text();
     let visibility = if private { "--private" } else { "--public" };
     let args = [
         "repo",
@@ -125,7 +126,7 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
     // Not `push_branch`: a branch that already tracks another remote would go
     // there and leave the new repository empty.
     let pushed = Git::new(dir, ["push", "--porcelain", "-u", "origin"])
-        .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
+        .arg(format!("{head_ref}:{head_ref}"))
         .timeout(NETWORK_TIMEOUT)
         .run();
     pushed.map_err(|error| {
@@ -149,6 +150,45 @@ mod tests {
         for name in ["", "-x", "a/b/c", "a b", "../x", "x;rm", "/x"] {
             assert!(!valid_name(name), "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_named_like_the_branch_does_not_stop_the_push() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let (work, bare, gh) = (
+            tmp.path().join("work"),
+            tmp.path().join("bare.git"),
+            tmp.path().join("gh"),
+        );
+        std::fs::create_dir(&work).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            Git::new(dir, args.iter().copied())
+                .config("user.name=Tempa")
+                .config("user.email=tempa@example.invalid")
+                .config("commit.gpgsign=false")
+                .config("tag.gpgsign=false")
+                .run()
+                .unwrap()
+                .text()
+        };
+        git(&work, &["init", "-q", "-b", "v1"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&work, &["tag", "v1"]);
+        git(tmp.path(), &["init", "-q", "--bare", "bare.git"]);
+        // Stands in for `gh repo create`, which adds the remote.
+        std::fs::write(
+            &gh,
+            format!("#!/bin/sh\ngit remote add origin '{}'\n", bare.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        publish_repository(&work, "harbor", true, gh.to_str().unwrap()).unwrap();
+        assert_eq!(
+            git(&bare, &["rev-parse", "refs/heads/v1"]),
+            git(&work, &["rev-parse", "HEAD"])
+        );
     }
 
     #[test]

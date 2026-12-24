@@ -41,21 +41,32 @@ impl Workspace {
             .flat_map(|entry| &entry.threads)
             .find(|thread| thread.id == *thread_id && thread.title != UNTITLED)
             .map(|thread| thread.title.clone());
-        match self.engine.turn_into_project(thread_id, title.as_deref()) {
-            Ok(project) => {
-                self.reload_projects();
-                if self
-                    .open
-                    .as_ref()
-                    .is_some_and(|o| o.thread.id == *thread_id)
-                {
-                    self.open_thread(thread_id, window, cx);
+        let id = thread_id.clone();
+        // The folder is the same, so the agent keeps running: only the chat moves.
+        self.while_busy(
+            vec![thread_id.clone()],
+            move |engine| engine.turn_into_project(&id, title.as_deref()),
+            |this, chats, made, window, cx| {
+                match made {
+                    Ok(project) => {
+                        this.reload_projects();
+                        if let Some(open) = this.open.as_ref().map(|o| o.thread.id.clone())
+                            && chats.contains(&open)
+                        {
+                            this.open_thread(&open, window, cx);
+                        }
+                        this.notice = Some(format!("{} is now a project.", project.name).into());
+                    }
+                    Err(error) => {
+                        this.send_queued_in_place(chats, window, cx);
+                        this.fail("Couldn't turn the folder into a project", error);
+                    }
                 }
-                self.notice = Some(format!("{} is now a project.", project.name).into());
-            }
-            Err(error) => self.fail("Couldn't turn the folder into a project", error),
-        }
-        cx.notify();
+                cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 
     /// "Initialize Git" in the folder the chat works in.
@@ -152,7 +163,24 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, app| {
-            owner.update(app, |owner, cx| owner.turn_into_project(&chat, window, cx));
+            owner.update(app, |owner, cx| {
+                // A busy chat stays where it is.
+                owner.preparing.insert(chat.clone());
+                owner.turn_into_project(&chat, window, cx);
+                owner.preparing.remove(&chat);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |owner, _| {
+            assert_eq!(owner.open.as_ref().unwrap().project.name, "No project");
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.turn_into_project(&chat, window, cx);
+                // Scanning the folder runs off the UI thread.
+                assert!(owner.preparing.contains(&chat));
+            });
         })
         .unwrap();
         cx.run_until_parked();

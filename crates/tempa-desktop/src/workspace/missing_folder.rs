@@ -89,6 +89,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.while_busy(chats, change, Self::after_folder_change, window, cx);
+    }
+
+    /// Runs `change` off the UI thread and hands its result to `then`. `chats`
+    /// stay busy meanwhile, and one that is running a turn refuses it.
+    pub(super) fn while_busy<T: Send + 'static>(
+        &mut self,
+        chats: Vec<ThreadId>,
+        change: impl FnOnce(&Engine) -> tempa_engine::Result<T> + Send + 'static,
+        then: impl FnOnce(
+            &mut Self,
+            &[ThreadId],
+            tempa_engine::Result<T>,
+            &mut Window,
+            &mut Context<Self>,
+        ) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let busy = chats.iter().any(|id| {
             self.preparing.contains(id)
                 || self
@@ -111,7 +130,7 @@ impl Workspace {
                 for id in &chats {
                     this.preparing.remove(id);
                 }
-                this.after_folder_change(&chats, changed, window, cx);
+                then(this, &chats, changed, window, cx);
             });
         })
         .detach();
@@ -139,9 +158,30 @@ impl Workspace {
                 self.notice =
                     Some(warning.map_or_else(|| "Thread workspace updated.".into(), Into::into));
             }
-            Err(error) => self.fail("Could not change the workspace", error),
+            Err(error) => {
+                self.send_queued_in_place(chats, window, cx);
+                // After the send, which clears the notice.
+                self.fail("Could not change the workspace", error);
+            }
         }
         cx.notify();
+    }
+
+    /// Sends a follow-up queued while `chats` were busy with a change that
+    /// failed, unless the chat on screen has no folder.
+    pub(super) fn send_queued_in_place(
+        &mut self,
+        chats: &[ThreadId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| chats.contains(&open.thread.id) && open.workdir.is_dir())
+        {
+            self.dispatch_queued(window, cx);
+        }
     }
 
     /// The warning under a conversation whose folder is missing.
@@ -236,6 +276,38 @@ impl Workspace {
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_follow_up_queued_during_a_failed_folder_change_is_sent(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One"]);
+        let folder = owner.read_with(cx, |owner, _| owner.open.as_ref().unwrap().workdir.clone());
+        let fail_a_change = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |owner, cx| {
+                    // No real agent runs: the launch fails later.
+                    let choice = &mut owner.agents[owner.agent_ix];
+                    choice.available = true;
+                    choice.needs_account = false;
+                    choice.launch.program = "/not/installed".into();
+                    owner.change_folder(
+                        vec![chats[0].clone()],
+                        |_| Err(tempa_engine::Error::Invalid("no".into())),
+                        window,
+                        cx,
+                    );
+                    owner.queue.push(chats[0].clone(), "next".into());
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        fail_a_change(cx);
+        assert!(!owner.read_with(cx, |owner, _| owner.queue.has(&chats[0])));
+        // Without a folder there is nowhere to send it.
+        std::fs::remove_dir_all(&folder).unwrap();
+        fail_a_change(cx);
+        assert!(owner.read_with(cx, |owner, _| owner.queue.has(&chats[0])));
+    }
 
     #[gpui_kit::test]
     fn sending_waits_until_the_folder_is_back(cx: &mut TestAppContext) {
