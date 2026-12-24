@@ -17,6 +17,7 @@ use super::*;
 /// The list and the detail stand side by side from this width (48rem).
 const WIDE_FROM: f32 = 768.;
 const LIST_W: f32 = 272.;
+const REMOVED_REASON: &str = "This provider was removed, so nothing here can be saved.";
 /// The row under the providers. No agent has this id.
 const ADD: &str = "add-provider";
 
@@ -112,6 +113,32 @@ impl SettingsView {
             self.instance.provider = None;
             self.instance.override_provider = None;
         }
+    }
+
+    /// Whether the forms shown are of a provider that was removed.
+    pub(in crate::settings_view) fn form_removed(&self) -> bool {
+        let shown = self.instance.provider.as_ref();
+        shown.is_some_and(|id| self.page.removed.contains(id))
+    }
+
+    /// Why the Save next to it is off.
+    pub(in crate::settings_view) fn removed_reason(&self, look: &Look) -> Option<AnyElement> {
+        self.form_removed().then(|| {
+            div()
+                .text_xs()
+                .text_color(look.muted)
+                .child(REMOVED_REASON)
+                .into_any_element()
+        })
+    }
+
+    /// Forgets what was typed for a removed provider and closes its page.
+    fn discard_removed(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.forget_forms(id);
+        self.page.removed.remove(id);
+        self.agents.retain(|a| a.id != id);
+        self.notice = None;
+        cx.notify();
     }
 
     /// The agents in the order of the list: installed first.
@@ -626,8 +653,29 @@ impl SettingsView {
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
         ];
+        let removed = self.page.removed.contains(&agent.id).then(|| {
+            let id = agent.id.clone();
+            h_flex()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .border_t_1()
+                .border_color(look.border)
+                .child(div().text_sm().child(REMOVED_REASON))
+                .child(
+                    Button::new("discard-removed")
+                        .outline()
+                        .small()
+                        .label("Discard")
+                        .on_click(cx.listener(move |this, _, _, cx| this.discard_removed(&id, cx))),
+                )
+        });
         v_flex()
             .child(head)
+            .children(removed)
             .child(
                 v_flex()
                     .border_t_1()
@@ -1377,6 +1425,48 @@ mod tests {
         frame(window, cx, |w, app| {
             assert_ne!(view.read(app).shown_id(), "mine");
             assert!(w.try_find("provider-row-mine").is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_removed_providers_page_saves_nothing_and_discard_closes_it(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        show(&view, "mine", window, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                let vars = [EnvVar {
+                    name: "TYPED".into(),
+                    value: "sk-typed".into(),
+                    sensitive: true,
+                    ..EnvVar::default()
+                }];
+                this.instance.env = VarRows::new(&vars, false, w, cx);
+                this.instance
+                    .model
+                    .update(cx, |s, cx| s.set_value("late", w, cx));
+                this.engine.remove_custom_provider("mine").unwrap();
+                this.resume(None, true, w, cx);
+            });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, app| {
+            w.click("instance-env-save", app);
+            w.click("custom-model-add", app);
+        });
+        settle(window, cx);
+        cx.update(|app| {
+            let this = view.read(app);
+            let saved = this.engine.settings().unwrap();
+            assert!(!saved.provider_env.contains_key("mine"));
+            assert!(!saved.custom_models.contains_key("mine"));
+            assert_eq!(this.notice, None, "the buttons are off, not failing");
+        });
+        frame(window, cx, |w, app| w.click("discard-removed", app));
+        settle(window, cx);
+        frame(window, cx, |w, app| {
+            assert_ne!(view.read(app).shown_id(), "mine");
+            assert!(w.try_find("provider-row-mine").is_none());
+            assert!(!view.read(app).unfinished(app), "the text is forgotten");
         });
     }
 

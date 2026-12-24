@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, button::ButtonVariants as _, h_flex, input::Input, input::InputState,
-    switch::Switch, v_flex,
+    Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Input,
+    input::InputState, switch::Switch, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
@@ -111,7 +111,7 @@ pub(super) struct ProviderInstancePanel {
     pub(super) override_path: Entity<InputState>,
     pub(super) override_args: Entity<InputState>,
     pub(super) env: VarRows,
-    model: Entity<InputState>,
+    pub(super) model: Entity<InputState>,
     compact: Entity<InputState>,
     pub(super) loaded: Loaded,
 }
@@ -571,6 +571,7 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
+                            .disabled(self.form_removed())
                             .accessibility_label(format!("Remove model {model}"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.save_custom_models(Some(&id), window, cx)
@@ -593,11 +594,13 @@ impl SettingsView {
                             .outline()
                             .small()
                             .label("Add custom model")
+                            .disabled(self.form_removed())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_custom_models(None, window, cx)
                             })),
                     ),
             )
+            .children(self.removed_reason(look))
             .into_any_element()
     }
 
@@ -743,11 +746,13 @@ impl SettingsView {
                         .primary()
                         .small()
                         .label("Save environment")
+                        .disabled(self.form_removed())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.save_instance_env(window, cx)),
                         ),
                 ),
             )
+            .children(self.removed_reason(look))
             .into_any_element()
     }
 }

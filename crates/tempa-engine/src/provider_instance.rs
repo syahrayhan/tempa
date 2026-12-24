@@ -1,6 +1,8 @@
 //! What the user sets per agent: environment variables applied when the agent
 //! starts, and model ids it does not list itself.
 
+use std::sync::MutexGuard;
+
 use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
 
 use crate::engine::{AgentChoice, Engine};
@@ -33,6 +35,7 @@ impl Engine {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
         let _secrets = self.secrets_write();
+        self.check_provider(provider)?;
         let old = self
             .settings()?
             .provider_env
@@ -138,7 +141,7 @@ impl Engine {
                 unique.push(model.to_owned());
             }
         }
-        self.update_settings(|s| {
+        self.update_provider_settings(provider, |s| {
             if unique.is_empty() {
                 s.custom_models.remove(provider);
             } else {
@@ -175,18 +178,20 @@ impl Engine {
         Ok(())
     }
 
-    /// Forgets everything set for a provider that is being removed. Secrets go
-    /// first, so a failure keeps the rows that name them. The caller holds
-    /// [`Engine::secrets_write`].
-    pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<()> {
+    /// Forgets the variables and models of a provider that is being removed or
+    /// added. Secrets go first, so a failure keeps the rows that name them. The
+    /// caller holds [`Engine::secrets_write`], and gets the settings lock back:
+    /// while it holds that, nothing is saved for the provider again.
+    pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<MutexGuard<'_, ()>> {
         if let Some(rows) = self.settings()?.provider_env.get(provider) {
             self.delete_secrets(&scope(provider), rows)?;
         }
-        self.update_settings(|s| {
-            s.provider_env.remove(provider);
-            s.custom_models.remove(provider);
-        })?;
-        Ok(())
+        let write = self.settings_write();
+        let mut settings = self.settings()?;
+        settings.provider_env.remove(provider);
+        settings.custom_models.remove(provider);
+        self.write_settings(&settings)?;
+        Ok(write)
     }
 }
 
@@ -266,6 +271,56 @@ mod tests {
                 .iter()
                 .all(|p| p.program != "a-third-program")
         );
+    }
+
+    #[test]
+    fn no_variables_are_saved_for_a_provider_that_is_not_there() {
+        let (_dir, engine) = engine();
+        let id = engine.add_custom_provider(custom("Mine")).unwrap();
+        engine.remove_custom_provider(&id).unwrap();
+        let saved = engine.set_provider_env(&id, vec![var("KEY", "sk-late", true)]);
+        assert!(saved.is_err());
+        assert_eq!(engine.fake_secret_count(), 0);
+        assert!(engine.settings().unwrap().provider_env.is_empty());
+    }
+
+    #[test]
+    fn no_model_is_saved_for_a_provider_that_is_not_there() {
+        let (_dir, engine) = engine();
+        let id = engine.add_custom_provider(custom("Mine")).unwrap();
+        engine.remove_custom_provider(&id).unwrap();
+        assert!(engine.set_custom_models(&id, vec!["late".into()]).is_err());
+        assert!(engine.settings().unwrap().custom_models.is_empty());
+    }
+
+    #[test]
+    fn a_provider_installed_again_starts_without_what_was_left_under_its_id() {
+        let (_dir, engine) = engine();
+        let mut agent = custom("Mine");
+        agent.id = "registry-mine".into();
+        engine.upsert_custom_provider(agent.clone()).unwrap();
+        engine
+            .set_provider_env(&agent.id, vec![var("KEY", "sk-old", true)])
+            .unwrap();
+        let rows = engine.settings().unwrap().provider_env;
+        engine.remove_custom_provider(&agent.id).unwrap();
+        assert_eq!(engine.fake_secret_count(), 0);
+        // As a save that came too late left it, before those were refused.
+        engine
+            .set_provider_env("codex", vec![var("KEY", "sk-orphan", true)])
+            .unwrap();
+        engine
+            .update_settings(|s| {
+                let orphan = s.provider_env.remove("codex").unwrap();
+                s.provider_env.insert(agent.id.clone(), orphan);
+                s.custom_models.insert(agent.id.clone(), vec!["old".into()]);
+            })
+            .unwrap();
+        assert!(!rows.is_empty());
+        engine.upsert_custom_provider(agent).unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(settings.provider_env.is_empty(), "{settings:?}");
+        assert!(settings.custom_models.is_empty());
     }
 
     #[test]
@@ -362,7 +417,7 @@ mod tests {
             choice.models.iter().filter(|m| m.id == "my-model").count(),
             1
         );
-        engine.forget_provider_instance("codex").unwrap();
+        drop(engine.forget_provider_instance("codex").unwrap());
         assert!(engine.settings().unwrap().custom_models.is_empty());
     }
 
