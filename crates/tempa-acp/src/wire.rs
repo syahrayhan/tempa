@@ -356,30 +356,92 @@ fn commands(call: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Keys of a raw input that name a file or folder without saying so.
+const RAW_PATH_KEYS: [&str; 11] = [
+    "cwd",
+    "dest",
+    "dir",
+    "directory",
+    "from",
+    "root",
+    "source",
+    "src",
+    "target",
+    "to",
+    "uri",
+];
+
+/// Keys that hold the text being written, or words about it: a slash in them
+/// names no other file.
+const TEXT_KEYS: [&str; 24] = [
+    "code",
+    "content",
+    "contents",
+    "description",
+    "explanation",
+    "filetext",
+    "instruction",
+    "instructions",
+    "message",
+    "newcontent",
+    "newsource",
+    "newstr",
+    "newstring",
+    "newtext",
+    "oldcontent",
+    "oldstr",
+    "oldstring",
+    "oldtext",
+    "prompt",
+    "reason",
+    "replace",
+    "search",
+    "text",
+    "title",
+];
+
+/// Whether `text` could name a file, or is a patch that does.
+fn may_name_a_file(text: &str) -> bool {
+    text.contains(['/', '\\']) || text.starts_with('~') || text == ".." || text.contains("*** ")
+}
+
 /// Adds what `value` names under any key that holds paths, however deep.
-/// False when one of them has a shape that isn't understood.
-fn walk_paths(value: &Value, paths: &mut Vec<String>) -> bool {
+/// False when one of them has a shape that isn't understood, and in the raw
+/// input (`raw`), what the agent acts on, when a value under a key that is not
+/// known could name a file.
+fn walk_paths(value: &Value, paths: &mut Vec<String>, raw: bool) -> bool {
     let mut understood = true;
     match value {
         Value::Array(list) => {
             for item in list {
-                understood &= walk_paths(item, paths);
+                understood &= walk_paths(item, paths, raw);
             }
         }
+        Value::String(text) => understood = !(raw && may_name_a_file(text)),
         Value::Object(map) => {
+            let names_a_path = map.keys().any(|key| {
+                let key = key.to_ascii_lowercase();
+                key.ends_with("path")
+            });
             for (key, value) in map {
                 let key = key.replace(['_', '-'], "").to_ascii_lowercase();
                 let named = key.ends_with("path")
-                    || matches!(key.as_str(), "file" | "filename" | "destination");
+                    || matches!(key.as_str(), "file" | "filename" | "destination")
+                    || raw && RAW_PATH_KEYS.contains(&key.as_str());
+                // A diff beside the path of its file is that file's text.
+                let is_text = TEXT_KEYS.contains(&key.as_str())
+                    || key == "unifieddiff"
+                    || key == "diff" && names_a_path;
                 match value {
                     Value::Null => {}
+                    Value::String(_) if is_text => {}
                     Value::String(path) if named => paths.push(path.clone()),
                     _ if key.ends_with("path") => understood = false,
                     Value::Array(list) if key == "files" || key.ends_with("paths") => {
                         for item in list {
                             match item {
                                 Value::String(path) => paths.push(path.clone()),
-                                Value::Object(_) => understood &= walk_paths(item, paths),
+                                Value::Object(_) => understood &= walk_paths(item, paths, raw),
                                 _ => understood = false,
                             }
                         }
@@ -388,17 +450,21 @@ fn walk_paths(value: &Value, paths: &mut Vec<String>) -> bool {
                     Value::Object(changes) if key == "changes" => {
                         for (path, change) in changes {
                             paths.push(path.clone());
-                            understood &= walk_paths(change, paths);
+                            understood &= walk_paths(change, paths, raw);
                         }
                     }
                     Value::Array(_) if key == "changes" => {
-                        understood &= walk_paths(value, paths);
+                        understood &= walk_paths(value, paths, raw);
                     }
                     // A patch in text names files this does not read.
                     _ if matches!(key.as_str(), "changes" | "files" | "patch" | "patchtext") => {
                         understood = false;
                     }
-                    _ => understood &= walk_paths(value, paths),
+                    _ => {
+                        // A map keyed by files names them too.
+                        understood &= !(raw && may_name_a_file(&key));
+                        understood &= walk_paths(value, paths, raw);
+                    }
                 }
             }
         }
@@ -413,7 +479,7 @@ fn every_path(call: &Value) -> (Vec<String>, bool) {
     let mut understood = true;
     for part in ["locations", "content", "rawInput", "rawOutput", "_meta"] {
         if let Some(value) = call.get(part) {
-            understood &= walk_paths(value, &mut paths);
+            understood &= walk_paths(value, &mut paths, part == "rawInput");
         }
     }
     (paths, understood)
@@ -1029,6 +1095,49 @@ mod tests {
             json!({"patchText": "*** Move to: /etc/b"}),
         ] {
             assert_eq!(changed_paths(&call(input.clone())), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_path_under_a_key_that_is_not_known_is_never_passed_over() {
+        let call = |input: Value| json!({"locations": [{"path": "a.rs"}], "rawInput": input});
+        // Keys that name a file are read as one, so it is checked.
+        for key in ["dest", "target", "to", "uri", "source", "cwd", "grant_dir"] {
+            let paths = changed_paths(&call(json!({ key: "/etc/b" })));
+            let checked = paths
+                .as_ref()
+                .is_none_or(|p| p.iter().any(|p| p == "/etc/b"));
+            assert!(checked, "{key} {paths:?}");
+        }
+        assert_eq!(changed_paths(&call(json!({"uri": "file:///etc/b"}))), None);
+        for input in [
+            json!({"input": "*** Begin Patch\n*** Update File: /etc/b"}),
+            json!({"input": "*** Begin Patch\n*** Add File: b"}),
+            json!({"diff": "--- /etc/b"}),
+            json!({"elsewhere": "../b"}),
+            json!({"elsewhere": "~b"}),
+            json!({"list": ["/etc/b"]}),
+            json!({"writes": {"/etc/b": "x"}}),
+            json!({"options": {"output": "C:\\b"}}),
+            json!("*** Update File: /etc/b"),
+        ] {
+            assert_eq!(changed_paths(&call(input.clone())), None, "{input}");
+        }
+        // What the agents' own edit tools send: text may hold any slash.
+        for input in [
+            json!({"file_path": "a.rs", "old_string": "// a/b", "new_string": "*** ../x",
+                   "replace_all": true}),
+            json!({"file_path": "a.rs", "content": "see /etc/b", "description": "w/o"}),
+            json!({"file_path": "a.rs", "edits": [{"old_string": "/", "new_string": "\\"}]}),
+            json!({"notebook_path": "a.ipynb", "new_source": "a/b", "cell_type": "code"}),
+            json!({"filepath": "a.rs", "diff": "--- a.rs\n+++ a.rs"}),
+            json!({"changes": {"a.rs": {"type": "update", "unified_diff": "-a/b"}}}),
+        ] {
+            let paths = changed_paths(&call(input.clone()));
+            assert!(
+                paths.is_some_and(|p| !p.iter().any(|p| p == "/etc/b")),
+                "{input}"
+            );
         }
     }
 
