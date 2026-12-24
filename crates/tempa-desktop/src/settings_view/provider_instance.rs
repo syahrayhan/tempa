@@ -886,4 +886,31 @@ mod tests {
         assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
         assert_eq!(over.extra_args, ["--mine"]);
     }
+
+    #[gpui_kit::test]
+    fn a_typed_model_id_stays_with_its_provider(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.instance
+                    .model
+                    .update(cx, |s, cx| s.set_value("codex-only", window, cx));
+                this.show_provider("claude-code", cx);
+                this.sync_provider_page(window, cx);
+                this.save_custom_models(None, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let models = engine.settings().unwrap().custom_models;
+        assert!(!models.values().flatten().any(|m| m == "codex-only"));
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.show_provider("codex", cx);
+                this.sync_provider_page(window, cx);
+                assert_eq!(read_text(&this.instance.model, cx), "codex-only");
+            });
+        })
+        .unwrap();
+    }
 }
