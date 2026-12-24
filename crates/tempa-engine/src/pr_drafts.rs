@@ -12,6 +12,8 @@ use crate::{Engine, Error, Result};
 #[serde(default)]
 pub struct PrDrafts {
     pub comments: Vec<DraftComment>,
+    /// A review was sent off and no answer about it has been saved.
+    pub in_flight: bool,
     pub summary: String,
     pub comment: String,
     /// Replies by thread id.
@@ -28,7 +30,8 @@ impl PrDrafts {
     }
 
     fn is_empty(&self) -> bool {
-        self.comments.is_empty()
+        !self.in_flight
+            && self.comments.is_empty()
             && self.summary.is_empty()
             && self.comment.is_empty()
             && self.replies.values().all(String::is_empty)
@@ -86,6 +89,13 @@ mod tests {
                 ..DraftComment::default()
             }],
             summary: "s".into(),
+            ..PrDrafts::default()
+        };
+        engine.save_pr_drafts(&key, &drafts).unwrap();
+        assert_eq!(engine.pr_drafts(&key).unwrap(), drafts);
+        // An approval on its way has nothing typed, and is still kept.
+        drafts = PrDrafts {
+            in_flight: true,
             ..PrDrafts::default()
         };
         engine.save_pr_drafts(&key, &drafts).unwrap();

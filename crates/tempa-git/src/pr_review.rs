@@ -204,6 +204,14 @@ pub struct ReviewSubmission {
     pub head: String,
 }
 
+/// A part of a review the host has, told as soon as it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posted {
+    /// The line comment with this id.
+    Comment(u64),
+    Summary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewError {
     pub message: String,
@@ -309,6 +317,7 @@ fn submit_gitlab(
     number: u64,
     review: &ReviewSubmission,
     result: &mut ReviewResult,
+    posted: &mut dyn FnMut(Posted),
 ) -> Result<()> {
     if review.verdict == Verdict::RequestChanges {
         return Err(invalid("GitLab has no request for changes"));
@@ -325,6 +334,7 @@ fn submit_gitlab(
     for comment in &review.comments {
         run_call(dir, &gitlab_discussion(repo, number, comment, &refs))?;
         result.posted.push(comment.id);
+        posted(Posted::Comment(comment.id));
     }
     if !review.body.trim().is_empty() {
         let note = json!({ "body": review.body });
@@ -333,6 +343,7 @@ fn submit_gitlab(
             &CliCall::api(repo, "POST", &format!("{base}/notes"), Some(note)),
         )?;
         result.body_posted = true;
+        posted(Posted::Summary);
     }
     if review.verdict == Verdict::Approve {
         let head = review.head.clone();
@@ -356,7 +367,7 @@ fn submit_github(dir: &Path, repo: &RepoId, number: u64, review: &ReviewSubmissi
 }
 
 /// Submits `review` of pull request `number`. Nothing is retried: what did not get through is
-/// in the answer.
+/// in the answer. GitLab takes the parts one by one, and `posted` hears of each as it lands.
 ///
 /// # Errors
 /// [`Error::InvalidInput`] when nothing was sent because the input or repository is unusable.
@@ -365,6 +376,7 @@ pub fn submit_review(
     repository: &RepoId,
     number: u64,
     review: &ReviewSubmission,
+    posted: &mut dyn FnMut(Posted),
 ) -> Result<ReviewResult> {
     let dir = absolute(dir)?;
     check_sha(&review.head)?;
@@ -378,7 +390,7 @@ pub fn submit_review(
             result.posted = review.comments.iter().map(|c| c.id).collect();
             result.body_posted = true;
         }),
-        PrHost::GitLab => submit_gitlab(&dir, repository, number, review, &mut result),
+        PrHost::GitLab => submit_gitlab(&dir, repository, number, review, &mut result, posted),
         _ => Err(invalid("not a GitHub or GitLab repository")),
     };
     result.error = sent.err().map(failure);

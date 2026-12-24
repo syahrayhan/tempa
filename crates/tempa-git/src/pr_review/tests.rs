@@ -146,7 +146,7 @@ fn an_empty_review_is_not_sent() {
         comments: Vec::new(),
         head: SHA.into(),
     };
-    assert!(submit_review(dir.path(), &github(), 5, &empty).is_err());
+    assert!(submit_review(dir.path(), &github(), 5, &empty, &mut |_| {}).is_err());
 }
 
 /// A comment follows its lines only where they are found once, near where they were.

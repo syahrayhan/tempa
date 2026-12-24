@@ -1114,6 +1114,9 @@ impl PrView {
 
     /// The line under the header: the last action's outcome, a failed refresh and shipping.
     fn render_notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ask = self
+            .shown_number()
+            .and_then(|number| self.interrupted_note(number, "pr-sent", cx));
         let palette = theme::palette(cx);
         let line = || {
             div()
@@ -1179,6 +1182,9 @@ impl PrView {
                     )
                     .into_any_element(),
             );
+        }
+        if let Some(ask) = ask {
+            notes.push(line().child(ask).into_any_element());
         }
         if let Some((about, is_error, text)) = self.status.clone()
             && about.is_none_or(|number| self.shown_number().is_none_or(|shown| shown == number))

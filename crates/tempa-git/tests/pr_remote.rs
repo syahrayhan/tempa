@@ -10,9 +10,9 @@ use std::path::Path;
 use std::process::Command;
 
 use tempa_git::{
-    DraftComment, Error, MergeMethod, PrAction, PrCheck, PrHost, ReviewOutcome, ReviewSubmission,
-    Verdict, current_pr, failed_check_logs, pr_activity, pr_comment, pr_detail, pr_diff,
-    reply_to_thread, run_pr_change, submit_review,
+    DraftComment, Error, MergeMethod, Posted, PrAction, PrCheck, PrHost, ReviewOutcome,
+    ReviewSubmission, Verdict, current_pr, failed_check_logs, pr_activity, pr_comment, pr_detail,
+    pr_diff, reply_to_thread, run_pr_change, submit_review,
 };
 
 const CHILD: &str = "TEMPA_FAKE_CLI";
@@ -281,12 +281,12 @@ fn drive(fake: &Path) {
         comments: vec![draft(1), draft(2)],
         head: "a".repeat(40),
     };
-    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    let sent = submit_review(&t.root, &detail.repository, 5, &review, &mut |_| {}).unwrap();
     assert_eq!((sent.posted.len(), sent.error), (2, None));
     assert!(calls(fake).contains("[repos/o/r/pulls/5/reviews]"));
     // An approval of a commit that is no longer the head is not sent.
     set("live.json", &live("OPEN", 'd'));
-    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    let sent = submit_review(&t.root, &detail.repository, 5, &review, &mut |_| {}).unwrap();
     assert!(sent.posted.is_empty());
     assert!(sent.error.unwrap().message.contains("new commits"));
     assert!(!calls(fake).contains("reviews]"));
@@ -314,8 +314,14 @@ fn drive(fake: &Path) {
 
     // GitLab posts one comment at a time: what did not get through is not claimed.
     review.head = detail.info.head_sha.clone();
-    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    let mut heard = Vec::new();
+    let sent = submit_review(&t.root, &detail.repository, 5, &review, &mut |part| {
+        heard.push(part)
+    })
+    .unwrap();
     assert_eq!(sent.posted, [1]);
+    // Said as it landed, not only at the end.
+    assert_eq!(heard, [Posted::Comment(1)]);
     assert!(!sent.body_posted);
     let error = sent.error.unwrap();
     assert!(

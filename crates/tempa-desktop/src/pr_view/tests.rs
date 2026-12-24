@@ -1184,3 +1184,65 @@ fn line_comments_follow_their_lines_to_a_new_head(cx: &mut TestAppContext) {
     cx.run_until_parked();
     view.read_with(cx, |view, _| assert!(view.status.is_none()));
 }
+
+/// A review that was on its way when the app quit is not sent again until the reader says so.
+#[gpui_kit::test]
+fn a_review_cut_off_by_a_quit_waits_for_a_decision(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let repository = detail(NUMBER, "a").repository;
+    let key = PrDrafts::key(&repository, NUMBER);
+    let engine = view.read_with(cx, |view, _| view.engine.clone());
+    let left = PrDrafts {
+        in_flight: true,
+        summary: "Fine.".into(),
+        comments: vec![DraftComment {
+            id: 1,
+            head: "a".into(),
+            ..line_comment(1)
+        }],
+        ..PrDrafts::default()
+    };
+    engine.save_pr_drafts(&key, &left).unwrap();
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.press_submit(NUMBER, cx);
+            assert_eq!(view.sending(NUMBER, cx), None);
+        });
+        window.render_frame(app);
+        window.click("pr-sent-false", app);
+        let shared = shared_of(&view, app);
+        assert!(!shared.read(app).drafts.in_flight);
+        assert_eq!(shared.read(app).drafts.comments.len(), 1);
+
+        // GitLab's parts are saved as gone one by one.
+        shared.update(app, |shared, cx| {
+            shared.sending = Some(drafts::Sending::Review);
+            shared.mark_in_flight(cx);
+            shared.posted(tempa_git::Posted::Comment(1), "Fine.", cx);
+        });
+    });
+    cx.run_until_parked();
+    let saved = engine.pr_drafts(&key).unwrap();
+    assert!(saved.in_flight && saved.comments.is_empty(), "{saved:?}");
+    update(window, cx, |window, app| {
+        let shared = shared_of(&view, app);
+        // No sure answer keeps the question, a refusal does not.
+        for unsure in [false, true] {
+            let result = tempa_git::ReviewResult {
+                error: Some(tempa_git::ReviewError {
+                    message: "HTTP 502".into(),
+                    unsure,
+                }),
+                ..Default::default()
+            };
+            shared.update(app, |shared, cx| shared.finish_review(&result, "Fine.", cx));
+            assert_eq!(shared.read(app).interrupted(), unsure);
+        }
+        window.render_frame(app);
+        window.click("pr-sent-true", app);
+        assert!(!shared.read(app).has_text());
+    });
+    cx.run_until_parked();
+    assert_eq!(engine.pr_drafts(&key).unwrap(), PrDrafts::default());
+}

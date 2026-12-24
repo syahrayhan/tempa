@@ -115,6 +115,7 @@ impl PrView {
             .map(|(_, check)| *check);
         let checking = check == Some(Check::Running);
         let submitting = state.sending == Some(Sending::Review);
+        let interrupted = state.interrupted();
         let save_error = state.save_error.clone();
         let enough = can_submit(verdict, &input.read(cx).value(), comments);
         let busy = self.busy(cx);
@@ -138,7 +139,7 @@ impl PrView {
             .xsmall()
             .label(label)
             .loading(submitting)
-            .disabled(busy || !enough || checking)
+            .disabled(busy || !enough || checking || interrupted)
             .on_click(cx.listener(move |this, _, _, cx| this.press_submit(number, cx)));
         let submit = self.disarm_outside(submit, armed, cx);
         v_flex()
@@ -186,6 +187,7 @@ impl PrView {
             .when(!enough, |this| {
                 this.child(note("Summarize your review or add line comments.".into()))
             })
+            .children(self.interrupted_note(number, "pr-sent-form", cx))
             .when_some(save_error, |this, error| {
                 this.child(div().text_xs().text_color(cx.theme().danger).child(error))
             })
@@ -372,6 +374,9 @@ impl PrView {
         let Some((shared, _)) = self.shared.get(&number) else {
             return;
         };
+        if shared.read(cx).interrupted() {
+            return;
+        }
         let approves = shared.read(cx).verdict == Verdict::Approve
             && verdicts(detail).iter().any(|(v, _)| *v == Verdict::Approve);
         let key = (
@@ -413,7 +418,7 @@ impl PrView {
             .collect();
         let checking = state.check == Some((head.clone(), Check::Running))
             && comments.len() < state.drafts.comments.len();
-        if checking || !can_submit(verdict, &body, comments.len()) {
+        if checking || state.interrupted() || !can_submit(verdict, &body, comments.len()) {
             return;
         }
         let review = ReviewSubmission {
@@ -423,9 +428,9 @@ impl PrView {
             head,
         };
         let repository = detail.repository.clone();
-        shared.update(cx, |shared, cx| {
+        let marked = shared.update(cx, |shared, cx| {
             shared.sending = Some(Sending::Review);
-            cx.notify();
+            shared.mark_in_flight(cx)
         });
         self.status = None;
         self.confirm.disarm();
@@ -433,21 +438,40 @@ impl PrView {
         // Detached: what was posted is dropped from the drafts even when this view is gone.
         cx.spawn(async move |this, cx| {
             let count = review.comments.len();
-            let result = cx
-                .background_spawn(async move {
-                    tempa_git::submit_review(&dir, &repository, number, &review).unwrap_or_else(
-                        |error| ReviewResult {
-                            error: Some(tempa_git::ReviewError {
-                                message: super::error_text(error),
-                                unsure: false,
-                            }),
-                            ..ReviewResult::default()
-                        },
-                    )
-                })
-                .await;
+            let refused = |message: String| ReviewResult {
+                error: Some(tempa_git::ReviewError {
+                    message,
+                    unsure: false,
+                }),
+                ..ReviewResult::default()
+            };
+            let saved = marked.recv().await.unwrap_or(false);
+            let result = if saved {
+                let (tx, rx) = async_channel::unbounded();
+                let work = cx.background_spawn(async move {
+                    // Dropped with the call, which ends the loop below.
+                    let mut report = move |part| {
+                        let _ = tx.try_send(part);
+                    };
+                    tempa_git::submit_review(&dir, &repository, number, &review, &mut report)
+                        .unwrap_or_else(|error| refused(super::error_text(error)))
+                });
+                // Each part is saved as gone while the next is sent.
+                while let Ok(part) = rx.recv().await {
+                    shared.update(cx, |shared, cx| shared.posted(part, &body, cx));
+                }
+                work.await
+            } else {
+                refused(String::new())
+            };
             shared.update(cx, |shared, cx| shared.finish_review(&result, &body, cx));
             let _ = this.update(cx, |this, cx| {
+                if !saved {
+                    let text = "Nothing was sent: the draft could not be saved.";
+                    this.status = Some((Some(number), true, text.into()));
+                    cx.notify();
+                    return;
+                }
                 this.status = Some(match review_failure(&result, count) {
                     Some(text) => (Some(number), true, text.into()),
                     None => {
@@ -459,6 +483,62 @@ impl PrView {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Asks what to do with a review that may have been submitted already.
+    pub(super) fn interrupted_note(
+        &self,
+        number: u64,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Load::Ready(detail) = &self.detail else {
+            return None;
+        };
+        let (shared, _) = self.shared.get(&number)?;
+        if detail.info.number != number || !shared.read(cx).interrupted() {
+            return None;
+        }
+        let host = if detail.repository.host == PrHost::GitLab {
+            "GitLab"
+        } else {
+            "GitHub"
+        };
+        let decide = |discard: bool, label: &'static str| {
+            Button::new(SharedString::from(format!("{id}-{discard}")))
+                .outline()
+                .xsmall()
+                .label(label)
+        };
+        Some(
+            v_flex()
+                .gap_1p5()
+                .text_xs()
+                .child(div().text_color(theme::palette(cx).warning).child(format!(
+                    "This review may have been submitted. Check it on {host} first."
+                )))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(decide(false, "Send again").on_click(cx.listener(
+                            move |this, _, _, cx| this.decide_interrupted(number, false, cx),
+                        )))
+                        .child(decide(true, "Discard").on_click(cx.listener(
+                            move |this, _, _, cx| this.decide_interrupted(number, true, cx),
+                        ))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn decide_interrupted(&mut self, number: u64, discard: bool, cx: &mut Context<Self>) {
+        if self.reading.settling {
+            return;
+        }
+        if let Some((shared, _)) = self.shared.get(&number) {
+            shared.update(cx, |shared, cx| shared.decide_interrupted(discard, cx));
+        }
         cx.notify();
     }
 

@@ -84,8 +84,8 @@ pub use pr_detail::{
 };
 pub use pr_diff::{PrDiff, pr_diff};
 pub use pr_review::{
-    DraftComment, ReviewError, ReviewResult, ReviewSubmission, Verdict, line_draft, moved_drafts,
-    pr_collaborators, pr_labels, reply_to_thread, submit_review,
+    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict, line_draft,
+    moved_drafts, pr_collaborators, pr_labels, reply_to_thread, submit_review,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};

@@ -10,7 +10,7 @@ use gpui_kit::{
     Subscription, Task, Window,
 };
 use tempa_engine::{Engine, PrDrafts};
-use tempa_git::{DraftComment, ReviewResult, Verdict};
+use tempa_git::{DraftComment, Posted, ReviewResult, Verdict};
 
 /// A box text is typed in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -302,6 +302,61 @@ impl Shared {
         cx.notify();
     }
 
+    /// Whether a review was sent off with no sure answer, here or before a restart. Nothing of
+    /// it goes again until the reader decides.
+    pub(super) fn interrupted(&self) -> bool {
+        self.drafts.in_flight && self.sending != Some(Sending::Review)
+    }
+
+    /// Saves that a review is on its way. It is only sent once this answers `true`.
+    pub(super) fn mark_in_flight(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<bool> {
+        self.drafts.in_flight = true;
+        cx.notify();
+        let (tx, saved) = async_channel::bounded(1);
+        if self.unreadable {
+            let _ = tx.try_send(true);
+            return saved;
+        }
+        let (engine, key, drafts) = (self.engine.clone(), self.key.clone(), self.drafts.clone());
+        // In the line of writes, so that no older text lands on top of a newer one.
+        let before = std::mem::replace(&mut self.save, Task::ready(()));
+        self.save = cx.spawn(async move |_, cx| {
+            before.await;
+            let written = cx
+                .background_spawn(async move { engine.save_pr_drafts(&key, &drafts) })
+                .await
+                .inspect_err(|error| log::warn!("could not keep the draft: {error}"));
+            let _ = tx.try_send(written.is_ok());
+        });
+        saved
+    }
+
+    /// The host has `part` of the review being sent.
+    pub(super) fn posted(&mut self, part: Posted, body: &str, cx: &mut Context<Self>) {
+        match part {
+            Posted::Comment(id) => self.remove_comments(&[id], cx),
+            Posted::Summary => self.clear_sent(Field::Summary, body, cx),
+        }
+    }
+
+    /// The reader checked the host: what is left of the review may be sent, or is dropped.
+    pub(super) fn decide_interrupted(&mut self, discard: bool, cx: &mut Context<Self>) {
+        if !self.interrupted() {
+            return;
+        }
+        self.drafts.in_flight = false;
+        if discard {
+            self.drafts.comments.clear();
+            self.forget(Field::Summary, cx);
+        } else {
+            self.save(cx);
+            cx.notify();
+        }
+    }
+
     /// Takes the answer of a review: what the host has now is dropped, the rest stays.
     pub(super) fn finish_review(
         &mut self,
@@ -310,6 +365,7 @@ impl Shared {
         cx: &mut Context<Self>,
     ) {
         self.sending = None;
+        self.drafts.in_flight = result.error.as_ref().is_some_and(|error| error.unsure);
         self.remove_comments(&result.posted, cx);
         if result.body_posted {
             self.clear_sent(Field::Summary, body, cx);
