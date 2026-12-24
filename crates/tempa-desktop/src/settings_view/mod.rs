@@ -11,6 +11,7 @@ mod diagnostics;
 mod keyboard;
 mod navigation;
 mod portable;
+mod provider_instance;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -445,6 +446,7 @@ pub struct SettingsView {
     override_provider: Option<String>,
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
+    instance: provider_instance::ProviderInstancePanel,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -685,6 +687,7 @@ impl SettingsView {
             override_provider: None,
             override_path,
             override_args,
+            instance: Default::default(),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -790,6 +793,7 @@ impl SettingsView {
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
             Group::Overrides => self.show_overrides = true,
+            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
             _ => {}
         }

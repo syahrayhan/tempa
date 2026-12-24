@@ -53,6 +53,7 @@ mod multitask;
 mod permission_rules;
 mod preview;
 mod project_defaults;
+mod provider_instance;
 mod provider_usage;
 mod recorder;
 mod references;
@@ -62,6 +63,7 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod schedule;
+mod secrets;
 mod settings;
 mod sha256;
 mod ship;
@@ -74,6 +76,7 @@ mod turn;
 mod worktree_setup;
 
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secrets::EnvVar;
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,

@@ -484,6 +484,8 @@ pub struct AppSettings {
     /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
     pub check_provider_releases: bool,
     pub provider_overrides: Vec<ProviderOverride>,
+    /// Environment variables per provider id; see [`Engine::set_provider_env`].
+    pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
     /// Tempa chats in every project. Off unless the user turns it on, since
@@ -552,6 +554,7 @@ impl Default for AppSettings {
             power_profile: PowerProfile::default(),
             check_provider_releases: false,
             provider_overrides: Vec::new(),
+            provider_env: BTreeMap::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
             agents_manage_chats: false,
@@ -696,7 +699,8 @@ impl Engine {
     pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
         let mut list = self.custom_providers()?;
         list.retain(|p| p.id != id);
-        self.save_custom_providers(&list)
+        self.save_custom_providers(&list)?;
+        self.forget_provider_instance(id)
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.

@@ -15,6 +15,7 @@ use tempa_core::{
 use tempa_store::{SearchHit, Store};
 
 use crate::error::{Error, Result};
+use crate::secrets::Secrets;
 
 pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
@@ -28,6 +29,8 @@ pub(crate) struct Inner {
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
+    /// Where sensitive environment values are kept.
+    pub(crate) secrets: crate::secrets::Secrets,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
 }
@@ -128,7 +131,7 @@ impl Engine {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(data_dir.join("tempa.db"))?;
-        let engine = Engine::with_store(store, data_dir);
+        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         Ok(engine)
     }
@@ -233,7 +236,7 @@ impl Engine {
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(data_dir.join("tempa.db"))?;
-        Ok(Engine::with_store(store, data_dir))
+        Ok(Engine::with_store(store, data_dir, Secrets::Keychain))
     }
 
     /// Sets how agents start Tempa's own MCP server (see
@@ -258,10 +261,14 @@ impl Engine {
     }
 
     pub fn in_memory(data_dir: &Path) -> Result<Engine> {
-        Ok(Engine::with_store(Store::open_in_memory()?, data_dir))
+        Ok(Engine::with_store(
+            Store::open_in_memory()?,
+            data_dir,
+            Secrets::Memory(Mutex::default()),
+        ))
     }
 
-    fn with_store(store: Store, data_dir: &Path) -> Engine {
+    fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
         Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
@@ -270,6 +277,7 @@ impl Engine {
                 account_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
+                secrets,
                 builtin_mcp: Mutex::new(None),
             }),
         }
@@ -693,7 +701,9 @@ impl Engine {
                 )));
             }
             let use_profile = self.use_agent_profile(choice)?;
-            let launch = self.validated_account_launch(choice)?;
+            let mut launch = self.validated_account_launch(choice)?;
+            // Added here so secret values never sit in an `AgentChoice`.
+            self.apply_provider_env(choice, &mut launch)?;
             let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());

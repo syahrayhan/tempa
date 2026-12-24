@@ -8020,6 +8020,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "rustix",
+ "security-framework",
  "serde",
  "serde_json",
  "tempa-acp",

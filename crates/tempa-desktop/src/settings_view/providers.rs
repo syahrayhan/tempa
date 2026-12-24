@@ -2074,6 +2074,7 @@ impl SettingsView {
             (Group::Custom, custom_section),
             (Group::Registry, registry_disclosure),
             (Group::Overrides, overrides_disclosure),
+            (Group::Environment, self.render_provider_instance(&look, cx)),
             (Group::Login, quick_auth_disclosure),
         ]
     }
