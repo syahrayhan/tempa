@@ -604,6 +604,9 @@ impl Core {
         if let Some(paths) = params.and_then(wire::permission_tool_paths) {
             self.emit(paths);
         }
+        if let Some(approval) = params.and_then(wire::mcp_approval) {
+            self.emit(approval);
+        }
         self.emit(request.into_event(request_id));
     }
 

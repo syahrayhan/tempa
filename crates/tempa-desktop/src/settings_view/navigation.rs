@@ -26,6 +26,7 @@ pub(super) enum Group {
     Titles,
     Rules,
     Mcp,
+    ToolApprovals,
     Workflows,
     Trackers,
     About,
@@ -137,6 +138,11 @@ impl Group {
                 "Permission Rules",
                 "allow deny execute edit delete command pattern",
             ),
+            Self::ToolApprovals => (
+                SettingsTab::Integrations,
+                "Tempa tools",
+                "always allow in this project approval revoke reset chats tool",
+            ),
             Self::Mcp => (
                 SettingsTab::Integrations,
                 "MCP Servers",
@@ -204,6 +210,7 @@ impl Group {
         Self::Titles,
         Self::Rules,
         Self::Mcp,
+        Self::ToolApprovals,
         Self::Workflows,
         Self::Trackers,
         Self::About,

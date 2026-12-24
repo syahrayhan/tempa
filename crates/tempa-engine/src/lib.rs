@@ -82,6 +82,7 @@ mod theme_file;
 mod theme_palettes;
 mod theme_vscode;
 mod threads;
+mod tool_approvals;
 mod tour;
 mod turn;
 mod worktree_setup;
@@ -176,6 +177,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
+pub use tool_approvals::{McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use worktree_setup::{

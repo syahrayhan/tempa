@@ -1048,6 +1048,7 @@ impl SettingsView {
         );
         vec![
             (Group::Mcp, section_mcp),
+            (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Workflows, section_workflows),
             (Group::Trackers, section_trackers),
         ]

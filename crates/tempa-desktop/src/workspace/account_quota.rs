@@ -403,6 +403,7 @@ while IFS= read -r more; do exit 1; done"#;
                         pending_images: vec![],
                         answered: Default::default(),
                         provider: choice.provider.clone(),
+                        mcp: Default::default(),
                         tool_changes: Default::default(),
                         tool_subjects: Default::default(),
                         workdir: project_dir.path().into(),

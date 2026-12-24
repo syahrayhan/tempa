@@ -394,15 +394,27 @@ impl Workspace {
                             Default::default()
                         };
                     engine.name_caller_chat(&mut mcp.servers, &planned);
+                    // Set when this turn opens or restores a session.
+                    let own_server = (needs_connection
+                        || plan.needs_new_native_session
+                        || !native_alive)
+                        .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp, held))
+                    Ok::<_, tempa_engine::Error>((
+                        plan,
+                        connection,
+                        blocks,
+                        bound_quota,
+                        (mcp, own_server),
+                        held,
+                    ))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks, bound_quota, mcp, held)) => {
+                    Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -421,6 +433,9 @@ impl Workspace {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
+                            if let Some(own) = own_server {
+                                live.mcp.own_server = own;
+                            }
                             if let Some(bound) = bound_quota
                                 && this.quota_profile_revision == quota_revision
                             {
@@ -529,6 +544,7 @@ impl Workspace {
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
                         provider,
+                        mcp: Default::default(),
                         tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
                         workdir: workdir.clone(),
@@ -826,12 +842,54 @@ impl Workspace {
                         .add_paths(paths, &live.workdir);
                 }
             }
+            AgentEvent::McpCall {
+                tool_call_id,
+                server,
+                tool,
+            } => {
+                live.mcp
+                    .calls
+                    .insert(tool_call_id.clone(), (server.clone(), tool.clone()));
+            }
+            AgentEvent::McpUnavailable { server } => {
+                live.mcp.replaced |= server == tempa_engine::MCP_SERVER_NAME;
+            }
+            AgentEvent::McpApproval {
+                tool_call_id,
+                named,
+            } => {
+                live.mcp
+                    .approvals
+                    .insert(tool_call_id.clone(), named.clone());
+            }
             AgentEvent::PermissionRequest {
                 request_id,
                 tool_call_id,
                 options,
                 ..
             } => {
+                // The mark holds for this one request.
+                let approval = live.mcp.approvals.remove(tool_call_id);
+                let own_tool = McpRequest {
+                    own_server: live.mcp.own_server && !live.mcp.replaced,
+                    approval: approval.as_ref(),
+                    call: live.mcp.calls.get(tool_call_id),
+                }
+                .own_tool(&live.provider);
+                let allow_once = options
+                    .iter()
+                    .find(|option| option.kind == PermissionKind::AllowOnce);
+                let kept = own_tool
+                    .as_deref()
+                    .filter(|tool| {
+                        self.engine
+                            .tool_is_approved(&live.thread_id, &live.provider, tool)
+                    })
+                    .and(allow_once)
+                    .map(|option| PermissionDecision::Selected(option.id.clone()));
+                live.mcp.offer = own_tool
+                    .filter(|_| allow_once.is_some())
+                    .map(|tool| (request_id.clone(), tool));
                 let edit_inside = live.tool_changes.get(tool_call_id).is_some_and(|change| {
                     change.is_edit_inside(&live.workdir, live.connection.extra_roots())
                 });
@@ -842,13 +900,15 @@ impl Workspace {
                     .and_then(|subject| decide_permission(&rules, subject));
                 let decision = match &ruled {
                     Some(hit) => rule_decision(hit.action, options),
-                    None => mode_permission(
-                        self.engine.chat_runtime_mode(&live.thread_id),
-                        self.engine.reviews_own_permissions(&live.provider),
-                        edit_inside,
-                        options,
-                    )
-                    .map(PermissionDecision::Selected),
+                    None => kept.or_else(|| {
+                        mode_permission(
+                            self.engine.chat_runtime_mode(&live.thread_id),
+                            self.engine.reviews_own_permissions(&live.provider),
+                            edit_inside,
+                            options,
+                        )
+                        .map(PermissionDecision::Selected)
+                    }),
                 };
                 if let Some(decision) = decision
                     && live
@@ -955,6 +1015,9 @@ impl Workspace {
             live.submitted_draft = None;
             live.recorder = None;
             live.tool_changes.clear();
+            live.mcp.calls.clear();
+            live.mcp.approvals.clear();
+            live.mcp.offer = None;
             live.tool_subjects.clear();
         }
         let permission = live.permission();
@@ -1152,6 +1215,33 @@ impl Workspace {
             return;
         };
         if let Some(live) = self.live.get_mut(key) {
+            let offered = live
+                .mcp
+                .offer
+                .take()
+                .filter(|(request, _)| *request == permission.request_id);
+            let option_id = match (option_id, offered) {
+                (Some(id), Some((_, tool))) if id == ALWAYS_ALLOW => {
+                    if let Err(error) =
+                        self.engine
+                            .approve_tool(&live.thread_id, &live.provider, &tool)
+                    {
+                        self.notice = Some(format!("Couldn't keep the approval: {error}").into());
+                    }
+                    // Runs this call once; the agent keeps nothing of its own.
+                    live.recorder
+                        .as_ref()
+                        .and_then(|recorder| recorder.pending_permission())
+                        .and_then(|pending| {
+                            pending
+                                .options
+                                .iter()
+                                .find(|option| option.kind == PermissionKind::AllowOnce)
+                        })
+                        .map(|option| option.id.clone())
+                }
+                (option_id, _) => option_id,
+            };
             let decision = match option_id {
                 Some(id) => PermissionDecision::Selected(id),
                 None => PermissionDecision::Cancelled,

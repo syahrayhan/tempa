@@ -44,10 +44,10 @@ use tempa_core::{
     ProjectId, ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use tempa_engine::{
-    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
-    ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut,
-    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, acp_mode_for,
-    decide_permission, mode_permission, parse_permission_rules,
+    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
+    PowerProfile, ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode,
+    SendShortcut, SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler,
+    acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -179,6 +179,9 @@ struct Live {
     tool_subjects: HashMap<String, tempa_engine::RequestSubject>,
     /// The directory the agent works in.
     workdir: PathBuf,
+    /// What the adapter stated about MCP calls and approvals this turn, keyed
+    /// by `tool_call_id`.
+    mcp: McpSeen,
     /// Models, modes and options the agent reported for its latest session.
     session_config: Option<SessionConfig>,
     /// Model the latest session was requested with (`None`: the agent's own).
@@ -194,16 +197,41 @@ impl Live {
         if self.answered.contains(&pending.request_id) {
             return None;
         }
+        let mut options: Vec<(String, SharedString)> = pending
+            .options
+            .iter()
+            .map(|option| (option.id.clone(), option.label.clone().into()))
+            .collect();
+        if self
+            .mcp
+            .offer
+            .as_ref()
+            .is_some_and(|(request, _)| *request == pending.request_id)
+        {
+            options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
+        }
         Some(Permission {
             request_id: pending.request_id.clone(),
             title: pending.title.clone().into(),
-            options: pending
-                .options
-                .iter()
-                .map(|option| (option.id.clone(), option.label.clone().into()))
-                .collect(),
+            options,
         })
     }
+}
+
+/// The card's own answer, beside the agent's: keep this tool approval.
+const ALWAYS_ALLOW: &str = "tempa:always-allow-project";
+
+/// See [`Live::mcp`].
+#[derive(Default)]
+struct McpSeen {
+    /// The session was handed Tempa's own MCP server.
+    own_server: bool,
+    /// The agent said it runs something else under that name.
+    replaced: bool,
+    calls: HashMap<String, (String, String)>,
+    approvals: HashMap<String, Option<(String, String)>>,
+    /// The waiting request that may be kept, and the Tempa tool it is for.
+    offer: Option<(String, String)>,
 }
 
 /// A permission decision the agent is waiting for.

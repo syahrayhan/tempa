@@ -201,6 +201,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
                     pending_images: vec![],
                     answered: Default::default(),
                     provider: choice.provider.clone(),
+                    mcp: Default::default(),
                     tool_changes: Default::default(),
                     tool_subjects: Default::default(),
                     workdir: dir.path().into(),
@@ -234,6 +235,144 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
             ws.open_activity(&t.id, Some(&target), w, cx);
             assert!(ws.notice.as_ref().unwrap().contains("no longer available"));
             assert!(ws.live[&key].answered.is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn always_allow_is_offered_only_for_tempas_tools_and_answers_before_the_card(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Tool approvals", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    let choice = offline_choice();
+    let plan = engine
+        .begin_turn(&t.id, &choice, "Fixture only", false)
+        .unwrap();
+    let mut rec = engine.recorder(&plan);
+    let session = "offline-session";
+    rec.prompt_dispatched(session);
+    rec.apply(&AgentEvent::SessionStarted {
+        session_id: session.into(),
+    });
+    // A fake agent asking four times; only the marked requests are MCP
+    // approvals, though every title reads the same.
+    let ask = |id: u32, marked: bool| {
+        let mut call = serde_json::json!({
+            "toolCallId": format!("call-{id}"),
+            "title": "mcp__tempa__list_chats",
+        });
+        if marked {
+            call["_meta"] = serde_json::json!({"claudeCode": {
+                "toolName": "mcp__tempa__list_chats",
+                "mcpServer": {"name": "tempa", "source": "dynamic"},
+            }});
+        }
+        serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": {"sessionId": session, "toolCall": call,
+                "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}})
+    };
+    let asked: Vec<String> = [(10, false), (11, true), (12, true), (13, false)]
+        .map(|(id, marked)| format!("'{}'", ask(id, marked)))
+        .into();
+    let script = format!(
+        "IFS= read -r init || exit 1; printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}' {}; while IFS= read -r line; do :; done",
+        asked.join(" ")
+    );
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            name: "offline-test".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        Default::default(),
+    )
+    .unwrap();
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, w, app| {
+        let key = turn::live_key(&t.id, &choice);
+        owner.update(app, |ws, cx| {
+            ws.live.insert(
+                key.clone(),
+                Live {
+                    quota: None,
+                    connection: conn,
+                    generation: 1,
+                    thread_id: t.id.clone(),
+                    native: Some(session.into()),
+                    recorder: Some(rec),
+                    stop_requested: false,
+                    pending_prompt: None,
+                    held_for_plan: false,
+                    submitted_draft: None,
+                    pending_images: vec![],
+                    answered: Default::default(),
+                    provider: "claude-code".into(),
+                    mcp: McpSeen {
+                        own_server: true,
+                        ..Default::default()
+                    },
+                    tool_changes: Default::default(),
+                    tool_subjects: Default::default(),
+                    workdir: dir.path().into(),
+                    session_config: None,
+                    model: None,
+                    options: vec![],
+                },
+            );
+            ws.open_thread(&t.id, w, cx);
+            // Feeds the agent's events up to its next request.
+            let next = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+                loop {
+                    let event = events.recv_blocking().unwrap();
+                    let request = match &event {
+                        AgentEvent::PermissionRequest { request_id, .. } => {
+                            Some(request_id.clone())
+                        }
+                        _ => None,
+                    };
+                    ws.on_agent_event(&key, 1, event, cx);
+                    if let Some(request) = request {
+                        return (request, ws.live[&key].permission());
+                    }
+                }
+            };
+            let card = |permission: Option<Permission>| -> Vec<String> {
+                permission.map_or_else(Vec::new, |p| p.options.into_iter().map(|o| o.0).collect())
+            };
+            // A tool that only reads like Tempa's gets no such answer.
+            assert_eq!(card(next(ws, cx).1), ["once"]);
+            let (first, offered) = next(ws, cx);
+            assert_eq!(card(offered), ["once", ALWAYS_ALLOW]);
+            ws.open.as_mut().unwrap().running = Some(key.clone());
+            ws.open.as_mut().unwrap().permission = ws.live[&key].permission();
+            ws.answer_permission(Some(ALWAYS_ALLOW.into()), cx);
+            assert_eq!(engine.tool_approvals().unwrap().len(), 1);
+            assert!(ws.live[&key].answered.contains(&first));
+            // The next request is answered before a card shows.
+            let (second, shown) = next(ws, cx);
+            assert!(shown.is_none());
+            assert!(ws.live[&key].answered.contains(&second));
+            // The same words without the adapter's mark still ask.
+            assert_eq!(card(next(ws, cx).1), ["once"]);
         });
     })
     .unwrap();

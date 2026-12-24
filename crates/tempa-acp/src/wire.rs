@@ -328,6 +328,56 @@ pub(crate) fn permission_tool_paths(params: &Value) -> Option<AgentEvent> {
     tool_paths(params.get("toolCall")?)
 }
 
+fn flag(value: &Value, meta_key: &str) -> bool {
+    value
+        .get("_meta")
+        .and_then(|meta| meta.get(meta_key))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// [`AgentEvent::McpCall`] for a tool call codex-acp marks as an MCP call.
+fn mcp_call(call: &Value) -> Option<AgentEvent> {
+    let id = str_field(call, "toolCallId")?;
+    if let Some(report) = id.strip_prefix("mcp_startup.") {
+        let server = report.split_once('.')?.0.to_owned();
+        return Some(AgentEvent::McpUnavailable { server });
+    }
+    let input = flag(call, "is_mcp_tool_call").then(|| call.get("rawInput"))??;
+    Some(AgentEvent::McpCall {
+        tool_call_id: id,
+        server: str_field(input, "server")?,
+        tool: str_field(input, "tool")?,
+    })
+}
+
+/// [`AgentEvent::McpApproval`] of a `session/request_permission`.
+pub(crate) fn mcp_approval(params: &Value) -> Option<AgentEvent> {
+    let call = params.get("toolCall")?;
+    let tool_call_id = str_field(call, "toolCallId")?;
+    if flag(params, "is_mcp_tool_approval") {
+        return Some(AgentEvent::McpApproval {
+            tool_call_id,
+            named: None,
+        });
+    }
+    let claude = call.get("_meta")?.get("claudeCode")?;
+    let server = claude.get("mcpServer")?;
+    // Servers handed over by the client read `dynamic`; one of the same name
+    // from the user's or the repository's configuration does not.
+    if str_field(server, "source")? != "dynamic" {
+        return None;
+    }
+    let server = str_field(server, "name")?;
+    let tool = str_field(claude, "toolName")?
+        .strip_prefix(&format!("mcp__{server}__"))?
+        .to_owned();
+    Some(AgentEvent::McpApproval {
+        tool_call_id,
+        named: Some((server, tool)),
+    })
+}
+
 /// Convert the params of a `session/update` notification into events.
 ///
 /// Returns an empty list for unknown update kinds and malformed payloads.
@@ -343,9 +393,9 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let paths = matches!(kind.as_str(), "tool_call" | "tool_call_update")
-        .then(|| tool_paths(&update))
-        .flatten();
+    let is_tool = matches!(kind.as_str(), "tool_call" | "tool_call_update");
+    let paths = is_tool.then(|| tool_paths(&update)).flatten();
+    let mcp = is_tool.then(|| mcp_call(&update)).flatten();
     let events = match kind.as_str() {
         "agent_message_chunk" => update
             .get("content")
@@ -462,6 +512,7 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
     let mut events = events.unwrap_or_default();
     if !events.is_empty() {
         events.extend(paths);
+        events.extend(mcp);
     }
     events
 }
@@ -760,6 +811,45 @@ mod tests {
         );
         assert!(
             matches!(&e[1], AgentEvent::ToolCallUpdate { diff: Some(d), .. } if d.old_text.is_none() && d.new_text == "x")
+        );
+    }
+
+    #[test]
+    fn mcp_tools_are_told_by_what_the_adapter_states() {
+        let call = json!({"toolCallId": "c1", "_meta": {"is_mcp_tool_call": true},
+                          "rawInput": {"server": "tempa", "tool": "list_chats"}});
+        assert!(matches!(mcp_call(&call),
+            Some(AgentEvent::McpCall { server, tool, .. }) if server == "tempa" && tool == "list_chats"));
+        assert!(matches!(
+            mcp_call(&json!({"toolCallId": "mcp_startup.tempa.5-a", "status": "failed"})),
+            Some(AgentEvent::McpUnavailable { server }) if server == "tempa"
+        ));
+        // A title or an input alone says nothing.
+        assert!(
+            mcp_call(&json!({"toolCallId": "c1", "title": "tempa: list_chats",
+                                 "rawInput": {"server": "tempa", "tool": "list_chats"}}))
+            .is_none()
+        );
+        let codex =
+            json!({"_meta": {"is_mcp_tool_approval": true}, "toolCall": {"toolCallId": "c1"}});
+        assert!(matches!(
+            mcp_approval(&codex),
+            Some(AgentEvent::McpApproval { named: None, .. })
+        ));
+        let claude = |source: &str, tool: &str| {
+            mcp_approval(
+                &json!({"toolCall": {"toolCallId": "c1", "_meta": {"claudeCode": {
+                "toolName": tool, "mcpServer": {"name": "tempa", "source": source}}}}}),
+            )
+        };
+        assert!(matches!(claude("dynamic", "mcp__tempa__list_chats"),
+            Some(AgentEvent::McpApproval { named: Some((s, t)), .. }) if s == "tempa" && t == "list_chats"));
+        assert!(claude("project", "mcp__tempa__list_chats").is_none());
+        assert!(claude("dynamic", "mcp__other__list_chats").is_none());
+        assert!(
+            mcp_approval(&json!({"toolCall": {"toolCallId": "c1",
+            "title": "mcp__tempa__list_chats"}}))
+            .is_none()
         );
     }
 

@@ -436,6 +436,32 @@ pub enum AgentEvent {
         /// could not be read, so no folder check may approve it.
         paths: Option<Vec<String>>,
     },
+    /// A tool call that codex-acp says is an MCP server's tool.
+    McpCall {
+        /// The tool call.
+        tool_call_id: String,
+        /// Name of the server it goes to.
+        server: String,
+        /// Name of the tool on that server.
+        tool: String,
+    },
+    /// codex-acp did not start a server it was handed, or it failed: a server
+    /// of that name in this session is not the one handed over.
+    McpUnavailable {
+        /// The server's name.
+        server: String,
+    },
+    /// The permission request that follows is for running an MCP tool. Sent
+    /// ahead of [`AgentEvent::PermissionRequest`].
+    McpApproval {
+        /// The tool call of the request.
+        tool_call_id: String,
+        /// Server and tool, when the request names them itself
+        /// (claude-agent-acp, for a server this client handed it). `None` when
+        /// they are those of the [`AgentEvent::McpCall`] with this id
+        /// (codex-acp).
+        named: Option<(String, String)>,
+    },
     /// The agent asks for permission. Answer with
     /// [`crate::AgentConnection::respond_permission`].
     PermissionRequest {

@@ -155,6 +155,17 @@ fn tools(access: Access) -> Value {
     Value::Array(tools)
 }
 
+/// Whether Tempa's server has a tool of this name.
+pub(crate) fn is_tool(name: &str) -> bool {
+    let all = Access {
+        read: true,
+        manage: true,
+    };
+    tools(all)
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
+}
+
 fn list_chats_tool() -> Value {
     json!({
         "name": "list_chats",

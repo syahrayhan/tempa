@@ -180,6 +180,9 @@ impl TurnRecorder {
                 event,
                 AgentEvent::PermissionRequest { .. }
                     | AgentEvent::ToolPaths { .. }
+                    | AgentEvent::McpCall { .. }
+                    | AgentEvent::McpApproval { .. }
+                    | AgentEvent::McpUnavailable { .. }
                     | AgentEvent::Stderr { .. }
             )
         {
@@ -318,6 +321,9 @@ impl TurnRecorder {
             AgentEvent::Initialized { .. }
             | AgentEvent::FileWritten { .. }
             | AgentEvent::ToolPaths { .. }
+            | AgentEvent::McpCall { .. }
+            | AgentEvent::McpApproval { .. }
+            | AgentEvent::McpUnavailable { .. }
             | AgentEvent::Stderr { .. }
             | AgentEvent::SessionConfig { .. }
             | AgentEvent::CommandsUpdated { .. }
