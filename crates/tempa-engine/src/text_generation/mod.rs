@@ -31,6 +31,14 @@ use crate::threads::BRANCH_ID_CHARS;
 
 use prompts::Prompt;
 
+/// The folder in the data folder that runs work in.
+const RUNS: &str = "text-generation";
+
+/// Removes the files of runs a crash cut short.
+pub(crate) fn sweep_runs(data_dir: &Path) {
+    run::sweep(&data_dir.join(RUNS));
+}
+
 /// How long a text the user asked for may take.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long it may take where plain text stands in for it.
@@ -308,7 +316,7 @@ impl Engine {
     }
 
     fn ask(&self, writer: &Writer, prompt: &Prompt, timeout: Duration) -> Result<Value> {
-        let root = self.inner.data_dir.join("text-generation");
+        let root = self.inner.data_dir.join(RUNS);
         let answer = match writer {
             Writer::Agent(choice, model) => {
                 self.ensure_current_account(choice)?;
@@ -783,7 +791,7 @@ impl Engine {
             key: &key,
             label: &generator.label,
         }
-        .models(&self.inner.data_dir.join("text-generation"))
+        .models(&self.inner.data_dir.join(RUNS))
         .map_err(Error::Invalid)?;
         self.update_settings(|s| {
             for saved in s.text_generators.iter_mut().filter(|g| g.id == id) {
@@ -816,7 +824,7 @@ impl Engine {
             label: &generator.label,
         }
         .generate(
-            &self.inner.data_dir.join("text-generation"),
+            &self.inner.data_dir.join(RUNS),
             &model,
             "Reply with OK.",
             FALLBACK_TIMEOUT,

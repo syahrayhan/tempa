@@ -3,6 +3,7 @@
 //! empty folder; or one request to a model API through `curl`, the key on its
 //! standard input. Both stop when [`tempa_git::cancellable`] says so.
 
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,20 +24,43 @@ const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
 /// Effort for agents that take one; short text needs none.
 const EFFORT: &str = "low";
 
+/// The file a run keeps locked while it lives.
+const OWNER: &str = "owner";
+
+/// Removes what runs that are gone left behind: a crash skips the removal.
+pub(super) fn sweep(root: &Path) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = entry.path();
+        if let Ok(owner) = File::open(dir.join(OWNER))
+            && owner.try_lock().is_ok()
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// A folder of one run, readable by the user only, removed on drop.
-struct RunDir(PathBuf);
+pub(super) struct RunDir(PathBuf, #[allow(dead_code)] File);
 
 impl RunDir {
-    fn new(root: &Path) -> Result<Self, String> {
+    pub(super) fn new(root: &Path) -> Result<Self, String> {
         let dir = root.join(uuid::Uuid::now_v7().simple().to_string());
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
+        // Locked before it gets its name, so no sweep sees it free.
+        let owner = builder
             .create(&dir)
+            .and_then(|()| {
+                let unnamed = dir.join("owner.new");
+                let owner = File::create(&unnamed)?;
+                owner.lock()?;
+                std::fs::rename(unnamed, dir.join(OWNER))?;
+                Ok(owner)
+            })
             .map_err(|e| format!("Couldn't make a folder for the request: {e}."))?;
-        Ok(Self(dir))
+        Ok(Self(dir, owner))
     }
 
     /// An empty folder inside, where the program runs.

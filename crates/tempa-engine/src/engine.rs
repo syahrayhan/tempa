@@ -147,6 +147,7 @@ impl Engine {
         let store = Store::open(data_dir.join("tempa.db"))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
+        crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }
 
