@@ -1,6 +1,7 @@
 //! What a model is shown to write commit and pull request text, and the
 //! rename of a branch nobody else has seen.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::git::{Git, TempIndex, absolute, diff_base};
@@ -8,6 +9,8 @@ use crate::{Error, Result};
 
 /// Bytes of a patch that are read; the prompt keeps less.
 const PATCH_BYTES: u64 = 200 * 1024;
+/// Bytes of the list of changed names that are read.
+const LIST_BYTES: u64 = 8 * 1024 * 1024;
 /// Files whose content goes into one excerpt.
 const PATCH_FILES: usize = 400;
 
@@ -27,6 +30,7 @@ pub fn is_secret_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     name.starts_with(".env")
         || name.starts_with("id_rsa")
+        || name.starts_with("id_dsa")
         || name.starts_with("id_ed25519")
         || name.starts_with("id_ecdsa")
         || name.starts_with("secrets.")
@@ -54,35 +58,61 @@ pub fn is_secret_path(path: &str) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
+/// The paths of a `--name-status -z` list whose content may be sent. A secret
+/// file that was renamed or copied takes its other name with it.
+fn sendable(listed: &str) -> Vec<&str> {
+    let mut fields = listed.split('\0').filter(|field| !field.is_empty());
+    let (mut paths, mut secret) = (Vec::new(), HashSet::new());
+    while let Some(status) = fields.next() {
+        let count = if status.starts_with(['R', 'C']) { 2 } else { 1 };
+        let names: Vec<&str> = fields.by_ref().take(count).collect();
+        if names.iter().any(|name| is_secret_path(name)) {
+            secret.extend(names);
+        } else {
+            paths.extend(names);
+        }
+    }
+    // A pathspec takes everything below it too, so a folder that replaced a
+    // file (or the other way round) would bring the secrets inside it.
+    let parents: HashSet<&str> = secret
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..at]))
+        .collect();
+    let mut seen = HashSet::new();
+    paths.retain(|path| !secret.contains(path) && !parents.contains(path) && seen.insert(*path));
+    paths
+}
+
 /// The patch of `args` (a diff selection) over the files that are not secret.
 fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
-    let git = |extra: Vec<String>| {
-        let mut all: Vec<String> = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
-            .map(str::to_owned)
-            .to_vec();
-        all.extend(extra);
+    let git = |flags: &[&str], paths: &[&str]| {
+        let mut all = vec!["diff", "--no-ext-diff", "--no-textconv"];
+        all.extend(flags);
+        all.extend(args);
+        all.push("--");
+        all.extend(paths);
         match index {
             Some(index) => index.git(dir, all),
             None => Git::new(dir, all),
         }
     };
-    let mut names: Vec<String> = vec!["--name-only".into(), "-z".into()];
-    names.extend(args.iter().map(|a| (*a).to_owned()));
-    let listed = git(names).limit(PATCH_BYTES).run()?.raw_text();
-    let files: Vec<String> = listed
-        .split('\0')
-        .filter(|path| !path.is_empty() && !is_secret_path(path))
-        .take(PATCH_FILES)
-        .map(str::to_owned)
-        .collect();
+    // Low thresholds: a renamed secret that was edited is still one.
+    let names = ["--name-status", "-z", "-M20%", "-C20%", "-l0"];
+    let listed = git(&names, &[]).limit(LIST_BYTES).run()?.raw_text();
+    // A cut list could hide a secret below a listed folder.
+    if listed.len() as u64 > LIST_BYTES {
+        return Ok(String::new());
+    }
+    let mut files = sendable(&listed);
+    files.truncate(PATCH_FILES);
     // No path at all would mean every path.
     if files.is_empty() {
         return Ok(String::new());
     }
-    let mut full: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    full.push("--".into());
-    full.extend(files);
-    Ok(git(full).limit(PATCH_BYTES).run()?.raw_text())
+    Ok(git(&["--no-renames"], &files)
+        .limit(PATCH_BYTES)
+        .run()?
+        .raw_text())
 }
 
 /// What a commit of `worktree` would take: what is staged with `staged_only`,
@@ -303,12 +333,62 @@ mod tests {
             "a/.ENV",
             "prod.env",
             "x/id_rsa.pub",
+            "id_dsa",
             "k.P12",
             "secrets.yaml",
         ] {
             assert!(is_secret_path(name), "{name}");
         }
         assert!(!is_secret_path("src/environment.rs"));
+    }
+
+    #[test]
+    fn a_folder_that_replaces_a_file_keeps_its_secrets_home() {
+        let dir = repo();
+        let path = dir.path();
+        std::fs::write(path.join("deploy"), "old script\n").unwrap();
+        std::fs::create_dir(path.join("conf")).unwrap();
+        std::fs::write(path.join("conf/.env"), "TOKEN=hunter2\n").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "deploy"]);
+        std::fs::remove_file(path.join("deploy")).unwrap();
+        std::fs::create_dir(path.join("deploy")).unwrap();
+        std::fs::write(path.join("deploy/.env"), "TOKEN=hunter3\n").unwrap();
+        std::fs::remove_dir_all(path.join("conf")).unwrap();
+        std::fs::write(path.join("conf"), "new settings\n").unwrap();
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("+two"));
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
+    }
+
+    #[test]
+    fn a_renamed_or_copied_secret_is_left_out_under_both_names() {
+        let dir = repo();
+        let path = dir.path();
+        let body = "A=1\nB=2\nC=3\nTOKEN=hunter2\n";
+        std::fs::write(path.join(".env"), body).unwrap();
+        std::fs::write(path.join("plain.txt"), "p=1\nq=2\nr=3\npassword=hunter3\n").unwrap();
+        std::fs::write(path.join("id_rsa"), "k=1\nl=2\nm=3\nhunter4\n").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "secrets"]);
+        git(path, &["checkout", "-qb", "work"]);
+        // Out of a secret name, into one, and copied while the source changes.
+        git(path, &["mv", ".env", "settings.txt"]);
+        git(path, &["mv", "plain.txt", "prod.env"]);
+        std::fs::copy(path.join("id_rsa"), path.join("notes.txt")).unwrap();
+        std::fs::write(path.join("id_rsa"), "k=1\nl=2\nm=3\nhunter4\nn=5\n").unwrap();
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("+two"));
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "moved"]);
+        let range = range_context(path, "main").unwrap().unwrap();
+        assert!(range.patch.contains("+two"));
+        assert!(!range.patch.contains("hunter"), "{}", range.patch);
     }
 
     #[test]
