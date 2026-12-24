@@ -587,6 +587,54 @@ impl Workspace {
             )
             .into_any_element()
     }
+
+    /// `/usage-limits`: the current model's limits, without running the agent.
+    pub(super) fn show_usage_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+            return;
+        };
+        let scope = choice.provider_scope();
+        if let Some((key, live)) = self.bound_quota(&choice)
+            && live.connection.can_read_account_quota()
+        {
+            let key = key.to_owned();
+            self.refresh_bound_quota(key, false, cx);
+        }
+        // Asking for one login's limits by name is enough to read them.
+        if UsageProvider::from_id(&choice.provider).is_some() {
+            self.read_limits(
+                (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                ),
+                cx,
+            );
+        }
+        let owner = cx.entity().downgrade();
+        let title = format!("Usage limits · {}", choice.label);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let Some(workspace) = owner.upgrade() else {
+                return dialog.title(title.clone());
+            };
+            let workspace = workspace.read(cx);
+            let verified = workspace.verified_codex(cx);
+            let row = workspace
+                .usage_rows(&verified, OffsetDateTime::now_utc())
+                .into_iter()
+                .find(|row| row.scope == scope);
+            let max = window.viewport_size();
+            dialog
+                .title(title.clone())
+                .w((max.width - px(40.)).clamp(px(260.), px(520.)))
+                .child(match row {
+                    Some(row) => limits_row(0, row, cx).into_any_element(),
+                    None => div()
+                        .text_sm()
+                        .child("This agent reports no usage limits.")
+                        .into_any_element(),
+                })
+        });
+    }
 }
 
 fn limits_row(index: usize, row: UsageRow, cx: &App) -> impl IntoElement + use<> {
@@ -690,6 +738,45 @@ mod tests {
                 "Daily · Window 3: No reading reported",
             ]
         );
+    }
+
+    // The demo agent has no limits, so nothing is read and no CLI is started.
+    #[gpui_kit::test]
+    fn the_usage_limits_command_opens_a_dialog_without_running_the_agent(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Offline fixture", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            slash_parse("/usage-limits"),
+            Some((SlashCommand::UsageLimits, String::new()))
+        );
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                this.agent_ix = this.agents.iter().position(|a| a.offline).unwrap();
+                this.run_slash(SlashCommand::UsageLimits, "", w, cx);
+                assert!(this.usage_overview.reading.is_empty());
+                assert!(this.live.is_empty());
+            });
+            assert!(w.has_active_dialog(app));
+            assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+        })
+        .unwrap();
     }
 
     #[cfg(unix)]
