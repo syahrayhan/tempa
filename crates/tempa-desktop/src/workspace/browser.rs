@@ -6,18 +6,19 @@
 
 use super::*;
 use crate::browser_view::{BrowserEvent, BrowserView};
+use crate::links::LinkOpener;
 
 /// How often the pane looks at the Run tab for a dev server address.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Workspace {
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_dock_tab(RightDockTab::Browser, window, cx);
+        self.toggle_surface(Surface::Browser, window, cx);
     }
 
     /// Opens the pane (if closed) on the worktree's own app.
     pub(super) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dock_tab(RightDockTab::Browser, window, cx);
+        self.open_surface(Surface::Browser, window, cx);
     }
 
     pub(super) fn ensure_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -25,16 +26,13 @@ impl Workspace {
             return;
         }
         let view = cx.new(|cx| BrowserView::new(window, cx));
+        view.update(cx, |view, cx| view.apply_settings(&self.settings, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &BrowserEvent, window, cx| {
                 match event {
-                    BrowserEvent::Close => {
-                        if this.right_dock == Some(RightDockTab::Browser) {
-                            this.close_right_dock(window, cx);
-                        }
-                    }
+                    BrowserEvent::Close => this.close_surface(Surface::Browser, window, cx),
                     BrowserEvent::Navigated(url) => {
                         let dir = this.terminal_dir();
                         let auto = this.browser_auto_url(cx);
@@ -49,17 +47,40 @@ impl Workspace {
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     #[cfg(target_os = "macos")]
+                    BrowserEvent::Failed(message) => this.notice = Some((*message).into()),
+                    #[cfg(target_os = "macos")]
                     BrowserEvent::InsertElementContext {
                         thread,
                         origin,
                         text,
                     } => {
-                        if this.right_dock == Some(RightDockTab::Browser)
+                        if this.surface() == Some(Surface::Browser)
                             && this.local_preview_scope(cx).is_some_and(|scope| {
                                 scope.thread == *thread && scope.origin == *origin
                             })
                         {
                             this.append_to_composer(text, window, cx);
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Annotation {
+                        thread,
+                        origin,
+                        png,
+                        text,
+                    } => {
+                        if this.surface() == Some(Surface::Browser)
+                            && this.local_preview_scope(cx).is_some_and(|scope| {
+                                scope.thread == *thread && scope.origin == *origin
+                            })
+                        {
+                            this.attach_annotation(
+                                thread.clone(),
+                                png.clone(),
+                                text.clone(),
+                                window,
+                                cx,
+                            );
                         }
                     }
                     BrowserEvent::Home => {
@@ -74,6 +95,84 @@ impl Workspace {
         self.browser = Some((view, subscription));
     }
 
+    /// Where a clicked chat or terminal link goes.
+    pub(super) fn open_link(
+        &mut self,
+        url: &str,
+        default_browser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The embedded browser exists on macOS only, and belongs to a thread.
+        if cfg!(target_os = "macos")
+            && self.open.is_some()
+            && tempa_engine::link_opens_in_app(
+                url,
+                default_browser,
+                self.settings.browser_link_target,
+            )
+        {
+            self.browser_urls
+                .insert(self.terminal_dir(), url.to_owned());
+            self.show_browser(window, cx);
+            self.sync_browser(cx);
+        } else {
+            cx.open_url(url);
+        }
+    }
+
+    /// [`Self::open_link`] for chat Markdown and terminals to call on click.
+    pub(super) fn link_opener(cx: &mut Context<Self>) -> LinkOpener {
+        let this = cx.weak_entity();
+        std::sync::Arc::new(move |url, default_browser, window, cx| {
+            let opened = this.update(cx, |this, cx| {
+                this.open_link(url, default_browser, window, cx);
+            });
+            if opened.is_err() {
+                cx.open_url(url);
+            }
+        })
+    }
+
+    /// Saves an annotated region beside the device screenshots and adds it,
+    /// with its note, to the draft of the thread it was drawn for.
+    #[cfg(target_os = "macos")]
+    fn attach_annotation(
+        &mut self,
+        thread: ThreadId,
+        png: Vec<u8>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.data_dir.join("screenshots");
+        let path = dir.join(format!("annotation-{}.png", tempa_core::now_ms()));
+        cx.spawn_in(window, async move |this, cx| {
+            let file = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(&file, png)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.open.as_ref().map(|open| &open.thread.id) != Some(&thread) {
+                    return;
+                }
+                match written {
+                    Ok(()) => {
+                        let shown = attachment_label(&path, &this.terminal_dir());
+                        this.attached_files.push(shown);
+                        this.append_to_composer(&text, window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't save the annotation", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Adds `text` to the end of the composer, on its own paragraph, and
     /// focuses it so the user can edit before sending.
     fn append_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -84,6 +183,7 @@ impl Workspace {
             format!("{}\n\n{text}", current.trim_end())
         };
         self.panel = Panel::Chat;
+        self.uncover_chat(window, cx);
         self.composer.update(cx, |state, cx| {
             state.set_value(joined, window, cx);
             state.focus(window, cx);
@@ -118,10 +218,17 @@ impl Workspace {
         })
     }
 
-    /// Points the pane at the open worktree's page: the one the user chose
-    /// there, else its own app.
+    /// The open worktree's page: the one the user chose there, else its own app.
+    pub(super) fn browser_target(&self, cx: &App) -> Option<String> {
+        self.browser_urls
+            .get(&self.terminal_dir())
+            .cloned()
+            .or_else(|| self.browser_auto_url(cx))
+    }
+
+    /// Points the pane at the open worktree's page.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock != Some(RightDockTab::Browser) {
+        if self.surface() != Some(Surface::Browser) {
             return;
         }
         let Some((view, _)) = &self.browser else {
@@ -132,28 +239,25 @@ impl Workspace {
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| view.set_preview_scope(scope, cx));
         }
-        let dir = self.terminal_dir();
-        let target = self
-            .browser_urls
-            .get(&dir)
-            .cloned()
-            .or_else(|| self.browser_auto_url(cx));
-        let Some(target) = target else { return };
+        let Some(target) = self.browser_target(cx) else {
+            return;
+        };
         if view.read(cx).url() != Some(target.as_str()) {
             view.update(cx, |view, cx| view.navigate(target, cx));
         }
     }
 
     /// The native page draws above everything in its bounds, so it is hidden
-    /// while the pane is closed or the command palette or onboarding is up.
+    /// while the pane is closed or the command palette, a dialog or a menu of the panel is up.
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
-        let shown = self.right_dock == Some(RightDockTab::Browser)
+        let shown = self.surface() == Some(Surface::Browser)
             && self.palette.is_none()
-            && self.panel != Panel::Onboarding;
+            && !self.right.covers_browser();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| {
+                view.apply_settings(&self.settings, cx);
                 #[cfg(target_os = "macos")]
                 view.set_preview_scope(scope, cx);
                 view.set_shown(shown, cx);
@@ -187,7 +291,7 @@ impl Workspace {
             return;
         }
         let dir = self.terminal_dir();
-        let browser_active = self.right_dock == Some(RightDockTab::Browser);
+        let browser_active = self.surface() == Some(Surface::Browser);
         let wants_url = browser_active || self.browser_open_on_url.contains(&dir);
         if wants_url
             && let Some(view) = self.run_tab(cx)
@@ -296,5 +400,97 @@ mod tests {
             assert!(view.live.is_empty());
         })
         .unwrap();
+
+        // An annotated region is saved and attached, for its own thread only.
+        let annotation = |thread: &ThreadId| BrowserEvent::Annotation {
+            thread: thread.clone(),
+            origin: origin.into(),
+            png: b"picture".to_vec(),
+            text: "Annotated region".into(),
+        };
+        cx.update_window(frame.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                // The second thread is open: the first one's picture is dropped.
+                workspace.show_browser(window, cx);
+                let dir = workspace.terminal_dir();
+                workspace.browser_run_urls.insert(dir, origin.into());
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                browser.update(cx, |_, cx| cx.emit(annotation(&first)));
+                browser.update(cx, |_, cx| cx.emit(annotation(&second)));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert_eq!(view.current_draft(cx).text, "Annotated region");
+            let [file] = &view.attached_files[..] else {
+                panic!("one attachment, got {:?}", view.attached_files);
+            };
+            assert_eq!(std::fs::read(file).unwrap(), b"picture");
+        })
+        .unwrap();
+
+        // A failed capture is said to the user, not written into the prompt.
+        cx.update_window(frame.into(), |_, _, cx| {
+            let browser = workspace.read(cx).browser.as_ref().unwrap().0.clone();
+            browser.update(cx, |_, cx| cx.emit(BrowserEvent::Failed("No capture")));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert_eq!(view.notice.as_deref(), Some("No capture"));
+            assert_eq!(view.current_draft(cx).text, "Annotated region");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_link_opens_in_the_pane_only_when_the_setting_says_so(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Links", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        for agent in engine.workspace_agents() {
+            engine
+                .store()
+                .set_setting(
+                    &format!("model_cache_v2:catalog:{}", agent.provider_scope()),
+                    &serde_json::to_string(&SessionConfig::default()).unwrap(),
+                )
+                .unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
+            let view = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let workspace = workspace.unwrap();
+        let url = "http://127.0.0.1:43821/page";
+        cx.update_window(frame.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_thread(&thread, window, cx);
+                // The default is the default browser.
+                workspace.open_link(url, false, window, cx);
+                assert_ne!(workspace.surface(), Some(Surface::Browser));
+                workspace.settings.browser_link_target = tempa_engine::BrowserLinkTarget::App;
+                workspace.open_link(url, true, window, cx);
+                assert_ne!(workspace.surface(), Some(Surface::Browser));
+                workspace.open_link(url, false, window, cx);
+                assert_eq!(workspace.surface(), Some(Surface::Browser));
+                let (browser, _) = workspace.browser.as_ref().unwrap();
+                assert_eq!(browser.read(cx).url(), Some(url));
+            });
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
     }
 }

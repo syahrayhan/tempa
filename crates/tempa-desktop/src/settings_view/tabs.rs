@@ -516,6 +516,16 @@ impl SettingsView {
                 ],
             ),
         );
+        let shell_note = if s.terminal_shell.is_empty() || s.terminal_shell_program().is_some() {
+            "Executable name or full path, without arguments. Used for new terminals when the project does not choose one."
+        } else {
+            "That shell was not found. New terminals use your login shell."
+        };
+        let shell = div().w(px(220.)).child(
+            Input::new(&self.terminal_shell)
+                .aria_label("Terminal shell")
+                .h(theme::layout::input_h()),
+        );
         let section_system = section_with_action(
             &look,
             Group::System.title(),
@@ -548,6 +558,7 @@ impl SettingsView {
                         ),
                         quit,
                     ),
+                    setting_row(&look, "Terminal shell", Some(shell_note.into()), shell),
                 ],
             ),
         );

@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use objc2::{MainThreadMarker, rc::Weak};
 use objc2_app_kit::NSImage;
-use objc2_foundation::NSError;
+use objc2_foundation::{NSError, NSPoint, NSRect, NSSize};
 use objc2_web_kit::WKSnapshotConfiguration;
 use std::time::Duration;
 use wry::WebViewExtMacOS as _;
@@ -47,9 +47,12 @@ fn viewport(page: &wry::WebView) -> Option<Viewport> {
     (!webview.isHiddenOrHasHiddenAncestor()).then_some(metrics)
 }
 
-fn capture(
+/// Snapshots the visible page, or only `area` (`[x, y, width, height]` in
+/// CSS pixels), as TIFF, if it is still showing `route`.
+pub(in crate::browser_view) fn capture(
     page: &wry::WebView,
     route: url::Url,
+    area: Option<[f64; 4]>,
     reply: async_channel::Sender<Result<Vec<u8>, &'static str>>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -59,6 +62,16 @@ fn capture(
     let webview = page.webview();
     // The default rect/width capture the entire *visible viewport* at native scale.
     let config = unsafe { WKSnapshotConfiguration::new(mtm) };
+    if let Some([x, y, width, height]) = area {
+        // The snapshot rect is in view points; page zoom scales CSS pixels.
+        unsafe {
+            let zoom = webview.pageZoom();
+            config.setRect(NSRect::new(
+                NSPoint::new(x * zoom, y * zoom),
+                NSSize::new(width * zoom, height * zoom),
+            ));
+        }
+    }
     let observed = Weak::from_retained(&webview);
     let completion = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
         if reply.is_closed() {
@@ -185,7 +198,7 @@ impl BrowserView {
         };
         let Some(page) = &self.page else { return };
         let (reply, data) = async_channel::bounded(1);
-        capture(page.read(cx).raw(), source.route.clone(), reply);
+        capture(page.read(cx).raw(), source.route.clone(), None, reply);
         let before = match shot {
             Shot::Before => None,
             Shot::After => self.visual_review.before.clone(),

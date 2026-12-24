@@ -595,7 +595,7 @@ mod tests {
             ]);
             let chosen = keybindings::effective(&both, app);
             assert_eq!(chosen["chat.new"], Some("mod-n"));
-            assert_eq!(chosen["view.sidebar"], Some("mod-\\"));
+            assert_eq!(chosen["view.sidebar"], Some("mod-b"));
             assert_eq!(chosen["view.terminal"], Some("mod-j"));
             assert_eq!(chosen["view.appearance"], Some("mod-shift-l"));
             assert!(!chosen.contains_key("permission.allow"));

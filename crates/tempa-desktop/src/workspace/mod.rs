@@ -6,7 +6,7 @@
 //! [`tempa_acp::AgentConnection`] and their events are folded into history by
 //! the engine's [`TurnRecorder`].
 
-use crate::motion::{Button, Surface};
+use crate::motion::{self, Button};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     spinner::Spinner,
     text::TextView,
     v_flex,
@@ -61,9 +61,10 @@ use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
 
+use right_panel::Surface;
 pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
     FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
@@ -84,6 +85,12 @@ gpui_kit::actions!(
         OpenSettings,
         ToggleSidebar,
         ToggleBrowser,
+        ToggleDetails,
+        ToggleDiff,
+        ToggleRightPanel,
+        TogglePanelSize,
+        NewPanelTab,
+        CloseTab,
         QuitApp,
         ToggleSideChat,
         MinimizeWindow,
@@ -129,7 +136,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseWindow, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
     ]);
     crate::keybindings::install(&settings.keybindings, cx);
 }
@@ -140,14 +147,6 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
-}
-
-/// Which pane is currently active in the unified right inspector dock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RightDockTab {
-    Files,
-    SideChat,
-    Browser,
 }
 
 /// A running agent process and the turn it is working on, if any.
@@ -203,14 +202,6 @@ impl Live {
     }
 }
 
-/// Starter prompts offered on an empty chat.
-const STARTER_PROMPTS: [(IconName, &str); 4] = [
-    (IconName::FileText, "Explain this codebase architecture"),
-    (IconName::GitBranch, "Review recent git changes & diff"),
-    (IconName::CircleAlert, "Find potential bugs in this project"),
-    (IconName::Play, "Write unit tests for recent code"),
-];
-
 /// A permission decision the agent is waiting for.
 #[derive(Clone)]
 struct Permission {
@@ -254,18 +245,19 @@ struct OpenThread {
     /// Setup and run scripts from `tempa.json` with their environment;
     /// `None` until loaded.
     scripts: Option<tempa_engine::WorktreeScripts>,
+    /// Whether `workdir` is inside a Git repository, once looked up.
+    repository: Option<bool>,
+    /// Whether the project has other repositories linked, which Changes can show.
+    linked_repositories: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
     Chat,
-    Review,
     Memory,
     Settings,
     Onboarding,
     Prs,
-    Devices,
-    Preview,
     Board,
 }
 
@@ -341,15 +333,15 @@ struct ChatModelChoice {
 
 #[derive(Default)]
 struct WorkspaceMotion {
-    page: Surface<(Panel, Option<ThreadId>)>,
-    sidebar: Surface<()>,
-    terminal: Surface<()>,
-    dock: Surface<RightDockTab>,
-    split: Surface<()>,
-    palette: Surface<()>,
-    model_picker: Surface<()>,
-    notice: Surface<SharedString>,
-    permission: Surface<(ThreadId, String)>,
+    page: motion::Surface<(Panel, Option<ThreadId>)>,
+    sidebar: motion::Surface<()>,
+    terminal: motion::Surface<()>,
+    dock: motion::Surface<Surface>,
+    split: motion::Surface<()>,
+    palette: motion::Surface<()>,
+    model_picker: motion::Surface<()>,
+    notice: motion::Surface<SharedString>,
+    permission: motion::Surface<(ThreadId, String)>,
 }
 
 /// The root view of a Tempa window.
@@ -384,6 +376,9 @@ pub struct Workspace {
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
+    /// Review views by the chat folder they were opened from, kept past a chat
+    /// switch or a closed tab while they hold something the user typed.
+    reviews: Vec<(PathBuf, Entity<ReviewView>)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(
         Entity<CommandPaletteView>,
@@ -395,14 +390,17 @@ pub struct Workspace {
     focus_handle: gpui_kit::FocusHandle,
     onboarding: Option<(Entity<OnboardingView>, Subscription)>,
     pr_view: Option<(Entity<PrView>, Subscription)>,
+    /// Pull request views, kept as `reviews` are.
+    pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
-    /// Active tab in the unified right inspector dock, if open.
-    right_dock: Option<RightDockTab>,
-    /// The tab the right panel opens on.
-    last_dock_tab: RightDockTab,
+    right: right_panel::RightPanel,
+    /// Widths of the sidebar, the chat and the right panel.
+    columns: Entity<ResizableState>,
+    /// Heights of the chat and the terminal under it.
+    rows: Entity<ResizableState>,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -454,6 +452,9 @@ pub struct Workspace {
     /// The search box of the model picker, its lower-cased text, and whether
     /// the picker is open.
     model_search: Entity<InputState>,
+    project_picker: render::draft_hero::ProjectPicker,
+    /// The blank chat whose message moves to the one being opened.
+    moving_draft: Option<ThreadId>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -608,6 +609,7 @@ mod repos;
 mod resume;
 mod review;
 mod rewind;
+mod right_panel;
 mod scripts;
 mod scroll;
 mod ship;
@@ -870,16 +872,19 @@ impl Workspace {
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
             review: None,
+            reviews: Vec::new(),
             settings_view: None,
             palette: None,
             onboarding: None,
             focus_handle: cx.focus_handle(),
             pr_view: None,
+            pull_requests: Vec::new(),
             device_view: None,
             preview_view: None,
             browser: None,
-            right_dock: None,
-            last_dock_tab: RightDockTab::Files,
+            right: right_panel::RightPanel::new(cx),
+            columns: cx.new(|_| ResizableState::default()),
+            rows: cx.new(|_| ResizableState::default()),
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
@@ -909,6 +914,8 @@ impl Workspace {
             known_configs: HashMap::new(),
             probing_models: HashSet::new(),
             model_search,
+            project_picker: render::draft_hero::ProjectPicker::new(window, cx),
+            moving_draft: None,
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
@@ -1270,6 +1277,8 @@ impl Workspace {
             permission,
             running,
             scripts: None,
+            repository: None,
+            linked_repositories: false,
         });
         self.restore_view_position();
         if !skip_project_model_probe {
@@ -1296,9 +1305,8 @@ impl Workspace {
             if let Some(root) = root {
                 explorer.update(cx, |explorer, cx| explorer.set_root(root, Vec::new(), cx));
             }
-        } else if self.right_dock == Some(RightDockTab::Files) {
-            self.ensure_explorer(window, cx);
         }
+        self.ensure_surface(window, cx);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
@@ -1321,16 +1329,20 @@ impl Workspace {
         self.load_scripts(cx);
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
+        let thread = open.thread.clone();
         let project_id = open.project.id.clone();
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories) = cx
+            let (changes, memories, repository, linked) = cx
                 .background_spawn(async move {
                     (
-                        engine.changes(&thread_id).unwrap_or_default(),
+                        engine.changes(&thread.id).unwrap_or_default(),
                         engine.memories(&project_id, &workdir).unwrap_or_default(),
+                        tempa_git::Repo::discover(&workdir).is_ok(),
+                        engine
+                            .thread_repos(&thread)
+                            .is_ok_and(|repos| !repos.is_empty()),
                     )
                 })
                 .await;
@@ -1342,6 +1354,8 @@ impl Workspace {
                     // The virtual footer is remeasured when visible; tail-follow
                     // keeps the changes card in view only if the reader is at the end.
                     open.changes = changes.clone();
+                    open.repository = Some(repository);
+                    open.linked_repositories = linked;
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

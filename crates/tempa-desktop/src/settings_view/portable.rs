@@ -8,6 +8,18 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use tempa_engine::{CustomTheme, DiffLayout};
 
+/// The shortcuts of the first version that could export a preset, with their keys then.
+const FIRST_KEYS: [(&str, &str); 9] = [
+    ("chat.new", "mod-n"),
+    ("app.commandPalette", "mod-k"),
+    ("app.settings", "mod-,"),
+    ("view.sidebar", "mod-\\"),
+    ("view.files", "mod-b"),
+    ("view.terminal", "mod-j"),
+    ("view.browser", "mod-shift-b"),
+    ("view.sideChat", "mod-;"),
+    ("view.appearance", "mod-shift-l"),
+];
 const PRESET_MAX_BYTES: usize = 8192;
 /// Stands for any theme of the user's own when comparing; never exported.
 const CUSTOM: &str = "custom";
@@ -134,6 +146,24 @@ impl PortablePreset {
             return Err("The preset contains an unsupported font size or chat width.");
         }
         let keys = crate::keybindings::effective(&preset.keybindings, cx);
+        // An export names the shortcuts that give up their key for its choices. Which
+        // ones do depends on the defaults of the version that wrote it.
+        let named = |defaults: &[(&str, &str)]| {
+            defaults.iter().all(|(id, key)| {
+                preset.keybindings.contains_key(*id)
+                    || !preset
+                        .keybindings
+                        .values()
+                        .any(|chord| chord.as_deref() == Some(key))
+            })
+        };
+        let current: Vec<_> = crate::keybindings::SHORTCUTS
+            .iter()
+            .map(|item| (item.id, item.default))
+            .collect();
+        if !named(&current) && !named(&FIRST_KEYS) {
+            return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
+        }
         for (id, chord) in &preset.keybindings {
             let Some(&effective) = keys.get(id.as_str()) else {
                 return Err("The preset contains an unknown shortcut action.");
@@ -180,7 +210,7 @@ impl PortablePreset {
         settings.keybindings.extend(self.keybindings.clone());
     }
 
-    fn changes(&self, before: &Self) -> Vec<String> {
+    fn changes(&self, before: &Self, cx: &App) -> Vec<String> {
         let mut rows = Vec::new();
         macro_rules! summarize {
             ($field:ident, $label:literal, $display:expr) => {
@@ -219,18 +249,19 @@ impl PortablePreset {
             "Default diff layout",
             |v: &DiffLayout| v.label()
         );
+        // What each action ends up with: a choice also takes its key from another action.
+        let (old, new) = (
+            crate::keybindings::effective(&before.keybindings, cx),
+            crate::keybindings::effective(&self.keybindings, cx),
+        );
         for action in crate::keybindings::SHORTCUTS {
-            let get = |keys: &Self| {
-                keys.keybindings
-                    .get(action.id)
-                    .map_or(Some(action.default), Option::as_deref)
-                    .map_or_else(
-                        || "Unassigned".to_owned(),
-                        crate::keybindings::display_chord,
-                    )
+            let show = |chord: Option<&str>| {
+                chord.map_or_else(
+                    || "Unassigned".to_owned(),
+                    crate::keybindings::display_chord,
+                )
             };
-            let old = get(before);
-            let new = get(self);
+            let (old, new) = (show(old[action.id]), show(new[action.id]));
             if old != new {
                 rows.push(format!("{}: {old} → {new}", action.label));
             }
@@ -275,7 +306,7 @@ impl SettingsView {
                 .map_err(|_| "Could not read local settings.")?;
             let custom = self.engine.custom_themes().unwrap_or_default();
             let before = PortablePreset::from_settings(&latest, &custom, cx);
-            let changes = target.changes(&before);
+            let changes = target.changes(&before, cx);
             Ok::<_, &'static str>(Preview {
                 target,
                 before,
@@ -316,13 +347,9 @@ impl SettingsView {
                     "Settings changed since the preview. Paste the preset again to review changes.",
                 );
             }
-            let checked = PortablePreset::decode(
-                &serde_json::to_string(&preview.target)
-                    .map_err(|_| "Could not validate the preset.")?,
-                cx,
-            )?;
-            // Preserve every non-allowlisted field from current persistence.
-            checked.apply(&mut latest);
+            // Preserve every non-allowlisted field from current persistence. The preview
+            // decoded the target; without today's defaults it would not pass again.
+            preview.target.apply(&mut latest);
             self.engine
                 .save_settings(&latest)
                 .map_err(|_| "Could not save the preset.")?;
@@ -469,6 +496,18 @@ mod tests {
                         .is_err()
                 );
             }
+            // Older versions had other defaults: `mod-d` was free, `mod-\\` the sidebar's.
+            for (key, gave_up) in [("mod-d", None), ("mod-\\", Some("view.sidebar"))] {
+                let mut older = preset.clone();
+                older
+                    .keybindings
+                    .insert("chat.new".into(), Some(key.into()));
+                older
+                    .keybindings
+                    .extend(gave_up.map(|id| (id.to_owned(), None)));
+                let older = serde_json::to_string(&older).unwrap();
+                assert!(PortablePreset::decode(&older, app).is_ok(), "{key}");
+            }
             let mut future = preset.clone();
             future.version = 2;
             assert!(PortablePreset::decode(&serde_json::to_string(&future).unwrap(), app).is_err());
@@ -496,21 +535,30 @@ mod tests {
         };
         engine.save_settings(&before).unwrap();
         cx.update(gpui_kit::init);
+        let mut opened = None;
         let handle = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 view.open_group(Group::Portable, window, cx);
                 view
             });
+            opened = Some(view.clone());
             let input = view.read(app).portable.input.clone();
             let mut target = PortablePreset::from_settings(&before, &[], app);
             target.always_reduce_motion = true;
             target.chat_width = 920;
+            // The first version named the browser's shortcut to free `mod-shift-b`; it is
+            // today's default, so the preview leaves it out.
+            target.keybindings.extend([
+                ("view.files".to_owned(), Some("mod-shift-b".to_owned())),
+                ("view.browser".to_owned(), Some("mod-shift-j".to_owned())),
+            ]);
             input.update(app, |input, cx| {
                 input.set_value(serde_json::to_string(&target).unwrap(), window, cx)
             });
             Root::new(view, window, app)
         });
+        let view = opened.unwrap();
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
@@ -526,6 +574,12 @@ mod tests {
             );
             window.render_frame(app);
             window.click("preview-portable-preferences", app);
+            let changes = &view.read(app).portable.preview.as_ref().unwrap().changes;
+            // `mod-shift-b` is another action's today, which loses it.
+            assert!(
+                changes.iter().any(|row| row.ends_with("→ Unassigned")),
+                "{changes:?}"
+            );
             assert_eq!(engine.settings().unwrap(), before);
             assert!(!app.reduce_motion());
             window.render_frame(app);
@@ -535,6 +589,9 @@ mod tests {
             after.chat_width = 920;
             after.always_reduce_motion = true;
             after.follow_system_appearance = false;
+            after
+                .keybindings
+                .insert("view.files".into(), Some("mod-shift-b".into()));
             assert_eq!(engine.settings().unwrap(), after);
         })
         .unwrap();
@@ -552,7 +609,7 @@ mod tests {
             assert_eq!(mine.theme_dark.as_deref(), Some("one-dark"));
             assert_eq!(mine.theme_light.as_deref(), Some("tempa"));
             let tempa = of(&AppSettings::default(), app);
-            assert_eq!(tempa.changes(&mine), ["Dark theme: One Dark → Tempa"]);
+            assert_eq!(tempa.changes(&mine, app), ["Dark theme: One Dark → Tempa"]);
             let mut applied = one_dark.clone();
             PortablePreset::decode(&serde_json::to_string(&mine).unwrap(), app)
                 .unwrap()
@@ -582,7 +639,10 @@ mod tests {
             let mut own = AppSettings::default();
             theme::pick_theme(&mut own, &custom, "custom:mine", None);
             let before = PortablePreset::from_settings(&own, &custom, app);
-            assert_eq!(tempa.changes(&before), ["Dark theme: Custom theme → Tempa"]);
+            assert_eq!(
+                tempa.changes(&before, app),
+                ["Dark theme: Custom theme → Tempa"]
+            );
             let exported = serde_json::to_string(&before.shared()).unwrap();
             assert!(!exported.contains("custom") && !exported.contains("mine\""));
         });

@@ -11,14 +11,25 @@
 //! error page. Errors the page logs (`console.error`, uncaught exceptions and
 //! rejections) are collected so they can be handed to the agent.
 
+#[cfg(any(target_os = "macos", test))]
+mod annotate;
 pub(crate) mod element_context;
+#[cfg(target_os = "macos")]
+mod find;
+mod keys;
+#[cfg(target_os = "macos")]
+mod native_js;
+pub(crate) mod size_fields;
+mod viewport;
 #[cfg(target_os = "macos")]
 mod visual_review;
 #[cfg(target_os = "macos")]
 use element_context::ElementPick;
 
 use crate::motion::Button;
+use std::cell::Cell;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
@@ -32,11 +43,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{local_endpoint, normalize_address};
+use tempa_engine::{
+    AppSettings, BrowserAppearance, BrowserViewport, address_or_search, local_endpoint,
+};
 #[cfg(target_os = "macos")]
 use {
     std::path::PathBuf,
@@ -91,11 +104,22 @@ pub enum BrowserEvent {
     Navigated(String),
     /// Put this text in the composer, such as the page's errors.
     SendToChat(String),
+    /// Something the pane could not do, for the window to say.
+    #[cfg(target_os = "macos")]
+    Failed(&'static str),
     /// Insert a reviewed structure-only description into this thread's draft.
     #[cfg(target_os = "macos")]
     InsertElementContext {
         thread: ThreadId,
         origin: String,
+        text: String,
+    },
+    /// A picture of a box the user drew on the preview, for this thread's draft.
+    #[cfg(target_os = "macos")]
+    Annotation {
+        thread: ThreadId,
+        origin: String,
+        png: Vec<u8>,
         text: String,
     },
     /// Go back to the worktree's own app.
@@ -123,7 +147,20 @@ enum PageMessage {
     Error(String),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
+    /// A browser shortcut pressed while the page had the keyboard.
+    Shortcut(keys::PageKey),
+    /// What a find on page reported.
+    #[cfg(target_os = "macos")]
+    Found {
+        request: u64,
+        result: Option<String>,
+    },
     /// Delivered only by the isolated native WebKit completion, never page IPC.
+    #[cfg(target_os = "macos")]
+    RegionPicked {
+        request: u64,
+        json: Option<String>,
+    },
     #[cfg(target_os = "macos")]
     ElementPicked {
         request: u64,
@@ -161,9 +198,13 @@ pub struct BrowserView {
     /// The address last handed to the page.
     #[cfg(target_os = "macos")]
     requested: Option<String>,
-    /// The colour scheme last handed to the page.
+    /// Where the address bar sends text that is not an address.
+    search_url: String,
+    /// The color scheme pages are told to prefer.
+    appearance: BrowserAppearance,
+    /// The one last handed to the page.
     #[cfg(target_os = "macos")]
-    dark: Option<bool>,
+    applied_appearance: Option<BrowserAppearance>,
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
     #[cfg(target_os = "macos")]
@@ -176,6 +217,30 @@ pub struct BrowserView {
     element_pick: ElementPick,
     #[cfg(target_os = "macos")]
     element_request: u64,
+    #[cfg(target_os = "macos")]
+    annotating: Option<annotate::Annotating>,
+    #[cfg(target_os = "macos")]
+    annotation_task: Task<()>,
+    /// The pane's own focus, so its shortcuts work after a toolbar click.
+    focus_handle: FocusHandle,
+    #[cfg(target_os = "macos")]
+    find: Option<find::Find>,
+    /// The page asked for find on page; opened at the next render.
+    pending_find: bool,
+    /// Page zoom in percent, and the setting it started from.
+    zoom: u16,
+    default_zoom: u16,
+    /// The page zoom last handed to the page.
+    #[cfg(target_os = "macos")]
+    applied_zoom: Option<f64>,
+    /// The size pages are laid out at, and the setting it started from.
+    viewport: BrowserViewport,
+    default_viewport: BrowserViewport,
+    /// What the page has room for, measured while painting.
+    area: Rc<Cell<(f32, f32)>>,
+    size_fields: size_fields::SizeFields,
+    /// The device list is open.
+    picking_device: bool,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -185,15 +250,15 @@ impl EventEmitter<BrowserEvent> for BrowserView {}
 
 impl BrowserView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Address, such as localhost:3000"));
+        keys::install_bindings(cx);
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
         let subscription = cx.subscribe_in(
             &address,
             window,
             |this, input, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    let typed = normalize_address(&input.read(cx).value());
-                    if !typed.is_empty() {
+                    let typed = address_or_search(&input.read(cx).value(), &this.search_url);
+                    if let Some(typed) = typed {
                         this.navigate(typed.clone(), cx);
                         cx.emit(BrowserEvent::Navigated(typed));
                     }
@@ -215,8 +280,10 @@ impl BrowserView {
             page: None,
             #[cfg(target_os = "macos")]
             requested: None,
+            search_url: AppSettings::default().search_url_template().to_owned(),
+            appearance: BrowserAppearance::System,
             #[cfg(target_os = "macos")]
-            dark: None,
+            applied_appearance: None,
             page_error: None,
             #[cfg(target_os = "macos")]
             preview_scope: None,
@@ -228,6 +295,23 @@ impl BrowserView {
             element_pick: ElementPick::Idle,
             #[cfg(target_os = "macos")]
             element_request: 0,
+            #[cfg(target_os = "macos")]
+            annotating: None,
+            #[cfg(target_os = "macos")]
+            annotation_task: Task::ready(()),
+            focus_handle: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            find: None,
+            pending_find: false,
+            zoom: 100,
+            default_zoom: 100,
+            #[cfg(target_os = "macos")]
+            applied_zoom: None,
+            viewport: BrowserViewport::Fill,
+            default_viewport: BrowserViewport::Fill,
+            area: Rc::default(),
+            size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
+            picking_device: false,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -270,6 +354,33 @@ impl BrowserView {
             self.loading = page.read(cx).raw().reload().is_ok();
         }
         cx.notify();
+    }
+
+    /// Takes over the Browser settings. A zoom chosen in the pane stays until
+    /// the default changes.
+    pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        if self.default_zoom != settings.browser_zoom {
+            self.default_zoom = settings.browser_zoom;
+            self.set_zoom(settings.browser_zoom, cx);
+        }
+        if self.default_viewport != settings.browser_viewport {
+            self.default_viewport = settings.browser_viewport.clone();
+            self.set_viewport(settings.browser_viewport.clone(), cx);
+        }
+        if self.search_url != settings.search_url_template() {
+            self.search_url = settings.search_url_template().to_owned();
+        }
+        if self.appearance != settings.browser_appearance {
+            self.appearance = settings.browser_appearance;
+            cx.notify();
+        }
+    }
+
+    fn set_zoom(&mut self, percent: u16, cx: &mut Context<Self>) {
+        if self.zoom != percent {
+            self.zoom = percent;
+            cx.notify();
+        }
     }
 
     /// Whether the owner has the pane on screen with nothing above it. The
@@ -369,6 +480,8 @@ impl BrowserView {
             }
             PageMessage::Finished(url) => {
                 self.loading = false;
+                #[cfg(target_os = "macos")]
+                self.find_in_page("start", cx);
                 if !url.is_empty()
                     && url != "about:blank"
                     && !self
@@ -399,6 +512,14 @@ impl BrowserView {
                 let page = self.eligible_element_page(cx);
                 self.element_pick.complete(request, page, text);
             }
+            #[cfg(target_os = "macos")]
+            PageMessage::RegionPicked { request, json } => self.region_picked(request, json, cx),
+            PageMessage::Shortcut(key) => {
+                let has_keyboard = self.page_has_keyboard(cx);
+                self.page_shortcut(key, has_keyboard, cx);
+            }
+            #[cfg(target_os = "macos")]
+            PageMessage::Found { request, result } => self.found(request, result),
             PageMessage::OpenHere(url) => {
                 self.navigate(url.clone(), cx);
                 cx.emit(BrowserEvent::Navigated(url));
@@ -433,8 +554,11 @@ impl BrowserView {
         let builder = wry::WebViewBuilder::new()
             .with_devtools(true)
             .with_initialization_script(ERROR_HOOK)
+            .with_initialization_script(keys::KEY_HOOK)
             .with_ipc_handler(move |request| {
-                if let Some(text) = page_error(request.body()) {
+                if let Some(key) = keys::page_key(request.body()) {
+                    let _ = messages.try_send(PageMessage::Shortcut(key));
+                } else if let Some(text) = page_error(request.body()) {
                     let _ = messages.try_send(PageMessage::Error(text));
                 }
             })
@@ -454,7 +578,8 @@ impl BrowserView {
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
-                self.dark = None;
+                self.applied_appearance = None;
+                self.applied_zoom = None;
             }
             Err(error) => {
                 log::warn!("creating the browser pane's web view: {error}");
@@ -463,7 +588,7 @@ impl BrowserView {
         }
     }
 
-    /// Points the page at the current address and colour scheme.
+    /// Points the page at the current address, zoom and color scheme.
     #[cfg(target_os = "macos")]
     fn sync_page(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.page.clone() else {
@@ -476,13 +601,19 @@ impl BrowserView {
             }
             self.requested = self.url.clone();
         }
-        let dark = gpui_kit::component::ActiveTheme::theme(&**cx).is_dark();
-        if self.dark != Some(dark) {
-            self.dark = Some(dark);
-            let theme = if dark {
-                wry::Theme::Dark
-            } else {
-                wry::Theme::Light
+        let zoom = self.page_zoom();
+        if self.applied_zoom != Some(zoom) {
+            self.applied_zoom = Some(zoom);
+            if let Err(error) = page.read(cx).set_zoom(zoom) {
+                log::debug!("browser pane zoom: {error}");
+            }
+        }
+        if self.applied_appearance != Some(self.appearance) {
+            self.applied_appearance = Some(self.appearance);
+            let theme = match self.appearance {
+                BrowserAppearance::System => wry::Theme::Auto,
+                BrowserAppearance::Light => wry::Theme::Light,
+                BrowserAppearance::Dark => wry::Theme::Dark,
             };
             if let Err(error) = page.read(cx).set_theme(theme) {
                 log::debug!("browser pane theme: {error}");
@@ -496,6 +627,11 @@ impl BrowserView {
 
     #[cfg(not(target_os = "macos"))]
     fn pause_visual_review(&mut self) {}
+
+    #[cfg(not(target_os = "macos"))]
+    fn annotate_button(&self, _: &mut Context<Self>) -> Option<Button> {
+        None
+    }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
@@ -540,6 +676,45 @@ impl BrowserView {
                     .min_w_0()
                     .child(Input::new(&self.address).px_3()),
             )
+            .when(self.zoom != 100, |this| {
+                this.child(
+                    Button::new("browser-zoom-reset")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("{}%", self.zoom))
+                        .accessibility_label("Reset zoom")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
+                )
+            })
+            .when(embedded, |this| {
+                let shown = self.viewport.size().is_some();
+                this.child(
+                    Button::new("browser-device-toggle")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Smartphone)
+                        .toggled(shown)
+                        .accessibility_label(if shown {
+                            "Hide device toolbar"
+                        } else {
+                            "Show device toolbar"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_device_toolbar(cx))),
+                )
+                .child(
+                    Button::new("browser-find")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Search)
+                        .accessibility_label("Find in page")
+                        .disabled(!has_page)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending_find = true;
+                            cx.notify();
+                        })),
+                )
+                .children(self.annotate_button(cx))
+            })
             .child(
                 Button::new("browser-home")
                     .ghost()
@@ -724,13 +899,20 @@ impl Render for BrowserView {
             self.address
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
+        if std::mem::take(&mut self.pending_find) {
+            #[cfg(target_os = "macos")]
+            self.open_find(window, cx);
+        }
         #[cfg(target_os = "macos")]
         {
             self.ensure_page(window, cx);
             self.sync_page(cx);
-            if self
-                .element_pick
-                .stale(self.eligible_element_page(cx).as_ref())
+            let current = self.eligible_element_page(cx);
+            if self.element_pick.stale(current.as_ref())
+                || self
+                    .annotating
+                    .as_ref()
+                    .is_some_and(|a| current.as_ref() != Some(&a.page))
             {
                 self.reset_element_pick(cx);
             }
@@ -751,8 +933,9 @@ impl Render for BrowserView {
         } else {
             self.render_element_picker(cx)
         };
+        let device_toolbar = self.render_device_toolbar(window, cx);
         let body = match page {
-            Some(page) => div().size_full().child(page).into_any_element(),
+            Some(page) => self.frame_page(page, cx),
             None => self.render_placeholder(cx),
         };
         #[cfg(target_os = "macos")]
@@ -761,8 +944,15 @@ impl Render for BrowserView {
             .id("browser-pane")
             .size_full()
             .bg(cx.theme().background)
+            .track_focus(&self.focus_handle)
+            .key_context(keys::KEY_CONTEXT);
+        let pane = self
+            .pane_actions(pane, cx)
             .child(toolbar)
-            .children(errors);
+            .children(errors)
+            .children(device_toolbar);
+        #[cfg(target_os = "macos")]
+        let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]
         let pane = pane
             .children(element_picker)
@@ -798,6 +988,12 @@ async fn listen(
             break;
         }
     }
+}
+
+/// The site of `url`, to name the pane by.
+pub(crate) fn host(url: &str) -> Option<SharedString> {
+    let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_owned().into())
 }
 
 /// The text of an error the page reported over IPC, if the message is one.

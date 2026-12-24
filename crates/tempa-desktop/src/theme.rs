@@ -1353,9 +1353,8 @@ pub mod layout {
     pub const SIDEBAR_W_PX: f32 = 256.;
     pub const SIDEBAR_MIN_W_PX: f32 = 208.;
     pub const SIDEBAR_MAX_W_PX: f32 = 480.;
-    pub const RIGHT_DOCK_W_PX: f32 = 420.;
+    pub const RIGHT_DOCK_W_PX: f32 = 540.;
     pub const RIGHT_DOCK_MIN_W_PX: f32 = 240.;
-    pub const RIGHT_DOCK_MAX_W_PX: f32 = 1200.;
     pub const INSPECTOR_LIST_W_PX: f32 = 280.;
     pub const SETTINGS_RAIL_W_PX: f32 = 216.;
     pub const PAGE_MAX_W_PX: f32 = 760.;
@@ -1374,9 +1373,6 @@ pub mod layout {
     }
     pub fn right_dock_min_w() -> Pixels {
         px(RIGHT_DOCK_MIN_W_PX)
-    }
-    pub fn right_dock_max_w() -> Pixels {
-        px(RIGHT_DOCK_MAX_W_PX)
     }
     pub fn inspector_list_w() -> Pixels {
         px(INSPECTOR_LIST_W_PX)
@@ -1472,7 +1468,6 @@ mod tests {
         assert!(layout::sidebar_min_w() < layout::sidebar_w());
         assert!(layout::sidebar_w() < layout::sidebar_max_w());
         assert!(layout::right_dock_min_w() < layout::right_dock_w());
-        assert!(layout::right_dock_w() < layout::right_dock_max_w());
     }
 
     #[test]

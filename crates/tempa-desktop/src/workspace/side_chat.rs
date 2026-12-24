@@ -56,7 +56,7 @@ impl Workspace {
     /// Shows or hides the side chat of the open thread. Hiding keeps the
     /// conversation; the panel's close button ends it.
     pub(super) fn toggle_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_dock_tab(RightDockTab::SideChat, window, cx);
+        self.toggle_surface(Surface::SideChat, window, cx);
     }
 
     /// `/btw` with a question asks it; `/btw` alone opens the side chat.
@@ -69,7 +69,7 @@ impl Workspace {
         if self.open.is_none() {
             return;
         }
-        self.open_dock_tab(RightDockTab::SideChat, window, cx);
+        self.open_surface(Surface::SideChat, window, cx);
         if !question.trim().is_empty() {
             self.ask_side_question(question.trim().to_string(), cx);
         }
@@ -426,17 +426,14 @@ impl Workspace {
     }
 
     /// Ends the open thread's side chat and hides the panel.
-    pub(super) fn close_side_chat(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open
             && let Some(chat) = self.side_chats.remove(&open.thread.id)
             && let Some(connection) = chat.connection
         {
             connection.shutdown();
         }
-        if self.right_dock == Some(RightDockTab::SideChat) {
-            self.right_dock = None;
-        }
-        self.sync_browser_visibility(cx);
+        self.close_surface(Surface::SideChat, window, cx);
         cx.notify();
     }
 
@@ -456,7 +453,7 @@ impl Workspace {
         let open = self
             .open
             .as_ref()
-            .filter(|_| self.right_dock == Some(RightDockTab::SideChat))?;
+            .filter(|_| self.surface() == Some(Surface::SideChat))?;
         let palette = theme::palette(cx);
         let chat = self.side_chats.get(&open.thread.id);
         let busy = chat.is_some_and(|chat| chat.busy);
@@ -493,7 +490,9 @@ impl Workspace {
                         .icon(IconName::Trash)
                         .accessibility_label("End side chat")
                         .tooltip("End this side chat")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_side_chat(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.close_side_chat(window, cx)),
+                        ),
                 )
             });
 
@@ -551,7 +550,10 @@ impl Workspace {
                                             SharedString::from(format!("side-answer-{ix}")),
                                             text.clone(),
                                         )
-                                        .selectable(true),
+                                        .selectable(true)
+                                        .on_link_click(
+                                            crate::links::on_click(Workspace::link_opener(cx)),
+                                        ),
                                     )
                                     .into_any_element(),
                                 SideEntry::Note(text) => div()

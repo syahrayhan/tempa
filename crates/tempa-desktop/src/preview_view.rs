@@ -24,6 +24,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -53,6 +54,8 @@ pub enum PreviewEvent {
     Close,
     /// Insert `@path` into the composer (relative to the root when inside it).
     MentionFile(String),
+    /// Another file was picked in the view itself.
+    Picked(PathBuf),
 }
 
 /// How a file is previewed.
@@ -205,6 +208,8 @@ pub struct PreviewView {
     kind: PreviewKind,
     content: Content,
     file_size: Option<u64>,
+    /// When the file on show had last changed.
+    modified: Option<SystemTime>,
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
     mermaid_source: bool,
@@ -238,6 +243,7 @@ impl PreviewView {
             kind: PreviewKind::Code,
             content: Content::Loading,
             file_size: None,
+            modified: None,
             markdown_source: false,
             mermaid_source: false,
             zoom: None,
@@ -265,6 +271,7 @@ impl PreviewView {
             kind: loaded.kind,
             content: loaded.body,
             file_size: Some(loaded.size),
+            modified: None,
             markdown_source: true,
             mermaid_source: false,
             zoom: None,
@@ -338,6 +345,11 @@ impl PreviewView {
         }
     }
 
+    pub(crate) fn file_name(&self) -> Option<SharedString> {
+        let name = self.path.as_ref()?.file_name()?;
+        Some(name.to_string_lossy().into_owned().into())
+    }
+
     /// Previews `path` (relative paths resolve against the root). The file is read on
     /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -360,9 +372,12 @@ impl PreviewView {
         self.revision += 1;
         let revision = self.revision;
         self._load_task = cx.spawn(async move |this, cx| {
-            let (size, content) = cx.background_spawn(async move { load(&path, kind) }).await;
+            let (modified, (size, content)) = cx
+                .background_spawn(async move { (modified(&path), load(&path, kind)) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
+                    this.modified = modified;
                     this.file_size = Some(size);
                     this.content = content;
                     cx.notify();
@@ -370,6 +385,26 @@ impl PreviewView {
             });
         });
         cx.notify();
+    }
+
+    /// Reads the file again if it changed on disk since it was read.
+    pub(crate) fn reload_if_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let revision = self.revision;
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let now = cx.background_spawn(async move { modified(&file) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that is still running gets the new text by itself.
+                let read = !matches!(this.content, Content::Loading);
+                if this.revision == revision && read && this.modified != now {
+                    this.open_file(path, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,7 +421,10 @@ impl PreviewView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.open_file(path, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.open_file(path.clone(), cx);
+                cx.emit(PreviewEvent::Picked(path));
+            });
         })
         .detach();
     }
@@ -1177,6 +1215,12 @@ fn human_size(bytes: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// Reads `path` for `kind`; returns the file size and what to show.
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
 fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
     let size = match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => meta.len(),
@@ -1747,6 +1791,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_changed_file_is_read_again(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.txt");
+        std::fs::write(&path, "one").unwrap();
+        let (root, file) = (folder.path().to_path_buf(), path.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        cx.run_until_parked();
+        std::fs::write(&path, "one two").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.file_size, Some(3));
+                view.reload_if_changed(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.file_size, Some(7));
+                let revision = view.revision;
+                view.reload_if_changed(cx);
+                assert_eq!(view.revision, revision);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn files_open_html_as_an_inert_native_document(cx: &mut gpui_kit::TestAppContext) {
         use crate::workspace::Workspace;
         use gpui_kit::{base::Root, size, test::TestWindowExt as _};
@@ -1787,7 +1865,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.html", cx);
             window.click("file-preview", cx);
         })
@@ -1828,6 +1908,10 @@ mod tests {
             }
             assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.md", cx);
             window.click("file-preview", cx);
         })
@@ -1879,7 +1963,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.csv", cx);
             window.click("file-preview", cx);
         })
@@ -1890,6 +1976,10 @@ mod tests {
             assert!(window.find("preview-data-table").visible());
             assert!(window.try_find("preview-external").is_none());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.ipynb", cx);
             window.click("file-preview", cx);
         })
@@ -1959,7 +2049,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.svg", cx);
             window.click("file-preview", cx);
         })
@@ -1970,6 +2062,10 @@ mod tests {
             assert!(window.find("preview-zoom-fit").visible());
             assert!(window.try_find("preview-external").is_none());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.zip", cx);
             window.click("file-preview", cx);
         })
@@ -2031,7 +2127,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-flow.mmd", cx);
             window.click("file-preview", cx);
         })
@@ -2057,6 +2155,10 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-sequence.mmd", cx);
             window.click("file-preview", cx);
         })
@@ -2077,6 +2179,10 @@ mod tests {
             assert!(request.bounds().origin.y < note.bounds().origin.y);
             assert!(note.bounds().origin.y < reply.bounds().origin.y);
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-messages.mermaid", cx);
             window.click("file-preview", cx);
         })

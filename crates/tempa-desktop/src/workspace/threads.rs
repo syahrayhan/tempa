@@ -96,6 +96,7 @@ impl Workspace {
                             );
                         }
                         this.open_thread(&thread.id, window, cx);
+                        this.land_moving_draft(window, cx);
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
@@ -108,7 +109,10 @@ impl Workspace {
                         this.composer
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
-                    Err(error) => this.fail(context, error),
+                    Err(error) => {
+                        this.moving_draft = None;
+                        this.fail(context, error)
+                    }
                 }
                 cx.notify();
             });
@@ -182,6 +186,17 @@ impl Workspace {
     }
 
     pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder_with(None, window, cx);
+    }
+
+    /// Asks for a folder and starts a chat there, with the unsent message of
+    /// the chat `draft` when one is named.
+    pub(super) fn open_folder_with(
+        &mut self,
+        draft: Option<ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -196,6 +211,10 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.creating {
+                    return;
+                }
+                this.moving_draft = draft;
                 this.create_chat(
                     "Couldn't open the folder",
                     move |engine| Ok(engine.add_project(&path)?.id),
@@ -617,6 +636,7 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
+        self.drop_right_panels(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         if self.project_scope.as_ref() == Some(&project_id) {
@@ -685,6 +705,7 @@ impl Workspace {
                     Ok(()) => {
                         this.thread_removed(&thread_id, window, cx);
                         if delete {
+                            this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
                         } else if let Some(before) = before {
