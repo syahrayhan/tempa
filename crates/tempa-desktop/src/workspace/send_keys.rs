@@ -1,5 +1,6 @@
 //! The send keys beyond plain sending. In a new chat they send and open the
-//! next empty draft; while the agent works they steer.
+//! next empty draft; in an idle chat they send and open the next chat of the
+//! sidebar; while the agent works they steer.
 
 use super::*;
 
@@ -47,7 +48,7 @@ impl Workspace {
         if open.items.is_empty() {
             self.send_in_background(window, cx);
         } else {
-            self.send(window, cx);
+            self.send_and_go_to_next(window, cx);
         }
     }
 
@@ -72,6 +73,29 @@ impl Workspace {
         if self.send(window, cx) && !self.creating {
             self.carried_pick = Some(pick);
             self.new_chat_isolated(&project, isolation, window, cx);
+        }
+    }
+
+    /// Sends, then opens the chat listed after this one; after the last, a new one.
+    fn send_and_go_to_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        // Read before sending, which can move this chat in the list.
+        let visible = self.visible_threads();
+        let next = visible
+            .iter()
+            .position(|id| *id == open.thread.id)
+            .and_then(|ix| visible.get(ix + 1))
+            .cloned();
+        if !self.send(window, cx) {
+            return;
+        }
+        match next {
+            Some(next) => {
+                self.open_thread(&next, window, cx);
+                self.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            }
+            None => self.new_chat(window, cx),
         }
     }
 }

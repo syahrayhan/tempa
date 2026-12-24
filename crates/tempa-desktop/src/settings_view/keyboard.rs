@@ -389,7 +389,7 @@ impl SettingsView {
 
 /// The composer's own send keys. They follow Settings → Send shortcut and
 /// cannot be recorded here.
-fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 2] {
+fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 3] {
     let main = keybindings::primary_label();
     let modifier_sends = send == SendShortcut::CmdEnter;
     let chord = if modifier_sends {
@@ -406,6 +406,11 @@ fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 2
         (
             "composer.sendBackground",
             "Composer: Start in Background",
+            chord.clone(),
+        ),
+        (
+            "composer.sendAndNextThread",
+            "Composer: Send and Go to Next Thread",
             chord,
         ),
     ]
