@@ -89,6 +89,15 @@ pub(super) struct Page {
     declined: HashSet<UsageProvider>,
 }
 
+impl Page {
+    /// Drops the totals, and the answer of a scan still running.
+    pub(super) fn forget(&mut self) {
+        self.generation += 1;
+        self.loading = false;
+        self.data = None;
+    }
+}
+
 /// How much of the agent's colour each further model of it keeps.
 const SHADES: [f32; CHART_MODELS] = [1., 0.68, 0.48, 0.34, 0.24];
 
@@ -262,9 +271,7 @@ impl Workspace {
         self.settings.usage = usage;
         if revoked {
             // Also discards a scan still running.
-            overview.page.generation += 1;
-            overview.page.loading = false;
-            overview.page.data = None;
+            overview.page.forget();
             self.forget_refused_limits();
         }
         cx.notify();

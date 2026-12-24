@@ -444,21 +444,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine_with_history(dir.path());
         std::fs::remove_file(engine.data_dir().join(HISTORY_FILE)).unwrap();
-        let row = crate::EnvVar {
-            name: "CLAUDE_CONFIG_DIR".into(),
-            value: dir.path().join("claude").display().to_string(),
-            ..Default::default()
+        let records = |folder: &str| {
+            let row = crate::EnvVar {
+                name: "CLAUDE_CONFIG_DIR".into(),
+                value: dir.path().join(folder).display().to_string(),
+                ..Default::default()
+            };
+            engine
+                .update_settings(|settings| {
+                    settings
+                        .provider_env
+                        .insert("claude-code".into(), vec![row]);
+                    settings.usage.access.insert("claude-code".into(), true);
+                    settings.usage.retention_days = 0;
+                })
+                .unwrap();
+            engine.scan_usage().unwrap().records.len()
         };
-        engine
-            .update_settings(|settings| {
-                settings
-                    .provider_env
-                    .insert("claude-code".into(), vec![row]);
-                settings.usage.access.insert("claude-code".into(), true);
-                settings.usage.retention_days = 0;
-            })
-            .unwrap();
-        assert_eq!(engine.scan_usage().unwrap().records.len(), 1);
+        assert_eq!(records("claude"), 1);
+        // Another login's folder: the first one's history is kept, not counted.
+        assert_eq!(records("other"), 0);
+        assert!(keeps(&engine));
+        assert_eq!(records("claude"), 1);
+        // What a deleted file held still counts.
+        std::fs::remove_file(dir.path().join("claude/projects/p/a.jsonl")).unwrap();
+        assert_eq!(records("claude"), 1);
     }
 
     #[test]

@@ -641,9 +641,9 @@ impl Workspace {
         self.transcript_scroll.remeasure();
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
-        let before = std::mem::replace(&mut self.settings, settings);
+        self.settings = settings;
         self.settings.usage = usage;
-        self.provider_env_changed(&before, cx);
+        self.provider_env_changed(cx);
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.

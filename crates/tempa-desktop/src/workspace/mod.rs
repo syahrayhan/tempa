@@ -1005,7 +1005,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
-            usage_overview: Default::default(),
+            usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,

@@ -528,6 +528,8 @@ pub struct SettingsView {
     show_quick_auth: bool,
     show_overrides: bool,
     show_add_custom_provider: bool,
+    /// A new provider being saved.
+    adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -776,6 +778,7 @@ impl SettingsView {
             show_quick_auth: false,
             show_overrides: false,
             show_add_custom_provider: false,
+            adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
             show_unavailable_agents: false,

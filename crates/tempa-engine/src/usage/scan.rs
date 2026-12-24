@@ -578,7 +578,9 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
 }
 
 /// Updates the history at `history` from `sources` and returns every kept
-/// record of those agents. Records of a deleted file stay until they age out.
+/// record of those agents. Records of a deleted file stay until they age out;
+/// a file that is there but in no folder of `sources` is another login's and
+/// is not counted.
 /// `allowed` is asked before each file and again before anything is saved: a
 /// refusal stops that agent's reading and removes what was kept of it.
 pub(super) fn scan(
@@ -657,7 +659,16 @@ pub(super) fn scan(
         // An empty entry still saves reading its file again.
         present || !file.records.is_empty() || !file.tail.is_empty() || !file.broken.is_empty()
     });
-    let records = dedupe(cache.files.values(), cutoff);
+    let current = |path: &Path, provider| {
+        let mut roots = sources
+            .iter()
+            .filter(|source| source.provider == provider)
+            .flat_map(|source| &source.roots);
+        roots.any(|root| path.starts_with(root)) || !path.is_file()
+    };
+    let counted = cache.files.iter();
+    let counted = counted.filter(|(path, file)| current(path, file.provider));
+    let records = dedupe(counted.map(|(_, file)| file), cutoff);
     write(history, &cache)?;
     Ok((records, report))
 }

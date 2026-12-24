@@ -527,6 +527,7 @@ impl Engine {
                     dir: Some(&dir),
                     mode: tempa_acp::AuthMode::OfficialCli
                 },
+                &[],
                 Duration::from_secs(8)
             ),
             tempa_acp::AuthStatus::SignedIn { .. }
@@ -666,6 +667,7 @@ impl Engine {
                 dir: Some(&dir),
                 mode: tempa_acp::AuthMode::OfficialCli,
             },
+            &[],
         )
         .map_err(|e| Error::io("signing out the isolated provider account", e))?;
         self.remove_account_with_fallback(provider, id, Some(preferred))

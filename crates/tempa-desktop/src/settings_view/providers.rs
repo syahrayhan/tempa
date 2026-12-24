@@ -102,12 +102,38 @@ fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) ->
     }
 }
 
+/// What the user set for the agent, which its terminal login runs with; a Tempa
+/// account gets none of it. Blocks: the Keychain may ask first.
+fn login_vars(
+    engine: &tempa_engine::Engine,
+    target: &AuthTarget,
+) -> Result<Vec<(String, String)>, &'static str> {
+    if target.account.is_some() {
+        return Ok(Vec::new());
+    }
+    engine
+        .provider_env(&target.provider)
+        .map_err(|_| "the variables set for this agent can't be read")
+}
+
 /// Resolves the CLI and asks it for the status of `target`'s account. Blocks:
 /// run it off the UI thread.
-fn probe(preset: &AgentPreset, binary_override: Option<&str>, target: &AuthTarget) -> AuthProbe {
+fn probe(
+    engine: &tempa_engine::Engine,
+    preset: &AgentPreset,
+    binary_override: Option<&str>,
+    target: &AuthTarget,
+) -> AuthProbe {
     let cli = resolve_program(cli_program(preset, binary_override));
     let status = match &cli {
-        Some(cli) => tempa_acp::status(&preset.id, cli, &target.profile(), STATUS_TIMEOUT),
+        Some(cli) => match login_vars(engine, target) {
+            Ok(vars) => {
+                tempa_acp::status(&preset.id, cli, &target.profile(), &vars, STATUS_TIMEOUT)
+            }
+            Err(reason) => AuthStatus::Unknown {
+                reason: reason.to_owned(),
+            },
+        },
         None => AuthStatus::Unknown {
             reason: "the CLI is not installed".to_owned(),
         },
@@ -263,28 +289,41 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
-        match self.engine.add_custom_provider(provider) {
-            Ok(_) => {
-                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
-                self.refresh_agents();
-                for input in [
-                    self.new_label.clone(),
-                    self.new_program.clone(),
-                    self.new_model.clone(),
-                ] {
-                    clear_input(&input, window, cx);
+        // Off the UI thread: it waits for the Keychain when that is busy.
+        let engine = self.engine.clone();
+        self.adding_provider = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.add_custom_provider(provider) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.adding_provider = None;
+                match result {
+                    Ok(_) => this.custom_provider_added(window, cx),
+                    Err(error) => {
+                        this.notice = Some(format!("Couldn't save provider: {error}").into());
+                    }
                 }
-                self.new_args
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.notice = None;
-                self.show_add_custom_provider = false;
-                cx.emit(SettingsEvent::ProvidersChanged);
-            }
-            Err(error) => {
-                self.notice = Some(format!("Couldn't save provider: {error}").into());
-            }
-        }
+                cx.notify();
+            });
+        }));
         cx.notify();
+    }
+
+    fn custom_provider_added(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_providers = self.engine.custom_providers().unwrap_or_default();
+        self.refresh_agents();
+        for input in [
+            self.new_label.clone(),
+            self.new_program.clone(),
+            self.new_model.clone(),
+        ] {
+            clear_input(&input, window, cx);
+        }
+        self.new_args
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.notice = None;
+        self.show_add_custom_provider = false;
+        cx.emit(SettingsEvent::ProvidersChanged);
     }
 
     fn remove_custom_provider(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -434,7 +473,7 @@ impl SettingsView {
     }
 
     /// Re-reads the account status of every account of provider `id`.
-    fn probe_provider(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn probe_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         if is_managed_provider(id) {
             // Also resolves the CLI, which "Add account" needs before any
             // account exists.
@@ -527,7 +566,7 @@ impl SettingsView {
                                 },
                             };
                         };
-                        let result = probe(&preset, None, &target);
+                        let result = probe(&engine, &preset, None, &target);
                         let _ = engine.record_supported_account_status(
                             &account.provider_id,
                             &account.id,
@@ -535,7 +574,7 @@ impl SettingsView {
                         );
                         result
                     } else {
-                        probe(&preset, binary.as_deref(), &target)
+                        probe(&engine, &preset, binary.as_deref(), &target)
                     }
                 })
                 .await;
@@ -650,9 +689,37 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         match login_command(&target.provider, cli, &target.profile()) {
-            Some(command) => self.open_cli_terminal(target, command, window, cx),
+            Some(command) => self.open_login_terminal(target, command, window, cx),
             None => self.notice = Some("This provider has no CLI sign-in.".into()),
         }
+    }
+
+    /// Opens `command` with the variables of the login it is for, so it acts on
+    /// the account whose status is shown.
+    fn open_login_terminal(
+        &mut self,
+        target: AuthTarget,
+        command: CliCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target.account.is_some() || !self.settings.provider_env.contains_key(&target.provider) {
+            return self.open_cli_terminal(target, command, window, cx);
+        }
+        let (engine, job) = (self.engine.clone(), target.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let vars = cx
+                .background_spawn(async move { login_vars(&engine, &job) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match vars {
+                Ok(vars) => this.open_cli_terminal(target, command.with_vars(&vars), window, cx),
+                Err(reason) => {
+                    this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Makes `account` the one new connections of its provider run on.
@@ -710,7 +777,7 @@ impl SettingsView {
                         Ok(())
                     } else {
                         match &cli {
-                            Some(cli) => logout(&job.provider, cli, &job.profile()),
+                            Some(cli) => logout(&job.provider, cli, &job.profile(), &[]),
                             None => Err(std::io::Error::new(
                                 std::io::ErrorKind::NotFound,
                                 "the CLI was not found",
@@ -965,10 +1032,14 @@ impl SettingsView {
         emit_acted(Some(&target.provider), cx);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
+        let engine = self.engine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let (job, job_cli) = (target.clone(), cli.clone());
             let result = cx
-                .background_spawn(async move { logout(&job.provider, &job_cli, &job.profile()) })
+                .background_spawn(async move {
+                    let vars = login_vars(&engine, &job).map_err(std::io::Error::other)?;
+                    logout(&job.provider, &job_cli, &job.profile(), &vars)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.signing_out.remove(&remove_key);
@@ -983,7 +1054,7 @@ impl SettingsView {
                     Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
                         match logout_command(&target.provider, &cli, &target.profile()) {
                             Some(command) => {
-                                this.open_cli_terminal(target.clone(), command, window, cx)
+                                this.open_login_terminal(target.clone(), command, window, cx)
                             }
                             None => this.notice = Some("This provider has no sign-out.".into()),
                         }
@@ -2138,6 +2209,7 @@ impl SettingsView {
                                             .primary()
                                             .small()
                                             .label("Add")
+                                            .disabled(self.adding_provider.is_some())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_custom_provider(window, cx)
                                             })),
@@ -2385,13 +2457,16 @@ mod tests {
                     s.set_value("--profile\nmy work\nacp\n", window, cx)
                 });
                 this.add_custom_provider(window, cx);
-                assert_eq!(
-                    this.custom_providers[0].args,
-                    ["--profile", "my work", "acp"]
-                );
             });
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            assert_eq!(
+                view.read(app).custom_providers[0].args,
+                ["--profile", "my work", "acp"]
+            );
+        });
     }
 
     #[test]

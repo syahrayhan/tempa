@@ -5,7 +5,7 @@ use super::*;
 use crate::settings_view::{AccountStatus, VerifiedCodex, extract_email};
 use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
 use tempa_acp::{AccountQuotaSnapshot, AuthStatus};
-use tempa_engine::{ProviderUsage, UsageAmount, UsageProvider, limits_cli};
+use tempa_engine::{EnvVar, ProviderUsage, UsageAmount, UsageProvider, limits_cli};
 use time::OffsetDateTime;
 
 const STALE_AFTER: i64 = 300;
@@ -27,11 +27,20 @@ pub(super) struct UsageOverview {
     epochs: HashMap<Option<String>, u64>,
     /// What each sign-in's last probe found, to tell a real change.
     sign_ins: HashMap<String, AuthStatus>,
+    /// The agents' variables that what is shown was read with.
+    env: std::collections::BTreeMap<String, Vec<EnvVar>>,
     #[cfg(test)]
     reads: usize,
 }
 
 impl UsageOverview {
+    pub(super) fn new(settings: &AppSettings) -> Self {
+        Self {
+            env: settings.provider_env.clone(),
+            ..Self::default()
+        }
+    }
+
     fn epoch(&self, provider: &str) -> u64 {
         [None, Some(provider.to_owned())]
             .iter()
@@ -595,16 +604,30 @@ impl Workspace {
         }
     }
 
-    /// The variables set for an agent can name another sign-in: the limits
-    /// shown may not be of the one its chats use now.
-    pub(super) fn provider_env_changed(&mut self, before: &AppSettings, cx: &mut Context<Self>) {
-        for provider in UsageProvider::ALL.map(UsageProvider::id) {
-            if before.provider_env.get(provider) != self.settings.provider_env.get(provider) {
-                self.replace_limits(provider, cx);
-                if provider == "codex" {
-                    self.read_wanted_codex(cx);
-                }
+    /// The variables set for an agent can name another sign-in: the limits and
+    /// totals shown may not be of the one its chats use now. Compares with what
+    /// was used, as other changes can bring new settings in unnoticed.
+    pub(super) fn provider_env_changed(&mut self, cx: &mut Context<Self>) {
+        let now = self.settings.provider_env.clone();
+        let before = std::mem::replace(&mut self.usage_overview.env, now);
+        let changed: Vec<&str> = UsageProvider::ALL
+            .map(UsageProvider::id)
+            .into_iter()
+            .filter(|id| before.get(*id) != self.settings.provider_env.get(*id))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for provider in changed {
+            self.replace_limits(provider, cx);
+            if provider == "codex" {
+                self.read_wanted_codex(cx);
             }
+        }
+        // Also discards a scan still running.
+        self.usage_overview.page.forget();
+        if self.panel == Panel::Usage {
+            self.load_usage(cx);
         }
     }
 
@@ -1121,7 +1144,11 @@ mod tests {
                 settings
                     .provider_env
                     .insert("claude-code".into(), vec![folder]);
+                // Another change can bring the new variables in first.
+                this.settings = settings.clone();
+                this.usage_overview.page.data = Some(Err("old totals".into()));
                 this.apply_settings(settings, cx);
+                assert!(this.usage_overview.page.data.is_none());
                 assert!(!this.usage_overview.readings.contains_key(&key));
                 assert!(this.usage_overview.readings.contains_key(&other));
             });
