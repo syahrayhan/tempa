@@ -29,6 +29,8 @@ pub(crate) struct RowStatus {
     pub(crate) color: gpui_kit::Hsla,
 }
 
+type OpenTerminal = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What a row can show of a chat.
 #[derive(Clone, Default)]
 pub(crate) struct ChatRow {
@@ -51,7 +53,7 @@ pub(crate) struct ChatRow {
     /// Nothing in it asks for the user, so it steps back behind the others.
     pub(crate) recedes: bool,
     /// Shows its running terminal.
-    pub(crate) open_terminal: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub(crate) open_terminal: Option<OpenTerminal>,
 }
 
 impl ChatRow {
@@ -426,7 +428,7 @@ fn status_label(status: &RowStatus) -> AnyElement {
         .text_xs()
         .font_medium()
         .text_color(status.color)
-        .child(Icon::new(status.icon.clone()).size(px(14.)))
+        .child(Icon::new(status.icon).size(px(14.)))
         .child(status.label.clone())
         .into_any_element()
 }

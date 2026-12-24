@@ -756,7 +756,7 @@ fn sample(title: usize, status: usize, branch: Option<usize>, age: &str, cx: &Ap
         title: TITLES[title].into(),
         project: projects[title % projects.len()].into(),
         branch: branch.map(|branch| BRANCHES[branch].into()),
-        worktree: title % 2 == 0,
+        worktree: title.is_multiple_of(2),
         terminals: usize::from(status == 0),
         subagents: if status == 0 { title % 3 } else { 0 },
         provider: Some(["claude-code", "codex"][title % 2].into()),
