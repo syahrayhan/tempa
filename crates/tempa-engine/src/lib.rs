@@ -54,6 +54,7 @@ mod multitask;
 mod permission_rules;
 mod preview;
 mod project_defaults;
+mod project_meta;
 mod projects;
 mod provider_usage;
 mod recorder;
@@ -117,6 +118,7 @@ pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
+pub use project_meta::ProjectMeta;
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};

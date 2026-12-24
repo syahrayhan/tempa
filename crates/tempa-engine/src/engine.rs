@@ -344,6 +344,8 @@ impl Engine {
             .into_iter()
             .find(|p| p.root_path == root_path)
         {
+            // Adding the folder again brings an archived project back.
+            self.set_project_archived(&existing.id, false)?;
             return Ok(existing);
         }
         let name = root
@@ -370,6 +372,7 @@ impl Engine {
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         if self.inner.store.delete_project(project_id)? {
+            self.forget_project_meta(project_id)?;
             Ok(())
         } else {
             Err(Error::not_found("project", project_id))

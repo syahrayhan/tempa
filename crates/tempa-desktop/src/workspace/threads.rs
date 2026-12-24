@@ -178,7 +178,10 @@ impl Workspace {
             .open
             .as_ref()
             .map(|open| open.project.id.clone())
-            .or_else(|| self.projects.first().map(|entry| entry.project.id.clone()));
+            .or_else(|| {
+                let mut listed = self.projects.iter().filter(|entry| !entry.meta.archived);
+                listed.next().map(|entry| entry.project.id.clone())
+            });
         match project_id {
             Some(project_id) => self.new_thread(&project_id, window, cx),
             None => self.open_folder(window, cx),

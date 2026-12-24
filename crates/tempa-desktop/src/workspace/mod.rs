@@ -140,6 +140,7 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
+    meta: tempa_engine::ProjectMeta,
 }
 
 /// Which pane is currently active in the unified right inspector dock.
@@ -600,6 +601,7 @@ mod needs_you;
 mod open_in;
 mod panels;
 mod plan;
+mod project_actions;
 mod project_defaults;
 mod queue;
 mod references;
@@ -649,6 +651,7 @@ struct ProjectKey {
     name: String,
     created_at: i64,
     last_used: i64,
+    meta: tempa_engine::ProjectMeta,
 }
 
 impl Workspace {
@@ -1044,13 +1047,17 @@ impl Workspace {
                     .map(|project| {
                         let threads = self.engine.threads(&project.id).unwrap_or_default();
                         let repos = self.engine.linked_repos(&project.id).unwrap_or_default();
+                        let meta = self.engine.project_meta(&project.id).unwrap_or_default();
                         ProjectEntry {
                             project,
                             threads,
                             repos,
+                            meta,
                         }
                     })
                     .collect();
+                // Pinned projects come first in every picker.
+                self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
                 if self.panel == Panel::Board {
                     self.refresh_board_failures();

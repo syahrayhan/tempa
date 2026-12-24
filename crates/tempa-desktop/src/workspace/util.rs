@@ -333,6 +333,8 @@ pub(super) fn project_order(keys: &[ProjectKey], order: ProjectOrder) -> Vec<usi
         ProjectOrder::Name => ix.sort_by(|&a, &b| keys[a].name.cmp(&keys[b].name)),
         ProjectOrder::Recent => ix.sort_by_key(|&i| std::cmp::Reverse(keys[i].last_used)),
     }
+    // Pinned folders stay above the others and archived ones go below.
+    ix.sort_by_key(|&i| (keys[i].meta.archived, !keys[i].meta.pinned));
     ix
 }
 
@@ -1357,11 +1359,15 @@ mod tests {
             name: name.into(),
             created_at,
             last_used,
+            meta: Default::default(),
         };
-        let keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
+        let mut keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
         assert_eq!(project_order(&keys, ProjectOrder::Oldest), [0, 2, 1]);
         assert_eq!(project_order(&keys, ProjectOrder::Name), [1, 0, 2]);
         assert_eq!(project_order(&keys, ProjectOrder::Recent), [2, 0, 1]);
+        keys[2].meta.archived = true;
+        keys[1].meta.pinned = true;
+        assert_eq!(project_order(&keys, ProjectOrder::Oldest), [1, 0, 2]);
     }
 
     #[test]

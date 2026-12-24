@@ -100,6 +100,7 @@ impl Workspace {
         let mut picks: Vec<Pick> = self
             .projects
             .iter()
+            .filter(|entry| !entry.meta.archived || entry.project.id == open.project.id)
             .map(|entry| Pick {
                 project: Some(entry.project.id.clone()),
                 name: entry.project.name.clone().into(),

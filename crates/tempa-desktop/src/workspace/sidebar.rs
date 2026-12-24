@@ -381,6 +381,7 @@ impl Workspace {
                     .map(|thread| thread.updated_at)
                     .max()
                     .unwrap_or(entry.project.created_at),
+                meta: entry.meta.clone(),
             })
             .collect();
         for ix in project_order(&keys, self.settings.project_order) {
@@ -394,7 +395,8 @@ impl Workspace {
                 .project_scope
                 .as_ref()
                 .is_some_and(|scope| *scope != entry.project.id);
-            if hidden || (searching && chats.is_empty()) {
+            // An archived project keeps a folder only for its active chats.
+            if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
                 continue;
             }
             let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
@@ -588,10 +590,16 @@ impl Workspace {
     /// Search, then the project filter, "add project" and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.entity().downgrade();
-        let projects: Vec<(Project, Vec<tempa_engine::LinkedRepo>)> = self
+        let projects: Vec<_> = self
             .projects
             .iter()
-            .map(|entry| (entry.project.clone(), entry.repos.clone()))
+            .map(|entry| {
+                (
+                    entry.project.clone(),
+                    entry.repos.clone(),
+                    entry.meta.clone(),
+                )
+            })
             .collect();
         let scope = self.project_scope.clone();
         let scoped = scope.is_some();
@@ -643,7 +651,8 @@ impl Workspace {
                                         .on_click(pick(None)),
                                 )
                                 .separator();
-                            let menu = projects.iter().fold(menu, |menu, (project, _)| {
+                            let listed = projects.iter().filter(|(_, _, meta)| !meta.archived);
+                            let menu = listed.fold(menu, |menu, (project, ..)| {
                                 menu.item(
                                     PopupMenuItem::new(project.name.clone())
                                         .checked(scope.as_ref() == Some(&project.id))
@@ -656,17 +665,17 @@ impl Workspace {
                                 window,
                                 cx,
                                 move |menu, window, cx| {
-                                    projects.iter().fold(menu, |menu, (project, repos)| {
+                                    projects.iter().fold(menu, |menu, (project, repos, meta)| {
                                         let (owner, item) = (owner.clone(), project.clone());
-                                        let repos = repos.clone();
-                                        menu.submenu(
-                                            project.name.clone(),
-                                            window,
-                                            cx,
-                                            move |menu, _, _| {
-                                                Self::project_menu(menu, &owner, &item, &repos)
-                                            },
-                                        )
+                                        let (repos, meta) = (repos.clone(), meta.clone());
+                                        let label = if meta.archived {
+                                            format!("{} (archived)", project.name)
+                                        } else {
+                                            project.name.clone()
+                                        };
+                                        menu.submenu(label, window, cx, move |menu, _, _| {
+                                            Self::project_menu(menu, &owner, &item, &repos, &meta)
+                                        })
                                     })
                                 },
                             )
@@ -1218,6 +1227,7 @@ impl Workspace {
         let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
         let (menu_project, context_project) = (project.clone(), project.clone());
         let (menu_repos, context_repos) = (entry.repos.clone(), entry.repos.clone());
+        let (menu_meta, context_meta) = (entry.meta.clone(), entry.meta.clone());
         let (menu_owner, context_owner) = (owner.clone(), owner);
         h_flex()
             .h(px(36.))
@@ -1267,7 +1277,13 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground),
                 )
                 .context_menu(move |menu, _, _| {
-                    Self::project_menu(menu, &context_owner, &context_project, &context_repos)
+                    Self::project_menu(
+                        menu,
+                        &context_owner,
+                        &context_project,
+                        &context_repos,
+                        &context_meta,
+                    )
                 }),
             )
             .child(
@@ -1291,7 +1307,13 @@ impl Workspace {
                     .accessibility_label("Project menu")
                     .tooltip("Project menu")
                     .dropdown_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &menu_owner, &menu_project, &menu_repos)
+                        Self::project_menu(
+                            menu,
+                            &menu_owner,
+                            &menu_project,
+                            &menu_repos,
+                            &menu_meta,
+                        )
                     }),
             )
             .into_any_element()
@@ -1303,6 +1325,7 @@ impl Workspace {
         owner: &WeakEntity<Self>,
         project: &Project,
         repos: &[tempa_engine::LinkedRepo],
+        meta: &tempa_engine::ProjectMeta,
     ) -> PopupMenu {
         let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
         let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
@@ -1363,6 +1386,7 @@ impl Workspace {
                 }),
             )
         });
+        let menu = Self::project_meta_menu(menu.separator(), owner, &project.id, meta);
         menu.separator()
             .item(
                 context_menu::command(REVEAL_LABEL)
