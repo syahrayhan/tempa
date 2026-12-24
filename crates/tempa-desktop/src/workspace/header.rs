@@ -233,10 +233,25 @@ impl Workspace {
                 .into_any_element();
         };
         if self.renaming_thread.as_ref() == Some(&open.thread.id) && self.renaming_in_header {
-            return div()
+            return h_flex()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&self.rename_input).small().px_2())
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    icon_button("header-rename-cancel", IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
                 .into_any_element();
         }
         let owner = cx.entity().downgrade();
@@ -290,8 +305,7 @@ impl Workspace {
                     .on_click(
                         cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                             if event.click_count() == 2 {
-                                this.start_rename(rename_id.clone(), window, cx);
-                                this.renaming_in_header = true;
+                                this.start_rename(rename_id.clone(), true, window, cx);
                             }
                         }),
                     )
@@ -307,7 +321,13 @@ impl Workspace {
                             .dropdown_menu(move |menu, _, _| {
                                 let menu =
                                     Self::open_chat_menu(menu, &owner, changes, compare_open);
-                                Self::thread_menu(menu.separator(), &owner, &menu_thread, flags)
+                                Self::thread_menu(
+                                    menu.separator(),
+                                    &owner,
+                                    &menu_thread,
+                                    flags,
+                                    true,
+                                )
                             }),
                     ),
             )

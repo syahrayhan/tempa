@@ -601,6 +601,8 @@ impl AppSettings {
         if self.theme_preset == "tempa-forge" {
             let new = Self::default();
             self.theme_preset = new.theme_preset;
+            // The old theme was dark only, so a saved light choice never showed.
+            self.dark_mode = true;
             // Sizes the user chose stay; only the old defaults move.
             if self.font_size == 13 {
                 self.font_size = new.font_size;
@@ -1215,11 +1217,14 @@ mod tests {
             font_size: 13,
             mono_font_size: 14,
             chat_width: 760,
+            // The old theme had no light look, so this never showed.
+            dark_mode: false,
             ..AppSettings::default()
         };
         engine.save_settings(&old).unwrap();
         let read = engine.settings().unwrap();
         assert_eq!(read.theme_preset, "tempa");
+        assert!(read.dark_mode);
         assert_eq!(
             (read.font_size, read.mono_font_size, read.chat_width),
             (16, 14, 736)
