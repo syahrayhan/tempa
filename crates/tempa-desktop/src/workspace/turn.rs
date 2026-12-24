@@ -88,7 +88,9 @@ impl Workspace {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.current_draft(cx);
+        let mut draft = self.current_draft(cx);
+        // A comment still being typed stays in its box.
+        draft.boxes.clear();
         if (draft.text.trim().is_empty() && draft.comments.is_empty())
             || self.preparing_open()
             || !self.check_reply_draft(&draft, cx)

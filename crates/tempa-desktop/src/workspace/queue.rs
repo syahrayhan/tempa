@@ -186,7 +186,8 @@ impl Workspace {
     /// The composer's Steer: stops the running turn and sends the composer's
     /// words as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.current_draft(cx);
+        let mut draft = self.current_draft(cx);
+        draft.boxes.clear();
         if !self.check_reply_draft(&draft, cx) {
             return;
         }

@@ -34,7 +34,7 @@ impl Workspace {
         review.update(cx, |review, cx| {
             review.set_repositories(repositories, cx);
             review.set_git_busy(self.git_busy.clone(), cx);
-            review.set_pending_comments(self.review_comments.clone(), cx);
+            review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
         });
         let subscription = cx.subscribe_in(
@@ -392,7 +392,7 @@ impl Workspace {
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
         view.update(cx, |view, cx| {
-            view.set_pending_comments(self.review_comments.clone(), cx)
+            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx)
         });
         let subscription = cx.subscribe_in(
             &view,
@@ -597,7 +597,7 @@ impl Workspace {
             // Enabling recovery includes text already parked in other chats.
             if self.settings.recover_composer_drafts {
                 for (id, draft) in &self.drafts {
-                    self.persist_composer_draft(id, draft.text.clone(), draft.reply.as_ref());
+                    self.persist_composer_draft(id, draft);
                 }
             }
         }

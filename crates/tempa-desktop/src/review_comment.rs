@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Styled as _, Subscription, Window, div,
 };
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tempa_git::{DiffLineKind, Hunk};
 
 use crate::motion::Button;
@@ -24,16 +25,131 @@ pub(crate) type PendingComments = Entity<Vec<ReviewComment>>;
 /// What every comment placeholder says.
 pub(crate) const PLACEHOLDER: &str = "Add a comment\u{2026}";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The box a comment is being typed in. It belongs to the chat, not to the view that
+/// shows it, so switching views or chats never loses or moves the text.
+pub(crate) struct CommentBox {
+    /// The lines the box was opened on, as they read then; `None` while it is closed.
+    pub anchor: Option<ReviewComment>,
+    pub input: Entity<InputState>,
+    comments: PendingComments,
+    _subscription: Subscription,
+}
+
+impl CommentBox {
+    pub(crate) fn new(
+        comments: PendingComments,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        cx.new(|cx| Self {
+            anchor: None,
+            _subscription: cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::PressEnter { .. } => this.submit(cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                }
+            }),
+            input,
+            comments,
+        })
+    }
+
+    /// Opens the box on `anchor`. Text already typed in an open box moves with it.
+    pub(crate) fn open(
+        &mut self,
+        anchor: ReviewComment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reopened = self.anchor.is_none();
+        self.anchor = Some(anchor);
+        self.input.update(cx, |state, cx| {
+            if reopened {
+                state.set_value("", window, cx);
+            }
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Adds the comment, quoting the lines as they read when the box opened.
+    pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let Some(comment) = self
+            .anchor
+            .clone()
+            .and_then(|anchor| anchor.with_text(&text))
+        else {
+            return;
+        };
+        self.anchor = None;
+        self.comments.update(cx, |list, cx| {
+            list.push(comment);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.anchor = None;
+        cx.notify();
+    }
+
+    /// The open box with what is typed in it, to keep with the chat's draft.
+    pub(crate) fn draft(&self, cx: &App) -> Option<ReviewComment> {
+        let mut draft = self.anchor.clone()?;
+        draft.text = self.input.read(cx).value().to_string();
+        (!draft.text.is_empty()).then_some(draft)
+    }
+
+    /// Shows another chat's box, or none.
+    pub(crate) fn set_draft(
+        &mut self,
+        draft: Option<ReviewComment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = draft.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        self.input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.anchor = draft;
+        cx.notify();
+    }
+}
+
+/// `DiffSide` has no serde support: `true` is the new side.
+fn save_side<S: Serializer>(side: &Option<DiffSide>, serializer: S) -> Result<S::Ok, S::Error> {
+    side.map(|side| side == DiffSide::Modified)
+        .serialize(serializer)
+}
+
+fn load_side<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<DiffSide>, D::Error> {
+    Ok(Option::<bool>::deserialize(deserializer)?.map(|modified| {
+        if modified {
+            DiffSide::Modified
+        } else {
+            DiffSide::Original
+        }
+    }))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReviewComment {
+    /// Unique within this run, so a restored comment gets a new one.
+    #[serde(skip, default = "next_id")]
     pub id: u64,
     /// Where the lines were read, for example `commit:<sha>` or `file:<path>`.
     pub section_id: String,
     pub section_title: String,
+    /// The repository's name in a project that has more than one.
+    pub repository: Option<String>,
     /// Repository-relative path.
     pub path: String,
     /// The side and number of the last selected line, under which the comment shows. A comment
     /// on a file has no side.
+    #[serde(serialize_with = "save_side", deserialize_with = "load_side")]
     pub side: Option<DiffSide>,
     pub last_line: usize,
     /// Zero-based, within the file's diff rows or the file's lines.
@@ -52,6 +168,7 @@ fn next_id() -> u64 {
 
 impl ReviewComment {
     /// A comment on lines `first..=last` (one-based) of a file's text.
+    #[cfg(test)]
     pub(crate) fn on_file(
         path: &str,
         content: &str,
@@ -59,13 +176,14 @@ impl ReviewComment {
         last: usize,
         text: &str,
     ) -> Option<Self> {
+        Self::file_anchor(path, content, first, last).with_text(text)
+    }
+
+    /// The comment on those lines before anything is typed.
+    pub(crate) fn file_anchor(path: &str, content: &str, first: usize, last: usize) -> Self {
         let lines: Vec<&str> = content.split('\n').collect();
         let first = first.clamp(1, lines.len());
         let last = last.clamp(first, lines.len());
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
         let name = Path::new(path)
             .file_name()
             .map_or(path.into(), |name| name.to_string_lossy());
@@ -74,10 +192,11 @@ impl ReviewComment {
             Some((_, extension)) if !extension.is_empty() => extension.to_string(),
             _ => "text".to_string(),
         };
-        Some(Self {
+        Self {
             id: next_id(),
             section_id: format!("file:{path}"),
             section_title: "File comment".to_string(),
+            repository: None,
             path: path.to_string(),
             side: None,
             last_line: last,
@@ -89,17 +208,39 @@ impl ReviewComment {
                 format!("L{first} to L{last}")
             },
             fence_language,
-            quote: lines[first - 1..last]
-                .iter()
-                .map(|line| line.trim_end_matches('\r'))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            text: text.to_string(),
-        })
+            quote: file_quote(&lines[first - 1..last]),
+            text: String::new(),
+        }
+    }
+
+    /// The finished comment, or `None` when nothing was typed.
+    pub(crate) fn with_text(mut self, text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        self.text = text.to_string();
+        Some(self)
+    }
+
+    /// Whether `content` still has the quoted lines where the comment was made.
+    pub(crate) fn matches_file(&self, content: &str) -> bool {
+        let lines: Vec<&str> = content.split('\n').collect();
+        lines
+            .get(self.start_index..=self.end_index)
+            .is_some_and(|lines| file_quote(lines) == self.quote)
+    }
+
+    /// [`Self::matches_file`] for a comment on a diff.
+    pub(crate) fn matches_diff(&self, hunks: &[Hunk]) -> bool {
+        diff_rows(hunks)
+            .get(self.start_index..=self.end_index)
+            .is_some_and(|rows| excerpt(rows) == self.quote)
     }
 
     /// A comment on the diff lines of `range`, quoting them from the file's `hunks`. `None`
     /// when the range is not in the diff or the text is blank.
+    #[cfg(test)]
     pub(crate) fn on_diff(
         section_id: String,
         section_title: String,
@@ -107,10 +248,16 @@ impl ReviewComment {
         range: &DiffLineRange,
         text: &str,
     ) -> Option<Self> {
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
+        Self::diff_anchor(section_id, section_title, hunks, range)?.with_text(text)
+    }
+
+    /// The comment on those rows before anything is typed.
+    pub(crate) fn diff_anchor(
+        section_id: String,
+        section_title: String,
+        hunks: &[Hunk],
+        range: &DiffLineRange,
+    ) -> Option<Self> {
         let rows = diff_rows(hunks);
         let find = |side: DiffSide, line: usize| {
             rows.iter().position(|row| match side {
@@ -131,6 +278,7 @@ impl ReviewComment {
             id: next_id(),
             section_id,
             section_title,
+            repository: None,
             path: range.path().to_string(),
             side: Some(side),
             last_line,
@@ -139,7 +287,7 @@ impl ReviewComment {
             range_label: range_label(selected),
             fence_language: "diff".to_string(),
             quote: excerpt(selected),
-            text: text.to_string(),
+            text: String::new(),
         })
     }
 
@@ -157,8 +305,13 @@ impl ReviewComment {
             .max()
             .unwrap_or(0);
         let fence = "`".repeat(3.max(longest + 1));
+        let repository = self
+            .repository
+            .as_ref()
+            .map(|name| format!(" repository=\"{}\"", attribute(name)))
+            .unwrap_or_default();
         format!(
-            "<review_comment sectionId=\"{}\" sectionTitle=\"{}\" filePath=\"{}\" \
+            "<review_comment sectionId=\"{}\" sectionTitle=\"{}\"{repository} filePath=\"{}\" \
              startIndex=\"{}\" endIndex=\"{}\" rangeLabel=\"{}\">\n{}\n{fence}{}\n{}\n{fence}\n\
              </review_comment>",
             attribute(&self.section_id),
@@ -172,6 +325,14 @@ impl ReviewComment {
             self.quote,
         )
     }
+}
+
+fn file_quote(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `prompt` followed by one block per comment, so they all go in one message.

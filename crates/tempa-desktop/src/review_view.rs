@@ -7,6 +7,7 @@
 //! so a slow answer can never overwrite a newer selection or a newer refresh.
 
 use crate::motion::Button;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
     button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
-    diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState},
+    diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState},
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
@@ -36,7 +37,7 @@ use gpui_kit::{
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
-use crate::review_comment::{PLACEHOLDER, PendingComments};
+use crate::review_comment::{CommentBox, PendingComments};
 use crate::theme::{self, Palette};
 use crate::working_copy::save_pending;
 
@@ -228,9 +229,12 @@ pub struct ReviewView {
     /// The unsent comments, shared with the composer.
     comments: PendingComments,
     comments_observer: Subscription,
-    /// The lines the comment box is open under.
-    commenting: Option<DiffLineRange>,
+    /// The box a comment is typed in, shared with the owner.
+    comment_box: Entity<CommentBox>,
     comment_input: Entity<InputState>,
+    box_observer: Subscription,
+    /// Whether the diff has the open box's lines, by the box's id.
+    box_checked: Cell<Option<(u64, bool)>>,
     /// Filter box above the changed-files list.
     filter_input: Entity<InputState>,
     /// Lower-cased, trimmed text of `filter_input`.
@@ -279,7 +283,9 @@ impl ReviewView {
         let commit_message = cx.new(|cx| InputState::new(window, cx).placeholder("Commit message"));
         let comments: PendingComments = cx.new(|_| Vec::new());
         let comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
-        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        let comment_box = CommentBox::new(comments.clone(), window, cx);
+        let comment_input = comment_box.read(cx).input.clone();
+        let box_observer = cx.observe(&comment_box, |_, _, cx| cx.notify());
         let filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
         let git_busy: GitBusy = cx.new(|_| HashSet::new());
@@ -294,15 +300,6 @@ impl ReviewView {
                     if matches!(event, InputEvent::Change) {
                         this.filter_query = state.read(cx).value().trim().to_lowercase();
                         cx.notify();
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &comment_input,
-                window,
-                |this, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.submit_comment(cx);
                     }
                 },
             ),
@@ -349,8 +346,10 @@ impl ReviewView {
             git_busy_observer,
             comments,
             comments_observer,
-            commenting: None,
+            comment_box,
             comment_input,
+            box_observer,
+            box_checked: Cell::default(),
             filter_input,
             filter_query: String::new(),
             hide_tests: false,
@@ -395,7 +394,6 @@ impl ReviewView {
         self.committing = false;
         self.commit_status = None;
         self.push_failed = false;
-        self.commenting = None;
         self.reset_editor();
         self._git_task = Task::ready(());
         self.load_changes(cx);
@@ -536,7 +534,6 @@ impl ReviewView {
             return;
         }
         self.scope = scope;
-        self.commenting = None;
         self.reset_editor();
         self.phase = Phase::Loading;
         self.changes = Arc::default();
@@ -649,6 +646,7 @@ impl ReviewView {
                         // Installing resets the viewport, so an unchanged patch stays put.
                         if self.patch != read.patch {
                             self.patch = read.patch;
+                            self.box_checked.set(None);
                             self.diff
                                 .update(cx, |state, cx| state.set_files(diff.files, cx));
                             self.apply_folds(cx);
@@ -683,6 +681,7 @@ impl ReviewView {
         self.diff.update(cx, |state, cx| state.set_files([], cx));
         self.hunks = Arc::default();
         self.patch.clear();
+        self.box_checked.set(None);
         self.diff_error = None;
     }
 
@@ -2064,6 +2063,7 @@ impl Render for ReviewView {
             .when_some(self.render_compare_strip(cx), |this, strip| {
                 this.child(strip)
             })
+            .children(self.render_detached_box(cx))
             .child(div().flex_1().min_h_0().child(body))
             .when(
                 // A running step keeps its Cancel button on screen and a finished one
@@ -2577,7 +2577,7 @@ fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::component::diff::DiffSide;
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 
     #[gpui_kit::test]
     fn compound_review_mode_keeps_pointer_and_keyboard_selection(
@@ -2745,7 +2745,7 @@ mod tests {
             assert_eq!(comments[0].chip_label(), "a.txt +1 to +2");
             assert_eq!(comments[0].section_id, "branch");
             assert_eq!(comments[0].quote, "@@ -0,0 +1,2 @@\n+one\n+two");
-            assert!(review.commenting.is_none());
+            assert!(review.comment_box.read(cx).anchor.is_none());
         });
     }
 
@@ -3134,6 +3134,77 @@ index 444..0000000
         cx.update_window(window, |_, w, app| {
             w.render_frame(app);
             assert!(w.try_find("review-push").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_open_comment_box_keeps_its_quote_when_the_diff_changes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "one\nTWO\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        let comment_on = |line, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |review, cx| {
+                    let range = DiffLineRange::new("a.txt", DiffSide::Modified, line, line);
+                    review.start_comment(range, w, cx);
+                });
+            })
+            .unwrap();
+        };
+        view.update(cx, |review, cx| review.select_path("a.txt", cx));
+        comment_on(2, cx);
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            w.input("Why", app);
+        })
+        .unwrap();
+        // Moving the box to another line keeps what was typed.
+        comment_on(1, cx);
+        comment_on(2, cx);
+        std::fs::write(repo.path().join("a.txt"), "one\nother\n").unwrap();
+        view.update(cx, |review, cx| review.refresh(cx));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            assert!(w.try_find("review-comment-detached").is_some());
+            w.click("review-comment-add", app);
+        })
+        .unwrap();
+        view.read_with(cx, |review, cx| {
+            let comments = review.comments.read(cx);
+            assert_eq!(comments[0].text, "Why");
+            assert!(comments[0].quote.ends_with("+TWO"), "{}", comments[0].quote);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_comment_names_its_repository(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                let other = PathBuf::from("/elsewhere");
+                let repositories = vec![
+                    ("app".into(), repo.path().to_path_buf()),
+                    ("lib".into(), other),
+                ];
+                review.set_repositories(repositories, cx);
+                let range = DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1);
+                review.start_comment(range, w, cx);
+                review
+                    .comment_input
+                    .update(cx, |input, cx| input.set_value("Why?", w, cx));
+                review.submit_comment(cx);
+                let comments = review.comments.read(cx).clone();
+                assert_eq!(comments[0].section_id, "app:uncommitted");
+                let prompt = crate::review_comment::with_comments(String::new(), &comments);
+                assert!(prompt.contains("repository=\"app\""), "{prompt}");
+            });
         })
         .unwrap();
     }

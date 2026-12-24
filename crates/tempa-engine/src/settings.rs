@@ -1359,6 +1359,7 @@ mod tests {
                 &crate::SavedComposerDraft {
                     text: "Not history".into(),
                     reply: None,
+                    ..Default::default()
                 },
             )
             .unwrap();

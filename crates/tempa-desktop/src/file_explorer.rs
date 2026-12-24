@@ -2,7 +2,7 @@
 //! selected file. The owner decides what to do with `MentionFile` and `Close`.
 
 use crate::motion::Button;
-use crate::review_comment::{PLACEHOLDER, PendingComments};
+use crate::review_comment::{CommentBox, PendingComments};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read as _;
@@ -115,9 +115,10 @@ pub struct FileExplorerView {
     /// The unsent comments, shared with the composer.
     comments: PendingComments,
     comments_observer: Subscription,
-    /// The file and lines the comment box is open on.
-    commenting: Option<(String, usize, usize)>,
+    /// The box a comment is typed in, shared with the owner.
+    comment_box: Entity<CommentBox>,
     comment_input: Entity<InputState>,
+    box_observer: Subscription,
     _open_editor: Task<()>,
     /// Inline input row (new file, new folder, rename): visibility, mode, input, and the last
     /// validation or IO error.
@@ -146,19 +147,12 @@ impl FileExplorerView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let new_file_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("path/to/new_file.rs"));
-        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
         let comments: PendingComments = cx.new(|_| Vec::new());
+        let comment_box = CommentBox::new(comments.clone(), window, cx);
+        let comment_input = comment_box.read(cx).input.clone();
+        let box_observer = cx.observe(&comment_box, |_, _, cx| cx.notify());
         let comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
         let subscriptions = vec![
-            cx.subscribe_in(
-                &comment_input,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.submit_comment(window, cx);
-                    }
-                },
-            ),
             cx.subscribe_in(&filter, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = state.read(cx).value().to_string();
@@ -196,8 +190,9 @@ impl FileExplorerView {
             closing: None,
             comments,
             comments_observer,
-            commenting: None,
+            comment_box,
             comment_input,
+            box_observer,
             _open_editor: Task::ready(()),
             show_new_file: false,
             input_mode: InputMode::Create(CreateKind::File),
@@ -227,7 +222,6 @@ impl FileExplorerView {
         self.matches.clear();
         self.selected = None;
         self.preview = None;
-        self.commenting = None;
         self.preview_revision += 1;
         self._preview_task = Task::ready(());
         self.reload(cx);
@@ -767,8 +761,9 @@ impl FileExplorerView {
                     .children(lines.iter().enumerate().map(|(i, line)| {
                         let number = i + 1;
                         let path = rel.to_string();
-                        let selected = self.commenting.as_ref().is_some_and(|(at, first, last)| {
-                            at == rel && (*first..=*last).contains(&number)
+                        let selected = self.open_box(cx).is_some_and(|anchor| {
+                            anchor.path == rel
+                                && (anchor.start_index..=anchor.end_index).contains(&i)
                         });
                         let row = h_flex()
                             .gap_3()
@@ -1046,6 +1041,7 @@ impl Render for FileExplorerView {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
+            .children(self.render_detached_box(cx))
             .when(self.show_new_file, |this| {
                 let label = match self.input_mode {
                     InputMode::Rename(_) => "Rename",
@@ -1438,7 +1434,7 @@ mod tests {
             assert_eq!(comments.len(), 1);
             assert_eq!(comments[0].chip_label(), "a.rs L2 to L3");
             assert_eq!(comments[0].quote, "two\nthree");
-            assert!(files.commenting.is_none());
+            assert!(files.comment_box.read(cx).anchor.is_none());
         });
     }
 

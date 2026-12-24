@@ -2,21 +2,40 @@
 //! in the editor and press Comment.
 
 use super::*;
-use crate::review_comment::{PendingComments, ReviewComment, new_box, saved_box};
+use crate::review_comment::{CommentBox, PendingComments, ReviewComment, new_box, saved_box};
+use gpui_kit::App;
+use gpui_kit::base::TestSupportExt as _;
 
 impl FileExplorerView {
-    /// Shares the owner's list of unsent comments.
+    /// Shares the owner's list of unsent comments and the box one is typed in.
     pub(crate) fn set_pending_comments(
         &mut self,
         comments: PendingComments,
+        comment_box: Entity<CommentBox>,
         cx: &mut Context<Self>,
     ) {
         self.comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
+        self.box_observer = cx.observe(&comment_box, |_, _, cx| cx.notify());
         self.comments = comments;
+        self.comment_input = comment_box.read(cx).input.clone();
+        self.comment_box = comment_box;
         cx.notify();
     }
 
-    /// Opens the comment box for lines `first..=last` of `rel`.
+    /// The text of `rel` as shown: the editor's, or else the preview's.
+    fn shown_content(&self, rel: &str, cx: &App) -> Option<String> {
+        if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
+            return Some(editor.read(cx).input.read(cx).text().to_string());
+        }
+        match &self.preview {
+            Some(Preview::Text { lines, .. }) if self.selected.as_deref() == Some(rel) => {
+                Some(lines.join("\n"))
+            }
+            _ => None,
+        }
+    }
+
+    /// Opens the comment box for lines `first..=last` of `rel`, quoting them as they are now.
     pub(super) fn start_comment(
         &mut self,
         rel: &str,
@@ -25,11 +44,69 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commenting = Some((rel.to_string(), first.min(last), first.max(last)));
-        self.comment_input.update(cx, |state, cx| {
-            state.focus(window, cx);
-        });
+        let Some(content) = self.shown_content(rel, cx) else {
+            return;
+        };
+        let anchor = ReviewComment::file_anchor(rel, &content, first.min(last), first.max(last));
+        self.comment_box
+            .update(cx, |comment_box, cx| comment_box.open(anchor, window, cx));
         cx.notify();
+    }
+
+    /// The open box, when it was opened on a file.
+    pub(super) fn open_box<'a>(&self, cx: &'a App) -> Option<&'a ReviewComment> {
+        let anchor = self.comment_box.read(cx).anchor.as_ref()?;
+        anchor.side.is_none().then_some(anchor)
+    }
+
+    /// Whether the open box's file is on screen with its lines as they were.
+    fn box_in_view(&self, cx: &App) -> bool {
+        self.open_box(cx).is_some_and(|anchor| {
+            self.selected.as_ref() == Some(&anchor.path)
+                && self
+                    .shown_content(&anchor.path, cx)
+                    .is_some_and(|content| anchor.matches_file(&content))
+        })
+    }
+
+    /// The box whose file or lines are not shown, so its text stays in sight.
+    pub(super) fn render_detached_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let anchor = self.open_box(cx)?;
+        if self.box_in_view(cx) {
+            return None;
+        }
+        let note = format!(
+            "The lines you were commenting on are not shown as they were ({} {}). \
+             Your comment is kept.",
+            anchor.path, anchor.range_label
+        );
+        Some(
+            v_flex()
+                .id("review-comment-detached")
+                .test_support()
+                .flex_none()
+                .px_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(note),
+                )
+                .child(self.new_box(cx))
+                .into_any_element(),
+        )
+    }
+
+    fn new_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        new_box(
+            &self.comment_input,
+            cx.listener(|this, _, _, cx| {
+                this.comment_box
+                    .update(cx, |comment_box, cx| comment_box.cancel(cx));
+            }),
+            cx.listener(|this, _, window, cx| this.submit_comment(window, cx)),
+            cx,
+        )
     }
 
     /// A click on a line number; with Shift it stretches the open selection to that line.
@@ -41,10 +118,11 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (first, last) = match &self.commenting {
-            Some((path, first, last)) if extend && path == rel => {
-                (line.min(*first), line.max(*last))
-            }
+        let (first, last) = match self.open_box(cx) {
+            Some(anchor) if extend && anchor.path == rel => (
+                line.min(anchor.start_index + 1),
+                line.max(anchor.end_index + 1),
+            ),
             _ => (line, line),
         };
         self.start_comment(rel, first, last, window, cx);
@@ -68,26 +146,9 @@ impl FileExplorerView {
         self.start_comment(rel, first, last.max(first), window, cx);
     }
 
-    pub(super) fn submit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((rel, first, last)) = &self.commenting else {
-            return;
-        };
-        let content = match (self.editors.get(&self.key(rel)), &self.preview) {
-            (Some((editor, _)), _) => editor.read(cx).input.read(cx).text().to_string(),
-            (None, Some(Preview::Text { lines, .. })) => lines.join("\n"),
-            _ => return,
-        };
-        let text = self.comment_input.read(cx).value().to_string();
-        let Some(comment) = ReviewComment::on_file(rel, &content, *first, *last, &text) else {
-            return;
-        };
-        self.commenting = None;
-        self.comment_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        self.comments.update(cx, |list, cx| {
-            list.push(comment);
-            cx.notify();
-        });
+    pub(super) fn submit_comment(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.comment_box
+            .update(cx, |comment_box, cx| comment_box.submit(cx));
         cx.notify();
     }
 
@@ -125,20 +186,12 @@ impl FileExplorerView {
                 )
             })
             .collect();
-        let open = self
-            .commenting
-            .as_ref()
-            .is_some_and(|(path, _, last)| path == rel && line.is_none_or(|line| *last == line));
+        let open = self.box_in_view(cx)
+            && self
+                .open_box(cx)
+                .is_some_and(|anchor| line.is_none_or(|line| anchor.last_line == line));
         if open {
-            boxes.push(new_box(
-                &self.comment_input,
-                cx.listener(|this, _, _, cx| {
-                    this.commenting = None;
-                    cx.notify();
-                }),
-                cx.listener(|this, _, window, cx| this.submit_comment(window, cx)),
-                cx,
-            ));
+            boxes.push(self.new_box(cx));
         }
         boxes
     }

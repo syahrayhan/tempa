@@ -1,6 +1,7 @@
 //! Typed text outlives the view it was typed in.
 
 use super::*;
+use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
 
 pub(super) struct Chats {
@@ -120,4 +121,67 @@ fn a_conflicted_edit_survives_a_new_review_and_a_chat_switch(cx: &mut TestAppCon
         .unwrap();
         cx.run_until_parked();
     }
+}
+
+#[gpui_kit::test]
+fn typed_and_added_comments_stay_with_their_chat_and_survive_a_restart(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let settings = AppSettings {
+        recover_composer_drafts: true,
+        ..chats.engine.settings().unwrap()
+    };
+    chats.engine.save_settings(&settings).unwrap();
+    let (window, ws) = open_workspace(&chats, cx);
+    let range = || DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            ws.open_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            let review = ws.review.as_ref().unwrap().0.clone();
+            for _ in 0..2 {
+                review.update(cx, |review, cx| review.start_comment(range(), window, cx));
+                ws.diff_box.update(cx, |comment_box, cx| {
+                    comment_box
+                        .input
+                        .update(cx, |input, cx| input.set_value("Half typed", window, cx));
+                    cx.notify();
+                });
+            }
+            ws.diff_box
+                .update(cx, |comment_box, cx| comment_box.submit(cx));
+            review.update(cx, |review, cx| review.start_comment(range(), window, cx));
+            ws.diff_box.update(cx, |comment_box, cx| {
+                comment_box
+                    .input
+                    .update(cx, |input, cx| input.set_value("Still typing", window, cx));
+            });
+            ws.open_thread(&chats.b, window, cx);
+            assert!(ws.diff_box.read(cx).anchor.is_none(), "nothing leaks to B");
+            assert!(ws.review_comments.read(cx).is_empty());
+            ws.open_thread(&chats.a, window, cx);
+            let draft = ws.current_draft(cx);
+            assert_eq!(draft.comments[0].text, "Half typed");
+            assert_eq!(draft.boxes[0].text, "Still typing");
+            ws.flush_composer_draft(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            let draft = ws.current_draft(cx);
+            assert_eq!(draft.comments[0].text, "Half typed");
+            assert_eq!(draft.boxes[0].text, "Still typing");
+        });
+    })
+    .unwrap();
 }
