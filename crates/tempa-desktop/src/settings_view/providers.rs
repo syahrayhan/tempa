@@ -31,8 +31,8 @@ use tempa_acp::{
     resolve_program,
 };
 use tempa_engine::{
-    AgentChoice, CustomProviderConfig, ProviderAccount, ProviderOverride, is_managed_provider,
-    literal_args, supported_named_provider, supports_accounts,
+    AgentChoice, CustomProviderConfig, ProviderAccount, is_managed_provider, literal_args,
+    supported_named_provider, supports_accounts,
 };
 
 use super::{
@@ -501,23 +501,27 @@ impl SettingsView {
             return;
         };
         self.catch_up(window, cx);
-        let path = read_text(&self.instance.override_path, cx);
-        let extra_args: Vec<String> = read_text(&self.instance.override_args, cx)
+        let typed_path = read_text(&self.instance.override_path, cx);
+        let typed_args = read_text(&self.instance.override_args, cx);
+        let path = (!reset && !typed_path.is_empty()).then_some(typed_path);
+        let extra_args: Vec<String> = typed_args
             .split_whitespace()
+            .filter(|_| !reset)
             .map(str::to_owned)
             .collect();
-        self.settings
-            .provider_overrides
-            .retain(|o| o.provider_id != id);
-        if !reset && (!path.is_empty() || !extra_args.is_empty()) {
-            self.settings.provider_overrides.push(ProviderOverride {
-                provider_id: id.clone(),
-                binary_path: (!path.is_empty()).then_some(path),
-                extra_args,
-            });
-        }
-        if self.try_save_settings(cx) {
-            self.select_override_provider(&id, window, cx);
+        // The settings here change only once it is saved: what failed stays
+        // typed, and unsaved.
+        match self.engine.set_provider_override(&id, path, extra_args) {
+            Ok(saved) => {
+                let all = saved.provider_overrides;
+                self.adopt_saved(|s| s.provider_overrides.clone_from(&all), cx);
+                self.notice = None;
+                self.select_override_provider(&id, window, cx);
+            }
+            Err(error) => {
+                self.status = None;
+                self.notice = Some(format!("Couldn't save settings: {error}").into());
+            }
         }
         self.refresh_agents();
         self.probe_all_auth(cx);

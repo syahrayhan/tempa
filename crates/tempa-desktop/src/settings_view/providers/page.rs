@@ -1122,7 +1122,7 @@ mod tests {
     use gpui_kit::{
         AnyWindowHandle, Entity, TestAppContext, base::Root, size, test::TestWindowExt as _,
     };
-    use tempa_engine::{Engine, EnvVar};
+    use tempa_engine::{Engine, EnvVar, ProviderOverride};
 
     /// The page with a signed-in Codex, an OpenCode that is not installed and
     /// Claude Code with one account.

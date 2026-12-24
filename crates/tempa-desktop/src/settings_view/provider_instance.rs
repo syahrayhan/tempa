@@ -958,6 +958,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_override_that_failed_to_save_stays_unsaved(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        let save = |json: &str| engine.store().set_setting("app_settings", json).unwrap();
+        let good = serde_json::to_string(&engine.settings().unwrap()).unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+                // The write fails.
+                save("not json");
+                this.save_override(false, window, cx);
+                assert!(this.notice.is_some());
+
+                save(&good);
+                this.catch_up(window, cx);
+                assert_eq!(read_text(&this.instance.override_args, cx), "--mine");
+                assert!(this.instance.typed(cx));
+                assert!(this.settings.provider_overrides.is_empty());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_typed_model_id_stays_with_its_provider(cx: &mut gpui_kit::TestAppContext) {
         let (_data, engine, view, window) = on_page("codex", cx);
         cx.update_window(window, |_, window, app| {
