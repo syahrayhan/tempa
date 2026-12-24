@@ -7,7 +7,7 @@
 //! the engine's [`TurnRecorder`].
 
 use crate::motion::{self, Button};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -582,8 +582,8 @@ pub struct Workspace {
     snoozing_row: Option<SharedString>,
     /// That row still drew its snooze button in the last frame.
     snoozing_row_drawn: Cell<bool>,
-    /// Terminals at work per folder when they were last looked at.
-    busy_terminals: HashMap<PathBuf, usize>,
+    /// Terminals at work per folder, as the sidebar's rows last showed them.
+    busy_terminals: RefCell<HashMap<PathBuf, usize>>,
     /// Width of the chat's area at its last layout.
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
@@ -1098,7 +1098,7 @@ impl Workspace {
             hovered_row: None,
             snoozing_row: None,
             snoozing_row_drawn: Cell::default(),
-            busy_terminals: HashMap::new(),
+            busy_terminals: RefCell::default(),
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),

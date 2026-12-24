@@ -75,9 +75,11 @@ impl Areas {
             .rows
             .borrow()
             .iter()
-            // A click leaves the focus behind too, where the pointer is not.
-            .filter(|_| window.last_input_was_keyboard())
             .find(|(_, (handle, _))| handle.contains_focused(window, cx))
+            // A row that was clicked keeps the focus too, but not its buttons.
+            .filter(|(_, (handle, _))| {
+                window.last_input_was_keyboard() || !handle.is_focused(window)
+            })
             .map(|(key, _)| key.clone());
     }
 }
@@ -264,5 +266,30 @@ mod tests {
         assert_eq!(press("tab").1, row(1));
         press("shift-tab");
         assert!(press("f2").2, "F2 renames the focused chat");
+    }
+
+    #[gpui_kit::test]
+    fn a_nudge_of_the_mouse_keeps_the_focused_button_of_a_row_on_show(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        for key in ["f6", "tab"] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.hover(SharedString::from(format!("thread-{}", ids[1])), app);
+            window.render_frame(app);
+            window.render_frame(app);
+            assert!(!window.last_input_was_keyboard());
+            let row = SharedString::from(format!("thread-{}", ids[0]));
+            assert_eq!(owner.read(app).areas.keyboard_row, Some(row.clone()));
+            let button = SharedString::from(format!("snooze-{row}"));
+            assert!(window.try_find(button).is_some());
+        })
+        .unwrap();
     }
 }

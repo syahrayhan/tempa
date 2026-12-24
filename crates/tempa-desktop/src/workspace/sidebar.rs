@@ -900,15 +900,17 @@ impl Workspace {
 
     /// Redraws the rows when a program in a terminal started or ended: the
     /// shell does not tell.
-    pub(super) fn sync_busy_terminals(&mut self, cx: &mut Context<Self>) {
-        let busy: HashMap<_, _> = self
-            .terminals
-            .iter()
-            .map(|(folder, tabs)| (folder.clone(), count_busy(tabs, cx)))
-            .filter(|(_, count)| *count > 0)
-            .collect();
-        if self.busy_terminals != busy {
-            self.busy_terminals = busy;
+    pub(super) fn sync_busy_terminals(&self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (folder, shown) in self.busy_terminals.borrow_mut().iter_mut() {
+            let busy = self
+                .terminals
+                .get(folder)
+                .map_or(0, |tabs| count_busy(tabs, cx));
+            // Noted for rows out of sight too, or they would redraw for ever.
+            changed |= std::mem::replace(shown, busy) != busy;
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -944,9 +946,13 @@ impl Workspace {
         // shortcut: chats in the project's own folder share its terminals, so
         // only the one on screen shows them; count per chat once terminals
         // belong to a chat.
-        let terminals = folder
-            .and_then(|folder| self.terminals.get(folder))
-            .map_or(0, |tabs| count_busy(tabs, cx));
+        let terminals = folder.map_or(0, |folder| {
+            let tabs = self.terminals.get(folder);
+            let busy = tabs.map_or(0, |tabs| count_busy(tabs, cx));
+            let mut shown = self.busy_terminals.borrow_mut();
+            shown.insert(folder.to_path_buf(), busy);
+            busy
+        });
         let subagents = self
             .projects
             .iter()
@@ -1039,9 +1045,6 @@ impl Workspace {
         let key = thread_key(section, &thread.id);
         let hover_key = row_id("row");
         let snoozing = flags.offers_snooze() && self.snoozing_row.as_ref() == Some(&key);
-        if snoozing {
-            self.snoozing_row_drawn.set(true);
-        }
         let mut row = self.chat_row((thread, project), flags, cx);
         row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
             || snoozing
@@ -1183,6 +1186,9 @@ impl Workspace {
                 )
             })
             .when(flags.offers_snooze(), |this| {
+                if self.snoozing_row.as_ref() == Some(&key) {
+                    self.snoozing_row_drawn.set(true);
+                }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
                         .dropdown_menu(move |menu, _, _| {
@@ -1650,39 +1656,78 @@ mod tests {
 
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
         let row = thread_key("thread", &ids[1]);
-        cx.update_window(window, |_, window, app| {
-            window.hover(row.clone(), app);
-            window.render_frame(app);
-            window.click(SharedString::from(format!("snooze-{row}")), app);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, app| {
-            window.render_frame(app);
-            assert_eq!(owner.read(app).snoozing_row, Some(row.clone()));
-            let ask = |asks: bool, app: &mut App| {
-                owner.update(app, |this, cx| {
-                    let threads = &mut this.projects[0].threads;
-                    let thread = threads.iter_mut().find(|t| t.id == ids[1]).unwrap();
-                    thread.status = if asks {
-                        ThreadStatus::NeedsApproval
-                    } else {
-                        ThreadStatus::Idle
-                    };
-                    cx.notify();
-                });
+        let asks: fn(&mut Workspace, bool) = |this, asks| {
+            let threads = &mut this.projects[0].threads;
+            let thread = threads.iter_mut().find(|t| t.title == "Two").unwrap();
+            thread.status = if asks {
+                ThreadStatus::NeedsApproval
+            } else {
+                ThreadStatus::Idle
             };
-            ask(true, app);
-            window.render_frame(app);
-            window.hover(thread_key("thread", &ids[0]), app);
-            window.render_frame(app);
-            ask(false, app);
-            window.render_frame(app);
-            assert_eq!(owner.read(app).snoozing_row, None);
-            let button = SharedString::from(format!("snooze-{row}"));
-            assert!(window.try_find(button).is_none());
-        })
-        .unwrap();
+        };
+        // Holding Cmd puts the jump keys in the buttons' place.
+        let holds_cmd: fn(&mut Workspace, bool) = |this, held| this.keys.jump_hints = held;
+        for change in [asks, holds_cmd] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.hover(row.clone(), app);
+                window.render_frame(app);
+                window.click(SharedString::from(format!("snooze-{row}")), app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                assert_eq!(owner.read(app).snoozing_row, Some(row.clone()));
+                let set = |on: bool, app: &mut App| {
+                    owner.update(app, |this, cx| {
+                        change(this, on);
+                        cx.notify();
+                    });
+                };
+                set(true, app);
+                window.render_frame(app);
+                window.hover(thread_key("thread", &ids[0]), app);
+                window.render_frame(app);
+                set(false, app);
+                window.render_frame(app);
+                assert_eq!(owner.read(app).snoozing_row, None);
+                let button = SharedString::from(format!("snooze-{row}"));
+                assert!(window.try_find(button).is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn rows_redraw_once_when_their_terminal_mark_is_out_of_date(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| window.render_frame(app))
+            .unwrap();
+        let redraws = std::rc::Rc::new(Cell::new(0));
+        let counted = redraws.clone();
+        let _watch =
+            cx.update(|app| app.observe(&owner, move |_, _| counted.set(counted.get() + 1)));
+        let sync = |stale: bool| {
+            cx.update(|app| {
+                owner.update(app, |this, cx| {
+                    if stale {
+                        let mut shown = this.busy_terminals.borrow_mut();
+                        *shown.values_mut().next().expect("the open chat's folder") = 1;
+                    }
+                    this.sync_busy_terminals(cx);
+                })
+            });
+            cx.run_until_parked();
+            redraws.replace(0)
+        };
+        assert_eq!(sync(false), 0);
+        assert_eq!(sync(true), 1);
+        assert_eq!(sync(false), 0);
     }
 
     #[gpui_kit::test]
