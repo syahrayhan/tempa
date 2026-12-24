@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- System, Light and Dark appearance, with a separate theme for light and dark, and new palettes: Orchid, Grove, Ocean, Ember and Iris.
+- Theme cards, a theme editor, import of T3 Code and VS Code themes, and JSON export. Custom themes and appearance modes are in the command palette too.
+- A background image behind the conversation, and separate interface, prompt, code and terminal fonts with word wrap.
 - The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.
@@ -42,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
 - Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab first, then the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
@@ -54,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Leaving Settings no longer keeps an unsaved theme on screen; the draft returns when you reopen Appearance.
+- An older single-mode theme no longer undoes your Light or Dark choice at each launch.
+- Error text is readable in every built-in theme.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
 
 ## [0.1.0]

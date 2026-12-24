@@ -42,7 +42,7 @@ pub(crate) fn editor_state<T: 'static>(
     cx.new(|cx| {
         EditorState::new(window, cx)
             .language(language)
-            .soft_wrap(false)
+            .soft_wrap(crate::theme::code_wrap())
             .line_number(true)
             .default_value(text)
     })

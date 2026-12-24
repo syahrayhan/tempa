@@ -186,7 +186,7 @@ impl SettingsView {
                                 this.diagnostics.confirm_clear = false;
                                 cx.notify();
                             }))))))
-            .when_some(self.diagnostics.error.clone(), |body, error| body.child(div().text_sm().text_color(theme::palette(cx).removed).child(error)))
+            .when_some(self.diagnostics.error.clone(), |body, error| body.child(div().text_sm().text_color(cx.theme().danger).child(error)))
             .child(div().id("diagnostics-redacted-preview").border_1().border_color(look.border)
                 .rounded(look.radius).bg(look.surface).p_3().font_family(look.mono.clone())
                 .text_xs().text_color(look.muted)

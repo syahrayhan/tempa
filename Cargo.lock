@@ -7996,6 +7996,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "roxmltree",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

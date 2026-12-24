@@ -341,12 +341,7 @@ impl SettingsView {
                     .child("Esc cancels. Tab moves to Save or Cancel."),
             )
             .when_some(problem, |panel, problem| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme::palette(cx).removed)
-                        .child(problem),
-                )
+                panel.child(div().text_sm().text_color(cx.theme().danger).child(problem))
             })
             .child(
                 h_flex()
