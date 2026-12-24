@@ -179,7 +179,7 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 
 /// Like [`resolve_program`] but never waits for the login shell; see
 /// [`current_path`]. For availability checks on the UI thread.
-pub(crate) fn resolve_program_nowait(program: &str) -> Option<PathBuf> {
+pub fn resolve_program_nowait(program: &str) -> Option<PathBuf> {
     resolve_in(program, &current_path())
 }
 

@@ -56,7 +56,7 @@ smallvec = "1"
 # Apple's read-only accessibility display preference and change notification.
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSImage", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification", "NSOperation", "NSString", "NSURL", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebView", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 

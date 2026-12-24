@@ -485,7 +485,10 @@ impl Workspace {
                 });
                 state.update(cx, |state, cx| state.set_text(&text, cx));
                 open.transcript.note_markdown(row, &state, cx);
-                this.child(inline_media::assistant_markdown(&state, cx))
+                this.child(
+                    inline_media::assistant_markdown(&state, cx)
+                        .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
+                )
             })
             .when(!streaming && !text.is_empty(), |this| {
                 this.child(

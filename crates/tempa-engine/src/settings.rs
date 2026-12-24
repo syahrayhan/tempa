@@ -1,8 +1,10 @@
 //! Persistent application settings, runtime/interaction modes and custom ACP
 //! provider configurations stored in the SQLite `kv` table.
 
+use crate::snooze::SnoozeMark;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use tempa_acp::AgentLaunch;
 use tempa_core::ProjectId;
 
@@ -192,6 +194,39 @@ settings_enum! {
         Balanced => ("balanced", "Balanced"),
         Performance => ("performance", "Performance"),
         BatterySaver => ("battery-saver", "Battery saver"),
+    }
+}
+
+settings_enum! {
+    /// Where links clicked in chat and terminals open.
+    BrowserLinkTarget {
+        #[default]
+        System => ("system", "Your default browser"),
+        App => ("app", "Tempa"),
+    }
+}
+
+settings_enum! {
+    /// What the address bar searches with when the input is not an address.
+    BrowserSearchEngine {
+        #[default]
+        DuckDuckGo => ("duckduckgo", "DuckDuckGo"),
+        Google => ("google", "Google"),
+        Bing => ("bing", "Bing"),
+        Brave => ("brave", "Brave Search"),
+        Kagi => ("kagi", "Kagi"),
+        Ecosia => ("ecosia", "Ecosia"),
+        Custom => ("custom", "Custom"),
+    }
+}
+
+settings_enum! {
+    /// The color scheme the browser pane tells pages to prefer.
+    BrowserAppearance {
+        #[default]
+        System => ("system", "System"),
+        Light => ("light", "Light"),
+        Dark => ("dark", "Dark"),
     }
 }
 
@@ -412,6 +447,40 @@ pub fn merge_settings(
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| current.clone())
 }
 
+impl AppSettings {
+    /// The search URL for the chosen engine, `%s` standing for the query. An
+    /// unusable custom URL falls back to DuckDuckGo.
+    pub fn search_url_template(&self) -> &str {
+        const DUCKDUCKGO: &str = "https://duckduckgo.com/?q=%s";
+        match self.browser_search_engine {
+            BrowserSearchEngine::DuckDuckGo => DUCKDUCKGO,
+            BrowserSearchEngine::Google => "https://www.google.com/search?q=%s",
+            BrowserSearchEngine::Bing => "https://www.bing.com/search?q=%s",
+            BrowserSearchEngine::Brave => "https://search.brave.com/search?q=%s",
+            BrowserSearchEngine::Kagi => "https://kagi.com/search?q=%s",
+            BrowserSearchEngine::Ecosia => "https://www.ecosia.org/search?q=%s",
+            BrowserSearchEngine::Custom => {
+                let custom = self.browser_search_url.trim();
+                if crate::browser::is_search_template(custom) {
+                    custom
+                } else {
+                    DUCKDUCKGO
+                }
+            }
+        }
+    }
+
+    /// The chosen terminal shell, when it names an installed executable. A
+    /// relative path is refused: the terminal would run it from its own folder.
+    pub fn terminal_shell_program(&self) -> Option<PathBuf> {
+        let name = self.terminal_shell.trim();
+        (!name.is_empty())
+            .then(|| tempa_acp::resolve_program_nowait(name))
+            .flatten()
+            .filter(|path| path.is_absolute())
+    }
+}
+
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
 /// falls back to its default, so older saved JSON still loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,6 +489,8 @@ pub struct AppSettings {
     // Appearance
     pub theme_preset: String,
     pub dark_mode: bool,
+    /// Keep `dark_mode` matching the system's light or dark mode.
+    pub follow_system_appearance: bool,
     pub font_size: u16,
     pub mono_font_size: u16,
     /// True forces reduced motion in Tempa only. False follows platform preferences.
@@ -433,6 +504,20 @@ pub struct AppSettings {
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
     pub quit_shortcut: QuitShortcut,
+    /// Executable name or full path of the shell for new terminals, without
+    /// arguments. Blank, or not found, uses the login shell. A project's own
+    /// shell choice wins.
+    pub terminal_shell: String,
+    // Browser
+    /// Page zoom in percent the browser pane starts with.
+    pub browser_zoom: u16,
+    pub browser_appearance: BrowserAppearance,
+    pub browser_link_target: BrowserLinkTarget,
+    pub browser_search_engine: BrowserSearchEngine,
+    /// The template for [`BrowserSearchEngine::Custom`], `%s` standing for
+    /// the query. Kept when another engine is chosen.
+    pub browser_search_url: String,
+    pub browser_viewport: crate::browser::BrowserViewport,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -467,9 +552,19 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
+    /// Where each dragged chat sorts in Active and Settled; see
+    /// [`crate::order_key`]. Others sort by their last change.
+    pub thread_keys: BTreeMap<String, i64>,
+    /// When each snoozed chat wakes.
+    pub snooze_marks: BTreeMap<String, SnoozeMark>,
     /// The last time each chat was settled or un-settled by hand; see
     /// [`is_settled`].
     pub settle_marks: BTreeMap<String, SettleMark>,
+    /// Chats that never settle by themselves.
+    pub keep_active: Vec<String>,
+    /// The merged or closed pull request that last settled each chat, so one
+    /// brought back stays back.
+    pub settled_prs: BTreeMap<String, u64>,
     /// Days without activity after which a chat settles by itself; 0 disables.
     pub auto_settle_days: u32,
     /// Collect running chats in a "Working" section of the sidebar.
@@ -529,6 +624,7 @@ impl Default for AppSettings {
         Self {
             theme_preset: "tempa".to_owned(),
             dark_mode: true,
+            follow_system_appearance: false,
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,
@@ -540,6 +636,13 @@ impl Default for AppSettings {
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
             quit_shortcut: QuitShortcut::default(),
+            terminal_shell: String::new(),
+            browser_zoom: 100,
+            browser_appearance: BrowserAppearance::default(),
+            browser_link_target: BrowserLinkTarget::default(),
+            browser_search_engine: BrowserSearchEngine::default(),
+            browser_search_url: String::new(),
+            browser_viewport: Default::default(),
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
@@ -561,7 +664,11 @@ impl Default for AppSettings {
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
+            thread_keys: BTreeMap::new(),
+            snooze_marks: BTreeMap::new(),
             settle_marks: BTreeMap::new(),
+            keep_active: Vec::new(),
+            settled_prs: BTreeMap::new(),
             auto_settle_days: 7,
             working_section: true,
             project_folders: false,
@@ -755,11 +862,6 @@ impl Engine {
         self.update_settings(|s| toggle(&mut s.pinned_threads, thread_id))
     }
 
-    /// Snoozes `thread_id`, or wakes it when already snoozed.
-    pub fn toggle_snooze_thread(&self, thread_id: &str) -> Result<AppSettings> {
-        self.update_settings(|s| toggle(&mut s.snoozed_threads, thread_id))
-    }
-
     /// Settles each chat, or brings it back to the active list.
     pub fn settle_threads(&self, thread_ids: &[&str], settled: bool) -> Result<AppSettings> {
         let mark = SettleMark {
@@ -772,6 +874,9 @@ impl Engine {
                 if settled {
                     s.pinned_threads.retain(|pinned| pinned != id);
                     s.snoozed_threads.retain(|snoozed| snoozed != id);
+                    s.snooze_marks.remove(*id);
+                    // It loses the place it was dragged to.
+                    s.thread_keys.remove(*id);
                 }
             }
         })
@@ -1567,20 +1672,15 @@ mod tests {
     }
 
     #[test]
-    fn snooze_toggles() {
+    fn snoozing_twice_lists_once_and_waking_removes() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
+        engine.snooze_thread("t1", None).unwrap();
         assert_eq!(
-            engine.toggle_snooze_thread("t1").unwrap().snoozed_threads,
+            engine.snooze_thread("t1", None).unwrap().snoozed_threads,
             ["t1"]
         );
-        assert!(
-            engine
-                .toggle_snooze_thread("t1")
-                .unwrap()
-                .snoozed_threads
-                .is_empty()
-        );
+        assert!(engine.wake_thread("t1").unwrap().snoozed_threads.is_empty());
     }
 
     #[test]
@@ -1638,5 +1738,31 @@ mod tests {
         s.desktop_notifications = false;
         engine.save_settings(&s).unwrap();
         engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_shell_is_used_only_when_it_is_installed() {
+        let with = |name: &str| AppSettings {
+            terminal_shell: name.into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(with("  ").terminal_shell_program(), None);
+        assert_eq!(
+            with(" /bin/sh ").terminal_shell_program(),
+            Some("/bin/sh".into())
+        );
+        assert!(with("sh").terminal_shell_program().is_some());
+        // Arguments are not part of the setting.
+        assert_eq!(with("/bin/sh -c ls").terminal_shell_program(), None);
+        // Relative paths that do exist from here.
+        let here = tempfile::tempdir_in(".").unwrap();
+        std::fs::create_dir(here.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", here.path().join("bin/zsh")).unwrap();
+        let folder = here.path().file_name().unwrap().to_str().unwrap();
+        for relative in [format!("./{folder}/bin/zsh"), format!("{folder}/bin/zsh")] {
+            assert!(std::path::Path::new(&relative).exists());
+            assert_eq!(with(&relative).terminal_shell_program(), None, "{relative}");
+        }
     }
 }

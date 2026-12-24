@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod browser;
 mod diagnostics;
 mod keyboard;
 mod mcp;
@@ -73,6 +74,7 @@ enum SettingsTab {
     General,
     Appearance,
     Providers,
+    Browser,
     Keybindings,
     Workspace,
     Integrations,
@@ -80,11 +82,12 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 7] = [
+    const ALL: [SettingsTab; 8] = [
         Self::General,
         Self::Appearance,
         Self::Providers,
         Self::Workspace,
+        Self::Browser,
         Self::Keybindings,
         Self::Integrations,
         Self::About,
@@ -96,6 +99,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Providers => "Providers",
             Self::Workspace => "Workspace",
+            Self::Browser => "Browser",
             Self::Keybindings => "Keybindings",
             Self::Integrations => "Integrations",
             Self::About => "About",
@@ -114,6 +118,7 @@ impl SettingsTab {
             Self::Workspace => {
                 "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
             }
+            Self::Browser => "Set up the browser pane beside the chat. Changes save as you go.",
             Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
             Self::Integrations => {
                 "Add tools and workflows, or link the issue trackers used by your team."
@@ -128,6 +133,7 @@ impl SettingsTab {
             Self::Appearance => IconName::Palette,
             Self::Providers => IconName::Bot,
             Self::Workspace => IconName::GitBranch,
+            Self::Browser => IconName::Globe,
             Self::Keybindings => IconName::SquareTerminal,
             Self::Integrations => IconName::Plug,
             Self::About => IconName::Info,
@@ -468,6 +474,14 @@ pub struct SettingsView {
     color_text: Entity<InputState>,
     // Threads
     title_instructions: Entity<InputState>,
+    /// "Terminal shell", saved as it is typed.
+    terminal_shell: Entity<InputState>,
+    _terminal_shell_changed: Subscription,
+    /// "Custom search URL", saved as it is typed.
+    browser_search_url: Entity<InputState>,
+    _browser_search_url_changed: Subscription,
+    /// Width and height of a sized default browser viewport.
+    browser_size: crate::browser_view::size_fields::SizeFields,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp: mcp::McpPanel,
@@ -602,6 +616,33 @@ impl SettingsView {
                 }
             },
         );
+        let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
+        let terminal_shell_changed = cx.subscribe_in(
+            &terminal_shell,
+            window,
+            |this, input, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    let shell = read_text(input, cx);
+                    this.set(cx, |s| s.terminal_shell = shell);
+                }
+            },
+        );
+        let browser_search_url = new_input(
+            window,
+            cx,
+            "https://example.com/search?q=%s",
+            &settings.browser_search_url,
+        );
+        let browser_search_url_changed = cx.subscribe_in(
+            &browser_search_url,
+            window,
+            |this, input, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    let url = read_text(input, cx);
+                    this.set(cx, |s| s.browser_search_url = url);
+                }
+            },
+        );
         let title_instructions = new_input(
             window,
             cx,
@@ -695,6 +736,17 @@ impl SettingsView {
             color_accent,
             color_text,
             title_instructions,
+            terminal_shell,
+            _terminal_shell_changed: terminal_shell_changed,
+            browser_search_url,
+            _browser_search_url_changed: browser_search_url_changed,
+            browser_size: crate::browser_view::size_fields::SizeFields::new(
+                window,
+                cx,
+                |this: &mut Self, viewport, cx| {
+                    this.set(cx, |s| s.browser_viewport = viewport);
+                },
+            ),
             permission_rules,
             mcp: mcp::McpPanel::new(window, cx),
             wf_name,
@@ -1075,6 +1127,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let banners = self.render_banners(cx);
+        if let Some(size) = self.settings.browser_viewport.size() {
+            self.browser_size.sync(size, window, cx);
+        }
         if self.sign_in_only {
             return v_flex()
                 .w_full()
@@ -1095,6 +1150,7 @@ impl Render for SettingsView {
                 SettingsTab::Appearance => self.render_appearance_tab(cx),
                 SettingsTab::Providers => self.render_providers_tab(cx),
                 SettingsTab::Workspace => self.render_workspace_tab(cx),
+                SettingsTab::Browser => self.render_browser_tab(cx),
                 SettingsTab::Keybindings => self.render_keybindings_tab(cx),
                 SettingsTab::Integrations => self.render_integrations_tab(cx),
                 SettingsTab::About => self.render_about_tab(cx),

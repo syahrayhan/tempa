@@ -24,7 +24,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     spinner::Spinner,
     text::TextView,
     v_flex,
@@ -61,8 +61,15 @@ use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
+
+pub(crate) use shortcuts::{
+    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
+    FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
+    JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
+    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+};
 
 gpui_kit::actions!(
     tempa,
@@ -196,14 +203,6 @@ impl Live {
     }
 }
 
-/// Starter prompts offered on an empty chat.
-const STARTER_PROMPTS: [(IconName, &str); 4] = [
-    (IconName::FileText, "Explain this codebase architecture"),
-    (IconName::GitBranch, "Review recent git changes & diff"),
-    (IconName::CircleAlert, "Find potential bugs in this project"),
-    (IconName::Play, "Write unit tests for recent code"),
-];
-
 /// A permission decision the agent is waiting for.
 #[derive(Clone)]
 struct Permission {
@@ -249,7 +248,7 @@ struct OpenThread {
     scripts: Option<tempa_engine::WorktreeScripts>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
     Chat,
     Review,
@@ -396,6 +395,10 @@ pub struct Workspace {
     right_dock: Option<RightDockTab>,
     /// The tab the right panel opens on.
     last_dock_tab: RightDockTab,
+    /// Widths of the sidebar, the chat and the right panel.
+    columns: Entity<ResizableState>,
+    /// Heights of the chat and the terminal under it.
+    rows: Entity<ResizableState>,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -451,6 +454,9 @@ pub struct Workspace {
     /// The search box of the model picker, its lower-cased text, and whether
     /// the picker is open.
     model_search: Entity<InputState>,
+    project_picker: render::draft_hero::ProjectPicker,
+    /// The blank chat whose message moves to the one being opened.
+    moving_draft: Option<ThreadId>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -477,6 +483,8 @@ pub struct Workspace {
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
+    keys: shortcuts::KeyState,
+    undo: undo::UndoState,
     settings: AppSettings,
     /// Next run of each scheduled workflow; only ticks while the app is open.
     scheduler: WorkflowScheduler,
@@ -486,6 +494,11 @@ pub struct Workspace {
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
     attachment_origins: composer_attachments::AttachmentOrigins,
+    areas: focus::Areas,
+    /// The window's title as last set.
+    window_title: String,
+    /// The preview of the sidebar chat being dragged, while it lasts.
+    dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -573,6 +586,8 @@ mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod drafts;
+mod drag;
+mod focus;
 mod git;
 mod header;
 mod identity;
@@ -599,8 +614,10 @@ mod rewind;
 mod scripts;
 mod scroll;
 mod ship;
+mod shortcuts;
 mod side_chat;
 mod sidebar;
+mod snooze;
 mod spec;
 mod split;
 mod spotlight;
@@ -608,6 +625,7 @@ mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
+mod undo;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -866,6 +884,8 @@ impl Workspace {
             browser: None,
             right_dock: None,
             last_dock_tab: RightDockTab::Files,
+            columns: cx.new(|_| ResizableState::default()),
+            rows: cx.new(|_| ResizableState::default()),
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
@@ -897,6 +917,8 @@ impl Workspace {
             skills: Default::default(),
             probing_models: HashSet::new(),
             model_search,
+            project_picker: render::draft_hero::ProjectPicker::new(window, cx),
+            moving_draft: None,
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
@@ -918,6 +940,9 @@ impl Workspace {
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
             attachment_origins: Default::default(),
+            areas: focus::Areas::new(cx),
+            window_title: String::new(),
+            dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
@@ -958,6 +983,8 @@ impl Workspace {
             side_chat_input,
             split: None,
             settings,
+            keys: Default::default(),
+            undo: Default::default(),
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
@@ -975,6 +1002,9 @@ impl Workspace {
         this.start_ship_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
+        this.start_shortcuts(window, cx);
+        this.watch_window_title(window, cx);
+        this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
@@ -1060,6 +1090,7 @@ impl Workspace {
         }
         self.thread_providers = providers;
         self.working_since = working;
+        self.drop_working_order();
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,7 +1129,6 @@ impl Workspace {
             .find(|(_, live)| live.thread_id == view.thread.id && live.recorder.is_some());
         let permission = running.and_then(|(_, live)| live.permission());
         let running = running.map(|(key, _)| key.clone());
-        window.set_window_title(&format!("{} — Tempa", view.thread.title));
         self.scroll_anim = None;
         self.deferred_upward_wheel = None;
         self.park_view_position();
@@ -1357,6 +1387,10 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if this.revision != revision {
                     return;
+                }
+                if let (Some(open), Some(pr)) = (&this.open, &pr) {
+                    let (id, number, state) = (open.thread.id.clone(), pr.number, pr.state.clone());
+                    this.settle_for_pr(&id, number, &state);
                 }
                 let mut archive = None;
                 if let Some(open) = &mut this.open {

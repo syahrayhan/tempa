@@ -257,7 +257,11 @@ fn split_row(
                 .w_full()
                 .min_w_0()
                 .text_sm()
-                .child(TextView::markdown(id("message"), text.to_string()).selectable(true))
+                .child(
+                    TextView::markdown(id("message"), text.to_string())
+                        .selectable(true)
+                        .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
+                )
                 .into_any_element()
         }
         ItemKind::Reasoning | ItemKind::HandoffMarker => return None,

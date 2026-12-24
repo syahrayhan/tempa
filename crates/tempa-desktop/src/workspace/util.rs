@@ -965,14 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn starter_prompts_are_unique_and_non_empty() {
-        let mut seen = HashSet::new();
-        for (_, prompt) in &STARTER_PROMPTS {
-            assert!(!prompt.is_empty() && seen.insert(*prompt));
-        }
-    }
-
-    #[test]
     fn utc_offsets_parse_from_date_output() {
         assert_eq!(parse_utc_offset("+0700\n"), Some(25_200));
         assert_eq!(parse_utc_offset("-0530"), Some(-19_800));

@@ -33,6 +33,7 @@
 
 mod accounts;
 mod agent_requests;
+mod browser;
 mod check;
 mod ci_fix;
 mod compare;
@@ -70,7 +71,9 @@ mod settings;
 mod sha256;
 mod ship;
 mod side_chat;
+mod sidebar;
 mod skills;
+mod snooze;
 mod spec;
 mod spotlight;
 mod threads;
@@ -90,6 +93,11 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use browser::{
+    BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
+    ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,
+    step_zoom,
+};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{
@@ -132,13 +140,16 @@ pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
-    AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
-    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
-    SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
-    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
+    CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
+    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, SidebarDensity,
+    StreamingMode, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
+    normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
+pub use sidebar::{Placement, SidebarList, order_key};
+pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};
 pub use spec::{
     SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,
     spec_task_prompt,
