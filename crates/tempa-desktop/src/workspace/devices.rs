@@ -11,7 +11,7 @@ use gpui_kit::base::TestSupportExt as _;
 /// workspace with it, can be long closed when Tempa quits.
 pub fn stop_devices_on_quit(engine: Engine, cx: &mut App) {
     cx.on_app_quit(move |_| {
-        engine.devices().stop();
+        engine.devices().close();
         std::future::ready(())
     })
     .detach();

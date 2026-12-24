@@ -17,8 +17,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,8 @@ pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Shorter: the app waits for it while it quits.
+const QUIT_GRACE: Duration = Duration::from_secs(1);
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 /// Longer than the hub's own waits, so its error arrives first.
 const IOS_BOOT_TIMEOUT: Duration = Duration::from_secs(130);
@@ -111,6 +113,9 @@ pub struct Devices {
     spawned: Mutex<Option<u32>>,
     /// Moves on each [`Devices::stop`], so a start under way gives up.
     stops: AtomicU64,
+    /// The groups a [`Devices::begin_stop`] has not seen end yet.
+    ending: Arc<Mutex<Vec<u32>>>,
+    closed: AtomicBool,
     page: Mutex<Option<u16>>,
 }
 
@@ -127,6 +132,8 @@ impl Devices {
             starting: Mutex::new(()),
             spawned: Mutex::new(None),
             stops: AtomicU64::new(0),
+            ending: Arc::default(),
+            closed: AtomicBool::new(false),
             page: Mutex::new(None),
         }
     }
@@ -186,7 +193,8 @@ impl Devices {
     pub fn start(&self, progress: &dyn Fn(&str)) -> Result<HubAccess, String> {
         let stops = self.stops.load(Ordering::SeqCst);
         let _one = lock(&self.starting);
-        let stopped = || self.stops.load(Ordering::SeqCst) != stops;
+        let stopped =
+            || self.closed.load(Ordering::SeqCst) || self.stops.load(Ordering::SeqCst) != stops;
         if stopped() {
             return Err(OFF.into());
         }
@@ -246,6 +254,9 @@ impl Devices {
         // Its own statement: `access` must not wait for the hub to end.
         let child = lock(&self.hub).take().and_then(|hub| hub.child);
         let record = child.as_ref().map(|child| self.record_path(child.id()));
+        let hub = child.as_ref().map(Child::id);
+        let ending = self.ending.clone();
+        lock(&ending).extend(spawned.into_iter().chain(hub));
         move || {
             if let Some(pid) = spawned {
                 process::signal_group(pid, "KILL");
@@ -256,6 +267,30 @@ impl Devices {
             if let Some(record) = record {
                 let _ = std::fs::remove_file(record);
             }
+            lock(&ending).retain(|pid| Some(*pid) != spawned && Some(*pid) != hub);
+        }
+    }
+
+    /// Ends everything because Tempa quits, also what an earlier stop still
+    /// waits for, within about [`QUIT_GRACE`]. Nothing starts after it.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // Their own stop may not have run yet.
+        for pid in lock(&self.ending).iter() {
+            process::signal_group(*pid, "TERM");
+        }
+        let end = self.begin_stop();
+        if lock(&self.ending).is_empty() {
+            return;
+        }
+        std::thread::spawn(end);
+        let deadline = Instant::now() + QUIT_GRACE;
+        while !lock(&self.ending).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for pid in lock(&self.ending).drain(..) {
+            process::signal_group(pid, "KILL");
+            let _ = std::fs::remove_file(self.record_path(pid));
         }
     }
 
@@ -741,7 +776,7 @@ impl Devices {
 
 impl Drop for Devices {
     fn drop(&mut self) {
-        self.stop();
+        self.close();
     }
 }
 

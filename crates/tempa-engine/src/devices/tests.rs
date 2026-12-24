@@ -542,6 +542,40 @@ fn stopping_does_not_block_those_who_ask_for_the_hub() {
 }
 
 #[test]
+fn quitting_right_after_turning_devices_off_ends_the_hub() {
+    // The background part of the stop is under way, or has not run at all.
+    for under_way in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = hub_fixture(dir.path());
+        std::fs::write(dir.path().join("bin/stubborn"), "").unwrap();
+        devices.start(&|_| {}).unwrap();
+        let end = devices.begin_stop();
+        let mut pending = Some(end);
+        if under_way {
+            std::thread::spawn(pending.take().unwrap());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let asked = Instant::now();
+        devices.close();
+        assert!(asked.elapsed() < Duration::from_secs(4), "quit waited");
+        if let Some(end) = pending {
+            // It finds the hub dead, or it would wait the whole grace time.
+            let asked = Instant::now();
+            end();
+            assert!(asked.elapsed() < Duration::from_secs(3), "still alive");
+        }
+        let hub = hubs(dir.path()).remove(0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_alive(&hub) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!process_alive(&hub), "under way: {under_way}");
+        assert!(records(dir.path()).is_empty());
+        assert_eq!(devices.start(&|_| {}).unwrap_err(), OFF);
+    }
+}
+
+#[test]
 fn hubs_of_a_live_owner_are_left_and_of_a_dead_one_reaped() {
     let dir = tempfile::tempdir().unwrap();
     let devices = hub_fixture(dir.path());
