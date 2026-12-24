@@ -184,6 +184,10 @@ impl Workspace {
                 GoalStep::Retry(round) => {
                     goal.round = round;
                     // Waits like the rest when the queue was paused during the check.
+                    // A pause with nothing in it holds nothing back.
+                    if !self.queue.has(thread_id) {
+                        self.queue.resume(thread_id);
+                    }
                     self.queue.push(thread_id.clone(), outcome.failure_prompt());
                     self.dispatch_queued_soon(cx);
                 }
@@ -606,12 +610,14 @@ mod tests {
             w.click(("palette-row", 0usize), app);
         });
         frame!(w, app, {
-            assert!(w.try_find("review-back").is_some(), "Review must be open");
-            w.click("review-file:lib/main.dart", app);
+            assert!(
+                w.try_find("review-scope").is_some(),
+                "the diff must be open"
+            );
         });
         frame!(w, app, {
             assert!(
-                w.try_find("review-edit").is_some(),
+                w.try_find("review-header:lib/main.dart").is_some(),
                 "the selected diff must load"
             );
             let diff = view.read(app).engine.diff(&thread.id).unwrap();

@@ -169,6 +169,36 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// What the diff panel compares in a chat that has not picked anything else.
+    DiffViewScope {
+        #[default]
+        Branch => ("branch", "Changes"),
+        Uncommitted => ("uncommitted", "Uncommitted"),
+        LatestTurn => ("latest-turn", "Latest turn"),
+    }
+}
+
+/// How the diff panel was left, for the next chat that opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffView {
+    pub scope: DiffViewScope,
+    /// The file tree shows beside the diff.
+    pub file_tree: bool,
+    /// Test files are left out.
+    pub hide_tests: bool,
+}
+
+settings_enum! {
+    /// Colours of added and removed lines.
+    DiffColors {
+        #[default]
+        RedGreen => ("red-green", "Red & green"),
+        BlueOrange => ("blue-orange", "Blue & orange"),
+    }
+}
+
+settings_enum! {
     /// Row spacing of the sidebar thread list.
     SidebarDensity {
         #[default]
@@ -410,8 +440,8 @@ impl CustomProviderConfig {
     }
 }
 
-/// User hex overrides (`#RRGGBB`) layered over the active theme preset. An
-/// empty string keeps the preset's own colour.
+/// Hex overrides from older versions, kept only so they can be moved into a
+/// custom theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomThemeColors {
@@ -496,16 +526,43 @@ impl AppSettings {
 #[serde(default)]
 pub struct AppSettings {
     // Appearance
+    /// The theme for both appearances: a preset id or `custom:<id>`.
     pub theme_preset: String,
+    /// A theme for the light appearance only, over `theme_preset`.
+    pub theme_light: Option<String>,
+    /// A theme for the dark appearance only, over `theme_preset`.
+    pub theme_dark: Option<String>,
     pub dark_mode: bool,
     /// Keep `dark_mode` matching the system's light or dark mode.
     pub follow_system_appearance: bool,
+    /// Font families; blank keeps the platform's.
+    pub ui_font: String,
+    pub prompt_font: String,
+    pub code_font: String,
+    pub terminal_font: String,
+    /// Prompt and terminal take their own families rather than the interface
+    /// and code ones.
+    pub separate_fonts: bool,
+    /// Wrap long lines in code blocks, diffs and file previews.
+    pub word_wrap: bool,
+    /// File name, in the data folder, of the image behind the conversation.
+    pub background_image: Option<String>,
     pub font_size: u16,
     pub mono_font_size: u16,
     /// True forces reduced motion in Tempa only. False follows platform preferences.
     pub always_reduce_motion: bool,
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
+    pub diff_view: DiffView,
+    pub diff_colors: DiffColors,
+    /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
+    pub diff_ignore_whitespace: bool,
+    /// Files in the diff pane start collapsed to their headers.
+    pub diff_files_collapsed: bool,
+    /// Show the commit and push row under the diff pane.
+    pub show_git_actions: bool,
+    /// Open the changes panel when a turn finishes with changes.
+    pub open_changes_proactively: bool,
     pub custom_theme_colors: CustomThemeColors,
     // Behavior
     pub runtime_mode: RuntimeMode,
@@ -632,13 +689,28 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme_preset: "tempa".to_owned(),
+            theme_light: None,
+            theme_dark: None,
             dark_mode: true,
-            follow_system_appearance: false,
+            follow_system_appearance: true,
+            ui_font: String::new(),
+            prompt_font: String::new(),
+            code_font: String::new(),
+            terminal_font: String::new(),
+            separate_fonts: false,
+            word_wrap: true,
+            background_image: None,
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
+            diff_view: DiffView::default(),
+            diff_colors: DiffColors::default(),
+            diff_ignore_whitespace: true,
+            diff_files_collapsed: true,
+            show_git_actions: false,
+            open_changes_proactively: false,
             custom_theme_colors: CustomThemeColors::default(),
             runtime_mode: RuntimeMode::default(),
             interaction_mode: InteractionMode::default(),
@@ -774,7 +846,14 @@ impl Engine {
             return Ok(AppSettings::default());
         };
         match serde_json::from_str::<AppSettings>(&raw) {
-            Ok(settings) => Ok(settings.adopt_redesign()),
+            Ok(mut settings) => {
+                // New installs follow the system; settings saved before it
+                // could be followed keep the mode they chose.
+                if !raw.contains("\"follow_system_appearance\"") {
+                    settings.follow_system_appearance = false;
+                }
+                Ok(settings.adopt_redesign())
+            }
             Err(e) => Err(self.back_up_corrupt(SETTINGS_BACKUP_KEY, &raw, "settings", &e)),
         }
     }
@@ -1481,6 +1560,8 @@ mod tests {
         assert_eq!(s.favorite_models, vec!["a/b"]);
         assert_eq!(s.font_size, 16);
         assert_eq!(s.mono_font_size, 13);
+        assert!(s.word_wrap);
+        assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && !s.confirm_archive);
@@ -1491,6 +1572,18 @@ mod tests {
         let d = AppSettings::default();
         assert_eq!(d.theme_preset, "tempa");
         assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn only_new_installs_follow_the_system_appearance() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert!(engine.settings().unwrap().follow_system_appearance);
+        // Saved before the choice existed: the chosen mode stays.
+        let old = r#"{"theme_preset":"tempa","dark_mode":false}"#;
+        engine.inner.store.set_setting(SETTINGS_KEY, old).unwrap();
+        let read = engine.settings().unwrap();
+        assert!(!read.follow_system_appearance && !read.dark_mode);
     }
 
     #[test]
@@ -1611,6 +1704,7 @@ mod tests {
                 &crate::SavedComposerDraft {
                     text: "Not history".into(),
                     reply: None,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1644,6 +1738,11 @@ mod tests {
             mono_font_size: 13,
             chat_width: 900,
             default_diff_layout: DiffLayout::Split,
+            diff_view: DiffView {
+                scope: DiffViewScope::LatestTurn,
+                file_tree: true,
+                hide_tests: true,
+            },
             send_shortcut: SendShortcut::CmdEnter,
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,

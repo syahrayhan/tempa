@@ -104,6 +104,11 @@ pub struct TurnRecorder {
 }
 
 impl TurnRecorder {
+    /// Which turn of the thread this records.
+    pub fn run_ordinal(&self) -> u32 {
+        self.run.ordinal
+    }
+
     pub(crate) fn new(engine: Engine, plan: &TurnPlan, workdir: PathBuf) -> Self {
         let last_stamp = plan
             .new_items

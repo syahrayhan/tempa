@@ -174,7 +174,7 @@ impl Workspace {
                 .items_start()
                 .gap_2()
                 .text_sm()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(Icon::new(IconName::CircleAlert).small().mt_0p5())
                 .child(div().min_w_0().child(item.text.clone()))
                 .into_any_element(),
@@ -796,6 +796,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_h_0()
+            .children(self.render_background())
             .child(if blank {
                 h_flex()
                     .flex_none()
@@ -933,7 +934,8 @@ impl Workspace {
                     .flex_none()
                     .child(img(theme::logo_image()).size(px(20.))),
             )
-            .child(div().flex_1().min_w_0().child(notice))
+            .child(div().flex_1().min_w_0().child(notice.clone()))
+            .children(crate::working_copy::notice_button(&notice, cx))
             .child(
                 Button::new("dismiss-notice")
                     .ghost()
@@ -1557,7 +1559,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
             .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(window, cx)))
             .on_action(
                 cx.listener(|this, _: &NewPanelTab, window, cx| this.new_panel_tab(window, cx)),

@@ -10,7 +10,7 @@ pub(super) enum Group {
     Theme,
     Motion,
     Type,
-    Colors,
+    Background,
     Portable,
     Providers,
     Custom,
@@ -55,7 +55,7 @@ impl Group {
             Self::Theme => (
                 SettingsTab::Appearance,
                 "Theme",
-                "light dark mode theme preset palette",
+                "light dark system mode theme preset palette custom colour colors accent create import export vs code",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -65,12 +65,12 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography & Layout",
-                "interface font size monospace mono code text chat column width pixels diff split unified",
+                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels diff split unified diff colors colorblind whitespace collapsed expanded file state",
             ),
-            Self::Colors => (
+            Self::Background => (
                 SettingsTab::Appearance,
-                "Custom Color Overrides",
-                "background sidebar surface accent foreground text hex colour colors palette",
+                "Background",
+                "background image wallpaper photo picture behind conversation",
             ),
             Self::Portable => (
                 SettingsTab::Appearance,
@@ -188,7 +188,7 @@ impl Group {
         Self::Theme,
         Self::Motion,
         Self::Type,
-        Self::Colors,
+        Self::Background,
         Self::Portable,
         Self::Providers,
         Self::Custom,
@@ -238,7 +238,13 @@ impl Group {
                 terminal_shell => "Terminal shell",
             },
             Self::Theme => {
-                compare! { dark_mode => "Light or dark mode", theme_preset => "Theme preset" }
+                compare! {
+                    dark_mode => "Light or dark mode",
+                    follow_system_appearance => "Follow the system appearance",
+                    theme_preset => "Theme preset",
+                    theme_light => "Light theme",
+                    theme_dark => "Dark theme",
+                }
             }
             Self::Motion => compare! { always_reduce_motion => "Reduced motion" },
             Self::Type => compare! {
@@ -246,8 +252,19 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 default_diff_layout => "Default diff layout",
+                diff_colors => "Diff colors",
+                diff_ignore_whitespace => "Hide whitespace changes",
+                diff_files_collapsed => "Default diff file state",
+                show_git_actions => "Git actions",
+                open_changes_proactively => "Open the changes panel proactively",
+                ui_font => "Interface font",
+                prompt_font => "Prompt font",
+                code_font => "Code font",
+                terminal_font => "Terminal font",
+                separate_fonts => "Separate fonts",
+                word_wrap => "Word wrap",
             },
-            Self::Colors => compare! { custom_theme_colors => "Custom colours" },
+            Self::Background => compare! { background_image => "Background image" },
             Self::Sidebar => compare! {
                 sidebar_density => "Sidebar density",
                 project_order => "Project sort order",

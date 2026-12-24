@@ -1119,11 +1119,14 @@ impl AgentConnection {
         )
     }
 
+    /// Whether nothing more can be sent: it was shut down, or the agent went away.
+    pub fn is_closed(&self) -> bool {
+        self.core.outgoing.is_closed() || self.core.closing.load(Ordering::SeqCst)
+    }
+
     /// Whether this already-connected ACP v1 agent advertised `quota: {}`.
     pub fn can_read_account_quota(&self) -> bool {
-        self.core.advertises_quota.load(Ordering::SeqCst)
-            && !self.core.outgoing.is_closed()
-            && !self.core.closing.load(Ordering::SeqCst)
+        self.core.advertises_quota.load(Ordering::SeqCst) && !self.is_closed()
     }
 
     /// Previously reported allowance from this exact connection; never persisted or shared.
@@ -1146,7 +1149,7 @@ impl AgentConnection {
         timeout: Duration,
     ) -> std::result::Result<AccountQuotaSnapshot, AccountQuotaError> {
         use AccountQuotaError as E;
-        if self.core.outgoing.is_closed() || self.core.closing.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(E::Disconnected);
         }
         if !self.can_read_account_quota() {

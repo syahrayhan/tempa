@@ -321,7 +321,10 @@ fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_ki
                 .get(&fake.key)
                 .is_some_and(|live| live.held_for_plan)
         });
+        fake.how("confirm");
         fake.act(cx, |ws, w, cx| {
+            let mine = |a: &AgentChoice| a.provider == fake.choice.provider;
+            ws.agent_ix = ws.agents.iter().position(mine).unwrap();
             let id = ws.queue.push(fake.thread.clone(), "do this instead".into());
             ws.steer_queued(id, w, cx);
             // Its last words come before it is gone.
@@ -336,7 +339,10 @@ fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_ki
                 ws.on_agent_event(&fake.key, generation, AgentEvent::Error { message }, cx);
             }
             assert!(!ws.queue.is_paused(&fake.thread));
-            ws.queue.clear();
         });
+        // The one that was shut down cannot take it, so a new agent does.
+        fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+        assert!(fake.prompts()[0].contains("do this instead"));
+        fake.act(cx, |ws, _, _| assert!(!ws.queue.has(&fake.thread)));
     }
 }

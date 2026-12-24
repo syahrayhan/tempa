@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod appearance;
 mod browser;
 mod diagnostics;
 mod keyboard;
@@ -109,9 +110,7 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Composer, agent defaults, and notifications. Changes save as you go.",
-            Self::Appearance => {
-                "Preview themes and sizing immediately. Use Apply to save custom colors."
-            }
+            Self::Appearance => "Themes and sizing apply immediately.",
             Self::Providers => {
                 "Connect an agent, manage accounts, or find a provider in the ACP Registry."
             }
@@ -376,19 +375,6 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// `#RRGGBB` text for a valid hex field: blank stays blank, invalid is `None`.
-fn normalize_hex(input: &str) -> Option<String> {
-    let text = input.trim();
-    if text.is_empty() {
-        return Some(String::new());
-    }
-    theme::parse_hex_color(text)?;
-    Some(format!(
-        "#{}",
-        text.strip_prefix('#').unwrap_or(text).to_ascii_uppercase()
-    ))
-}
-
 /// What the last status probe of a built-in provider found.
 struct AuthProbe {
     /// The vendor CLI, `None` when it is not installed.
@@ -469,11 +455,7 @@ pub struct SettingsView {
     registry_search: Entity<InputState>,
     _registry_search_changed: Subscription,
     // Appearance
-    color_background: Entity<InputState>,
-    color_sidebar: Entity<InputState>,
-    color_surface: Entity<InputState>,
-    color_accent: Entity<InputState>,
-    color_text: Entity<InputState>,
+    appearance: appearance::AppearancePanel,
     // Threads
     title_instructions: Entity<InputState>,
     /// "Terminal shell", saved as it is typed.
@@ -517,7 +499,6 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_custom_colors: bool,
     show_title_instructions: bool,
     show_permission_rules: bool,
     show_registry: bool,
@@ -568,7 +549,10 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = engine.settings().unwrap_or_default();
+        let mut settings = engine.settings().unwrap_or_default();
+        let saved_settings = settings.clone();
+        // Not in `saved_settings`: what the launch could not save goes out with the next save.
+        theme::update_older_settings(&engine, &mut settings);
         let search = new_input(window, cx, "Find a setting…", "");
         let search_changed = cx.subscribe_in(
             &search,
@@ -661,12 +645,7 @@ impl SettingsView {
                 state.set_value(settings.permission_rules.clone(), window, cx)
             });
         }
-        let colors = settings.custom_theme_colors.clone();
-        let color_background = new_input(window, cx, "#121418", &colors.background);
-        let color_sidebar = new_input(window, cx, "#0D0F12", &colors.sidebar);
-        let color_surface = new_input(window, cx, "#181B22", &colors.surface);
-        let color_accent = new_input(window, cx, "#F0883E", &colors.accent);
-        let color_text = new_input(window, cx, "#F3F5F8", &colors.foreground);
+        let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -703,7 +682,7 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
             portable: portable::PortablePanel::new(window, cx),
-            saved_settings: settings.clone(),
+            saved_settings,
             settings,
             custom_providers,
             removing: HashSet::new(),
@@ -733,11 +712,7 @@ impl SettingsView {
             registry: registry::RegistryState::default(),
             registry_search,
             _registry_search_changed: registry_search_changed,
-            color_background,
-            color_sidebar,
-            color_surface,
-            color_accent,
-            color_text,
+            appearance,
             title_instructions,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -771,7 +746,6 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_custom_colors: false,
             show_title_instructions: false,
             show_permission_rules: false,
             show_registry: false,
@@ -825,7 +799,6 @@ impl SettingsView {
         self.select_tab(group.tab(), window, cx);
         self.focused_group = Some(group);
         match group {
-            Group::Colors => self.show_custom_colors = true,
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
@@ -858,6 +831,9 @@ impl SettingsView {
         if tab == SettingsTab::Providers {
             self.probe_all_auth(cx);
             self.open_registry(cx);
+        }
+        if tab == SettingsTab::Appearance {
+            self.restore_theme_editor(window, cx);
         }
         if tab == SettingsTab::About {
             self.refresh_stats(cx);
@@ -969,9 +945,9 @@ impl SettingsView {
         let theme = cx.theme();
         let (text_color, border_color, bg) = if is_error {
             (
-                palette.removed,
-                palette.removed.opacity(0.4),
-                palette.removed.opacity(0.08),
+                theme.danger,
+                theme.danger.opacity(0.4),
+                theme.danger.opacity(0.08),
             )
         } else {
             (theme.muted_foreground, theme.border, palette.surface)
@@ -1307,6 +1283,31 @@ mod changed_settings_ui_tests {
     use gpui_kit::{base::Root, test::TestWindowExt as _};
 
     #[gpui_kit::test]
+    fn settings_that_cannot_be_read_are_not_saved_over(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(gpui_kit::size(px(900.), px(740.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        engine
+            .store()
+            .set_setting("app_settings", "{broken")
+            .unwrap();
+        view.unwrap().update(cx, |view, cx| {
+            assert!(!view.try_save_settings(cx));
+            let notice = view.notice.clone().unwrap();
+            assert!(notice.contains("Couldn't save settings"), "{notice}");
+        });
+        let stored = engine.store().get_setting("app_settings").unwrap();
+        assert_eq!(stored.as_deref(), Some("{broken"));
+    }
+
+    #[gpui_kit::test]
     fn changed_filter_opens_the_relevant_section_without_mutating_settings(
         cx: &mut gpui_kit::TestAppContext,
     ) {
@@ -1373,14 +1374,6 @@ mod tests {
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
-    }
-
-    #[test]
-    fn hex_fields_normalize_or_reject() {
-        assert_eq!(normalize_hex(""), Some(String::new()));
-        assert_eq!(normalize_hex(" f0883e "), Some("#F0883E".to_owned()));
-        assert_eq!(normalize_hex("#0d0f12"), Some("#0D0F12".to_owned()));
-        assert_eq!(normalize_hex("#xyz"), None);
     }
 
     #[test]

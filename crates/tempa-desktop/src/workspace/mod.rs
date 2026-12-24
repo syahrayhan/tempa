@@ -59,10 +59,14 @@ use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
-use crate::review_view::{ReviewEvent, ReviewView};
+use crate::review_comment::{CommentBox, PendingComments};
+use crate::review_view::{
+    ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
+};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
+use crate::working_copy::{Recovery, init_recovery, save_pending};
 
 use right_panel::Surface;
 pub(crate) use shortcuts::{
@@ -71,6 +75,7 @@ pub(crate) use shortcuts::{
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
     PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
+pub(crate) use util::local_clock;
 
 gpui_kit::actions!(
     tempa,
@@ -127,6 +132,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    crate::review_view::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -265,6 +271,13 @@ enum Panel {
 
 /// Only the new supported named providers get the strict disconnected
 /// binding behavior; legacy Antigravity retains its current picker flow.
+fn both_notices(first: Option<SharedString>, second: Option<SharedString>) -> Option<SharedString> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}").into()),
+        (first, second) => first.or(second),
+    }
+}
+
 fn guarded_named_scope(scope: &str) -> bool {
     scope.split_once('@').is_some_and(|(provider, id)| {
         !id.is_empty() && tempa_engine::supported_named_provider(provider)
@@ -506,6 +519,11 @@ pub struct Workspace {
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
+    /// Line comments of the unsent message.
+    review_comments: PendingComments,
+    /// The comment being typed on a diff, and the one on a file.
+    diff_box: Entity<CommentBox>,
+    file_box: Entity<CommentBox>,
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
@@ -545,6 +563,8 @@ pub struct Workspace {
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
     publishing: HashSet<ThreadId>,
+    /// Folders with a git step running, shared with the review views.
+    git_busy: GitBusy,
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
@@ -584,10 +604,12 @@ mod account_quota;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod background;
 mod board;
 mod browser;
 mod checks;
 mod ci;
+mod close_guard;
 mod compare;
 mod composer_attachments;
 mod conflicts;
@@ -609,6 +631,7 @@ mod needs_you;
 mod open_in;
 mod panels;
 mod plan;
+mod proactive;
 mod project_defaults;
 mod prompt_history;
 mod queue;
@@ -618,6 +641,7 @@ mod reply;
 mod repos;
 mod resume;
 mod review;
+mod review_comments;
 mod rewind;
 mod right_panel;
 mod scripts;
@@ -636,6 +660,8 @@ mod threads;
 mod transcript;
 mod turn;
 mod undo;
+#[cfg(test)]
+mod unsaved_tests;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -696,7 +722,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (settings, startup_notice) = match engine.settings() {
+        let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -705,10 +731,33 @@ impl Workspace {
                 ))),
             ),
         };
+        theme::update_older_settings(&engine, &mut settings);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
+        init_recovery(data_dir.join("recovery"), cx);
+        Self::guard_close(window, cx);
+        let startup_notice = both_notices(
+            settings_error.clone(),
+            cx.global::<Recovery>().notice.clone(),
+        );
         let subscriptions = vec![
+            cx.observe_global::<Recovery>(move |this, cx| {
+                let Some(recovery) = cx.global::<Recovery>().notice.clone() else {
+                    return;
+                };
+                // The settings problem stays beside it while it is still showing.
+                let shown = settings_error.clone().filter(|error| {
+                    this.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.starts_with(error.as_ref()))
+                });
+                let notice = both_notices(shown, Some(recovery));
+                if this.notice != notice {
+                    this.notice = notice;
+                    cx.notify();
+                }
+            }),
             cx.on_app_quit(|this, cx| {
                 this.flush_composer_draft(cx);
                 std::future::ready(())
@@ -848,6 +897,21 @@ impl Workspace {
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = default_agent_ix(&settings, &agents);
+        let review_comments: PendingComments = cx.new(|_| Vec::new());
+        let diff_box = CommentBox::new(review_comments.clone(), window, cx);
+        let file_box = CommentBox::new(review_comments.clone(), window, cx);
+        // Comments travel with the composer draft, so a change saves it.
+        cx.observe(&review_comments, |this, _, cx| {
+            this.schedule_composer_draft_save(cx);
+            cx.notify();
+        })
+        .detach();
+        for comment_box in [&diff_box, &file_box] {
+            cx.observe(comment_box, |this, _, cx| {
+                this.schedule_composer_draft_save(cx)
+            })
+            .detach();
+        }
         let mut this = Self {
             engine,
             data_dir,
@@ -953,6 +1017,9 @@ impl Workspace {
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
+            review_comments,
+            diff_box,
+            file_box,
             find_input,
             thread_find: None,
             reference_picker: None,
@@ -974,6 +1041,11 @@ impl Workspace {
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
+            git_busy: {
+                let busy = git_busy(cx);
+                cx.observe(&busy, |_, _, cx| cx.notify()).detach();
+                busy
+            },
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
@@ -1012,6 +1084,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);

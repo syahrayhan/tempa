@@ -602,6 +602,18 @@ pub(super) fn local_offset_ms() -> i64 {
     LOCAL_OFFSET.get().copied().unwrap_or_default()
 }
 
+/// The local time of day of `at` (milliseconds since 1970) as `3:07 PM`.
+pub(crate) fn local_clock(at: i64) -> String {
+    clock_label(at, local_offset_ms())
+}
+
+fn clock_label(at: i64, offset_ms: i64) -> String {
+    let minutes = (at + offset_ms).div_euclid(60_000).rem_euclid(24 * 60);
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+}
+
 /// Asks the system for the UTC offset once. Starts a process, so call it off
 /// the UI thread.
 pub(super) fn read_local_offset() {
@@ -951,6 +963,15 @@ mod tests {
             account: None,
             needs_account: false,
         }
+    }
+
+    #[test]
+    fn the_clock_follows_the_machine_offset() {
+        let hour = 3_600_000;
+        assert_eq!(clock_label(0, 0), "12:00 AM");
+        assert_eq!(clock_label(8 * hour + 7 * 60_000, 7 * hour), "3:07 PM");
+        assert_eq!(clock_label(0, -hour), "11:00 PM");
+        assert_eq!(clock_label(12 * hour, 0), "12:00 PM");
     }
 
     #[test]

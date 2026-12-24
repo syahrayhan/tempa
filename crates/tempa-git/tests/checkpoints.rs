@@ -1,8 +1,8 @@
 mod common;
 
 use tempa_git::{
-    Error, create_checkpoint, diff_since_checkpoint, list_checkpoints, prune_checkpoints_where,
-    prune_old_checkpoints, restore_checkpoint,
+    DiffRange, Error, create_checkpoint, diff_range, diff_since_checkpoint, list_checkpoints,
+    prune_checkpoints_where, prune_old_checkpoints, restore_checkpoint,
 };
 
 struct Snapshot {
@@ -233,6 +233,18 @@ fn diff_since_checkpoint_shows_only_later_changes() {
         !patch.contains("README.md") && !patch.contains("untracked"),
         "{patch}"
     );
+}
+
+#[test]
+fn a_diff_between_checkpoints_leaves_later_work_out() {
+    let Some(t) = messy_repo() else { return };
+    let from = create_checkpoint(&t.root, "run-1 t").unwrap();
+    t.write("a.txt", "one\nTWO\nthree\nfour\n");
+    let to = create_checkpoint(&t.root, "run-2 t").unwrap();
+    t.write("later.txt", "later\n");
+    let patch = diff_range(&t.root, DiffRange::Checkpoints(&from.id, &to.id), false).unwrap();
+    assert!(patch.contains("+four"), "{patch}");
+    assert_eq!(patch.matches("diff --git ").count(), 1, "{patch}");
 }
 
 #[test]

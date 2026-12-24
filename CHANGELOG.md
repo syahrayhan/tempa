@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
+- System, Light and Dark appearance, with a separate theme for light and dark, and new palettes: Orchid, Grove, Ocean, Ember and Iris.
+- Theme cards, a theme editor, import of T3 Code and VS Code themes, and JSON export. Custom themes and appearance modes are in the command palette too.
+- A background image behind the conversation, and separate interface, prompt, code and terminal fonts with word wrap.
 - Environment variables per agent, with sensitive values kept in the Keychain, literal arguments for local agents, and custom model ids.
 - MCP servers over HTTP and SSE, `${NAME}` references to environment variables, and import from other agents' config files. Import shows the settings it leaves out and the project a server belongs to.
 - The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
+- Diff: compare the whole branch with a base you pick, only what is not committed, the latest or any earlier turn, or one commit. Every file is stacked under a header that folds, with a file tree beside it, find in diff, and buttons for layout, line wrapping, whitespace and test files. The scope, layout, tree and test choice are remembered.
+- Comment on diff or file lines and send all comments in one message.
+- File edits save automatically; if the file changed on disk, you choose which version to keep. Kept copies can be copied or deleted under "Recovered edits".
+- Choose the diff colours, whether files start folded, and whether changes open after a turn.
+- "Commit & push", and Cancel for a running commit or push.
 - The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.
@@ -47,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
+- Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
+- The diff opens on the whole branch instead of only uncommitted changes. Edit, stage, unstage and revert moved to the "…" menu of each file, checkpoints to the "…" menu of the panel, and the commit row is hidden until you turn on "Git actions" there.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
 - Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab first, then the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
@@ -59,11 +69,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Leaving Settings no longer keeps an unsaved theme on screen; the draft returns when you reopen Appearance.
+- An older single-mode theme no longer undoes your Light or Dark choice at each launch.
+- Error text is readable in every built-in theme.
 - A failed or stale save no longer loses or mixes up settings, MCP servers or secrets, and an MCP value with several variables resolves correctly.
 - Named accounts no longer inherit API keys, base URLs or cloud backends from the environment Tempa started in.
 - A command from another agent's message is never run as one, and a command sent in plan mode waits until the agent confirms plan mode.
 - Custom agents with non-Latin names no longer replace each other.
 - A follow-up queued in a chat that was stopped earlier is sent again when its turn comes.
+- Unsaved file edits are no longer lost on view changes, failed saves or quit; only "Discard edits" throws them away.
+- Commit and push results stay visible, a failed or cancelled commit is never reported as committed, and what was staged is put back.
+- Commits, pushes and reverts in one folder take turns, also after the window is reopened. Closing the window asks first while a git step runs or a commit message is typed.
+- Review comments stay with their chat and keep the lines they quoted.
+- Rewind, branch switch, pull request checkout and update from base wait for a running git step in the same folder.
+- A failed commit no longer stages the reverse of a commit made meanwhile, and a stopped commit that may have landed says so.
+- Deleting recovered text asks first, and half-written copies can be deleted.
+- "Latest turn" shows the turn of the open chat, and settings no longer reset after a failed read.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
 
 ## [0.1.0]
