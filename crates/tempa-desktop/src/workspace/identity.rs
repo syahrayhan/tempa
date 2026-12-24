@@ -4,6 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use gpui_kit::{Hsla, Image, ImageFormat, rgb, svg};
+use tempa_engine::ProjectIcon;
 
 use super::*;
 
@@ -65,27 +66,53 @@ fn tile_color(name: &str, dark: bool) -> Hsla {
     let ix = seed
         .chars()
         .fold(0usize, |ix, c| (ix * 31 + c as usize) % TILE_COLORS.len());
-    let (on_dark, on_light) = TILE_COLORS[ix];
+    swatch(ix, dark)
+}
+
+/// The tile colour at `ix`, which wraps around.
+pub(super) fn swatch(ix: usize, dark: bool) -> Hsla {
+    let (on_dark, on_light) = TILE_COLORS[ix % TILE_COLORS.len()];
     rgb(if dark { on_dark } else { on_light }).into()
 }
 
-/// The rounded tile that stands for a project.
-pub(super) fn project_tile(name: &str, size: f32, cx: &App) -> gpui_kit::Div {
-    let color = tile_color(name, cx.theme().is_dark());
-    div()
+/// The rounded tile that stands for a project: its chosen icon, else a
+/// monogram of its name.
+pub(super) fn project_tile(
+    name: &str,
+    icon: Option<&ProjectIcon>,
+    size: f32,
+    cx: &App,
+) -> gpui_kit::Div {
+    let tile = div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(size))
         .rounded(px(size / 4.))
-        .bg(color.opacity(0.14))
+        .overflow_hidden()
+        .line_height(px(size));
+    let (letters, color) = match icon {
+        Some(ProjectIcon::Image(path)) => {
+            return tile.child(img(path.clone()).size_full().rounded(px(size / 4.)));
+        }
+        Some(ProjectIcon::Emoji(emoji)) => {
+            return tile.text_size(px(size * 0.75)).child(emoji.clone());
+        }
+        Some(ProjectIcon::Monogram { letters, color }) => (letters.clone(), *color),
+        None => (monogram(name), None),
+    };
+    let dark = cx.theme().is_dark();
+    let color = color.map_or_else(
+        || tile_color(name, dark),
+        |ix| swatch(usize::from(ix), dark),
+    );
+    tile.bg(color.opacity(0.14))
         .text_color(color)
         .font_family(cx.theme().mono_font_family.clone())
         .font_bold()
         .text_size(px(size * 0.56))
-        .line_height(px(size))
-        .child(monogram(name))
+        .child(letters)
 }
 
 fn antigravity() -> Arc<Image> {

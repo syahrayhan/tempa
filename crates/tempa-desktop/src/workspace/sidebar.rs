@@ -984,7 +984,12 @@ impl Workspace {
                         .h(px(20.))
                         .gap_1p5()
                         .items_center()
-                        .child(identity::project_tile(&project.name, 16., cx))
+                        .child(identity::project_tile(
+                            &project.name,
+                            self.project_icon(&project.id),
+                            16.,
+                            cx,
+                        ))
                         .when(flags.pinned, |this| this.child(mark(IconName::Pin)))
                         .when(thread.parent_thread_id.is_some(), |this| {
                             this.child(mark(IconName::GitFork))
@@ -1036,7 +1041,15 @@ impl Workspace {
                 .gap_2p5()
                 .items_center()
                 .when(kind == RowKind::Slim, |this| {
-                    this.child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+                    this.child(
+                        identity::project_tile(
+                            &project.name,
+                            self.project_icon(&project.id),
+                            16.,
+                            cx,
+                        )
+                        .opacity(0.7),
+                    )
                 })
                 .child(title(cx))
                 .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
@@ -1169,7 +1182,10 @@ impl Workspace {
             .px_2p5()
             .gap_2p5()
             .items_center()
-            .child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+            .child(
+                identity::project_tile(&project.name, self.project_icon(&project.id), 16., cx)
+                    .opacity(0.7),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1258,7 +1274,12 @@ impl Workspace {
                         this.toggle_project_collapsed(&toggle_id, cx)
                     }),
                 )
-                .child(identity::project_tile(&project.name, 16., cx))
+                .child(identity::project_tile(
+                    &project.name,
+                    self.project_icon(&project.id),
+                    16.,
+                    cx,
+                ))
                 .child(
                     div()
                         .min_w_0()

@@ -17,6 +17,7 @@ const ONE_LINE_W: f32 = 640.;
 struct Pick {
     project: Option<ProjectId>,
     name: SharedString,
+    icon: Option<tempa_engine::ProjectIcon>,
 }
 
 impl SearchableListItem for Pick {
@@ -35,7 +36,8 @@ impl SearchableListItem for Pick {
             .min_w_0()
             .gap_2()
             .child(match self.project {
-                Some(_) => identity::project_tile(&self.name, 16., cx).into_any_element(),
+                Some(_) => identity::project_tile(&self.name, self.icon.as_ref(), 16., cx)
+                    .into_any_element(),
                 None => Icon::new(IconName::FolderPlus).small().into_any_element(),
             })
             .child(div().min_w_0().truncate().child(self.name.clone()))
@@ -104,12 +106,14 @@ impl Workspace {
             .map(|entry| Pick {
                 project: Some(entry.project.id.clone()),
                 name: entry.project.name.clone().into(),
+                icon: entry.meta.icon.clone(),
             })
             .collect();
         picks.sort_by_key(|pick| pick.project.as_ref() != Some(&open.project.id));
         picks.push(Pick {
             project: None,
             name: "Add project".into(),
+            icon: None,
         });
         if self.project_picker.listed == picks {
             return;

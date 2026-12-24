@@ -1,4 +1,4 @@
-//! Pinning and archiving a project, from its menu.
+//! A project menu's entries for pinning, archiving and its icon.
 
 use gpui_kit::component::menu::PopupMenu;
 use tempa_engine::ProjectMeta;
@@ -7,7 +7,7 @@ use super::render::context_menu;
 use super::*;
 
 impl Workspace {
-    /// The pin and archive entries of a project's menu.
+    /// The pin, icon and archive entries of a project's menu.
     pub(super) fn project_meta_menu(
         menu: PopupMenu,
         owner: &WeakEntity<Self>,
@@ -17,6 +17,7 @@ impl Workspace {
         let (pinned, archived) = (meta.pinned, meta.archived);
         let (pin_owner, pin_id) = (owner.clone(), project.clone());
         let (archive_owner, archive_id) = (owner.clone(), project.clone());
+        let (icon_owner, icon_id) = (owner.clone(), project.clone());
         menu.item(
             context_menu::command(if pinned {
                 "Unpin project"
@@ -26,6 +27,12 @@ impl Workspace {
             .on_click(move |_, _, cx| {
                 let _ =
                     pin_owner.update(cx, |this, cx| this.set_project_pinned(&pin_id, !pinned, cx));
+            }),
+        )
+        .item(
+            context_menu::command("Choose icon…").on_click(move |_, window, cx| {
+                let _ =
+                    icon_owner.update(cx, |this, cx| this.open_project_icon(&icon_id, window, cx));
             }),
         )
         .item(

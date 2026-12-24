@@ -250,6 +250,7 @@ impl Workspace {
             .map(|entry| (entry.repos.clone(), entry.meta.clone()))
             .unwrap_or_default();
         let project_owner = owner.clone();
+        let icon = meta.icon.clone();
         let menu_thread = open.thread.id.clone();
         let rename_id = open.thread.id.clone();
         let flags = self.thread_flags(&open.thread);
@@ -277,7 +278,12 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.new_thread(&project_id, window, cx)
                     }))
-                    .child(identity::project_tile(&open.project.name, 16., cx))
+                    .child(identity::project_tile(
+                        &open.project.name,
+                        icon.as_ref(),
+                        16.,
+                        cx,
+                    ))
                     .child(div().truncate().child(open.project.name.clone()))
                     .context_menu(move |menu, _, _| {
                         Self::project_menu(menu, &project_owner, &project, &repos, &meta)

@@ -603,6 +603,7 @@ mod panels;
 mod plan;
 mod project_actions;
 mod project_defaults;
+mod project_icon;
 mod queue;
 mod references;
 mod render;
