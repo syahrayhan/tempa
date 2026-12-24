@@ -77,6 +77,7 @@ mod spotlight;
 mod threads;
 mod tour;
 mod turn;
+mod workspace_folder;
 mod worktree_setup;
 
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};

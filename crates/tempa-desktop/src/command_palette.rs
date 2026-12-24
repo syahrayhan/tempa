@@ -52,6 +52,7 @@ pub enum PaletteEvent {
     PublishRepository,
     NewScratchChat,
     InitializeGit,
+    MoveThread,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -394,6 +395,11 @@ impl CommandPaletteView {
                 label: "Initialize Git",
                 icon: IconName::GitBranch,
                 event: PaletteEvent::InitializeGit,
+            },
+            PaletteEntry::Command {
+                label: "Move to project…",
+                icon: IconName::Folder,
+                event: PaletteEvent::MoveThread,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",

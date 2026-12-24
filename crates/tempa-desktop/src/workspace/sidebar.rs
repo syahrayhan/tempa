@@ -1599,6 +1599,7 @@ impl Workspace {
                     let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
                 }),
             );
+        let menu = Self::move_menu(menu, owner, thread_id, busy);
         let menu = if scratch {
             Self::scratch_menu(menu, owner, thread_id, busy)
         } else {

@@ -877,6 +877,11 @@ impl Workspace {
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
                     PaletteEvent::NewChat => this.new_chat(window, cx),
                     PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
+                    PaletteEvent::MoveThread => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.open_move_thread(&id, window, cx);
+                        }
+                    }
                     PaletteEvent::InitializeGit => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.initialize_git(&id, window, cx);

@@ -599,6 +599,7 @@ mod interrupted;
 mod markers;
 mod mentions;
 mod merged;
+mod move_project;
 mod multitask;
 mod needs_you;
 mod open_in;
