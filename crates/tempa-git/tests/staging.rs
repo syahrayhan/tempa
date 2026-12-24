@@ -167,6 +167,37 @@ fn push_never_forces_and_rejects_detached_head() {
     assert!(matches!(push_branch(&t.root), Err(Error::InvalidInput(_))));
 }
 
+#[cfg(unix)]
+#[test]
+fn cancelling_a_push_stops_it_and_keeps_the_commit() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let t = repo!(committed);
+    let (_keep, bare) = with_bare_origin(&t);
+    let hook = t.root.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let head = t.git(&["rev-parse", "HEAD"]);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let start = Instant::now();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let error = tempa_git::cancellable(cancel.clone(), || push_branch(&t.root)).unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(t.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(common::run_git(&bare, &["for-each-ref"]), "");
+    // Nothing else starts once cancelled.
+    assert!(tempa_git::cancellable(cancel, || push_branch(&t.root)).is_err());
+}
+
 #[test]
 fn push_without_origin_fails_and_fetch_without_origin_fails() {
     let t = repo!(committed);

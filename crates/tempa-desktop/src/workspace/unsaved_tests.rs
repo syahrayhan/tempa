@@ -1,0 +1,220 @@
+//! Typed text outlives the view it was typed in.
+
+use super::*;
+use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+pub(super) struct Chats {
+    pub data: tempfile::TempDir,
+    pub repo: tempfile::TempDir,
+    pub engine: Engine,
+    pub a: ThreadId,
+    pub b: ThreadId,
+}
+
+/// Two chats in one project folder, with `a.txt` changed since the last commit.
+pub(super) fn two_chats() -> Chats {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "feature"]);
+    git(&["config", "user.name", "T"]);
+    git(&["config", "user.email", "t@e"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "initial"]);
+    std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(repo.path()).unwrap();
+    let [a, b] = ["A", "B"].map(|name| {
+        engine
+            .create_thread(&project.id, name, Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    });
+    cache_agents_for_test(&engine);
+    Chats {
+        data,
+        repo,
+        engine,
+        a,
+        b,
+    }
+}
+
+pub(super) fn open_workspace(
+    chats: &Chats,
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, Entity<Workspace>) {
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let frame = cx.open_window(size(px(1400.), px(900.)), |window, app| {
+        let entity = app
+            .new(|cx| Workspace::new(chats.engine.clone(), chats.data.path().into(), window, cx));
+        view = Some(entity.clone());
+        Root::new(entity, window, app)
+    });
+    cx.run_until_parked();
+    (frame.into(), view.unwrap())
+}
+
+#[gpui_kit::test]
+fn a_conflicted_edit_survives_a_new_review_and_a_chat_switch(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            ws.open_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let review = ws.read_with(cx, |ws, _| ws.review.as_ref().unwrap().0.clone());
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        review.update(app, |review, cx| review.select_path("a.txt", cx));
+        window.render_frame(app);
+        window.click("review-edit", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.input("typed ", app);
+    })
+    .unwrap();
+    std::fs::write(chats.repo.path().join("a.txt"), "theirs\n").unwrap();
+    cx.update_window(window, |_, window, app| {
+        window.render_frame(app);
+        window.click("review-edit-save", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let kept = review.entity_id();
+    drop(review);
+
+    // Opening the review again, as the end of a turn does, then leaving the chat and back.
+    for switch in [false, true] {
+        cx.update_window(window, |_, window, app| {
+            ws.update(app, |ws, cx| {
+                if switch {
+                    ws.open_thread(&chats.b, window, cx);
+                    assert!(ws.review.is_none());
+                    ws.open_thread(&chats.a, window, cx);
+                }
+                ws.open_review(window, cx);
+                let review = &ws.review.as_ref().unwrap().0;
+                assert_eq!(review.entity_id(), kept);
+                assert!(review.read(cx).holds_state(cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn typed_and_added_comments_stay_with_their_chat_and_survive_a_restart(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let settings = AppSettings {
+        recover_composer_drafts: true,
+        ..chats.engine.settings().unwrap()
+    };
+    chats.engine.save_settings(&settings).unwrap();
+    let (window, ws) = open_workspace(&chats, cx);
+    let range = || DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            ws.open_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            let review = ws.review.as_ref().unwrap().0.clone();
+            for _ in 0..2 {
+                review.update(cx, |review, cx| review.start_comment(range(), window, cx));
+                ws.diff_box.update(cx, |comment_box, cx| {
+                    comment_box
+                        .input
+                        .update(cx, |input, cx| input.set_value("Half typed", window, cx));
+                    cx.notify();
+                });
+            }
+            ws.diff_box
+                .update(cx, |comment_box, cx| comment_box.submit(cx));
+            review.update(cx, |review, cx| review.start_comment(range(), window, cx));
+            ws.diff_box.update(cx, |comment_box, cx| {
+                comment_box
+                    .input
+                    .update(cx, |input, cx| input.set_value("Still typing", window, cx));
+            });
+            ws.open_thread(&chats.b, window, cx);
+            assert!(ws.diff_box.read(cx).anchor.is_none(), "nothing leaks to B");
+            assert!(ws.review_comments.read(cx).is_empty());
+            ws.open_thread(&chats.a, window, cx);
+            let draft = ws.current_draft(cx);
+            assert_eq!(draft.comments[0].text, "Half typed");
+            assert_eq!(draft.boxes[0].text, "Still typing");
+            ws.flush_composer_draft(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            let draft = ws.current_draft(cx);
+            assert_eq!(draft.comments[0].text, "Half typed");
+            assert_eq!(draft.boxes[0].text, "Still typing");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_workflow_leaves_pending_comments_alone(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            let comment = crate::review_comment::ReviewComment::on_file("a.txt", "x", 1, 1, "Why");
+            ws.review_comments
+                .update(cx, |list, _| list.extend(comment));
+            ws.run_workflow_here("Do the thing".into(), window, cx);
+            assert_eq!(ws.review_comments.read(cx).len(), 1);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_setting_is_not_saved_over_settings_that_cannot_be_read(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (_, ws) = open_workspace(&chats, cx);
+    chats
+        .engine
+        .store()
+        .set_setting("app_settings", "{broken")
+        .unwrap();
+    ws.update(cx, |ws, cx| {
+        ws.edit_settings(|settings| settings.show_git_actions = true, cx);
+    });
+    let stored = chats.engine.store().get_setting("app_settings").unwrap();
+    assert_eq!(stored.as_deref(), Some("{broken"));
+}

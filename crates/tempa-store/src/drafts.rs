@@ -8,11 +8,18 @@ use tempa_core::{ReplyContext, ThreadId};
 pub(crate) const DRAFT_PREFIX: &str = "composer_draft:v1:";
 const APP_SETTINGS_KEY: &str = "app_settings";
 
-/// Only the editable text and a same-thread reply may cross a process restart.
+/// Only the editable text, a same-thread reply and review comments may cross a process
+/// restart.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedComposerDraft {
     pub text: String,
     pub reply: Option<ReplyContext>,
+    /// Review comments waiting to be sent, as the desktop app serializes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<serde_json::Value>,
+    /// Review comments still being typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comment_boxes: Vec<serde_json::Value>,
 }
 
 impl Store {
@@ -30,7 +37,7 @@ impl Store {
 
     pub fn save_composer_draft(&self, thread: &ThreadId, draft: &SavedComposerDraft) -> Result<()> {
         let key = format!("{DRAFT_PREFIX}{thread}");
-        if draft.text.is_empty() && draft.reply.is_none() {
+        if *draft == SavedComposerDraft::default() {
             self.delete_setting(&key)?;
             return Ok(());
         }

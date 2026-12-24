@@ -14,9 +14,11 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
+        // A view with unsaved text, a commit message or a git step is kept and shown again.
         self.reviews
             .retain(|(_, view)| view.read(cx).holds_state(cx));
-        let review = match self.reviews.iter().find(|(dir, _)| *dir == workdir) {
+        let kept = self.reviews.iter().find(|(dir, _)| *dir == workdir);
+        let review = match kept {
             Some((_, view)) => {
                 view.update(cx, |review, cx| review.refresh(cx));
                 view.clone()
@@ -24,13 +26,25 @@ impl Workspace {
             None => {
                 let view = cx.new(|cx| ReviewView::new(workdir.clone(), window, cx));
                 let mode = diff_mode_for(self.settings.default_diff_layout);
-                view.update(cx, |review, cx| review.set_diff_mode(mode, cx));
+                view.update(cx, |review, cx| {
+                    review.set_diff_mode(mode, cx);
+                    review.set_diff_options(
+                        self.settings.diff_ignore_whitespace,
+                        self.settings.diff_files_collapsed,
+                        cx,
+                    );
+                });
                 self.reviews.push((workdir, view.clone()));
                 view
             }
         };
         let repositories = self.review_repositories();
-        review.update(cx, |review, cx| review.set_repositories(repositories, cx));
+        review.update(cx, |review, cx| {
+            review.set_repositories(repositories, cx);
+            review.set_git_busy(self.git_busy.clone(), cx);
+            review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
+            review.set_git_actions(self.settings.show_git_actions, cx);
+        });
         let subscription = cx.subscribe_in(
             &review,
             window,
@@ -48,18 +62,13 @@ impl Workspace {
                         let (comparison_id, thread_id) = (comparison_id.clone(), thread_id.clone());
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
-                    ReviewEvent::SendReviewComments(formatted) => {
+                    &ReviewEvent::ShowGitActions(shown) => {
+                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
+                    }
+                    ReviewEvent::SendReviewComments => {
                         this.uncover_chat(window, cx);
-                        let current = this.composer.read(cx).value().to_string();
-                        let text = if current.trim().is_empty() {
-                            formatted.clone()
-                        } else {
-                            format!("{current}\n\n{formatted}")
-                        };
-                        this.composer.update(cx, |state, cx| {
-                            state.set_value(text, window, cx);
-                            state.focus(window, cx);
-                        });
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
                     }
                 }
                 cx.notify();
@@ -457,6 +466,9 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
+        view.update(cx, |view, cx| {
+            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx)
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -590,7 +602,7 @@ impl Workspace {
             // Enabling recovery includes text already parked in other chats.
             if self.settings.recover_composer_drafts {
                 for (id, draft) in &self.drafts {
-                    self.persist_composer_draft(id, draft.text.clone(), draft.reply.as_ref());
+                    self.persist_composer_draft(id, draft);
                 }
             }
         }
@@ -933,13 +945,14 @@ impl Workspace {
             ThemeMode::Dark
         };
         theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
-        let mut settings = self.engine.settings().unwrap_or_default();
-        settings.dark_mode = mode == ThemeMode::Dark;
-        settings.follow_system_appearance = false;
-        self.settings.dark_mode = settings.dark_mode;
+        self.settings.dark_mode = mode == ThemeMode::Dark;
         self.settings.follow_system_appearance = false;
         // Best effort: the toggle still works when the preference can't be saved.
-        let _ = self.engine.save_settings(&settings);
+        if let Some(mut settings) = self.settings_to_edit() {
+            settings.dark_mode = self.settings.dark_mode;
+            settings.follow_system_appearance = false;
+            let _ = self.engine.save_settings(&settings);
+        }
         cx.notify();
     }
 

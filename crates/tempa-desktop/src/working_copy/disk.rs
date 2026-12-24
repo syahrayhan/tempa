@@ -44,6 +44,10 @@ impl FileKey {
 }
 
 impl Document {
+    pub fn changed_message(&self) -> String {
+        format!("{} changed on disk while you were editing.", self.key.path)
+    }
+
     fn file(&self, write: bool) -> Result<File, String> {
         let path = Path::new(&self.key.path);
         #[cfg(unix)]
@@ -95,7 +99,13 @@ impl Document {
         Ok(file)
     }
 
+    /// Writes `text` only while the file still holds `expected`.
     pub fn write(&self, expected: &str, text: &str) -> Result<(), String> {
+        self.replace(Some(&[expected]), text)
+    }
+
+    /// Writes `text` if the file holds one of `expected`, or whatever it holds when `None`.
+    pub fn replace(&self, expected: Option<&[&str]>, text: &str) -> Result<(), String> {
         if text.len() > MAX_EDIT_BYTES {
             return Err("The edited file exceeds the 2 MiB limit.".into());
         }
@@ -105,11 +115,8 @@ impl Document {
         let _save = SAVES.lock().unwrap_or_else(|error| error.into_inner());
         let mut file = self.file(true)?;
         let current = read_text(&mut file, &self.key.path)?;
-        if current != expected {
-            return Err(format!(
-                "{} changed on disk. Discard your edits to see the new version.",
-                self.key.path
-            ));
+        if expected.is_some_and(|expected| !expected.contains(&current.as_str())) {
+            return Err(self.changed_message());
         }
         file.rewind()
             .and_then(|_| file.write_all(text.as_bytes()))

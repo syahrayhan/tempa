@@ -2,6 +2,7 @@
 //! together. A failed submission is editable input, never another queued send.
 
 use super::*;
+use crate::review_comment::ReviewComment;
 use tempa_core::ReplyContext;
 use tempa_engine::SavedComposerDraft;
 
@@ -14,6 +15,9 @@ pub(super) struct ComposerDraft {
     pub(super) attachment_origins: composer_attachments::AttachmentOrigins,
     pub(super) references: Vec<references::ChatReference>,
     pub(super) reply: Option<reply::ReplyDraft>,
+    pub(super) comments: Vec<crate::review_comment::ReviewComment>,
+    /// Comments still being typed: the lines and the text so far.
+    pub(super) boxes: Vec<crate::review_comment::ReviewComment>,
 }
 
 impl ComposerDraft {
@@ -22,13 +26,16 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.references.is_empty()
             && self.reply.is_none()
+            && self.comments.is_empty()
+            && self.boxes.is_empty()
     }
 
     pub(super) fn prompt(&self) -> String {
-        references::with_references(
+        let prompt = references::with_references(
             with_attachments(self.text.trim(), &self.files),
             &self.references,
-        )
+        );
+        crate::review_comment::with_comments(prompt, &self.comments)
     }
 }
 
@@ -81,26 +88,31 @@ impl Workspace {
             return;
         }
         let Some(open) = &self.open else { return };
-        let text = self.composer.read(cx).value().to_string();
-        self.persist_composer_draft(&open.thread.id, text, self.reply_draft.as_ref());
+        self.persist_composer_draft(&open.thread.id, &self.current_draft(cx));
     }
 
-    pub(super) fn persist_composer_draft(
-        &self,
-        id: &ThreadId,
-        text: String,
-        reply: Option<&reply::ReplyDraft>,
-    ) {
+    pub(super) fn persist_composer_draft(&self, id: &ThreadId, draft: &ComposerDraft) {
         if !self.settings.recover_composer_drafts {
             return;
         }
-        // The only serialized fields are editable text and the quote. Files
-        // verified by a picker, chat references, and send intent stay in RAM.
+        // The only serialized fields are editable text, the quote and the review
+        // comments. Files verified by a picker, chat references, and send intent
+        // stay in RAM.
+        let json = |comments: &[ReviewComment]| {
+            comments
+                .iter()
+                .filter_map(|comment| serde_json::to_value(comment).ok())
+                .collect()
+        };
         let draft = SavedComposerDraft {
-            text,
-            reply: reply
+            text: draft.text.clone(),
+            reply: draft
+                .reply
+                .as_ref()
                 .filter(|reply| &reply.thread == id)
                 .map(|reply| reply.source.clone()),
+            comments: json(&draft.comments),
+            comment_boxes: json(&draft.boxes),
         };
         if self.engine.store().save_composer_draft(id, &draft).is_err() {
             // Do not put draft text, quoted text or other user data in logs.
@@ -129,9 +141,21 @@ impl Workspace {
                 source: current,
             })
         });
+        let comments = |saved: Vec<serde_json::Value>| {
+            saved
+                .into_iter()
+                .filter_map(|value| {
+                    serde_json::from_value(value)
+                        .inspect_err(|_| log::warn!("couldn't read a saved review comment"))
+                        .ok()
+                })
+                .collect()
+        };
         ComposerDraft {
             text: saved.text,
             reply,
+            comments: comments(saved.comments),
+            boxes: comments(saved.comment_boxes),
             ..ComposerDraft::default()
         }
     }
@@ -141,6 +165,7 @@ impl Workspace {
             || !self.attached_files.is_empty()
             || !self.attached_references.is_empty()
             || self.reply_draft.is_some()
+            || !self.review_comments.read(cx).is_empty()
     }
 
     pub(super) fn current_draft(&self, cx: &App) -> ComposerDraft {
@@ -149,6 +174,11 @@ impl Workspace {
             files: self.attached_files.clone(),
             attachment_origins: self.attachment_origins.clone(),
             references: self.attached_references.clone(),
+            comments: self.review_comments.read(cx).clone(),
+            boxes: [&self.diff_box, &self.file_box]
+                .into_iter()
+                .filter_map(|comment_box| comment_box.read(cx).draft(cx))
+                .collect(),
             reply: self.reply_draft.clone().filter(|reply| {
                 self.open
                     .as_ref()
@@ -162,6 +192,10 @@ impl Workspace {
         self.attachment_origins.clear();
         self.attached_references.clear();
         self.reply_draft = None;
+        self.review_comments.update(cx, |list, cx| {
+            list.clear();
+            cx.notify();
+        });
         self.reference_picker = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -171,8 +205,20 @@ impl Workspace {
 
     /// No window update is necessary: the caller immediately replaces the editor
     /// or closes the last chat.
-    pub(super) fn park_open_draft(&mut self, cx: &App) {
+    pub(super) fn park_open_draft(&mut self, cx: &mut App) {
         self.flush_composer_draft(cx);
+        let comments = self.review_comments.update(cx, |list, cx| {
+            cx.notify();
+            std::mem::take(list)
+        });
+        let boxes = [&self.diff_box, &self.file_box]
+            .into_iter()
+            .filter_map(|comment_box| {
+                let draft = comment_box.read(cx).draft(cx);
+                comment_box.update(cx, |comment_box, cx| comment_box.cancel(cx));
+                draft
+            })
+            .collect();
         let Some(open) = &self.open else { return };
         let draft = ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
@@ -183,6 +229,8 @@ impl Workspace {
                 .reply_draft
                 .take()
                 .filter(|reply| reply.thread == open.thread.id),
+            comments,
+            boxes,
         };
         if !draft.is_empty() {
             self.drafts.insert(open.thread.id.clone(), draft);
@@ -205,10 +253,9 @@ impl Workspace {
         } else if let std::collections::hash_map::Entry::Vacant(entry) =
             self.drafts.entry(id.clone())
         {
-            let text = draft.text.clone();
-            let reply = draft.reply.clone();
+            let saved = draft.clone();
             entry.insert(draft);
-            self.persist_composer_draft(id, text, reply.as_ref());
+            self.persist_composer_draft(id, &saved);
             return;
         }
         self.spare_drafts
@@ -257,6 +304,17 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|open| open.thread.id == reply.thread)
         });
+        self.review_comments.update(cx, |list, cx| {
+            *list = draft.comments;
+            cx.notify();
+        });
+        let (diff, file): (Vec<_>, Vec<_>) =
+            draft.boxes.into_iter().partition(|c| c.side.is_some());
+        for (comment_box, open) in [(&self.diff_box, diff), (&self.file_box, file)] {
+            comment_box.update(cx, |comment_box, cx| {
+                comment_box.set_draft(open.into_iter().next(), window, cx)
+            });
+        }
         self.reference_picker = None;
         self.composer.update(cx, |editor, cx| {
             editor.set_value(draft.text, window, cx);
@@ -373,6 +431,7 @@ mod tests {
                     &SavedComposerDraft {
                         text: "Draft for B".into(),
                         reply: Some(quoted.clone()),
+                        ..SavedComposerDraft::default()
                     },
                 )
                 .unwrap();
