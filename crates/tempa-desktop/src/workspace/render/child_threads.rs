@@ -176,7 +176,7 @@ impl ChildThreads {
         let color = match child.status {
             ThreadStatus::Running => palette.accent,
             ThreadStatus::NeedsApproval => palette.warning,
-            ThreadStatus::Failed => palette.removed,
+            ThreadStatus::Failed => cx.theme().danger,
             ThreadStatus::Idle | ThreadStatus::Archived => palette.text_secondary,
         };
         let status = status_label(child.status);

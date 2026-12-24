@@ -472,9 +472,16 @@ impl Engine {
     }
 
     /// Copies a JPEG, PNG or WebP of at most 16 MB into the data folder and
-    /// returns the name to keep in the settings. Reads and writes files, so
-    /// call it off the UI thread.
-    pub fn set_background_image(&self, source: &Path) -> Result<String> {
+    /// returns the name to keep in the settings. `decodes` sees the bytes
+    /// about to be kept and says why they are not a picture that can be shown.
+    /// Older images stay until [`Self::remove_background_images`], for the
+    /// settings still name one. Reads and writes files, so call it off the UI
+    /// thread.
+    pub fn set_background_image(
+        &self,
+        source: &Path,
+        decodes: impl FnOnce(&[u8]) -> std::result::Result<(), &'static str>,
+    ) -> Result<String> {
         let file = std::fs::File::open(source)
             .map_err(|e| Error::io("opening the image".to_owned(), e))?;
         if !file.metadata().is_ok_and(|meta| meta.is_file()) {
@@ -492,11 +499,11 @@ impl Engine {
         let extension = image_extension(&bytes).ok_or(Error::Invalid(
             "A background must be a JPEG, PNG or WebP image.".into(),
         ))?;
+        decodes(&bytes).map_err(|error| Error::Invalid(error.to_owned()))?;
         // A new name each time, so the old image is never shown from a cache.
         let name = format!("background-{}.{extension}", tempa_core::now_ms());
         std::fs::write(self.background_image_path(&name), bytes)
             .map_err(|e| Error::io("saving the image".to_owned(), e))?;
-        self.remove_background_images(Some(&name));
         Ok(name)
     }
 
@@ -621,20 +628,32 @@ mod tests {
         let engine = Engine::in_memory(dir.path()).unwrap();
         let source = dir.path().join("pick.bin");
         std::fs::write(&source, b"GIF89a").unwrap();
-        assert!(engine.set_background_image(&source).is_err());
+        assert!(engine.set_background_image(&source, |_| Ok(())).is_err());
         std::fs::write(&source, b"\x89PNG\r\n\x1a\nrest").unwrap();
-        let name = engine.set_background_image(&source).unwrap();
+        let name = engine.set_background_image(&source, |_| Ok(())).unwrap();
         assert!(name.ends_with(".png"));
         assert!(engine.background_image_path(&name).is_file());
         assert_eq!(
             engine.background_image_path("../../x.png"),
             dir.path().join("x.png")
         );
+        // A damaged image replaces nothing, and a good one keeps the old file
+        // until the setting that names it is saved.
+        let refused = engine.set_background_image(&source, |_| Err("damaged"));
+        assert_eq!(refused.unwrap_err().to_string(), "damaged");
+        // Names are stamped to the millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let next = engine.set_background_image(&source, |_| Ok(())).unwrap();
+        assert!(engine.background_image_path(&name).is_file());
+        engine.remove_background_images(Some(&next));
+        assert!(!engine.background_image_path(&name).exists());
+        assert!(engine.background_image_path(&next).is_file());
+        let name = next;
         engine.remove_background_images(None);
         assert!(!engine.background_image_path(&name).exists());
         let big = std::fs::File::create(&source).unwrap();
         big.set_len(BACKGROUND_MAX_BYTES + 1).unwrap();
-        assert!(engine.set_background_image(&source).is_err());
+        assert!(engine.set_background_image(&source, |_| Ok(())).is_err());
     }
 
     #[test]

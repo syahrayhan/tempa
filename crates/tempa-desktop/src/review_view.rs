@@ -988,7 +988,7 @@ impl ReviewView {
                         .truncate()
                         .text_xs()
                         .text_color(if is_error {
-                            palette.removed
+                            cx.theme().danger
                         } else {
                             palette.added
                         })
@@ -1777,7 +1777,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })

@@ -691,7 +691,6 @@ impl Workspace {
         folded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = theme::palette(cx);
         let key = steps[0].id.clone();
         let failures = trace_failures(steps);
         let summary = trace_summary(steps);
@@ -711,7 +710,7 @@ impl Workspace {
                 this.child(
                     div()
                         .flex_none()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(format!("· {failures} failed")),
                 )
             });

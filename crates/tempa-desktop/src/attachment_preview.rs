@@ -71,20 +71,22 @@ pub(crate) fn read_picture(path: &Path, edge: u32) -> PreviewResult<Picture> {
     read_open_picture(local_file(path)?, format, edge)
 }
 
-fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
+/// Whether `bytes` decode to a picture small enough to draw behind a chat.
+pub(crate) fn check_background(bytes: &[u8]) -> PreviewResult<()> {
     let _permit = DECODE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
-        return Err("Image is too large to preview (limit: 16 MB).");
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Couldn't read this local image.")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Image is too large to preview (limit: 16 MB).");
-    }
+    let format = image::guess_format(bytes).map_err(|_| BAD_BACKGROUND)?;
+    decode(bytes.to_vec(), format)
+        .map(drop)
+        .map_err(|_| BAD_BACKGROUND)
+}
+
+const BAD_BACKGROUND: &str = "That image is damaged, or larger than 8192 pixels on a side \
+                              or 24 megapixels. The background is unchanged.";
+
+/// Decodes `bytes` within the preview limits, upright.
+fn decode(bytes: Vec<u8>, format: ImageFormat) -> PreviewResult<DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -104,6 +106,24 @@ fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResul
     let mut decoded =
         DynamicImage::from_decoder(decoder).map_err(|_| "Couldn't decode this image.")?;
     decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
+    let _permit = DECODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
+        return Err("Image is too large to preview (limit: 16 MB).");
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Couldn't read this local image.")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Image is too large to preview (limit: 16 MB).");
+    }
+    let decoded = decode(bytes, format)?;
     let (width, height) = (decoded.width(), decoded.height());
     // Show the first frame only. Neither the thumbnail nor the viewer keeps
     // original encoded bytes or accumulates frames from an animation.
@@ -451,5 +471,21 @@ mod tests {
             read_picture(&path, THUMB_EDGE).err(),
             Some("Preview is only available for regular local files.")
         );
+    }
+
+    #[test]
+    fn a_background_must_decode_within_the_limits() {
+        let png = |width, height| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        assert!(check_background(&png(24, 12)).is_ok());
+        assert!(check_background(b"\x89PNG\r\n\x1a\nrest").is_err());
+        let good = png(24, 12);
+        assert!(check_background(&good[..good.len() / 2]).is_err());
+        assert!(check_background(&png(MAX_SIDE + 1, 1)).is_err());
     }
 }

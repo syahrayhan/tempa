@@ -993,6 +993,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);

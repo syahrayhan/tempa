@@ -565,8 +565,9 @@ struct Scheme {
     terminal_cursor: u32,
     /// Always `0xRRGGBBAA`.
     terminal_selection: u32,
-    /// Zero keeps the component library's error colour.
-    error: u32,
+    /// Error text on the canvas (`cx.theme().danger`); filled destructive
+    /// buttons keep the component library's own colour.
+    error_text: u32,
 }
 
 /// Filled in by [`preset_scheme`] for the hand-written schemes.
@@ -603,7 +604,7 @@ const DERIVED: Scheme = Scheme {
     terminal_foreground: 0,
     terminal_cursor: 0,
     terminal_selection: 0,
-    error: 0,
+    error_text: 0,
 };
 
 // The surface, text and status values of the two default schemes follow T3
@@ -941,6 +942,7 @@ fn preset_scheme(preset: ThemePreset, dark: bool) -> Scheme {
         terminal_foreground: s.foreground,
         terminal_cursor: s.foreground,
         terminal_selection: (s.accent << 8) | 0x52,
+        error_text: readable(s.removed, s.background),
         ..s
     }
 }
@@ -980,6 +982,13 @@ fn encode_wash(color: u32, alpha: u8) -> u32 {
         // A zero red byte would read back as an opaque 24-bit colour.
         _ => (color.max(0x01_0000) << 8) | u32::from(alpha),
     }
+}
+
+/// `color` as text on `canvas`: kept where it reads, else moved until it does.
+fn readable(color: u32, canvas: u32) -> u32 {
+    let hex = |c: u32| format!("#{c:06x}");
+    let made = tempa_engine::readable_color(&hex(color), &hex(canvas), 4.5);
+    channels(&made).map_or(color, |(color, _)| color)
 }
 
 /// A scheme from a theme's colour roles; missing ones take the default theme's.
@@ -1032,7 +1041,7 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
             // An opaque selection would hide the text under it.
             |(color, a)| (color << 8) | u32::from(if a == 0xff { 0x52 } else { a }),
         ),
-        error: flat("error", 0),
+        error_text: readable(flat("errorForeground", base.removed), canvas),
     }
 }
 
@@ -1057,18 +1066,23 @@ pub fn apply_preset(
     set_mode(mode, window, cx);
 }
 
-/// Older versions showed a single-mode theme whatever `dark_mode` said; keeps
-/// it on screen by setting the mode it has.
-pub fn adopt_single_mode(settings: &mut AppSettings) {
+/// Older versions showed a single-mode theme whatever `dark_mode` said. Moves
+/// it, once, to the theme of the mode it has and saves that, so a later choice
+/// of the other mode stays. `settings` keeps the move when saving fails.
+pub fn adopt_single_mode(engine: &Engine, settings: &mut AppSettings) -> tempa_engine::Result<()> {
     let preset = ThemePreset::from_id(&settings.theme_preset);
-    if !settings.theme_preset.starts_with(CUSTOM_PREFIX)
-        && !preset.has_both_modes()
-        && !settings.follow_system_appearance
-        && settings.theme_light.is_none()
-        && settings.theme_dark.is_none()
+    if settings.theme_preset.starts_with(CUSTOM_PREFIX)
+        || preset.has_both_modes()
+        || settings.follow_system_appearance
+        || settings.theme_light.is_some()
+        || settings.theme_dark.is_some()
     {
-        settings.dark_mode = preset.default_mode().is_dark();
+        return Ok(());
     }
+    settings.dark_mode = preset.default_mode().is_dark();
+    pick_theme(settings, &[], preset.id(), None);
+    settings.theme_preset = ThemePreset::default().id().to_owned();
+    engine.save_settings(settings)
 }
 
 /// Installs the themes the settings name for light and dark, then shows `mode`.
@@ -1146,9 +1160,7 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.primary = solid(s.primary);
     colors.primary_hover = solid(s.primary_hover);
     colors.primary_foreground = solid(s.primary_foreground);
-    if s.error != 0 {
-        colors.danger = solid(s.error);
-    }
+    colors.danger = solid(s.error_text);
     theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.radius = px(8.);
@@ -1605,19 +1617,27 @@ mod tests {
     }
 
     #[test]
-    fn older_single_mode_settings_keep_their_theme_on_screen() {
-        let mut settings = AppSettings {
-            theme_preset: "solarized-light".into(),
-            follow_system_appearance: false,
-            dark_mode: true,
-            ..AppSettings::default()
-        };
-        adopt_single_mode(&mut settings);
-        assert!(!settings.dark_mode);
-        settings.theme_preset = "tempa".into();
-        settings.dark_mode = true;
-        adopt_single_mode(&mut settings);
-        assert!(settings.dark_mode);
+    fn an_older_single_mode_theme_is_moved_once_and_a_later_choice_stays() {
+        for (id, was_dark) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: false,
+                dark_mode: !was_dark,
+                ..AppSettings::default()
+            };
+            adopt_single_mode(&engine, &mut settings).unwrap();
+            assert_eq!(settings.dark_mode, was_dark, "{id}");
+            assert_eq!(theme_for(&settings, &[], was_dark), id);
+            assert_eq!(engine.settings().unwrap(), settings);
+            // The user picks the other mode; the next launch keeps it.
+            settings.dark_mode = !was_dark;
+            engine.save_settings(&settings).unwrap();
+            let mut next = engine.settings().unwrap();
+            adopt_single_mode(&engine, &mut next).unwrap();
+            assert_eq!(next.dark_mode, !was_dark, "{id}");
+        }
     }
 
     #[test]
@@ -1675,5 +1695,38 @@ mod tests {
         let b = palette_for(ThemePreset::SolarizedLight, false);
         assert_ne!(a.added, b.added);
         assert_ne!(a.terminal, b.terminal);
+    }
+
+    #[test]
+    fn error_text_reads_on_the_canvas_of_every_theme() {
+        let luminance = |c: u32| {
+            let part = |shift: u32| {
+                let v = f64::from((c >> shift) & 0xff) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        };
+        let check = |s: Scheme, name: &str| {
+            let (a, b) = (luminance(s.error_text), luminance(s.background));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{name} dark={}: {ratio:.2}", s.dark);
+        };
+        for preset in ThemePreset::all() {
+            for dark in [false, true] {
+                check(preset_scheme(*preset, dark), preset.id());
+            }
+        }
+        // A dark theme file without an `error` role, on its own canvases.
+        for canvas in ["#000000", "#1e1e2e", "#3a3a3a"] {
+            let file = format!(
+                r##"{{"version":1,"name":"Ink","appearance":"dark","colors":{{"canvas":"{canvas}"}}}}"##
+            );
+            let theme = tempa_engine::parse_theme_import(&file).unwrap().theme;
+            check(scheme_from(theme.dark.as_ref().unwrap(), true), canvas);
+        }
     }
 }

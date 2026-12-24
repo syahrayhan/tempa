@@ -16,9 +16,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Hsla, IntoElement as _, ParentElement as _,
-    PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Window, WindowAppearance,
-    div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, IntoElement as _,
+    ParentElement as _, PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Window,
+    WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
     AppSettings, CustomTheme, DiffLayout, Engine, ThemeColors, default_theme_colors,
@@ -30,6 +30,7 @@ use super::{
     Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
     setting_row,
 };
+use crate::attachment_preview;
 use crate::motion::Button;
 use crate::theme::{self, CUSTOM_PREFIX, Preview, ThemePreset};
 
@@ -155,6 +156,22 @@ impl FontSlot {
 
 type FontSelect = Entity<SelectState<SearchableVec<SharedString>>>;
 
+/// A theme editor left unsaved when Settings closed, for the next
+/// Settings > Appearance.
+#[derive(Default)]
+struct ParkedEditor(Option<Draft>);
+
+impl Global for ParkedEditor {}
+
+/// What the editor holds that is not a widget.
+struct Draft {
+    saved_id: Option<String>,
+    theme: CustomTheme,
+    dark: bool,
+    advanced: bool,
+    name: String,
+}
+
 /// What the Appearance tab keeps between frames.
 pub(super) struct AppearancePanel {
     themes: Vec<CustomTheme>,
@@ -218,6 +235,9 @@ impl AppearancePanel {
             ));
             fonts.push((slot, select));
         }
+        // Covers closing the window and replacing this view.
+        cx.on_release(|this, cx| this.park_theme_editor(cx))
+            .detach();
         Self {
             themes: engine.custom_themes().unwrap_or_default(),
             editor: None,
@@ -302,6 +322,29 @@ fn hex_of(color: Hsla) -> Option<String> {
         byte(c.b),
         byte(c.a)
     ))
+}
+
+#[cfg(test)]
+impl SettingsView {
+    /// Opens Appearance and leaves an edited, unsaved copy of Tempa on screen.
+    pub(crate) fn leave_a_theme_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(super::SettingsTab::Appearance, window, cx);
+        self.edit_theme("tempa", true, window, cx);
+        let name = self.appearance.editor.as_ref().unwrap().name.clone();
+        name.update(cx, |name, cx| name.set_value("Half done", window, cx));
+        self.recolor("canvas", hsla_of("#803030").unwrap(), window, cx);
+    }
+
+    /// Opens Appearance and reads the name in the editor, if it is open.
+    pub(crate) fn theme_in_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.select_tab(super::SettingsTab::Appearance, window, cx);
+        let editor = self.appearance.editor.as_ref()?;
+        Some(editor.name.read(cx).value().to_string())
+    }
 }
 
 /// A theme as the picker lists it.
@@ -512,12 +555,24 @@ impl SettingsView {
             (None, Some(_)) => true,
             _ => on_screen,
         };
-        let name = new_input(window, cx, "Theme name", &draft.name);
-        let mut editor = Editor {
+        let draft = Draft {
             saved_id,
-            draft,
+            name: draft.name.clone(),
+            theme: draft,
             dark,
             advanced: false,
+        };
+        self.open_editor(draft, window, cx);
+    }
+
+    /// Puts `draft` in the editor and previews it.
+    fn open_editor(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let name = new_input(window, cx, "Theme name", &draft.name);
+        let mut editor = Editor {
+            saved_id: draft.saved_id,
+            draft: draft.theme,
+            dark: draft.dark,
+            advanced: draft.advanced,
             name,
             pickers: Vec::new(),
             _subscriptions: Vec::new(),
@@ -545,6 +600,35 @@ impl SettingsView {
         self.appearance.import = None;
         self.status = None;
         cx.notify();
+    }
+
+    /// Leaving Settings: the saved looks go back on screen and the unsaved
+    /// theme is kept.
+    pub(crate) fn park_theme_editor(&mut self, cx: &mut App) {
+        let Some(editor) = self.appearance.editor.take() else {
+            return;
+        };
+        let draft = Draft {
+            saved_id: editor.saved_id,
+            name: editor.name.read(cx).value().to_string(),
+            theme: editor.draft,
+            dark: editor.dark,
+            advanced: editor.advanced,
+        };
+        cx.default_global::<ParkedEditor>().0 = Some(draft);
+        let settings = self.engine.settings().unwrap_or_default();
+        let mode = if settings.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        theme::apply_settings(&settings, &self.appearance.themes, mode, None, cx);
+    }
+
+    pub(super) fn restore_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = cx.default_global::<ParkedEditor>().0.take() {
+            self.open_editor(draft, window, cx);
+        }
     }
 
     fn recolor(
@@ -710,8 +794,19 @@ impl SettingsView {
                 *half = None;
             }
         }
-        self.appearance.editor = None;
+        // Another theme's edits stay, still previewed.
+        if self
+            .appearance
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.saved_id.as_deref() == Some(id))
+        {
+            self.appearance.editor = None;
+        }
         self.apply_themes(window, cx);
+        if let Some(editor) = &self.appearance.editor {
+            theme::preview(&editor.draft, editor.dark, window, cx);
+        }
         self.save_settings(cx);
     }
 
@@ -839,10 +934,12 @@ impl SettingsView {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let stored = cx
-                .background_spawn(async move { engine.set_background_image(&path) })
+                .background_spawn(async move {
+                    engine.set_background_image(&path, attachment_preview::check_background)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| match stored {
-                Ok(name) => this.set(cx, |s| s.background_image = Some(name)),
+                Ok(name) => this.keep_background(Some(name), cx),
                 Err(error) => {
                     this.notice = Some(error.to_string().into());
                     cx.notify();
@@ -852,10 +949,15 @@ impl SettingsView {
         .detach();
     }
 
-    fn remove_background(&mut self, cx: &mut Context<Self>) {
-        self.set(cx, |s| s.background_image = None);
+    /// Saves `name` as the background, then deletes the other stored images.
+    /// A failed save keeps them: the settings on disk still name one.
+    fn keep_background(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.settings.background_image.clone_from(&name);
+        if !self.try_save_settings(cx) {
+            return;
+        }
         let engine = self.engine.clone();
-        cx.background_spawn(async move { engine.remove_background_images(None) })
+        cx.background_spawn(async move { engine.remove_background_images(name.as_deref()) })
             .detach();
     }
 
@@ -1045,13 +1147,13 @@ impl SettingsView {
                     "A theme file or a VS Code color theme, up to 256 KB. Importing never \
                      replaces a theme you already have.",
                 ))
-                .child(Textarea::new(text))
-                .children(self.appearance.error.clone().map(|error| {
-                    div()
-                        .text_xs()
-                        .text_color(theme::palette(cx).removed)
-                        .child(error)
-                }))
+                .child(Textarea::new(text).aria_label("Theme JSON"))
+                .children(
+                    self.appearance
+                        .error
+                        .clone()
+                        .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -1271,7 +1373,7 @@ impl SettingsView {
                     .small()
                     .label("Remove")
                     .disabled(!set)
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_background(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_background(None, cx))),
             );
         setting_row(
             look,
@@ -1436,6 +1538,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::test::TestWindowExt as _;
 
     #[test]
     fn a_picked_colour_round_trips_to_hex() {
@@ -1496,12 +1599,48 @@ mod tests {
                 assert_eq!(view.appearance.themes[0].id, "ink");
                 assert_eq!(view.appearance.themes[0].name, "Deep ink");
 
+                // Removing another theme keeps the edits to this one.
+                view.import_theme(&file.replace("Ink", "Other"), window, cx);
+                view.edit_theme("custom:ink", false, window, cx);
+                view.remove_theme("other", window, cx);
+                assert_eq!(
+                    view.appearance.editor.as_ref().unwrap().saved_id.as_deref(),
+                    Some("ink")
+                );
                 view.remove_theme("ink", window, cx);
+                assert!(view.appearance.editor.is_none());
                 assert_eq!(view.settings.theme_dark, None);
             });
         })
         .unwrap();
         assert!(engine.custom_themes().unwrap().is_empty());
         assert_eq!(engine.settings().unwrap().theme_dark, None);
+    }
+
+    #[gpui_kit::test]
+    fn the_pasted_theme_field_has_a_name(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(gpui_kit::size(px(950.), px(2000.)), |window, app| {
+            let view = app.new(|cx| {
+                let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                view.select_tab(super::super::SettingsTab::Appearance, window, cx);
+                view.toggle_import(window, cx);
+                view
+            });
+            gpui_kit::base::Root::new(view, window, app)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(
+                window
+                    .find_all("input-state")
+                    .iter()
+                    .any(|input| input.label() == Some("Theme JSON"))
+            );
+        })
+        .unwrap();
     }
 }

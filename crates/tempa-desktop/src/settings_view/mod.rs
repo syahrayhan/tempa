@@ -788,6 +788,9 @@ impl SettingsView {
             self.probe_all_auth(cx);
             self.open_registry(cx);
         }
+        if tab == SettingsTab::Appearance {
+            self.restore_theme_editor(window, cx);
+        }
         if tab == SettingsTab::About {
             self.refresh_stats(cx);
             self.diagnostic_request(tempa_engine::diagnostics::DiagnosticControl::Preview, cx);
@@ -897,9 +900,9 @@ impl SettingsView {
         let theme = cx.theme();
         let (text_color, border_color, bg) = if is_error {
             (
-                palette.removed,
-                palette.removed.opacity(0.4),
-                palette.removed.opacity(0.08),
+                theme.danger,
+                theme.danger.opacity(0.4),
+                theme.danger.opacity(0.08),
             )
         } else {
             (theme.muted_foreground, theme.border, palette.surface)

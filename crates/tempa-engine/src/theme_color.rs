@@ -335,6 +335,11 @@ pub(crate) fn readable_on(color: &str, surface: Rgb, min: f64) -> String {
     )))
 }
 
+/// [`readable_on`] for a caller that has its surface as `#rrggbb`.
+pub fn readable_color(color: &str, surface: &str, min: f64) -> String {
+    readable_on(color, rgb_of(surface, rgb8(0, 0, 0)), min)
+}
+
 fn readable_foreground(background: Rgb) -> Rgb {
     let light = contrast(background, LIGHT_FOREGROUND);
     let dark = contrast(background, DARK_FOREGROUND);

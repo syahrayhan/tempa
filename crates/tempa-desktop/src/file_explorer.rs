@@ -869,7 +869,7 @@ impl FileExplorerView {
                         div()
                             .px_3()
                             .text_xs()
-                            .text_color(palette.removed)
+                            .text_color(cx.theme().danger)
                             .child(error),
                     )
                 },
@@ -986,7 +986,7 @@ impl Render for FileExplorerView {
                         .px_3()
                         .pb_2()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })
@@ -1017,7 +1017,7 @@ impl Render for FileExplorerView {
                     div()
                         .px_3()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })
