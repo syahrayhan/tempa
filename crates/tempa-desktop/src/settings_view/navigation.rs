@@ -46,6 +46,7 @@ pub(super) enum Group {
     Processes,
     Diagnostics,
     About,
+    Archived,
 }
 
 /// Where a search result leads.
@@ -265,6 +266,11 @@ impl Group {
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
+            Self::Archived => (
+                SettingsTab::Archive,
+                "Archived threads",
+                "archive restore unarchive reopen deleted history projects chats",
+            ),
             Self::About => (
                 SettingsTab::About,
                 "App Information",
@@ -467,6 +473,7 @@ impl Group {
         Self::Processes,
         Self::Diagnostics,
         Self::About,
+        Self::Archived,
     ];
 
     /// Puts the interface preferences of this section back to their defaults

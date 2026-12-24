@@ -597,6 +597,7 @@ impl Workspace {
                 view.resume(current_project, providers, window, cx);
                 view.focus_surface(window, cx);
             });
+            self.sync_archived(cx);
             cx.notify();
             return;
         }
@@ -648,12 +649,17 @@ impl Workspace {
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                     SettingsEvent::CleanUpNow => this.run_cleanup(cx),
                     SettingsEvent::ReadProcesses => this.read_processes(cx),
+                    SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
+                    SettingsEvent::DeleteArchived(id) => {
+                        this.delete_archived(id.clone(), window, cx)
+                    }
                 }
                 cx.notify();
             },
         );
         view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
+        self.sync_archived(cx);
         cx.notify();
     }
 

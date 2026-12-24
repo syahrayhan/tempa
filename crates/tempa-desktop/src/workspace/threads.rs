@@ -590,6 +590,7 @@ impl Workspace {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
         }
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -730,6 +731,7 @@ impl Workspace {
                         error,
                     ),
                 }
+                this.sync_archived(cx);
                 cx.notify();
             });
         })

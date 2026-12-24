@@ -40,6 +40,7 @@ pub(super) enum SettingsTab {
     Worktrees,
     Maintenance,
     About,
+    Archive,
 }
 
 impl SettingsTab {
@@ -67,7 +68,7 @@ impl SettingsTab {
             ],
         ),
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
-        (None, &[Self::Maintenance, Self::About]),
+        (None, &[Self::Maintenance, Self::About, Self::Archive]),
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -87,6 +88,7 @@ impl SettingsTab {
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
             Self::About => "About",
+            Self::Archive => "Archive",
         }
     }
 
@@ -107,6 +109,7 @@ impl SettingsTab {
             Self::Worktrees => IconName::FolderTree,
             Self::Maintenance => IconName::Wrench,
             Self::About => IconName::Info,
+            Self::Archive => IconName::Archive,
         }
     }
 }
@@ -129,6 +132,7 @@ impl SettingsView {
             SettingsTab::Worktrees => self.worktrees_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
             SettingsTab::About => self.about_page(cx),
+            SettingsTab::Archive => self.archive_page(cx),
         }
     }
 

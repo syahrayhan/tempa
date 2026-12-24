@@ -623,6 +623,7 @@ mod add_project;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod archive;
 mod background;
 mod background_activity;
 mod board;

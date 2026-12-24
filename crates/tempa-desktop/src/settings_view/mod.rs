@@ -2,6 +2,7 @@
 //! out like T3 Code's. The workspace draws it over whatever was open.
 
 mod appearance;
+mod archive;
 mod browser;
 mod devices;
 mod diagnostics;
@@ -101,6 +102,8 @@ pub enum SettingsEvent {
     CleanUpNow,
     /// The open process list asks for a fresh sample.
     ReadProcesses,
+    RestoreArchived(tempa_core::ThreadId),
+    DeleteArchived(tempa_core::ThreadId),
 }
 
 const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
@@ -552,6 +555,7 @@ pub struct SettingsView {
     cleaning: bool,
     last_cleanup: Option<tempa_engine::CleanupReport>,
     processes: processes::ProcessPanel,
+    archive: archive::ArchivePanel,
     show_background_advanced: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -818,6 +822,7 @@ impl SettingsView {
             cleaning: false,
             last_cleanup,
             processes: Default::default(),
+            archive: archive::ArchivePanel::new(window, cx),
             show_background_advanced: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
