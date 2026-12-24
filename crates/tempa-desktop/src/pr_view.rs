@@ -272,11 +272,6 @@ fn error_text(error: tempa_git::Error) -> String {
     }
 }
 
-/// Whether the host was given no time to answer, so it may have done what was asked.
-fn timed_out(error: &tempa_git::Error) -> bool {
-    matches!(error, tempa_git::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
-}
-
 /// `5m ago` for an RFC 3339 time, or nothing when it cannot be read.
 fn age(at: &str) -> String {
     let format = &time::format_description::well_known::Rfc3339;
@@ -930,20 +925,20 @@ impl PrView {
             }
         }
         if let Some((action, error)) = failed {
-            // The host may have taken it before the time ran out. It is never sent again here.
-            let unsure = timed_out(&error);
+            // The host may have taken it all the same. It is never sent again here.
+            let unsure = error.unsure();
             let error = error_text(error);
             let text = match action {
-                PrAction::Comment(_) if unsure => "The request timed out, so the comment may \
-                     have been posted. Check the conversation before you post it again."
+                PrAction::Comment(_) if unsure => "The host gave no clear answer, so the comment \
+                     may have been posted. Check the conversation before you post it again."
                     .to_string(),
-                PrAction::Approve { .. } if unsure => "The request timed out, so the review may \
-                     have been submitted. Check it before you approve again."
+                PrAction::Approve { .. } if unsure => "The host gave no clear answer, so the \
+                     review may have been submitted. Check it before you approve again."
                     .to_string(),
-                PrAction::Merge { .. } if unsure => "The request timed out, so the pull request \
-                     may have been merged. Check its state before you merge again."
+                PrAction::Merge { .. } if unsure => "The host gave no clear answer, so the pull \
+                     request may have been merged. Check its state before you merge again."
                     .to_string(),
-                PrAction::EnableAutoMerge { .. } if unsure => "The request timed out, so \
+                PrAction::EnableAutoMerge { .. } if unsure => "The host gave no clear answer, so \
                      auto-merge may be on. Check it before you turn it on again."
                     .to_string(),
                 PrAction::Merge { .. } | PrAction::EnableAutoMerge { .. } => format!(
@@ -953,6 +948,10 @@ impl PrView {
                 ),
                 PrAction::Comment(_) => format!("Could not post the comment. {error}"),
                 PrAction::Approve { .. } => format!("The review could not be submitted. {error}"),
+                _ if unsure => format!(
+                    "The host gave no clear answer, so this may have been done. Check before you \
+                     try again. {error}"
+                ),
                 _ => error,
             };
             note = Some((true, text));

@@ -107,7 +107,7 @@ pub struct ReviewSubmission {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewError {
     pub message: String,
-    /// The host was given no time to answer, so it may have taken what was sent.
+    /// No clear answer came back, so the host may have taken what was sent.
     pub unsure: bool,
 }
 
@@ -122,7 +122,7 @@ pub struct ReviewResult {
 }
 
 fn failure(error: Error) -> ReviewError {
-    let unsure = matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut);
+    let unsure = error.unsure();
     let message = match error {
         Error::InvalidInput(message) => message,
         other => other.to_string(),

@@ -28,7 +28,9 @@ case "$*" in
   "pr view"*) cat "$dir/gh_view.json" ;;
   "pr diff"*) printf 'diff --git a/a b/a\n@@ -1,2 +1,2 @@\n-a\n+b\n \n' ;;
   "mr approve"*) ;;
-  *"/discussions --input"*) if [ -f "$dir/once" ]; then echo refused >&2; exit 1; fi; touch "$dir/once" ;;
+  "mr close"*) echo 'PUT https://gitlab.com/api/v4/x: 502 {message: Bad Gateway}' >&2; exit 1 ;;
+  "mr reopen"*) echo 'PUT https://gitlab.com/api/v4/x: 403 {message: 403 Forbidden}' >&2; exit 1 ;;
+  *"/discussions --input"*) if [ -f "$dir/once" ]; then echo 'glab: refused (HTTP 422)' >&2; exit 1; fi; touch "$dir/once" ;;
   *"graphql"*"reviewThreads"*) cat "$dir/activity.json" ;;
   *"graphql"*"node(id"*) cat "$dir/thread.json" ;;
   *"graphql"*"defaultBranchRef"*) cat "$dir/deletable.json" ;;
@@ -315,7 +317,11 @@ fn drive(fake: &Path) {
     let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
     assert_eq!(sent.posted, [1]);
     assert!(!sent.body_posted);
-    assert!(sent.error.unwrap().message.contains("refused"));
+    let error = sent.error.unwrap();
+    assert!(
+        error.message.contains("refused") && !error.unsure,
+        "{error:?}"
+    );
     let log = calls(fake);
     assert!(
         !log.contains("/notes]") && !log.contains("[approve]"),
@@ -327,4 +333,10 @@ fn drive(fake: &Path) {
         "glab [api] [-X] [POST] [projects/:id/merge_requests/5/notes] [--input] [-] [-H] \
          [Content-Type: application/json] <{\"body\":\"-x\"}>\n"
     );
+
+    // A server error may come after the change was made; a 403 says it was not.
+    for (action, unsure) in [(PrAction::Close, true), (PrAction::Reopen, false)] {
+        let error = run_pr_change(&t.root, &detail.repository, 5, &action).unwrap_err();
+        assert_eq!(error.unsure(), unsure, "{error}");
+    }
 }

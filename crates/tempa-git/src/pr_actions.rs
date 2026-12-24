@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::git::{NETWORK_TIMEOUT, absolute};
-use crate::pr::{CliOutput, PrHost, cli_failed, opt_str, parse_json, run_cli_input};
+use crate::pr::{CliOutput, PrHost, opt_str, parse_json, run_cli_input, write_failed};
 use crate::pr_detail::{MergeMethod, RepoId, read_cli};
 use crate::{Error, Result, is_protected_branch};
 
@@ -438,10 +438,15 @@ pub(crate) fn run_call(dir: &Path, call: &CliCall) -> Result<CliOutput> {
         &call.args,
         call.stdin.clone(),
         NETWORK_TIMEOUT,
-    )?
+    )
+    // The call went out, and what came back cannot be taken in.
+    .map_err(|error| match error {
+        Error::Parse(message) => Error::Unsure(message),
+        error => error,
+    })?
     .ok_or_else(|| invalid(&format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
-        return Err(cli_failed(program, &call.args[..2].join(" "), &out));
+        return Err(write_failed(program, &call.args[..2].join(" "), &out));
     }
     Ok(out)
 }

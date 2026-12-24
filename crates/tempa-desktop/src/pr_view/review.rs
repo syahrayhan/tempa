@@ -40,8 +40,8 @@ fn review_failure(result: &ReviewResult, comments: usize) -> Option<String> {
     let error = result.error.as_ref()?;
     let posted = result.posted.len();
     let mut text = if error.unsure {
-        "The request timed out, so the review may have been submitted. Check the conversation \
-         before you submit it again."
+        "The host gave no clear answer, so the review may have been submitted. Check the \
+         conversation before you submit it again."
             .to_string()
     } else {
         "The host refused the review. Your draft is still here to try again.".to_string()
@@ -375,9 +375,9 @@ impl PrView {
                         shared.replying.remove(&thread);
                     }
                     Err(error) => {
-                        let text = if super::timed_out(&error) {
-                            "The request timed out, so the reply may have been posted. Check the \
-                             conversation before you post it again."
+                        let text = if error.unsure() {
+                            "The host gave no clear answer, so the reply may have been posted. \
+                             Check the conversation before you post it again."
                                 .to_string()
                         } else {
                             format!("Could not post the reply. {}", super::error_text(error))

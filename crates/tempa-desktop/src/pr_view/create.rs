@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported, timed_out};
+use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
@@ -270,12 +270,12 @@ impl PrView {
                 }
                 self.refresh_all(cx);
             }
-            Err(error) if timed_out(&error) => {
+            Err(error) if error.unsure() => {
                 self.status = Some((
                     None,
                     true,
-                    "The request timed out, so the pull request may have been created. Check \
-                     the repository before you create it again."
+                    "The host gave no clear answer, so the pull request may have been created. \
+                     Check the repository before you create it again."
                         .into(),
                 ));
                 self.refresh_all(cx);
