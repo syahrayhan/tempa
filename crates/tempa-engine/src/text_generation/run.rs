@@ -471,12 +471,14 @@ impl Api<'_> {
             let mut said = reply
                 .as_ref()
                 .and_then(|r| r["error"]["message"].as_str())
-                .map(brief)
-                .unwrap_or_default();
-            // Some APIs quote the key back.
+                .unwrap_or_default()
+                .to_owned();
+            // Some APIs quote the key back. Hidden before the cut, which could
+            // otherwise leave a part of it.
             if !self.key.is_empty() {
                 said = said.replace(self.key, "***");
             }
+            let said = brief(&said);
             return Err(match said.is_empty() {
                 true => format!("{label} {reason}."),
                 false => format!("{label} {reason}: {said}"),

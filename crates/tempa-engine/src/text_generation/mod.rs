@@ -866,7 +866,9 @@ fn repository_file(dir: &Path, name: &str) -> String {
         let root = dir.canonicalize().ok()?;
         let path = root.join(name).canonicalize().ok()?;
         let meta = path.metadata().ok()?;
-        (path.starts_with(&root) && meta.is_file() && meta.len() <= INSTRUCTIONS_BYTES)
+        // A link may point at a file whose content never leaves.
+        let secret = tempa_git::is_secret_path(&path.file_name()?.to_string_lossy());
+        (path.starts_with(&root) && !secret && meta.is_file() && meta.len() <= INSTRUCTIONS_BYTES)
             .then(|| std::fs::read_to_string(&path).ok())
             .flatten()
     };

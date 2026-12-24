@@ -350,10 +350,34 @@ pub(super) fn answer(text: &str, fields: &[(&str, &str)]) -> Option<Value> {
     })
 }
 
-/// Drops control characters; a body keeps its lines.
+/// Characters that show nothing or reorder what is around them. The two
+/// joiners stay: emoji and some scripts are written with them.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+/// Drops control and unseen characters; a body keeps its lines.
 fn printable(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|&c| (!c.is_control() || matches!(c, '\n' | '\t')) && !unseen(c))
         .collect()
 }
 

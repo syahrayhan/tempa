@@ -360,6 +360,61 @@ fn a_commit_message_is_cleaned_and_secrets_stay_home() {
 
 #[cfg(unix)]
 #[test]
+fn instructions_that_link_to_a_secret_file_are_not_sent() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"subject":"Change","body":""}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let root = Path::new(&f.project.root_path);
+    std::fs::write(root.join(".env"), "TOKEN=hunter2\n").unwrap();
+    std::os::unix::fs::symlink(".env", root.join("AGENTS.md")).unwrap();
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    f.engine
+        .write_commit_message(Some(&id), root, false, FALLBACK_TIMEOUT)
+        .unwrap();
+    let prompt = f.read("stdin");
+    assert!(prompt.contains("+two"));
+    assert!(!prompt.contains("hunter2"), "{prompt}");
+}
+
+#[test]
+fn an_error_that_is_cut_never_shows_a_part_of_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "sk-test-0123456789abcdef";
+    let said = format!("{}{key}", "x".repeat(290));
+    let (url, _) = server(vec![(
+        "400 Bad Request",
+        String::new(),
+        serde_json::json!({"error":{"message":said}}).to_string(),
+    )]);
+    let api = run::Api {
+        kind: GeneratorKind::Custom,
+        base_url: &url,
+        key,
+        label: "Local",
+    };
+    let error = api.models(dir.path()).unwrap_err();
+    assert!(!error.contains("sk-test"), "{error}");
+    assert!(error.contains("***"), "{error}");
+}
+
+#[test]
+fn written_text_keeps_no_invisible_or_direction_characters() {
+    let hidden = "\u{feff}\u{202e}Add\u{200b} \u{2066}a\u{ad} line\u{e0041}\u{2069}";
+    assert_eq!(prompts::clean_title(hidden).as_deref(), Some("Add a line"));
+    assert_eq!(
+        prompts::clean_commit(hidden, hidden, false),
+        "Add a line\n\nAdd a line"
+    );
+    assert_eq!(
+        prompts::clean_pull_request(hidden, hidden),
+        ("Add a line".to_owned(), "Add a line".to_owned())
+    );
+    let emoji = "Fix \u{1f468}\u{200d}\u{1f4bb} naïve café";
+    assert_eq!(prompts::clean_title(emoji).as_deref(), Some(emoji));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_run_can_be_cancelled() {
     let f = fixture();
     f.stand_in("codex", r#"{"title":"late"}"#, "sleep 30");
