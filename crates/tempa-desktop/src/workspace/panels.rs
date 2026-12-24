@@ -55,12 +55,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
-                        let mut settings = this.engine.settings().unwrap_or_default();
-                        settings.show_git_actions = shown;
-                        this.settings.show_git_actions = shown;
-                        if let Err(error) = this.engine.save_settings(&settings) {
-                            this.fail("Couldn't save the setting", error);
-                        }
+                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
                     }
                     ReviewEvent::SendReviewComments => {
                         this.panel = Panel::Chat;
@@ -933,11 +928,12 @@ impl Workspace {
             ThemeMode::Dark
         };
         theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
-        let mut settings = self.engine.settings().unwrap_or_default();
-        settings.dark_mode = mode == ThemeMode::Dark;
-        self.settings.dark_mode = settings.dark_mode;
+        self.settings.dark_mode = mode == ThemeMode::Dark;
         // Best effort: the toggle still works when the preference can't be saved.
-        let _ = self.engine.save_settings(&settings);
+        if let Some(mut settings) = self.settings_to_edit() {
+            settings.dark_mode = self.settings.dark_mode;
+            let _ = self.engine.save_settings(&settings);
+        }
         cx.notify();
     }
 

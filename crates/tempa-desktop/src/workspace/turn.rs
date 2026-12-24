@@ -80,10 +80,18 @@ impl Workspace {
         // A workflow is its own generated prompt, not an implicit send of
         // the quote selected for an ordinary reply.
         let reply = self.reply_draft.take();
+        // Pending review comments belong to the user's next message, not to this one.
+        let comments = self
+            .review_comments
+            .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.send(window, cx);
         self.reply_draft = reply;
+        self.review_comments.update(cx, |list, cx| {
+            *list = comments;
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -762,6 +770,9 @@ impl Workspace {
             .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
             .flatten()
             .and_then(NoticeKind::from_outcome);
+        let finished_turn = finished
+            .then(|| live.recorder.as_ref().map(TurnRecorder::run_ordinal))
+            .flatten();
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
@@ -860,7 +871,9 @@ impl Workspace {
                 self.notify_thread(&thread_id, kind, what, cx);
             }
             self.mark_unseen(&thread_id);
-            self.open_changes_after_turn(&thread_id, cx);
+            if let Some(ordinal) = finished_turn {
+                self.open_changes_after_turn(&thread_id, ordinal, cx);
+            }
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
@@ -1264,9 +1277,12 @@ impl Workspace {
         let Some(agent) = self.agents.get(self.agent_ix) else {
             return;
         };
-        let mut settings = self.engine.settings().unwrap_or_default();
         // The scope stays the same whether the menu lists one account or several.
-        settings.default_provider_id = Some(agent.provider_scope());
+        let scope = agent.provider_scope();
+        let Some(mut settings) = self.settings_to_edit() else {
+            return;
+        };
+        settings.default_provider_id = Some(scope);
         settings.default_model_id = self.selected_model.clone();
         self.settings.default_provider_id = settings.default_provider_id.clone();
         self.settings.default_model_id = settings.default_model_id.clone();
@@ -1324,8 +1340,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The stored settings, to change and save. `None`, with a notice, when they can't be
+    /// read: saving then would replace every one of them with its default.
+    pub(super) fn settings_to_edit(&mut self) -> Option<AppSettings> {
+        self.engine
+            .settings()
+            .map_err(|error| self.fail("Couldn't save the setting", error))
+            .ok()
+    }
+
     pub(super) fn persist_modes(&mut self) {
-        let mut settings = self.engine.settings().unwrap_or_default();
+        let Some(mut settings) = self.settings_to_edit() else {
+            return;
+        };
         settings.runtime_mode = self.runtime_mode;
         settings.interaction_mode = self.interaction_mode;
         self.settings.runtime_mode = self.runtime_mode;

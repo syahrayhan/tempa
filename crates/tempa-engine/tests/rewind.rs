@@ -136,11 +136,11 @@ fn deleting_a_chat_drops_only_its_own_checkpoints() {
 fn a_turn_counts_as_changed_only_when_it_touched_files() {
     let fx = Fixture::new();
     let thread = fx.thread("Changes", Isolation::Worktree);
-    assert!(!fx.engine.last_turn_changed(&thread.id).unwrap());
+    assert!(!fx.engine.last_turn_changed(&thread.id, 1).unwrap());
     let mut driver = fx.driver();
     // The mock agent writes TEMPA_MOCK.md when asked to edit.
     driver.turn(&thread, &fx.a, "please edit the readme");
-    assert!(fx.engine.last_turn_changed(&thread.id).unwrap());
+    assert!(fx.engine.last_turn_changed(&thread.id, 1).unwrap());
     driver.turn(&thread, &fx.a, "only talk");
-    assert!(!fx.engine.last_turn_changed(&thread.id).unwrap());
+    assert!(!fx.engine.last_turn_changed(&thread.id, 2).unwrap());
 }

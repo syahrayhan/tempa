@@ -3,9 +3,15 @@
 use super::*;
 
 impl Workspace {
-    /// With the setting on, shows the changes of the turn that just finished in `thread_id`,
+    /// With the setting on, shows the changes of the turn `ordinal` that just finished in
+    /// `thread_id`,
     /// unless the user is looking at something else.
-    pub(super) fn open_changes_after_turn(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn open_changes_after_turn(
+        &mut self,
+        thread_id: &ThreadId,
+        ordinal: u32,
+        cx: &mut Context<Self>,
+    ) {
         if !self.settings.open_changes_proactively {
             return;
         }
@@ -15,7 +21,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let id = thread_id.clone();
             let changed = cx
-                .background_spawn(async move { engine.last_turn_changed(&id).unwrap_or(false) })
+                .background_spawn(
+                    async move { engine.last_turn_changed(&id, ordinal).unwrap_or(false) },
+                )
                 .await;
             if !changed {
                 return;

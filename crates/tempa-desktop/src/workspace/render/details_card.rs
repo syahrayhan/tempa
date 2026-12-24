@@ -155,8 +155,15 @@ impl Workspace {
         }
     }
 
-    fn edit_settings(&mut self, edit: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
-        let mut settings = self.engine.settings().unwrap_or_default();
+    pub(in crate::workspace) fn edit_settings(
+        &mut self,
+        edit: impl FnOnce(&mut AppSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.settings_to_edit() else {
+            cx.notify();
+            return;
+        };
         edit(&mut settings);
         match self.engine.save_settings(&settings) {
             Ok(()) => self.settings = settings,

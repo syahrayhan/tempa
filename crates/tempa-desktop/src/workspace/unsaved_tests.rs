@@ -185,3 +185,36 @@ fn typed_and_added_comments_stay_with_their_chat_and_survive_a_restart(cx: &mut 
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_workflow_leaves_pending_comments_alone(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            let comment = crate::review_comment::ReviewComment::on_file("a.txt", "x", 1, 1, "Why");
+            ws.review_comments
+                .update(cx, |list, _| list.extend(comment));
+            ws.run_workflow_here("Do the thing".into(), window, cx);
+            assert_eq!(ws.review_comments.read(cx).len(), 1);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_setting_is_not_saved_over_settings_that_cannot_be_read(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (_, ws) = open_workspace(&chats, cx);
+    chats
+        .engine
+        .store()
+        .set_setting("app_settings", "{broken")
+        .unwrap();
+    ws.update(cx, |ws, cx| {
+        ws.edit_settings(|settings| settings.show_git_actions = true, cx);
+    });
+    let stored = chats.engine.store().get_setting("app_settings").unwrap();
+    assert_eq!(stored.as_deref(), Some("{broken"));
+}

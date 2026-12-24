@@ -117,3 +117,38 @@ impl Engine {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, Isolation};
+
+    #[test]
+    fn a_later_turn_does_not_stand_in_for_the_one_that_ended() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let checkpoint = |ordinal| {
+            tempa_git::create_checkpoint(repo.path(), &run_checkpoint_label(&thread, ordinal))
+                .unwrap();
+        };
+        checkpoint(1);
+        std::fs::write(repo.path().join("a.txt"), "turn one").unwrap();
+        // The next turn started before anyone asked about the first.
+        checkpoint(2);
+        assert!(engine.last_turn_changed(&thread, 1).unwrap());
+        assert!(!engine.last_turn_changed(&thread, 2).unwrap());
+    }
+}

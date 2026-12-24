@@ -246,7 +246,7 @@ pub struct ReviewView {
     action_error: Option<SharedString>,
     /// The comparison the reviewed thread belongs to, if any.
     compare: Option<CompareStrip>,
-    /// Checkpoints of the worktree, newest first; reloaded with the change list.
+    /// Checkpoints of the worktree, oldest first; reloaded with the change list.
     checkpoints: Vec<tempa_git::Checkpoint>,
     /// What the worktree's branch is measured against, when it is not the
     /// default branch itself; reloaded with the change list.
@@ -1208,12 +1208,7 @@ impl ReviewView {
         let scope_base = self.branch_base.clone();
         let commits = self.commits.clone();
         let commits_truncated = self.commits_truncated;
-        // The newest turn's checkpoint, whatever thread took it.
-        let last_turn = self
-            .checkpoints
-            .iter()
-            .find(|checkpoint| checkpoint.label.starts_with("run-"))
-            .map(|checkpoint| checkpoint.id.clone());
+        let last_turn = last_turn(&self.checkpoints);
         let owner = cx.entity().downgrade();
         let scope_owner = owner.clone();
         let scope_name = scope_label(&self.scope);
@@ -2262,6 +2257,15 @@ fn candidate_state(status: ThreadStatus) -> &'static str {
     }
 }
 
+/// The newest turn's checkpoint, whatever thread took it.
+fn last_turn(checkpoints: &[tempa_git::Checkpoint]) -> Option<String> {
+    checkpoints
+        .iter()
+        .rev()
+        .find(|checkpoint| checkpoint.label.starts_with("run-"))
+        .map(|checkpoint| checkpoint.id.clone())
+}
+
 fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
@@ -3207,5 +3211,53 @@ index 444..0000000
             });
         })
         .unwrap();
+    }
+
+    #[test]
+    fn last_turn_is_the_newest_turn() {
+        let checkpoint = |id: &str, label: &str| tempa_git::Checkpoint {
+            id: id.into(),
+            reference: String::new(),
+            label: label.into(),
+            created_at_ms: 0,
+        };
+        let checkpoints = [
+            checkpoint("old", "run-1 t"),
+            checkpoint("new", "run-2 t"),
+            checkpoint("manual", "before refactor"),
+        ];
+        assert_eq!(last_turn(&checkpoints).as_deref(), Some("new"));
+    }
+
+    #[gpui_kit::test]
+    fn a_refresh_keeps_a_matching_file_folded(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "needle\n").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "needle\n").unwrap();
+        let (frame, view) = open_review(repo.path(), cx);
+        cx.update(init);
+        cx.update_window(frame, |_, window, app| {
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-f"
+                } else {
+                    "ctrl-f"
+                },
+                app,
+            );
+            window.render_frame(app);
+            for key in "needle".chars() {
+                window.press(&key.to_string(), app);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::fs::write(repo.path().join("a.txt"), "needle\nmore\n").unwrap();
+        view.update(cx, |review, cx| review.refresh(cx));
+        cx.run_until_parked();
+        view.read_with(cx, |review, cx| {
+            assert!(review.diff.read(cx).is_file_collapsed("b.txt"));
+        });
     }
 }

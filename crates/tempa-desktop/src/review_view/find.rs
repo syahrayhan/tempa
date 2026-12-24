@@ -94,7 +94,8 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Searches the loaded diffs again and unfolds the files that match.
+    /// Searches the loaded diffs again. Folding is left alone: only stepping to a match
+    /// unfolds its file, so a refresh keeps the files the user collapsed.
     pub(super) fn search(&mut self, cx: &mut Context<Self>) {
         let Some(find) = &self.find else {
             return;
@@ -113,13 +114,6 @@ impl ReviewView {
             })
             .take(MAX_MATCHES)
             .collect();
-        let mut files: Vec<SharedString> = matches.iter().map(|m| m.0.path().clone()).collect();
-        files.dedup();
-        for path in &files {
-            self.note_fold(path, false);
-        }
-        self.diff
-            .update(cx, |state, cx| state.set_files_collapsed(files, false, cx));
         if let Some(find) = &mut self.find {
             find.active = find.active.min(matches.len().saturating_sub(1));
             find.matches = matches;
@@ -137,8 +131,10 @@ impl ReviewView {
             return;
         };
         self.note_fold(position.path(), false);
-        self.diff
-            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        self.diff.update(cx, |state, cx| {
+            state.set_file_collapsed(position.path(), false, cx);
+            state.scroll_to_line(position, cx);
+        });
     }
 
     fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
