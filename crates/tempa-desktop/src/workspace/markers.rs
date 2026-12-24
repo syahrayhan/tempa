@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{Anchor, ClickEvent, ScrollEvent, anchored, deferred, point};
 
-use super::util::without_attachment_line;
+use super::util::words_of;
 use super::*;
 use crate::motion::FadeIn as _;
 
@@ -156,7 +156,7 @@ impl MarkerWheel {
 
 /// One-line preview of a prompt: attachments dropped, whitespace collapsed.
 pub(super) fn marker_preview(text: &str) -> String {
-    let flat = without_attachment_line(text)
+    let flat = words_of(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
