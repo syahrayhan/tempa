@@ -30,18 +30,23 @@ pub(crate) fn init(dir: PathBuf, cx: &mut App) {
     cx.default_global::<Recovery>().dir = Some(dir.clone());
     // Reading the folder takes longer the more it holds: not on the UI thread.
     cx.spawn(async move |cx| {
-        let (kept, dir) = cx
-            .background_spawn(async move { (headers(&dir).len(), dir) })
+        let (kept, partial, dir) = cx
+            .background_spawn(async move { (headers(&dir).len(), incomplete(&dir).len(), dir) })
             .await;
-        if kept == 0 {
-            return;
-        }
-        let notice = format!(
-            "Tempa kept unsaved text for {kept} {}. Open Recovered edits to copy or delete \
-             it, or open a file and press Edit to restore it. Copies are in {}.",
-            if kept == 1 { "file" } else { "files" },
-            dir.display()
-        );
+        let notice = match (kept, partial) {
+            (0, 0) => return,
+            (0, _) => format!(
+                "Tempa found unsaved text it did not finish keeping. Open Recovered edits to \
+                 delete it. It is in {}.",
+                dir.display()
+            ),
+            _ => format!(
+                "Tempa kept unsaved text for {kept} {}. Open Recovered edits to copy or delete \
+                 it, or open a file and press Edit to restore it. Copies are in {}.",
+                if kept == 1 { "file" } else { "files" },
+                dir.display()
+            ),
+        };
         cx.update(|cx| {
             cx.update_global::<Recovery, _>(|recovery, _| recovery.notice = Some(notice.into()));
         });
@@ -54,16 +59,21 @@ pub(super) fn dir(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Recovery>()?.dir.clone()
 }
 
-/// Every entry in `dir`, oldest first, reading only the line that names each one.
-fn headers(dir: &Path) -> Vec<(PathBuf, Header)> {
+/// The files in `dir` with the extension `ext`, oldest first.
+fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|file| file.extension().is_some_and(|ext| ext == "txt"))
+        .filter(|file| file.extension().is_some_and(|found| found == ext))
         .collect();
     files.sort();
     files
+}
+
+/// Every entry in `dir`, oldest first, reading only the line that names each one.
+fn headers(dir: &Path) -> Vec<(PathBuf, Header)> {
+    files(dir, "txt")
         .into_iter()
         .filter_map(|file| {
             let mut line = String::new();
@@ -85,22 +95,41 @@ pub(super) fn text(file: &Path) -> Option<String> {
 /// One kept text, as the list of recovered edits shows it.
 pub(super) struct Entry {
     pub file: PathBuf,
-    /// The file the text belongs to, which may be gone.
+    /// The file the text belongs to, which may be gone. For an incomplete copy, the copy.
     pub path: PathBuf,
     pub kept_ms: u64,
+    /// Left by a run that died while writing it: never offered as text, only to delete.
+    pub incomplete: bool,
+}
+
+/// Entries are named by the time they were kept.
+fn kept_ms(file: &Path) -> u64 {
+    file.file_name()
+        .and_then(|name| name.to_str()?.split('-').next()?.parse().ok())
+        .unwrap_or_default()
+}
+
+/// The half-written copies in `dir`. They may hold secrets, so they are listed too.
+pub(super) fn incomplete(dir: &Path) -> Vec<Entry> {
+    files(dir, "part")
+        .into_iter()
+        .map(|file| Entry {
+            kept_ms: kept_ms(&file),
+            path: file.clone(),
+            file,
+            incomplete: true,
+        })
+        .collect()
 }
 
 pub(super) fn list(dir: &Path) -> Vec<Entry> {
     headers(dir)
         .into_iter()
         .map(|(file, header)| Entry {
-            // Entries are named by the time they were kept.
-            kept_ms: file
-                .file_name()
-                .and_then(|name| name.to_str()?.split('-').next()?.parse().ok())
-                .unwrap_or_default(),
+            kept_ms: kept_ms(&file),
             path: header.root.join(header.path),
             file,
+            incomplete: false,
         })
         .collect()
 }

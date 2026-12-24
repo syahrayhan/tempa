@@ -336,10 +336,77 @@ fn recovered_edits_of_a_missing_file_can_be_copied_and_deleted(cx: &mut TestAppC
         cx.run_until_parked();
     };
     click("notice-recovered", cx);
-    click("recovered-copy-0", cx);
+    click("recovered-copy-00000000000000000001-1-0.txt", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("SECRET=1"));
     assert!(entry.exists());
-    click("recovered-delete-0", cx);
+    click("recovered-delete-00000000000000000001-1-0.txt", cx);
+    assert!(entry.exists(), "the first click only asks");
+    click("recovered-delete-00000000000000000001-1-0.txt", cx);
     assert!(!entry.exists());
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_delete_removes_one_recovered_text(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let dir = chats.data.path().join("recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let [first, second] = [1, 2].map(|n| {
+        let file = dir.join(format!("0000000000000000000{n}-1-0.txt"));
+        std::fs::write(&file, "{\"root\":\"/gone\",\"path\":\"a\"}\ntext").unwrap();
+        file
+    });
+    // Left by a run that died while writing.
+    let part = dir.join("00000000000000000003-1-0.part");
+    std::fs::write(&part, "{\"root\":\"/gone\",\"path\":\".env\"}\nSEC").unwrap();
+    let (window, _) = open_workspace(&chats, cx);
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click("notice-recovered", cx);
+    for _ in 0..2 {
+        click("recovered-delete-00000000000000000001-1-0.txt", cx);
+    }
+    assert!(!first.exists() && second.exists() && part.exists());
+    // The next row is where the first was: one click there only asks.
+    click("recovered-delete-00000000000000000002-1-0.txt", cx);
+    assert!(second.exists());
+    for _ in 0..2 {
+        click("recovered-delete-00000000000000000003-1-0.part", cx);
+    }
+    assert!(!part.exists() && second.exists());
+}
+
+#[gpui_kit::test]
+fn a_half_written_copy_on_its_own_can_still_be_deleted(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let part = chats
+        .data
+        .path()
+        .join("recovery/00000000000000000001-1-0.part");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, "SECRET=").unwrap();
+    let (window, ws) = open_workspace(&chats, cx);
+    ws.read_with(cx, |ws, _| {
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("did not finish keeping"), "{notice}");
+    });
+    for id in [
+        "notice-recovered",
+        "recovered-delete-00000000000000000001-1-0.part",
+        "recovered-delete-00000000000000000001-1-0.part",
+    ] {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(!part.exists());
 }
