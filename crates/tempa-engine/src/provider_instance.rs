@@ -20,6 +20,43 @@ fn scope(provider: &str) -> String {
     format!("env/{provider}")
 }
 
+/// Where a row of a merged variable list comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvMerge {
+    /// Index into the edited rows.
+    Ours(usize),
+    /// Index into the rows saved now.
+    Theirs(usize),
+}
+
+/// Applies the edit of `base` into `ours` to `theirs`, the rows saved
+/// meanwhile. A row added or changed in `ours` stays, one removed there stays
+/// removed, one left alone follows `theirs`, and what only `theirs` has is
+/// added at the end. Rows are matched by name.
+pub fn merge_env_rows(base: &[EnvVar], ours: &[EnvVar], theirs: &[EnvVar]) -> Vec<EnvMerge> {
+    let find = |vars: &[EnvVar], name: &str| vars.iter().position(|v| v.name.trim() == name);
+    let mut merged = Vec::new();
+    for (ix, row) in ours.iter().enumerate() {
+        let name = row.name.trim();
+        let old = find(base, name).map(|ix| &base[ix]);
+        match old.filter(|old| old.value == row.value && old.sensitive == row.sensitive) {
+            Some(old) => match find(theirs, name) {
+                Some(new) if theirs[new] != *old => merged.push(EnvMerge::Theirs(new)),
+                Some(_) => merged.push(EnvMerge::Ours(ix)),
+                None => {}
+            },
+            None => merged.push(EnvMerge::Ours(ix)),
+        }
+    }
+    for (ix, new) in theirs.iter().enumerate() {
+        let name = new.name.trim();
+        if find(base, name).is_none() && find(ours, name).is_none() {
+            merged.push(EnvMerge::Theirs(ix));
+        }
+    }
+    merged
+}
+
 /// One literal argument per line; nothing is split on spaces or expanded.
 pub fn literal_args(text: &str) -> Vec<String> {
     text.lines()
@@ -32,6 +69,26 @@ impl Engine {
     /// Replaces the environment variables of `provider`. Sensitive values go
     /// to the secret store; an empty sensitive value keeps the saved one.
     pub fn set_provider_env(&self, provider: &str, vars: Vec<EnvVar>) -> Result<AppSettings> {
+        self.save_provider_env(provider, None, vars)
+    }
+
+    /// [`Engine::set_provider_env`] for a form that was loaded with `base`:
+    /// only what differs from that changes what is saved now.
+    pub fn merge_provider_env(
+        &self,
+        provider: &str,
+        base: &[EnvVar],
+        vars: Vec<EnvVar>,
+    ) -> Result<AppSettings> {
+        self.save_provider_env(provider, Some(base), vars)
+    }
+
+    fn save_provider_env(
+        &self,
+        provider: &str,
+        base: Option<&[EnvVar]>,
+        mut vars: Vec<EnvVar>,
+    ) -> Result<AppSettings> {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
         let _secrets = self.secrets_write();
@@ -41,6 +98,18 @@ impl Engine {
             .provider_env
             .remove(provider)
             .unwrap_or_default();
+        if let Some(base) = base {
+            vars = merge_env_rows(base, &vars, &old)
+                .into_iter()
+                .map(|from| match from {
+                    EnvMerge::Ours(ix) => vars[ix].clone(),
+                    EnvMerge::Theirs(ix) => EnvVar {
+                        keep_saved: old[ix].sensitive,
+                        ..old[ix].clone()
+                    },
+                })
+                .collect();
+        }
         let new = self.store_vars(&scope(provider), VarKind::Env, &old, vars)?;
         let saved = self.update_settings(|s| {
             s.provider_env.remove(provider);
@@ -321,6 +390,35 @@ mod tests {
         let settings = engine.settings().unwrap();
         assert!(settings.provider_env.is_empty(), "{settings:?}");
         assert!(settings.custom_models.is_empty());
+    }
+
+    #[test]
+    fn a_merged_save_changes_only_what_the_form_changed() {
+        let (_dir, engine) = engine();
+        let saved = |engine: &Engine| engine.settings().unwrap().provider_env["codex"].clone();
+        let rows = vec![var("SAME", "1", false), var("GONE", "1", false)];
+        engine.set_provider_env("codex", rows).unwrap();
+        let base = saved(&engine);
+
+        // Another window changes one, and adds a secret.
+        let theirs = vec![
+            var("SAME", "2", false),
+            var("GONE", "1", false),
+            var("KEY", "sk-theirs", true),
+        ];
+        engine.set_provider_env("codex", theirs).unwrap();
+
+        // This form removed one and added one.
+        let mine = vec![base[0].clone(), var("NEW", "1", false)];
+        engine.merge_provider_env("codex", &base, mine).unwrap();
+
+        let loaded = engine.load_vars("env/codex", &saved(&engine)).unwrap();
+        let expected = [("SAME", "2"), ("NEW", "1"), ("KEY", "sk-theirs")];
+        assert_eq!(
+            loaded,
+            expected.map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        assert_eq!(engine.fake_secret_count(), 1);
     }
 
     #[test]

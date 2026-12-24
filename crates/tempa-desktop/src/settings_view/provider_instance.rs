@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, EnvVar};
+use tempa_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
 use super::{Look, SettingsEvent, SettingsView, read_text, setting_row};
 use crate::theme;
@@ -70,6 +70,19 @@ impl VarRow {
     }
 }
 
+impl VarRow {
+    fn var(&self, cx: &App) -> EnvVar {
+        let value = self.value.read(cx).value().to_string();
+        EnvVar {
+            name: self.name.read(cx).value().trim().to_owned(),
+            keep_saved: self.saved && value.is_empty(),
+            value,
+            sensitive: self.sensitive,
+            ..EnvVar::default()
+        }
+    }
+}
+
 impl VarRows {
     pub(super) fn new(
         vars: &[EnvVar],
@@ -88,16 +101,7 @@ impl VarRows {
     pub(super) fn read(&self, cx: &App) -> Vec<EnvVar> {
         self.0
             .iter()
-            .map(|row| {
-                let value = row.value.read(cx).value().to_string();
-                EnvVar {
-                    name: row.name.read(cx).value().trim().to_owned(),
-                    keep_saved: row.saved && value.is_empty(),
-                    value,
-                    sensitive: row.sensitive,
-                    ..EnvVar::default()
-                }
-            })
+            .map(|row| row.var(cx))
             .filter(|var| !var.name.is_empty() || !var.value.is_empty())
             .collect()
     }
@@ -190,9 +194,8 @@ impl VarRows {
         self.0.is_empty()
     }
 
-    /// Brings in what was saved elsewhere since the rows were loaded. A row the
-    /// user left alone follows it, an edited or added one stays as typed, and
-    /// what the user removed stays removed.
+    /// Brings in what was saved elsewhere since the rows were loaded, by
+    /// [`merge_env_rows`].
     fn rebase(
         &mut self,
         loaded: &[EnvVar],
@@ -200,29 +203,16 @@ impl VarRows {
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) {
-        let find = |vars: &'_ [EnvVar], name: &str| vars.iter().position(|v| v.name == name);
-        let mut names = HashSet::new();
-        let mut rows = Vec::new();
-        for row in std::mem::take(&mut self.0) {
-            let name = row.name.read(cx).value().trim().to_owned();
-            names.insert(name.clone());
-            let untouched = find(loaded, &name).map(|ix| &loaded[ix]).filter(|old| {
-                old.value == row.value.read(cx).value().as_ref() && old.sensitive == row.sensitive
-            });
-            match (untouched, find(saved, &name).map(|ix| &saved[ix])) {
-                (Some(old), Some(new)) if old != new => {
-                    rows.push(VarRow::new(new, true, window, cx));
-                }
-                (Some(_), None) => {}
-                _ => rows.push(row),
-            }
-        }
-        for new in saved {
-            if find(loaded, &new.name).is_none() && !names.contains(&new.name) {
-                rows.push(VarRow::new(new, true, window, cx));
-            }
-        }
-        self.0 = rows;
+        let typed: Vec<EnvVar> = self.0.iter().map(|row| row.var(cx)).collect();
+        let mut rows: Vec<Option<VarRow>> =
+            std::mem::take(&mut self.0).into_iter().map(Some).collect();
+        self.0 = merge_env_rows(loaded, &typed, saved)
+            .into_iter()
+            .filter_map(|from| match from {
+                EnvMerge::Ours(ix) => rows[ix].take(),
+                EnvMerge::Theirs(ix) => Some(VarRow::new(&saved[ix], true, window, cx)),
+            })
+            .collect();
     }
 }
 
@@ -475,13 +465,15 @@ impl SettingsView {
             return;
         };
         self.catch_up(window, cx);
+        // What the rows are an edit of: the engine applies only that edit.
+        let base = self.instance.loaded.env.clone();
         let rows = self.instance.env.read(cx);
         let engine = self.engine.clone();
         let id = provider.clone();
         let submitted = rows.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { engine.set_provider_env(&id, rows) })
+                .background_spawn(async move { engine.merge_provider_env(&id, &base, rows) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -928,6 +920,41 @@ mod tests {
             names(&engine.settings().unwrap().provider_env["codex"]),
             ["KEY"]
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_save_keeps_what_is_saved_elsewhere_while_it_runs(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        engine
+            .set_provider_env("codex", vec![plain("KEPT"), plain("DROPPED")])
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.catch_up(window, cx);
+                let rows = [plain("KEPT"), plain("ADDED")];
+                this.instance.env = VarRows::new(&rows, false, window, cx);
+                this.save_instance_env(window, cx);
+            });
+        })
+        .unwrap();
+        // Another window saves after the click, before the write.
+        let theirs = vec![plain("KEPT"), plain("DROPPED"), plain("LATER")];
+        engine.set_provider_env("codex", theirs).unwrap();
+        cx.run_until_parked();
+        let saved = engine.settings().unwrap();
+        assert_eq!(
+            names(&saved.provider_env["codex"]),
+            ["ADDED", "KEPT", "LATER"]
+        );
+        cx.update_window(window, |_, _, app| {
+            let this = view.read(app);
+            assert_eq!(
+                names(&this.instance.env.read(app)),
+                ["ADDED", "KEPT", "LATER"]
+            );
+            assert!(!this.instance.typed(app));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
