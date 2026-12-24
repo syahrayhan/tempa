@@ -146,6 +146,19 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
     ]);
+    // The text box binds no Shift variant of its own modifier Enter.
+    cx.bind_keys([KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-shift-enter"
+        } else {
+            "ctrl-shift-enter"
+        },
+        gpui_kit::component::input::Enter {
+            secondary: true,
+            shift: true,
+        },
+        Some("TempaComposer"),
+    )]);
     crate::keybindings::install(&settings.keybindings, cx);
 }
 
@@ -479,6 +492,8 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// The agent and model the next created chat starts with.
+    carried_pick: Option<ChatModelChoice>,
     /// The chat whose folder was last found missing.
     missing_folder: Option<ThreadId>,
     /// Projects whose folder is being looked through for repositories.
@@ -661,6 +676,7 @@ mod right_panel;
 mod scratch;
 mod scripts;
 mod scroll;
+mod send_keys;
 mod ship;
 mod shortcuts;
 mod side_chat;
@@ -796,13 +812,7 @@ impl Workspace {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { secondary, shift } => {
-                        let submit = match this.settings.send_shortcut {
-                            SendShortcut::Enter => !*shift,
-                            SendShortcut::CmdEnter => *secondary,
-                        };
-                        if submit {
-                            this.submit(window, cx);
-                        }
+                        this.composer_enter(*secondary, *shift, window, cx)
                     }
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
@@ -1009,6 +1019,7 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            carried_pick: None,
             missing_folder: None,
             scanning: HashSet::new(),
             clones: Vec::new(),

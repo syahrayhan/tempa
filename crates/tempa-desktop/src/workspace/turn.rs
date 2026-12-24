@@ -30,6 +30,8 @@ use plan_hold::{mode_switch, request_mode};
 mod account_tests;
 #[cfg(test)]
 mod prompt_tests;
+#[cfg(test)]
+mod send_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
 type TurnInput = (
@@ -110,7 +112,8 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends or queues the composer's message. `false` when it stays unsent.
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
@@ -118,22 +121,27 @@ impl Workspace {
             || self.preparing_open()
             || !self.check_reply_draft(&draft, cx)
         {
-            return;
+            return false;
         }
-        let Some(open) = &self.open else { return };
+        let Some(open) = &self.open else {
+            return false;
+        };
         if open.running.is_some() {
             if self.settings.queue_follow_ups {
                 self.queue.push_draft(open.thread.id.clone(), draft);
                 self.clear_composer(window, cx);
+                return true;
             }
-            return;
+            return false;
         }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
         let (images, _) = split_images(&draft.files, &open.workdir);
-        if self.start_turn(TurnMessage::Composer(draft), images, window, cx) {
+        let started = self.start_turn(TurnMessage::Composer(draft), images, window, cx);
+        if started {
             self.clear_composer(window, cx);
         }
+        started
     }
 
     /// Sends the next queued follow-up if its thread is on screen and idle.

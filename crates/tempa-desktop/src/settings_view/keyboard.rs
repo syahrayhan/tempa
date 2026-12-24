@@ -3,6 +3,7 @@ use super::*;
 use crate::keybindings::{self, SHORTCUTS, Shortcut};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
+use tempa_engine::SendShortcut;
 
 pub(super) struct KeyboardEditor {
     search: Entity<InputState>,
@@ -175,7 +176,7 @@ impl SettingsView {
             .trim()
             .to_ascii_lowercase();
         let keys = keybindings::effective(&self.settings.keybindings, cx);
-        let rows = SHORTCUTS
+        let mut rows = SHORTCUTS
             .iter()
             .copied()
             .filter_map(|item| {
@@ -184,6 +185,18 @@ impl SettingsView {
                     .then(|| self.shortcut_row(item, current, &look, cx))
             })
             .collect::<Vec<_>>();
+        rows.extend(
+            composer_keys(self.settings.send_shortcut)
+                .into_iter()
+                .filter(|(id, label, chord)| {
+                    query.split_whitespace().all(|term| {
+                        [*id, *label, chord.as_str()]
+                            .iter()
+                            .any(|text| text.to_ascii_lowercase().contains(term))
+                    })
+                })
+                .map(|(id, label, chord)| composer_key_row(id, label, chord, &look)),
+        );
         let description = format!(
             "Record one {} combination, optionally with Shift. Text editing, terminal input, chat sending, and approvals keep their own keys.",
             keybindings::primary_label()
@@ -372,6 +385,72 @@ impl SettingsView {
             )
             .into_any_element()
     }
+}
+
+/// The composer's own send keys. They follow Settings → Send shortcut and
+/// cannot be recorded here.
+fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 2] {
+    let main = keybindings::primary_label();
+    let modifier_sends = send == SendShortcut::CmdEnter;
+    let chord = if modifier_sends {
+        format!("{main}+Shift+Enter")
+    } else {
+        format!("{main}+Enter")
+    };
+    [
+        (
+            "composer.sendAlternate",
+            "Composer: Opposite Queue or Steer Action",
+            chord.clone(),
+        ),
+        (
+            "composer.sendBackground",
+            "Composer: Start in Background",
+            chord,
+        ),
+    ]
+}
+
+fn composer_key_row(
+    id: &'static str,
+    label: &'static str,
+    chord: String,
+    look: &Look,
+) -> AnyElement {
+    h_flex()
+        .px_4()
+        .py_3()
+        .gap_2()
+        .items_center()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(label))
+                .child(
+                    div()
+                        .font_family(look.mono.clone())
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child(id),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child("Follows the send shortcut"),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family(look.mono.clone())
+                .text_color(look.fg)
+                .px_2()
+                .child(chord),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Copy)]

@@ -95,6 +95,9 @@ impl Workspace {
                                 },
                             );
                         }
+                        if let Some(pick) = this.carried_pick.take() {
+                            this.thread_models.insert(thread.id.clone(), pick);
+                        }
                         this.open_thread(&thread.id, window, cx);
                         this.land_moving_draft(window, cx);
                         if let Some(error) = defaults_error {
@@ -111,6 +114,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.moving_draft = None;
+                        this.carried_pick = None;
                         this.fail(context, error)
                     }
                 }

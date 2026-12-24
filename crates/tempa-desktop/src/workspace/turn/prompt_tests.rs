@@ -26,19 +26,19 @@ case "$line" in
 esac
 done"#;
 
-struct Fake {
+pub(super) struct Fake {
     _data: tempfile::TempDir,
     folder: tempfile::TempDir,
     log: PathBuf,
-    thread: ThreadId,
-    choice: AgentChoice,
-    key: String,
-    workspace: Entity<Workspace>,
-    frame: gpui_kit::AnyWindowHandle,
+    pub(super) thread: ThreadId,
+    pub(super) choice: AgentChoice,
+    pub(super) key: String,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) frame: gpui_kit::AnyWindowHandle,
 }
 
 impl Fake {
-    fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
+    pub(super) fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
         cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -105,11 +105,11 @@ impl Fake {
         fake
     }
 
-    fn how(&self, how: &str) {
+    pub(super) fn how(&self, how: &str) {
         std::fs::write(self.log.with_extension("how"), how).unwrap();
     }
 
-    fn act(
+    pub(super) fn act(
         &self,
         cx: &mut gpui_kit::TestAppContext,
         f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
@@ -149,11 +149,15 @@ impl Fake {
             .collect()
     }
 
-    fn prompts(&self) -> Vec<String> {
+    pub(super) fn prompts(&self) -> Vec<String> {
         self.requests("session/prompt")
     }
 
-    fn wait(&self, cx: &mut gpui_kit::TestAppContext, done: impl Fn(&Workspace) -> bool) {
+    pub(super) fn wait(
+        &self,
+        cx: &mut gpui_kit::TestAppContext,
+        done: impl Fn(&Workspace) -> bool,
+    ) {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -165,7 +169,7 @@ impl Fake {
         }
     }
 
-    fn idle(&self, ws: &Workspace) -> bool {
+    pub(super) fn idle(&self, ws: &Workspace) -> bool {
         !ws.preparing.contains(&self.thread)
             && ws
                 .live

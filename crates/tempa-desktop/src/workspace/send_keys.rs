@@ -1,0 +1,94 @@
+//! The send keys beyond plain sending. In a new chat they send and open the
+//! next empty draft; while the agent works they steer.
+
+use super::*;
+
+/// What a press of Enter in the composer asks for: `Some(false)` sends,
+/// `Some(true)` is the other send chord, `None` is neither.
+fn enter_press(setting: SendShortcut, secondary: bool, shift: bool) -> Option<bool> {
+    match setting {
+        SendShortcut::Enter => (!shift).then_some(secondary),
+        SendShortcut::CmdEnter => secondary.then_some(shift),
+    }
+}
+
+impl Workspace {
+    pub(super) fn composer_enter(
+        &mut self,
+        secondary: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match enter_press(self.settings.send_shortcut, secondary, shift) {
+            Some(false) => self.submit(window, cx),
+            Some(true) => self.send_chord(window, cx),
+            None => {}
+        }
+    }
+
+    pub(super) fn send_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A command or a file pick is not a message to move on from.
+        let text = self.composer.read(cx).value().trim().to_string();
+        if self.mention_matches(cx).is_some()
+            || tempa_engine::match_workflow(&self.settings.workflows, &text).is_some()
+            || slash_parse(&text).is_some()
+        {
+            self.submit(window, cx);
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        if open.running.is_some() {
+            if self.settings.queue_follow_ups {
+                self.steer(window, cx);
+            }
+            return;
+        }
+        if open.items.is_empty() {
+            self.send_in_background(window, cx);
+        } else {
+            self.send(window, cx);
+        }
+    }
+
+    /// Sends the new chat's message and opens another empty one like it.
+    fn send_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let project = open.project.id.clone();
+        let isolation = if open.thread.worktree_path.is_some() {
+            Isolation::Worktree
+        } else {
+            Isolation::ProjectRoot
+        };
+        let pick = ChatModelChoice {
+            agent_id: self
+                .agents
+                .get(self.agent_ix)
+                .map(AgentChoice::provider_scope)
+                .unwrap_or_default(),
+            model: self.selected_model.clone(),
+            options: self.selected_options.clone(),
+        };
+        if self.send(window, cx) && !self.creating {
+            self.carried_pick = Some(pick);
+            self.new_chat_isolated(&project, isolation, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_other_chord_adds_shift_when_sending_already_needs_a_modifier() {
+        use SendShortcut::{CmdEnter, Enter};
+        assert_eq!(enter_press(Enter, false, false), Some(false));
+        assert_eq!(enter_press(Enter, true, false), Some(true));
+        assert_eq!(enter_press(Enter, false, true), None);
+        assert_eq!(enter_press(Enter, true, true), None);
+        assert_eq!(enter_press(CmdEnter, false, false), None);
+        assert_eq!(enter_press(CmdEnter, true, false), Some(false));
+        assert_eq!(enter_press(CmdEnter, true, true), Some(true));
+    }
+}
