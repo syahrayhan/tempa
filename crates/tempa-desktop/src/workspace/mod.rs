@@ -203,14 +203,6 @@ impl Live {
     }
 }
 
-/// Starter prompts offered on an empty chat.
-const STARTER_PROMPTS: [(IconName, &str); 4] = [
-    (IconName::FileText, "Explain this codebase architecture"),
-    (IconName::GitBranch, "Review recent git changes & diff"),
-    (IconName::CircleAlert, "Find potential bugs in this project"),
-    (IconName::Play, "Write unit tests for recent code"),
-];
-
 /// A permission decision the agent is waiting for.
 #[derive(Clone)]
 struct Permission {
@@ -458,6 +450,9 @@ pub struct Workspace {
     /// The search box of the model picker, its lower-cased text, and whether
     /// the picker is open.
     model_search: Entity<InputState>,
+    project_picker: render::draft_hero::ProjectPicker,
+    /// The blank chat whose message moves to the one being opened.
+    moving_draft: Option<ThreadId>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -914,6 +909,8 @@ impl Workspace {
             known_configs: HashMap::new(),
             probing_models: HashSet::new(),
             model_search,
+            project_picker: render::draft_hero::ProjectPicker::new(window, cx),
+            moving_draft: None,
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
