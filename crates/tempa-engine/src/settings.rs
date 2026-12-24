@@ -452,6 +452,15 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
+    /// The last time each chat was settled or un-settled by hand; see
+    /// [`is_settled`].
+    pub settle_marks: BTreeMap<String, SettleMark>,
+    /// Days without activity after which a chat settles by itself; 0 disables.
+    pub auto_settle_days: u32,
+    /// Collect running chats in a "Working" section of the sidebar.
+    pub working_section: bool,
+    /// List chats under collapsible project folders instead of one flat list.
+    pub project_folders: bool,
     // Git & PR
     pub start_worktree_from_remote: bool,
     /// Seconds between automatic `git fetch` runs; 0 disables.
@@ -494,12 +503,12 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme_preset: "tempa-forge".to_owned(),
+            theme_preset: "tempa".to_owned(),
             dark_mode: true,
-            font_size: 13,
-            mono_font_size: 12,
+            font_size: 16,
+            mono_font_size: 13,
             always_reduce_motion: false,
-            chat_width: 760,
+            chat_width: 736,
             default_diff_layout: DiffLayout::default(),
             custom_theme_colors: CustomThemeColors::default(),
             runtime_mode: RuntimeMode::default(),
@@ -525,6 +534,10 @@ impl Default for AppSettings {
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
+            settle_marks: BTreeMap::new(),
+            auto_settle_days: 7,
+            working_section: true,
+            project_folders: false,
             start_worktree_from_remote: false,
             auto_fetch_secs: 0,
             open_pr_in_browser: true,
@@ -550,6 +563,59 @@ impl Default for AppSettings {
     }
 }
 
+/// A chat the user settled (`true`) or brought back (`false`), and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleMark {
+    pub settled: bool,
+    pub at: i64,
+}
+
+/// Whether `thread` belongs in the sidebar's Settled section: settled by hand
+/// with nothing new since, or quiet for `auto_days`. A chat that is working or
+/// waits on the user is never settled.
+pub fn is_settled(
+    thread: &tempa_core::Thread,
+    mark: Option<SettleMark>,
+    auto_days: u32,
+    now: i64,
+) -> bool {
+    use tempa_core::ThreadStatus;
+    if matches!(
+        thread.status,
+        ThreadStatus::Running | ThreadStatus::NeedsApproval
+    ) {
+        return false;
+    }
+    let mark = mark.filter(|mark| mark.at >= thread.updated_at);
+    if mark.is_some_and(|mark| mark.settled) {
+        return true;
+    }
+    let quiet_since = mark.map_or(thread.updated_at, |mark| mark.at);
+    auto_days > 0 && now - quiet_since > i64::from(auto_days) * 86_400_000
+}
+
+impl AppSettings {
+    /// Moves settings saved for the old default look to the new one. The old
+    /// default theme has a new id now, so this happens once per install.
+    fn adopt_redesign(mut self) -> Self {
+        if self.theme_preset == "tempa-forge" {
+            let new = Self::default();
+            self.theme_preset = new.theme_preset;
+            // Sizes the user chose stay; only the old defaults move.
+            if self.font_size == 13 {
+                self.font_size = new.font_size;
+            }
+            if self.mono_font_size == 12 {
+                self.mono_font_size = new.mono_font_size;
+            }
+            if self.chat_width == 760 {
+                self.chat_width = new.chat_width;
+            }
+        }
+        self
+    }
+}
+
 impl Engine {
     /// Reads the saved application settings, falling back to defaults when
     /// absent or unreadable.
@@ -558,8 +624,8 @@ impl Engine {
         let Some(raw) = raw else {
             return Ok(AppSettings::default());
         };
-        match serde_json::from_str(&raw) {
-            Ok(settings) => Ok(settings),
+        match serde_json::from_str::<AppSettings>(&raw) {
+            Ok(settings) => Ok(settings.adopt_redesign()),
             Err(e) => Err(self.back_up_corrupt(SETTINGS_BACKUP_KEY, &raw, "settings", &e)),
         }
     }
@@ -646,6 +712,23 @@ impl Engine {
     /// Snoozes `thread_id`, or wakes it when already snoozed.
     pub fn toggle_snooze_thread(&self, thread_id: &str) -> Result<AppSettings> {
         self.update_settings(|s| toggle(&mut s.snoozed_threads, thread_id))
+    }
+
+    /// Settles each chat, or brings it back to the active list.
+    pub fn settle_threads(&self, thread_ids: &[&str], settled: bool) -> Result<AppSettings> {
+        let mark = SettleMark {
+            settled,
+            at: tempa_core::now_ms(),
+        };
+        self.update_settings(|s| {
+            for id in thread_ids {
+                s.settle_marks.insert((*id).to_owned(), mark);
+                if settled {
+                    s.pinned_threads.retain(|pinned| pinned != id);
+                    s.snoozed_threads.retain(|snoozed| snoozed != id);
+                }
+            }
+        })
     }
 
     /// Marks first-run onboarding as done.
@@ -1109,24 +1192,81 @@ mod tests {
         assert_eq!(s.theme_preset, "one-dark");
         assert!(s.dark_mode);
         assert_eq!(s.favorite_models, vec!["a/b"]);
-        assert_eq!(s.font_size, 13);
-        assert_eq!(s.mono_font_size, 12);
-        assert_eq!(s.chat_width, 760);
+        assert_eq!(s.font_size, 16);
+        assert_eq!(s.mono_font_size, 13);
+        assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, 0);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            empty,
-            AppSettings {
-                theme_preset: "tempa-forge".into(),
-                ..AppSettings::default()
-            }
-        );
+        assert_eq!(empty, AppSettings::default());
         let d = AppSettings::default();
-        assert_eq!(d.theme_preset, "tempa-forge");
+        assert_eq!(d.theme_preset, "tempa");
         assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn the_old_default_look_moves_to_the_new_one_but_chosen_sizes_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let old = AppSettings {
+            theme_preset: "tempa-forge".into(),
+            font_size: 13,
+            mono_font_size: 14,
+            chat_width: 760,
+            ..AppSettings::default()
+        };
+        engine.save_settings(&old).unwrap();
+        let read = engine.settings().unwrap();
+        assert_eq!(read.theme_preset, "tempa");
+        assert_eq!(
+            (read.font_size, read.mono_font_size, read.chat_width),
+            (16, 14, 736)
+        );
+        let chosen = AppSettings {
+            theme_preset: "nord".into(),
+            font_size: 13,
+            ..old
+        };
+        engine.save_settings(&chosen).unwrap();
+        assert_eq!(engine.settings().unwrap(), chosen);
+    }
+
+    #[test]
+    fn chats_settle_by_hand_or_after_quiet_days_until_something_happens() {
+        use tempa_core::ThreadStatus;
+        const DAY: i64 = 86_400_000;
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let mut thread = engine
+            .create_thread(&project.id, "Work", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let start = thread.updated_at;
+        let mark = |settled, at| Some(SettleMark { settled, at });
+
+        assert!(!is_settled(&thread, None, 7, start + 7 * DAY));
+        assert!(is_settled(&thread, None, 7, start + 7 * DAY + 1));
+        assert!(!is_settled(&thread, None, 0, start + 90 * DAY));
+        // Bringing a chat back restarts the quiet days.
+        let back = mark(false, start + 8 * DAY);
+        assert!(!is_settled(&thread, back, 7, start + 9 * DAY));
+        assert!(is_settled(&thread, back, 7, start + 16 * DAY));
+
+        let by_hand = mark(true, start);
+        assert!(is_settled(&thread, by_hand, 7, start));
+        thread.status = ThreadStatus::NeedsApproval;
+        assert!(!is_settled(&thread, by_hand, 7, start));
+        thread.status = ThreadStatus::Idle;
+        thread.updated_at = start + 1;
+        assert!(!is_settled(&thread, by_hand, 7, start + 2));
+
+        engine.toggle_pin_thread(thread.id.as_str()).unwrap();
+        let settings = engine.settle_threads(&[thread.id.as_str()], true).unwrap();
+        assert!(settings.pinned_threads.is_empty());
+        assert!(settings.settle_marks[thread.id.as_str()].settled);
     }
 
     #[test]

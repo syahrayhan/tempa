@@ -108,7 +108,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::Workspace,
                 "Sidebar",
-                "density compact comfortable project order recent sort",
+                "density compact comfortable project order recent sort working section group folder settle",
             ),
             Self::Keybindings => (
                 SettingsTab::Keybindings,
@@ -236,6 +236,9 @@ impl Group {
             Self::Sidebar => compare! {
                 sidebar_density => "Sidebar density",
                 project_order => "Project sort order",
+                working_section => "Working section",
+                project_folders => "Group chats by project",
+                auto_settle_days => "Settle quiet chats",
             },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.

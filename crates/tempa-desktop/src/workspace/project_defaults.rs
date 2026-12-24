@@ -380,6 +380,9 @@ mod tests {
                 )
                 .unwrap();
         }
+        let mut settings = engine.settings().unwrap();
+        settings.project_folders = true;
+        engine.save_settings(&settings).unwrap();
         let default_scope = tempa_core::provider_scope("codex", Some(&a.id));
         let mut workspace = None;
         cx.update(gpui_kit::init);

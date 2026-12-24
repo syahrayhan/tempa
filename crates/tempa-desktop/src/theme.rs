@@ -1,5 +1,5 @@
-//! Tempa's look: neutral greys with no colour cast, colour reserved for
-//! status. The component library's default theme supplies every token; this
+//! Tempa's look: true black (or near-white) surfaces, colour reserved for
+//! status and the primary action. The component library's default theme supplies every token; this
 //! module overrides the few surfaces that set the app's character and adds a
 //! small palette for status colours the library does not name.
 
@@ -16,8 +16,10 @@ fn hsla(color: Rgba) -> Hsla {
 /// A named colour scheme the user can pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemePreset {
-    /// Flagship OLED dark theme: titanium surfaces, copper-ember accent.
+    /// True black or near-white surfaces with a blue primary action.
     #[default]
+    Tempa,
+    /// Titanium surfaces, copper-ember accent; the default of older versions.
     TempaForge,
     TempaNeutral,
     OneDark,
@@ -30,6 +32,7 @@ pub enum ThemePreset {
 impl ThemePreset {
     pub fn all() -> &'static [ThemePreset] {
         &[
+            Self::Tempa,
             Self::TempaForge,
             Self::TempaNeutral,
             Self::OneDark,
@@ -43,7 +46,10 @@ impl ThemePreset {
     /// Stable identifier for settings files.
     pub fn id(self) -> &'static str {
         match self {
-            Self::TempaForge => "tempa-forge",
+            Self::Tempa => "tempa",
+            // Not "tempa-forge": settings that still name the old default move
+            // to the new one (see `AppSettings::adopt_redesign`).
+            Self::TempaForge => "forge",
             Self::TempaNeutral => "tempa-neutral",
             Self::OneDark => "one-dark",
             Self::TokyoNight => "tokyo-night",
@@ -55,6 +61,7 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Tempa => "Tempa",
             Self::TempaForge => "Tempa Forge",
             Self::TempaNeutral => "Tempa Neutral",
             Self::OneDark => "One Dark",
@@ -75,6 +82,11 @@ impl ThemePreset {
             .copied()
             .find(|preset| preset.id() == id)
             .unwrap_or_default()
+    }
+
+    /// Whether the preset has a light and a dark scheme.
+    pub fn has_both_modes(self) -> bool {
+        matches!(self, Self::Tempa | Self::TempaNeutral)
     }
 
     pub fn default_mode(self) -> ThemeMode {
@@ -111,12 +123,12 @@ pub fn active_preset() -> ThemePreset {
 }
 
 /// Interface and monospace font sizes (px) that `apply_preset` keeps.
-static FONT_SIZE: AtomicU16 = AtomicU16::new(13);
-static MONO_FONT_SIZE: AtomicU16 = AtomicU16::new(12);
+static FONT_SIZE: AtomicU16 = AtomicU16::new(16);
+static MONO_FONT_SIZE: AtomicU16 = AtomicU16::new(13);
 
-/// Clamps UI and mono font sizes to the supported ranges (11..=18, 10..=17).
+/// Clamps UI and mono font sizes to the supported ranges (11..=20, 10..=18).
 fn clamp_typography(font_size: u16, mono_font_size: u16) -> (u16, u16) {
-    (font_size.clamp(11, 18), mono_font_size.clamp(10, 17))
+    (font_size.clamp(11, 20), mono_font_size.clamp(10, 18))
 }
 
 /// Sets the interface and monospace font sizes live. Out-of-range values are
@@ -223,6 +235,68 @@ struct Scheme {
     /// Highlights: active badges, selected cards, onboarding steps.
     accent: u32,
 }
+
+// The surface, text and status values of the two default schemes follow T3
+// Code's MIT-licensed web theme; see THIRD_PARTY_NOTICES.md.
+const TEMPA_DARK: Scheme = Scheme {
+    dark: true,
+    background: 0x000000,
+    foreground: 0xf5f5f5,
+    sidebar: 0x000000,
+    sidebar_foreground: 0xf1f3f7,
+    title_bar: 0x000000,
+    border: 0xffffff14,
+    input: 0xffffff1c,
+    muted: 0x0a0a0a,
+    muted_foreground: 0xa3a3a3,
+    popover: 0x111111,
+    secondary: 0x1e1e1e,
+    secondary_hover: 0x262626,
+    list_hover: 0xffffff14,
+    list_active: 0xffffff1c,
+    primary: 0x346bf1,
+    primary_hover: 0x2f60d9,
+    primary_foreground: 0xffffff,
+    text_secondary: 0xc9c9c9,
+    text_faint: 0x8f8f8f,
+    added: 0x00d492,
+    removed: 0xff6467,
+    warning: 0xffba00,
+    file: 0x51a2ff,
+    terminal: 0x000000,
+    inset: 0x0a0a0a,
+    accent: 0x346bf1,
+};
+
+const TEMPA_LIGHT: Scheme = Scheme {
+    dark: false,
+    background: 0xfcfcfc,
+    foreground: 0x27272a,
+    sidebar: 0xfafafa,
+    sidebar_foreground: 0x18181b,
+    title_bar: 0xfcfcfc,
+    border: 0xe4e4e7,
+    input: 0xd4d4d8,
+    muted: 0xf4f4f5,
+    muted_foreground: 0x71717b,
+    popover: 0xffffff,
+    secondary: 0xebebed,
+    secondary_hover: 0xe4e4e7,
+    list_hover: 0x18181b0a,
+    list_active: 0x18181b12,
+    primary: 0x1b4ed8,
+    primary_hover: 0x3160dc,
+    primary_foreground: 0xffffff,
+    text_secondary: 0x52525c,
+    text_faint: 0x71717b,
+    added: 0x007a55,
+    removed: 0xc10007,
+    warning: 0xbb4d00,
+    file: 0x1447e6,
+    terminal: 0xfcfcfc,
+    inset: 0xf4f4f5,
+    accent: 0x1b4ed8,
+};
 
 const TEMPA_FORGE: Scheme = Scheme {
     dark: true,
@@ -464,9 +538,11 @@ const SOLARIZED_LIGHT: Scheme = Scheme {
     accent: 0x268bd2,
 };
 
-/// The scheme for `preset`. Only the neutral preset has both modes; Forge is dark only.
+/// The scheme for `preset`; see [`ThemePreset::has_both_modes`].
 fn scheme(preset: ThemePreset, dark: bool) -> &'static Scheme {
     match preset {
+        ThemePreset::Tempa if dark => &TEMPA_DARK,
+        ThemePreset::Tempa => &TEMPA_LIGHT,
         ThemePreset::TempaForge => &TEMPA_FORGE,
         ThemePreset::TempaNeutral if dark => &NEUTRAL_DARK,
         ThemePreset::TempaNeutral => &NEUTRAL_LIGHT,
@@ -480,7 +556,7 @@ fn scheme(preset: ThemePreset, dark: bool) -> &'static Scheme {
 
 /// Switch the whole app to `mode` and apply Tempa's surface overrides.
 pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
-    apply_preset(ThemePreset::TempaNeutral, mode, window, cx);
+    apply_preset(ThemePreset::Tempa, mode, window, cx);
 }
 
 /// Apply `preset`. Single-mode presets ignore `mode` and use their own.
@@ -545,8 +621,8 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     }
     theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
-    theme.radius = px(7.);
-    theme.radius_lg = px(10.);
+    theme.radius = px(8.);
+    theme.radius_lg = px(12.);
 }
 
 fn solid(color: u32) -> Hsla {
@@ -569,6 +645,10 @@ pub struct Palette {
     pub surface: Hsla,
     /// Quiet inline blocks: handoff lines, expanded traces.
     pub inset: Hsla,
+    /// The user's own messages, one step above `surface`.
+    pub message: Hsla,
+    /// Work in progress.
+    pub info: Hsla,
     /// Secondary text, between `foreground` and `muted_foreground`.
     pub text_secondary: Hsla,
     /// The faintest text: placeholders, line numbers.
@@ -627,6 +707,9 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Palette {
     Palette {
         surface: solid(s.popover),
         inset: solid(s.inset),
+        message: solid(s.secondary),
+        // Every scheme's file glyphs already are its informational blue.
+        info: solid(s.file),
         text_secondary: solid(s.text_secondary),
         text_faint: solid(s.text_faint),
         accent: solid(s.accent),
@@ -700,6 +783,8 @@ pub mod layout {
     pub const PANEL_HEADER_H_PX: f32 = 44.;
     pub const SUBBAR_H_PX: f32 = 44.;
     pub const DOCK_TAB_H_PX: f32 = 40.;
+    /// Header of each workspace column; replaces a window-wide title bar.
+    pub const TOPBAR_H_PX: f32 = 52.;
     pub const TERMINAL_BAR_H_PX: f32 = 34.;
     pub const INPUT_H_PX: f32 = 36.;
     pub const ROW_H_COMPACT_PX: f32 = 28.;
@@ -733,9 +818,9 @@ pub mod layout {
 
     // Panel and column widths
     pub const SIDEBAR_W_PX: f32 = 256.;
-    pub const SIDEBAR_MIN_W_PX: f32 = 180.;
-    pub const SIDEBAR_MAX_W_PX: f32 = 360.;
-    pub const RIGHT_DOCK_W_PX: f32 = 340.;
+    pub const SIDEBAR_MIN_W_PX: f32 = 208.;
+    pub const SIDEBAR_MAX_W_PX: f32 = 480.;
+    pub const RIGHT_DOCK_W_PX: f32 = 420.;
     pub const RIGHT_DOCK_MIN_W_PX: f32 = 240.;
     pub const RIGHT_DOCK_MAX_W_PX: f32 = 1200.;
     pub const INSPECTOR_LIST_W_PX: f32 = 280.;
@@ -864,7 +949,8 @@ mod tests {
             assert_eq!(ThemePreset::all()[preset.index() as usize], *preset);
             assert!(!preset.label().is_empty());
         }
-        assert_eq!(ThemePreset::from_id("nope"), ThemePreset::TempaForge);
+        assert_eq!(ThemePreset::from_id("nope"), ThemePreset::Tempa);
+        assert_eq!(ThemePreset::from_id("tempa-forge"), ThemePreset::Tempa);
         assert_eq!(
             ThemePreset::from_id("tempa-neutral"),
             ThemePreset::TempaNeutral
@@ -881,17 +967,28 @@ mod tests {
 
     #[test]
     fn typography_is_clamped() {
-        assert_eq!(clamp_typography(0, 99), (11, 17));
-        assert_eq!(clamp_typography(99, 0), (18, 10));
+        assert_eq!(clamp_typography(0, 99), (11, 18));
+        assert_eq!(clamp_typography(99, 0), (20, 10));
         assert_eq!(clamp_typography(14, 12), (14, 12));
     }
 
     #[test]
-    fn forge_is_default_dark_with_copper_accent() {
-        assert_eq!(ThemePreset::all()[0], ThemePreset::TempaForge);
-        assert_eq!(ThemePreset::default(), ThemePreset::TempaForge);
-        assert!(ThemePreset::TempaForge.default_mode().is_dark());
-        assert_eq!(ThemePreset::TempaForge.id(), "tempa-forge");
+    fn default_preset_is_true_black_or_light() {
+        assert_eq!(ThemePreset::all()[0], ThemePreset::default());
+        assert_eq!(
+            tempa_engine::AppSettings::default().theme_preset,
+            ThemePreset::default().id()
+        );
+        assert!(ThemePreset::Tempa.default_mode().is_dark());
+        assert_eq!(scheme(ThemePreset::Tempa, true).background, 0);
+        for preset in ThemePreset::all() {
+            let both = scheme(*preset, true).dark != scheme(*preset, false).dark;
+            assert_eq!(preset.has_both_modes(), both, "{}", preset.id());
+        }
+    }
+
+    #[test]
+    fn forge_keeps_its_copper_accent() {
         let forge = palette_for(ThemePreset::TempaForge, true);
         assert_eq!(forge.accent, solid(0xf0883e));
         assert_eq!(forge.inset, solid(0x14171d));

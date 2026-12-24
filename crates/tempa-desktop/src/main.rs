@@ -3,7 +3,9 @@ mod history_cli;
 use std::path::PathBuf;
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
 use tempa_desktop::workspace::{self, Workspace};
 use tempa_engine::Engine;
 
@@ -164,6 +166,10 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
         window_min_size: Some(size(px(820.), px(520.))),
         app_id: Some("dev.tempa.desktop".into()),
+        titlebar: Some(TitlebarOptions {
+            traffic_light_position: Some(workspace::traffic_light_position()),
+            ..TitleBar::title_bar_options()
+        }),
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {

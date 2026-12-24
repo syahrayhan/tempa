@@ -1,0 +1,1262 @@
+//! The sidebar: every chat as a card, newest first, with quiet sections for
+//! chats that are working, snoozed, settled or archived.
+
+use std::cmp::Reverse;
+
+use super::header::icon_button;
+use super::render::context_menu;
+use super::*;
+
+/// Settled chats listed before "Show more".
+pub(super) const SETTLED_PAGE: usize = 10;
+
+/// Which part of the sidebar a chat is listed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Pinned,
+    Active,
+    Working,
+    Snoozed,
+    Settled,
+}
+
+/// What decides a chat's [`Section`], besides its status.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ThreadFlags {
+    pub(super) pinned: bool,
+    pub(super) snoozed: bool,
+    pub(super) settled: bool,
+    pub(super) confirm_archive: bool,
+    pub(super) confirm_delete: bool,
+}
+
+/// `collect_working` moves running chats out of the way of the ones that wait
+/// for the user. A chat that needs a decision always stays in sight.
+fn section_of(status: ThreadStatus, flags: ThreadFlags, collect_working: bool) -> Section {
+    if flags.snoozed && status != ThreadStatus::NeedsApproval {
+        Section::Snoozed
+    } else if flags.pinned {
+        Section::Pinned
+    } else if flags.settled {
+        Section::Settled
+    } else if collect_working && status == ThreadStatus::Running {
+        Section::Working
+    } else {
+        Section::Active
+    }
+}
+
+/// How a chat is drawn in the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// Project, title and branch on lines of their own.
+    Card,
+    /// One line, for sections that are out of the way.
+    Slim,
+    /// One line below its project's folder.
+    Folder,
+}
+
+/// The mark in a row's top right corner; without one the row shows its age.
+struct RowStatus {
+    label: SharedString,
+    icon: IconName,
+    color: gpui_kit::Hsla,
+}
+
+/// How long a turn has been going: `41s`, `12m`, `1h 5m`.
+fn working_label(elapsed_ms: i64) -> String {
+    let seconds = elapsed_ms.max(0) / 1000;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+type Listed<'a> = (&'a Thread, &'a Project);
+
+impl Workspace {
+    pub(super) fn thread_flags(&self, thread: &Thread) -> ThreadFlags {
+        let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
+        ThreadFlags {
+            pinned: listed(&self.settings.pinned_threads),
+            snoozed: listed(&self.settings.snoozed_threads),
+            settled: tempa_engine::is_settled(
+                thread,
+                self.settings.settle_marks.get(thread.id.as_str()).copied(),
+                self.settings.auto_settle_days,
+                now_ms(),
+            ),
+            confirm_archive: self.settings.confirm_archive,
+            confirm_delete: self.settings.confirm_delete,
+        }
+    }
+
+    /// Whether the user snoozed `thread` out of the main lists.
+    pub(super) fn is_snoozed(&self, thread: &Thread) -> bool {
+        self.thread_flags(thread).snoozed
+    }
+
+    pub(super) fn new_chat_button(&self, cx: &mut Context<Self>) -> Button {
+        icon_button("new-chat", IconName::SquarePen)
+            .accessibility_label("New chat")
+            .tooltip_with_action("New chat", &NewChat, Some(KEY_CONTEXT))
+            .on_click(
+                cx.listener(|this, _, window, cx| match this.project_scope.clone() {
+                    Some(project) => this.new_thread(&project, window, cx),
+                    None => this.new_chat(window, cx),
+                }),
+            )
+    }
+
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(self.render_import(cx));
+        self.push_chats(&mut rows, cx);
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .text_color(cx.theme().sidebar_foreground)
+            .child(self.render_sidebar_search(cx))
+            .child(
+                div()
+                    .id("thread-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .child(v_flex().children(rows)),
+            )
+            .child(self.render_sidebar_footer(cx))
+            .into_any_element()
+    }
+
+    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let query = self.sidebar_query.as_str();
+        let searching = !query.is_empty();
+        let folders = self.settings.project_folders;
+        let shown = |entry: &&ProjectEntry| {
+            self.project_scope
+                .as_ref()
+                .is_none_or(|scope| *scope == entry.project.id)
+        };
+        // In the order of `Section`.
+        let mut sections: [Vec<Listed>; 5] = Default::default();
+        for entry in self.projects.iter().filter(shown) {
+            for thread in &entry.threads {
+                let matches = !searching
+                    || entry.project.name.to_lowercase().contains(query)
+                    || thread.title.to_lowercase().contains(query);
+                if matches {
+                    let section = section_of(
+                        thread.status,
+                        self.thread_flags(thread),
+                        self.settings.working_section && !folders,
+                    );
+                    sections[section as usize].push((thread, &entry.project));
+                }
+            }
+        }
+        for listed in &mut sections {
+            listed.sort_by_key(|(thread, _)| Reverse(thread.updated_at));
+        }
+        let nothing_found = searching && sections.iter().all(Vec::is_empty);
+        let [mut pinned, active, working, snoozed, settled] = sections;
+
+        // Pins keep the order they were made in.
+        pinned.sort_by_key(|(thread, _)| {
+            self.settings
+                .pinned_threads
+                .iter()
+                .position(|id| id == thread.id.as_str())
+        });
+        for chat in pinned {
+            rows.push(self.render_thread_row(chat, PINNED_SECTION, RowKind::Card, cx));
+        }
+
+        if nothing_found {
+            rows.push(self.empty_line("No chats match.", cx));
+        }
+        if folders {
+            self.push_folders(rows, &active, cx);
+        } else {
+            if self.projects.is_empty() {
+                rows.push(self.empty_line("Add a project to start your first chat.", cx));
+            }
+            for chat in active {
+                rows.push(self.render_thread_row(chat, "thread", RowKind::Card, cx));
+            }
+        }
+
+        if !working.is_empty() {
+            let open = self.working_open || searching;
+            rows.push(self.section_header("working", "Working", working.len(), open, cx));
+            if open {
+                for chat in working {
+                    rows.push(self.render_thread_row(chat, "thread", RowKind::Card, cx));
+                }
+            }
+        }
+        if !snoozed.is_empty() {
+            let open = self.snoozed_open || searching;
+            rows.push(self.section_header("snoozed", "Snoozed", snoozed.len(), open, cx));
+            if open {
+                for chat in snoozed {
+                    rows.push(self.render_thread_row(chat, "snoozed", RowKind::Slim, cx));
+                }
+            }
+        }
+        if !settled.is_empty() || (!searching && !self.projects.is_empty()) {
+            let open = !settled.is_empty() && (self.settled_open || searching);
+            let count = settled.len();
+            rows.push(self.section_header("settled", "Settled", count, open, cx));
+            if open {
+                for chat in settled.into_iter().take(self.settled_shown) {
+                    rows.push(self.render_thread_row(chat, "settled", RowKind::Slim, cx));
+                }
+                if count > self.settled_shown {
+                    rows.push(
+                        Button::new("settled-more")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .label("Show more")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settled_shown += SETTLED_PAGE;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        if !self.archived.is_empty() && !searching {
+            let open = self.archived_open;
+            rows.push(self.section_header("archived", "Archived", self.archived.len(), open, cx));
+            if open {
+                for (project, thread) in &self.archived {
+                    rows.push(self.render_archived_row(project, thread, cx));
+                }
+            }
+        }
+    }
+
+    /// The active chats below their projects' folders.
+    fn push_folders(&self, rows: &mut Vec<AnyElement>, active: &[Listed], cx: &mut Context<Self>) {
+        let searching = !self.sidebar_query.is_empty();
+        let keys: Vec<ProjectKey> = self
+            .projects
+            .iter()
+            .map(|entry| ProjectKey {
+                name: entry.project.name.to_lowercase(),
+                created_at: entry.project.created_at,
+                last_used: entry
+                    .threads
+                    .iter()
+                    .map(|thread| thread.updated_at)
+                    .max()
+                    .unwrap_or(entry.project.created_at),
+            })
+            .collect();
+        for ix in project_order(&keys, self.settings.project_order) {
+            let entry = &self.projects[ix];
+            let chats: Vec<Listed> = active
+                .iter()
+                .copied()
+                .filter(|(_, project)| project.id == entry.project.id)
+                .collect();
+            let hidden = self
+                .project_scope
+                .as_ref()
+                .is_some_and(|scope| *scope != entry.project.id);
+            if hidden || (searching && chats.is_empty()) {
+                continue;
+            }
+            let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
+            rows.push(self.render_project_header(entry, collapsed, cx));
+            if collapsed {
+                continue;
+            }
+            if entry.threads.is_empty() {
+                rows.push(self.empty_line("No chats yet", cx));
+            }
+            for chat in chats {
+                rows.push(self.render_thread_row(chat, "thread", RowKind::Folder, cx));
+            }
+        }
+    }
+
+    fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
+        div()
+            .px_2p5()
+            .py_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    /// Search, then the project filter, "add project" and "new chat".
+    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let projects: Vec<(Project, Vec<tempa_engine::LinkedRepo>)> = self
+            .projects
+            .iter()
+            .map(|entry| (entry.project.clone(), entry.repos.clone()))
+            .collect();
+        let scope = self.project_scope.clone();
+        let scoped = scope.is_some();
+        h_flex()
+            .flex_none()
+            .px_2()
+            .py_2()
+            .gap_0p5()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().child(
+                    // `Input::h` only sizes multi-line inputs and shadows
+                    // `Styled::h`, so set the height through the trait.
+                    gpui_kit::Styled::h(
+                        Input::new(&self.sidebar_filter)
+                            .appearance(false)
+                            .px_2()
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                        px(32.),
+                    ),
+                ),
+            )
+            .child(
+                icon_button("project-scope", IconName::ListFilter)
+                    .toggled(scoped)
+                    .selected(scoped)
+                    .accessibility_label("Filter by project")
+                    .tooltip("Filter by project")
+                    .dropdown_menu_with_anchor(
+                        gpui_kit::Anchor::TopRight,
+                        move |menu, window, cx| {
+                            let pick = |id: Option<ProjectId>| {
+                                let owner = owner.clone();
+                                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.project_scope = id.clone();
+                                        cx.notify();
+                                    });
+                                }
+                            };
+                            let menu = menu
+                                .item(
+                                    PopupMenuItem::new("All projects")
+                                        .checked(scope.is_none())
+                                        .on_click(pick(None)),
+                                )
+                                .separator();
+                            let menu = projects.iter().fold(menu, |menu, (project, _)| {
+                                menu.item(
+                                    PopupMenuItem::new(project.name.clone())
+                                        .checked(scope.as_ref() == Some(&project.id))
+                                        .on_click(pick(Some(project.id.clone()))),
+                                )
+                            });
+                            let (owner, projects) = (owner.clone(), projects.clone());
+                            menu.separator().submenu(
+                                "Manage projects",
+                                window,
+                                cx,
+                                move |menu, window, cx| {
+                                    projects.iter().fold(menu, |menu, (project, repos)| {
+                                        let (owner, item) = (owner.clone(), project.clone());
+                                        let repos = repos.clone();
+                                        menu.submenu(
+                                            project.name.clone(),
+                                            window,
+                                            cx,
+                                            move |menu, _, _| {
+                                                Self::project_menu(menu, &owner, &item, &repos)
+                                            },
+                                        )
+                                    })
+                                },
+                            )
+                        },
+                    ),
+            )
+            .child(
+                icon_button("add-project", IconName::FolderPlus)
+                    .accessibility_label("Add project")
+                    .tooltip("Add project…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+            )
+            .when(self.sidebar_open, |this| {
+                this.child(self.new_chat_button(cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let has_open = self.open.is_some();
+        let memories = self.memories.len();
+        let tools_active = matches!(self.panel, Panel::Board | Panel::Memory | Panel::Devices);
+        h_flex()
+            .flex_none()
+            .p_2()
+            .gap_0p5()
+            .items_center()
+            .child(
+                icon_button("open-settings", IconName::Settings)
+                    .toggled(self.panel == Panel::Settings)
+                    .selected(self.panel == Panel::Settings)
+                    .accessibility_label("Settings")
+                    .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
+            .child(
+                icon_button("open-pull-requests", IconName::GitPullRequest)
+                    .toggled(self.panel == Panel::Prs)
+                    .selected(self.panel == Panel::Prs)
+                    .disabled(!has_open)
+                    .accessibility_label("Pull requests")
+                    .tooltip("Pull requests")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx))),
+            )
+            .child(
+                icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                    .accessibility_label("Usage")
+                    .tooltip("Usage")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_usage_overview(window, cx)),
+                    ),
+            )
+            .child(
+                icon_button("sidebar-tools", IconName::Ellipsis)
+                    .toggled(tools_active)
+                    .selected(tools_active)
+                    .accessibility_label("More tools")
+                    .tooltip("Board, memory and devices")
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
+                        let (board, memory, devices) =
+                            (owner.clone(), owner.clone(), owner.clone());
+                        let memory_label = if memories > 0 {
+                            format!("Memory ({memories})")
+                        } else {
+                            "Memory".to_owned()
+                        };
+                        menu.item(PopupMenuItem::new("Board").on_click(move |_, _, cx| {
+                            let _ = board.update(cx, |this, cx| this.toggle_board(cx));
+                        }))
+                        .item(
+                            PopupMenuItem::new(memory_label)
+                                .disabled(!has_open)
+                                .on_click(move |_, _, cx| {
+                                    let _ = memory.update(cx, |this, cx| {
+                                        this.panel = Panel::Memory;
+                                        this.refresh_side_data(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Devices").on_click(move |_, window, cx| {
+                                let _ =
+                                    devices.update(cx, |this, cx| this.open_devices(window, cx));
+                            }),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// A section's name and size; a click folds it.
+    fn section_header(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        count: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ListItem::new(SharedString::from(format!("{id}-toggle")))
+            .mt_1()
+            .h(px(32.))
+            .px_2p5()
+            .rounded(cx.theme().radius)
+            .accessibility_label(format!("{label}, {count}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = match id {
+                    "working" => &mut this.working_open,
+                    "snoozed" => &mut this.snoozed_open,
+                    "settled" => &mut this.settled_open,
+                    _ => &mut this.archived_open,
+                };
+                *open = !*open;
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().font_medium().child(label))
+                    .child(count.to_string())
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall(),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// What `thread` is up to, when that is more useful than its age.
+    fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
+        let palette = theme::palette(cx);
+        let status = |label: SharedString, icon, color| Some(RowStatus { label, icon, color });
+        if thread.status == ThreadStatus::Running {
+            let word = if self.goals.contains_key(&thread.id) {
+                "Goal"
+            } else {
+                "Working"
+            };
+            let label = match self.working_since.get(&thread.id) {
+                Some(since) => format!("{word} {}", working_label(now - since)),
+                None => word.to_owned(),
+            };
+            return status(label.into(), IconName::CircleDashed, palette.info);
+        }
+        if self.preparing.contains(&thread.id) {
+            return status("Setting up".into(), IconName::CircleDashed, palette.info);
+        }
+        if thread.status == ThreadStatus::NeedsApproval {
+            return status("Approval".into(), IconName::ShieldAlert, palette.warning);
+        }
+        if self.resumes.contains_key(&thread.id) {
+            return status("Limited".into(), IconName::CircleAlert, palette.warning);
+        }
+        if thread.status == ThreadStatus::Failed {
+            return status("Failed".into(), IconName::CircleAlert, palette.removed);
+        }
+        match self
+            .needs_you_reason(thread)
+            .filter(|reason| *reason != "Needs approval")
+        {
+            Some(needs_you::DONE_UNSEEN) => {
+                status("Done".into(), IconName::CircleCheck, palette.added)
+            }
+            Some(reason) => status(reason.into(), IconName::CircleAlert, palette.warning),
+            None => None,
+        }
+    }
+
+    /// One chat in the sidebar. `section` keeps element ids unique between the
+    /// lists a chat can appear in.
+    fn render_thread_row(
+        &self,
+        (thread, project): Listed,
+        section: &'static str,
+        kind: RowKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = theme::palette(cx);
+        let now = now_ms();
+        let flags = self.thread_flags(thread);
+        let row_id = |part: &str| SharedString::from(format!("{part}-{section}-{}", thread.id));
+        if self.renaming_thread.as_ref() == Some(&thread.id) && !self.renaming_in_header {
+            return h_flex()
+                .h(px(36.))
+                .px_1()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    Button::new(row_id("rename-cancel"))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel rename")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        let selected = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread.id);
+        let hover_key = row_id("row");
+        let hovered = self.hovered_row.as_ref() == Some(&hover_key);
+        let corner = if hovered {
+            self.render_row_actions(thread, section, flags, cx)
+        } else if let Some(status) = self.row_status(thread, now, cx) {
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .text_xs()
+                .font_medium()
+                .text_color(status.color)
+                .child(Icon::new(status.icon).size(px(14.)))
+                .child(status.label)
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(age(now, thread.updated_at))
+                .into_any_element()
+        };
+        let title = |cx: &App| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .when(kind == RowKind::Card, |this| this.font_medium())
+                .text_color(if kind == RowKind::Slim && !selected {
+                    palette.text_secondary
+                } else {
+                    cx.theme().sidebar_foreground
+                })
+                .child(thread.title.clone())
+        };
+        let mark = |icon: IconName| {
+            Icon::new(icon)
+                .size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+        };
+        // The branch has a line of its own; without one the provider's mark
+        // moves up beside the title.
+        let branch = thread
+            .branch
+            .clone()
+            .filter(|branch| !branch.is_empty())
+            .filter(|_| self.settings.sidebar_density == SidebarDensity::Comfortable);
+        let has_draft = self
+            .drafts
+            .get(&thread.id)
+            .is_some_and(|draft| !draft.is_empty());
+        let body = match kind {
+            RowKind::Card => v_flex()
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .h(px(20.))
+                        .gap_1p5()
+                        .items_center()
+                        .child(identity::project_tile(&project.name, 16., cx))
+                        .when(flags.pinned, |this| this.child(mark(IconName::Pin)))
+                        .when(thread.parent_thread_id.is_some(), |this| {
+                            this.child(mark(IconName::GitFork))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(palette.text_secondary)
+                                .child(project.name.clone()),
+                        )
+                        .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
+                        .child(corner),
+                )
+                .child(
+                    h_flex()
+                        .h(px(24.))
+                        .gap_1p5()
+                        .items_center()
+                        .child(title(cx))
+                        .when(branch.is_none(), |this| {
+                            this.children(self.thread_provider_mark(thread, cx))
+                        }),
+                )
+                .when_some(branch, |this, branch| {
+                    this.child(
+                        h_flex()
+                            .mt_0p5()
+                            .h(px(16.))
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(mark(if thread.worktree_path.is_some() {
+                                IconName::FolderGit2
+                            } else {
+                                IconName::GitBranch
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(branch))
+                            .children(self.thread_provider_mark(thread, cx)),
+                    )
+                })
+                .into_any_element(),
+            RowKind::Slim | RowKind::Folder => h_flex()
+                .w_full()
+                .h(px(20.))
+                .gap_2p5()
+                .items_center()
+                .when(kind == RowKind::Slim, |this| {
+                    this.child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+                })
+                .child(title(cx))
+                .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
+                .child(corner)
+                .into_any_element(),
+        };
+        let thread_id = thread.id.clone();
+        let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        div()
+            .py(px(1.))
+            .child(
+                ListItem::new(SharedString::from(format!("{section}-{}", thread.id)))
+                    .py_2()
+                    .px_2p5()
+                    .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
+                    .rounded(cx.theme().radius)
+                    .selected(selected)
+                    .accessibility_label(thread.title.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_thread(&thread_id, window, cx)
+                    }))
+                    // Hover is tracked in state, not toggled with `group_hover` on
+                    // `display`: a child that is hidden in prepaint but shown in paint
+                    // was never prepainted, and gpui aborts with "must call prepaint
+                    // before paint".
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_row = Some(hover_key.clone());
+                        } else if this.hovered_row.as_ref() == Some(&hover_key) {
+                            this.hovered_row = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }))
+                    .child(body)
+                    .context_menu(move |menu, _, _| {
+                        Self::thread_menu(menu, &menu_owner, &menu_id, flags)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn thread_provider_mark(&self, thread: &Thread, cx: &App) -> Option<AnyElement> {
+        self.thread_providers
+            .get(&thread.id)
+            .map(|provider| identity::provider_mark(provider, 14., cx.theme().muted_foreground))
+    }
+
+    /// Snooze and settle, in place of a hovered row's status.
+    fn render_row_actions(
+        &self,
+        thread: &Thread,
+        section: &str,
+        flags: ThreadFlags,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        );
+        let (snooze_id, settle_id) = (thread.id.clone(), thread.id.clone());
+        let button = |action: &str, icon| {
+            Button::new(SharedString::from(format!(
+                "{action}-{section}-{}",
+                thread.id
+            )))
+            .ghost()
+            .xsmall()
+            .icon(icon)
+        };
+        let (snooze_icon, snooze_label) = if flags.snoozed {
+            (IconName::AlarmClockOff, "Wake")
+        } else {
+            (IconName::AlarmClock, "Snooze")
+        };
+        let (settle_icon, settle_label) = if flags.settled {
+            (IconName::Undo2, "Bring back")
+        } else {
+            (IconName::Check, "Settle")
+        };
+        h_flex()
+            .flex_none()
+            .gap_px()
+            // Clicking an action must never fall through to the row's own click.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!flags.settled, |this| {
+                this.child(
+                    button("snooze", snooze_icon)
+                        .accessibility_label(snooze_label)
+                        .tooltip(snooze_label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_snooze(&snooze_id, cx)),
+                        ),
+                )
+            })
+            .when(!busy && !flags.snoozed, |this| {
+                this.child(
+                    button("settle", settle_icon)
+                        .accessibility_label(settle_label)
+                        .tooltip(settle_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settle_thread(&settle_id, !flags.settled, cx)
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_archived_row(
+        &self,
+        project: &Project,
+        thread: &Thread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let confirm_delete = self.settings.confirm_delete;
+        let (restore_id, delete_id) = (thread.id.clone(), thread.id.clone());
+        h_flex()
+            .h(px(36.))
+            .px_2p5()
+            .gap_2p5()
+            .items_center()
+            .child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme::palette(cx).text_secondary)
+                    .child(thread.title.clone()),
+            )
+            .child(
+                Button::new(SharedString::from(format!("restore-{}", thread.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Undo2)
+                    .accessibility_label("Restore thread")
+                    .tooltip("Restore")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.restore_thread(&restore_id, cx)),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("delete-archived-{}", thread.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Trash)
+                    .accessibility_label("Delete thread")
+                    .tooltip("Delete")
+                    .on_click(move |_, window, cx| {
+                        Self::ask_remove(
+                            &owner,
+                            delete_id.clone(),
+                            true,
+                            confirm_delete,
+                            window,
+                            cx,
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// A project's folder: a click folds it, with "new chat" and its menu.
+    fn render_project_header(
+        &self,
+        entry: &ProjectEntry,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let project = entry.project.clone();
+        let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
+        let (menu_project, context_project) = (project.clone(), project.clone());
+        let (menu_repos, context_repos) = (entry.repos.clone(), entry.repos.clone());
+        let (menu_owner, context_owner) = (owner.clone(), owner);
+        h_flex()
+            .h(px(36.))
+            .pr_1()
+            .gap_0p5()
+            .items_center()
+            .child(
+                crate::motion::Row::new(
+                    h_flex(),
+                    SharedString::from(format!("project-toggle-{}", project.id)),
+                    cx.theme().list_hover.opacity(0.),
+                    cx.theme().list_hover,
+                )
+                .flex_1()
+                .min_w_0()
+                .h(px(32.))
+                .px_2p5()
+                .gap_2()
+                .items_center()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.toggle_project_collapsed(&toggle_id, cx)
+                    }),
+                )
+                .child(identity::project_tile(&project.name, 16., cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .child(project.name.clone()),
+                )
+                .child(
+                    Icon::new(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+                )
+                .context_menu(move |menu, _, _| {
+                    Self::project_menu(menu, &context_owner, &context_project, &context_repos)
+                }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("new-in-{}", project.id)))
+                    .ghost()
+                    .small()
+                    .icon(IconName::SquarePen)
+                    .accessibility_label(format!("New chat in {}", project.name))
+                    .tooltip("New chat in this project")
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.new_thread(&new_id, window, cx)
+                        }),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("project-menu-{}", project.id)))
+                    .ghost()
+                    .small()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label("Project menu")
+                    .tooltip("Project menu")
+                    .dropdown_menu(move |menu, _, _| {
+                        Self::project_menu(menu, &menu_owner, &menu_project, &menu_repos)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The new-chat / reveal / remove menu of a project.
+    pub(super) fn project_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        project: &Project,
+        repos: &[tempa_engine::LinkedRepo],
+    ) -> PopupMenu {
+        let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
+        let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
+        let (import_owner, import_id) = (owner.clone(), project.id.clone());
+        let (root_owner, root_id) = (owner.clone(), project.id.clone());
+        let path = project.root_path.clone();
+        let (rm_owner, rm_project) = (owner.clone(), project.clone());
+        let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
+        let menu = menu
+            .item(
+                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
+                    let _ = wt_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("New chat (Worktree, with my changes)").on_click(
+                    move |_, window, cx| {
+                        let _ = carry_owner.update(cx, |this, cx| {
+                            this.new_chat_with_changes(&carry_id, window, cx)
+                        });
+                    },
+                ),
+            )
+            .item(
+                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
+                    let _ = import_owner
+                        .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
+                }),
+            )
+            .item(context_menu::command("New chat (Project root)").on_click(
+                move |_, window, cx| {
+                    let _ = root_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
+                    });
+                },
+            ))
+            .separator()
+            .item(
+                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
+                    let _ = defaults_owner.update(cx, |this, cx| {
+                        this.open_project_defaults(&defaults_project, window, cx)
+                    });
+                }),
+            )
+            .item(context_menu::command("Link another repository…").on_click(
+                move |_, window, cx| {
+                    let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
+                },
+            ));
+        let menu = repos.iter().fold(menu, |menu, repo| {
+            let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
+            menu.item(
+                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
+                }),
+            )
+        });
+        menu.separator()
+            .item(
+                context_menu::command(REVEAL_LABEL)
+                    .on_click(move |_, _, _| reveal_in_file_manager(&path)),
+            )
+            .separator()
+            .item(
+                context_menu::command("Remove project from Tempa…").on_click(
+                    move |_, window, cx| {
+                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
+                    },
+                ),
+            )
+    }
+
+    /// Asks (when `confirm`) before archiving or deleting `id`, then does it.
+    pub(super) fn ask_remove(
+        owner: &WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !confirm {
+            let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
+            return;
+        }
+        let owner = owner.clone();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = id.clone();
+            let alert = if delete {
+                alert
+                    .title("Delete thread?")
+                    .description(
+                        "This permanently deletes the thread history. A clean worktree is \
+                         removed; a worktree with uncommitted changes stays on disk.",
+                    )
+                    .ok_text("Delete")
+                    .ok_variant(ButtonVariant::Danger)
+            } else {
+                alert
+                    .title("Archive thread?")
+                    .description(
+                        "The thread leaves the sidebar. Restore it from Archived at any time.",
+                    )
+                    .ok_text("Archive")
+            };
+            alert.confirm().on_ok(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.remove_thread(id.clone(), delete, window, cx)
+                });
+                true
+            })
+        });
+    }
+
+    /// Always asks before removing a project from Tempa.
+    pub(super) fn ask_remove_project(
+        owner: &WeakEntity<Self>,
+        project: Project,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let owner = owner.clone();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = project.id.clone();
+            alert
+                .title(format!("Remove {} from Tempa?", project.name))
+                .description(
+                    "The project and its chat history leave Tempa. Files on disk, including \
+                     worktrees, are not touched.",
+                )
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
+                .on_ok(move |_, window, cx| {
+                    let _ =
+                        owner.update(cx, |this, cx| this.remove_project(id.clone(), window, cx));
+                    true
+                })
+        });
+    }
+
+    /// The pin / rename / fork / archive / delete menu of a thread row, used by
+    /// the right-click menu and the header's title menu.
+    pub(super) fn thread_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        thread_id: &ThreadId,
+        flags: ThreadFlags,
+    ) -> PopupMenu {
+        let ThreadFlags {
+            pinned,
+            snoozed,
+            settled,
+            confirm_archive,
+            confirm_delete,
+        } = flags;
+        let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
+        let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
+        let (snooze_owner, snooze_id) = (owner.clone(), thread_id.clone());
+        let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
+        let copy_id = thread_id.to_string();
+        let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
+        let (split_owner, split_id) = (owner.clone(), thread_id.clone());
+        let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
+        let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
+        menu.item(
+            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
+                move |_, _, cx| {
+                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
+                },
+            ),
+        )
+        .item(
+            context_menu::command(if snoozed {
+                "Unsnooze thread"
+            } else {
+                "Snooze thread"
+            })
+            .on_click(move |_, _, cx| {
+                let _ = snooze_owner.update(cx, |this, cx| this.toggle_snooze(&snooze_id, cx));
+            }),
+        )
+        .item(
+            context_menu::command(if settled {
+                "Bring back thread"
+            } else {
+                "Settle thread"
+            })
+            .on_click(move |_, _, cx| {
+                let _ = settle_owner
+                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
+            }),
+        )
+        .item(
+            context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                let _ = rename_owner.update(cx, |this, cx| {
+                    this.start_rename(rename_id.clone(), window, cx)
+                });
+            }),
+        )
+        .item(
+            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+            }),
+        )
+        .item(
+            context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+            }),
+        )
+        .item(
+            context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+            }),
+        )
+        .separator()
+        .item(
+            context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &archive_owner,
+                    archive_id.clone(),
+                    false,
+                    confirm_archive,
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .item(
+            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &delete_owner,
+                    delete_id.clone(),
+                    true,
+                    confirm_delete,
+                    window,
+                    cx,
+                );
+            }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_stays_in_sight_and_quiet_chats_step_aside() {
+        use ThreadStatus::{Idle, NeedsApproval, Running};
+        let none = ThreadFlags::default();
+        let snoozed = ThreadFlags {
+            snoozed: true,
+            ..none
+        };
+        let pinned = ThreadFlags {
+            pinned: true,
+            ..none
+        };
+        let settled = ThreadFlags {
+            settled: true,
+            ..none
+        };
+        assert_eq!(section_of(Idle, none, true), Section::Active);
+        assert_eq!(section_of(Running, none, true), Section::Working);
+        assert_eq!(section_of(Running, none, false), Section::Active);
+        assert_eq!(section_of(Running, pinned, true), Section::Pinned);
+        assert_eq!(section_of(Idle, settled, true), Section::Settled);
+        assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
+        assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[test]
+    fn working_time_reads_in_one_or_two_units() {
+        assert_eq!(working_label(-5), "0s");
+        assert_eq!(working_label(41_000), "41s");
+        assert_eq!(working_label(134_000), "2m");
+        assert_eq!(working_label(3_900_000), "1h 5m");
+    }
+}

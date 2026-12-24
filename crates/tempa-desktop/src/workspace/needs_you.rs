@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The reason of a chat that finished off screen.
+pub(super) const DONE_UNSEEN: &str = "Done, not seen yet";
+
 /// Why a thread needs the user, most pressing first; `None` when it doesn't.
 pub(super) fn needs_you_reason(
     status: ThreadStatus,
@@ -17,7 +20,7 @@ pub(super) fn needs_you_reason(
         ThreadStatus::Running | ThreadStatus::Archived => None,
         ThreadStatus::Idle if check_failed => Some("Check fails"),
         ThreadStatus::Idle if queue_paused => Some("Queue paused"),
-        ThreadStatus::Idle if unseen => Some("Done, not seen yet"),
+        ThreadStatus::Idle if unseen => Some(DONE_UNSEEN),
         ThreadStatus::Idle => None,
     }
 }
@@ -36,26 +39,12 @@ fn urgency(reason: &str) -> u8 {
 impl Workspace {
     /// Threads that need the user, with the reason, most pressing first.
     pub(super) fn threads_needing_you(&self) -> Vec<(&Thread, &Project, &'static str)> {
-        let open_id = self.open.as_ref().map(|open| &open.thread.id);
         let mut out: Vec<(&Thread, &Project, &'static str)> = self
             .projects
             .iter()
             .flat_map(|entry| {
                 entry.threads.iter().filter_map(|thread| {
-                    let check_failed = matches!(
-                        self.checks.get(&thread.id),
-                        Some(checks::CheckView::Done(outcome)) if !outcome.passed
-                    );
-                    let paused = self.queue.is_paused(&thread.id) && self.queue.has(&thread.id);
-                    // The thread on screen is already in front of the user,
-                    // unless it waits on a decision.
-                    let on_screen = open_id == Some(&thread.id);
-                    let reason = needs_you_reason(
-                        thread.status,
-                        self.unseen.contains(&thread.id) && !on_screen,
-                        check_failed && !on_screen,
-                        paused && !on_screen,
-                    )?;
+                    let reason = self.needs_you_reason(thread)?;
                     Some((thread, &entry.project, reason))
                 })
             })
@@ -66,6 +55,27 @@ impl Workspace {
                 .then(b.0.updated_at.cmp(&a.0.updated_at))
         });
         out
+    }
+
+    /// Why `thread` needs the user, if it does.
+    pub(super) fn needs_you_reason(&self, thread: &Thread) -> Option<&'static str> {
+        let check_failed = matches!(
+            self.checks.get(&thread.id),
+            Some(checks::CheckView::Done(outcome)) if !outcome.passed
+        );
+        let paused = self.queue.is_paused(&thread.id) && self.queue.has(&thread.id);
+        // The thread on screen is already in front of the user, unless it
+        // waits on a decision.
+        let on_screen = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread.id);
+        needs_you_reason(
+            thread.status,
+            self.unseen.contains(&thread.id) && !on_screen,
+            check_failed && !on_screen,
+            paused && !on_screen,
+        )
     }
 
     /// Marks a thread's finished turn as not yet seen when it ended off

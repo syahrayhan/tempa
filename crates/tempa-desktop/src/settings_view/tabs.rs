@@ -37,22 +37,23 @@ pub(super) fn build_summary() -> String {
     )
 }
 
-const UI_FONT_SIZES: [(&str, u16); 6] = [
+const UI_FONT_SIZES: [(&str, u16); 7] = [
+    ("12", 12),
+    ("13", 13),
+    ("14", 14),
+    ("15", 15),
+    ("16", 16),
+    ("17", 17),
+    ("18", 18),
+];
+const CHAT_WIDTHS: [(&str, u16); 4] = [("640", 640), ("736", 736), ("920", 920), ("1200", 1200)];
+const MONO_FONT_SIZES: [(&str, u16); 6] = [
     ("11", 11),
     ("12", 12),
     ("13", 13),
     ("14", 14),
     ("15", 15),
     ("16", 16),
-];
-const CHAT_WIDTHS: [(&str, u16); 4] = [("640", 640), ("760", 760), ("920", 920), ("1200", 1200)];
-const MONO_FONT_SIZES: [(&str, u16); 6] = [
-    ("10", 10),
-    ("11", 11),
-    ("12", 12),
-    ("13", 13),
-    ("14", 14),
-    ("15", 15),
 ];
 
 impl SettingsView {
@@ -643,12 +644,12 @@ impl SettingsView {
 
         // A fixed-mode preset cannot display the other palette. Name the fallback in
         // the control itself before changing the user's preset.
-        let options = if active_preset == ThemePreset::TempaNeutral {
+        let options = if active_preset.has_both_modes() {
             [("Light", false), ("Dark", true)]
         } else if active_preset.default_mode().is_dark() {
-            [("Light (Neutral)", false), ("Dark", true)]
+            [("Light (Tempa)", false), ("Dark", true)]
         } else {
-            [("Light", false), ("Dark (Neutral)", true)]
+            [("Light", false), ("Dark (Tempa)", true)]
         };
         let mode_control = self.segmented(
             "color-mode",
@@ -657,13 +658,12 @@ impl SettingsView {
             |this, is_dark, window, cx| {
                 this.settings.dark_mode = is_dark;
                 let current = ThemePreset::from_id(&this.settings.theme_preset);
-                let preset = if current != ThemePreset::TempaNeutral
-                    && current.default_mode().is_dark() != is_dark
-                {
-                    ThemePreset::TempaNeutral
-                } else {
-                    current
-                };
+                let preset =
+                    if !current.has_both_modes() && current.default_mode().is_dark() != is_dark {
+                        ThemePreset::default()
+                    } else {
+                        current
+                    };
                 this.settings.theme_preset = preset.id().to_owned();
                 let mode = if is_dark {
                     ThemeMode::Dark
@@ -991,6 +991,27 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.project_order = v),
             cx,
         );
+        let working_section = self.toggle(
+            "working-section",
+            "Working section",
+            s.working_section,
+            |s, v| s.working_section = v,
+            cx,
+        );
+        let project_folders = self.toggle(
+            "project-folders",
+            "Group chats by project",
+            s.project_folders,
+            |s, v| s.project_folders = v,
+            cx,
+        );
+        let auto_settle = self.segmented(
+            "auto-settle",
+            &[("Off", 0u32), ("3 days", 3), ("7 days", 7), ("14 days", 14)],
+            s.auto_settle_days,
+            |this, v, _, cx| this.set(cx, |s| s.auto_settle_days = v),
+            cx,
+        );
 
         let fetch = self.segmented(
             "fetch",
@@ -1107,7 +1128,25 @@ impl SettingsView {
                 &look,
                 vec![
                     setting_row(&look, "Sidebar density", None, density),
+                    setting_row(
+                        &look,
+                        "Group chats by project",
+                        Some("Folders in place of one list with the newest chat first".into()),
+                        project_folders,
+                    ),
                     setting_row(&look, "Project order", None, order),
+                    setting_row(
+                        &look,
+                        "Working section",
+                        Some("Collect running chats below the ones that wait for you".into()),
+                        working_section,
+                    ),
+                    setting_row(
+                        &look,
+                        "Settle quiet chats",
+                        Some("Move chats without activity to Settled".into()),
+                        auto_settle,
+                    ),
                 ],
             ),
         );

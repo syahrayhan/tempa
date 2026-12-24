@@ -88,9 +88,9 @@ pub(crate) const KEY_CONTEXT: &str = "Tempa";
 const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
-/// Sentinel menu value of the "pin / unpin current model" entry.
 /// Element-id section of pinned thread rows.
 const PINNED_SECTION: &str = "pinned";
+/// Sentinel menu value of the "pin / unpin current model" entry.
 const TOGGLE_FAVORITE: &str = "\u{0}toggle-favorite";
 /// Label of the "show in file manager" project menu entry.
 #[cfg(target_os = "macos")]
@@ -134,15 +134,6 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
-}
-
-/// How the sidebar groups threads.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum SidebarGroupBy {
-    #[default]
-    Projects,
-    Recent,
-    Status,
 }
 
 /// Which pane is currently active in the unified right inspector dock.
@@ -400,6 +391,8 @@ pub struct Workspace {
     browser: Option<(Entity<BrowserView>, Subscription)>,
     /// Active tab in the unified right inspector dock, if open.
     right_dock: Option<RightDockTab>,
+    /// The tab the right panel opens on.
+    last_dock_tab: RightDockTab,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -416,14 +409,26 @@ pub struct Workspace {
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
     sidebar_filter: Entity<InputState>,
     sidebar_open: bool,
-    group_by: SidebarGroupBy,
+    /// The one project whose chats the sidebar lists; `None` lists them all.
+    project_scope: Option<ProjectId>,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
     /// Archived threads with their project, for the sidebar drawer.
     archived: Vec<(Project, Thread)>,
+    /// Which sections of the sidebar are unfolded.
     archived_open: bool,
-    /// The "Snoozed" drawer in the sidebar is open.
     snoozed_open: bool,
+    working_open: bool,
+    settled_open: bool,
+    /// How many settled chats are listed before "Show more".
+    settled_shown: usize,
+    /// The provider each chat talks to, for its mark in the sidebar.
+    thread_providers: HashMap<ThreadId, String>,
+    /// When the turn of each running chat started.
+    working_since: HashMap<ThreadId, i64>,
+    /// Chats visited before and after the one on screen, latest last.
+    visited_before: Vec<ThreadId>,
+    visited_after: Vec<ThreadId>,
     /// Lower-cased text of `sidebar_filter`.
     sidebar_query: String,
     selected_model: Option<String>,
@@ -498,6 +503,8 @@ pub struct Workspace {
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// The title is edited in the header instead of its sidebar row.
+    renaming_in_header: bool,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
     hovered_row: Option<SharedString>,
     /// Plans (by the user message that asked for them) whose approval card
@@ -548,6 +555,8 @@ mod conflicts;
 mod cross_review;
 mod drafts;
 mod git;
+mod header;
+mod identity;
 mod import;
 mod inline_media;
 mod interrupted;
@@ -571,6 +580,7 @@ mod scripts;
 mod scroll;
 mod ship;
 mod side_chat;
+mod sidebar;
 mod spec;
 mod split;
 mod spotlight;
@@ -583,6 +593,7 @@ mod util;
 mod view_position;
 
 use drafts::{ComposerDraft, TurnMessage};
+pub use header::traffic_light_position;
 use util::*;
 
 /// One entry of a composer dropdown.
@@ -837,6 +848,7 @@ impl Workspace {
             preview_view: None,
             browser: None,
             right_dock: None,
+            last_dock_tab: RightDockTab::Files,
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
@@ -846,11 +858,18 @@ impl Workspace {
             file_explorer: None,
             sidebar_filter,
             sidebar_open: true,
-            group_by: SidebarGroupBy::default(),
+            project_scope: None,
             collapsed_projects: HashSet::new(),
             archived: Vec::new(),
             archived_open: false,
             snoozed_open: false,
+            working_open: true,
+            settled_open: true,
+            settled_shown: sidebar::SETTLED_PAGE,
+            thread_providers: HashMap::new(),
+            working_since: HashMap::new(),
+            visited_before: Vec::new(),
+            visited_after: Vec::new(),
             sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
@@ -895,6 +914,7 @@ impl Workspace {
             unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
+            renaming_in_header: false,
             hovered_row: None,
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
@@ -972,12 +992,41 @@ impl Workspace {
                         }
                     })
                     .collect();
+                self.reload_row_details();
                 if self.panel == Panel::Board {
                     self.refresh_board_failures();
                 }
             }
             Err(error) => self.fail("Couldn't read projects", error),
         }
+    }
+
+    /// What the sidebar shows of each chat beyond the chat itself.
+    fn reload_row_details(&mut self) {
+        let store = self.engine.store();
+        let threads = self.projects.iter().flat_map(|entry| &entry.threads);
+        let (mut providers, mut working) = (HashMap::new(), HashMap::new());
+        for thread in threads {
+            let picked = self
+                .saved_chat_pick(&thread.id)
+                .map(|choice| choice.agent_id);
+            let provider = picked.or_else(|| {
+                let id = thread.active_session_id.as_ref()?;
+                Some(store.get_session(id).ok()??.provider)
+            });
+            if let Some(provider) = provider {
+                // A named account is `provider@profile`.
+                let provider = provider.split('@').next().unwrap_or_default().to_owned();
+                providers.insert(thread.id.clone(), provider);
+            }
+            if thread.status == ThreadStatus::Running
+                && let Ok(Some(run)) = store.latest_run(&thread.id)
+            {
+                working.insert(thread.id.clone(), run.started_at);
+            }
+        }
+        self.thread_providers = providers;
+        self.working_since = working;
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1139,6 +1188,12 @@ impl Workspace {
             .remove(&view.thread.id)
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
         self.revision += 1;
+        if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
+            && previous != thread_id
+        {
+            self.visited_before.push(previous.clone());
+            self.visited_after.clear();
+        }
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,

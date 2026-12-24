@@ -6,7 +6,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, component::menu::PopupMenuItem, div,
 };
 
-pub(super) fn command(label: impl Into<SharedString>) -> PopupMenuItem {
+pub(in crate::workspace) fn command(label: impl Into<SharedString>) -> PopupMenuItem {
     let label = label.into();
     let name = label.clone();
     PopupMenuItem::element(move |_, _| {
@@ -143,6 +143,9 @@ mod tests {
                 .unwrap();
         }
         cx.update(gpui_kit::init);
+        let mut settings = engine.settings().unwrap();
+        settings.project_folders = true;
+        engine.save_settings(&settings).unwrap();
         let frame = cx.open_window(size(px(1200.), px(780.)), |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
             Root::new(workspace, window, cx)
