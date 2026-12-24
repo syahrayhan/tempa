@@ -73,6 +73,7 @@ mod spotlight;
 mod threads;
 mod tour;
 mod turn;
+mod usage;
 mod worktree_setup;
 
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
@@ -149,3 +150,9 @@ pub use worktree_setup::{
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use tempa_store::history_backup;
+pub use usage::{
+    CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
+    Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,
+    UsageProvider, UsageRange, UsageReport, UsageScan, UsageSettings, UsageSource, UsageTotals,
+    format_percent, format_tokens, format_usd, usage_report,
+};

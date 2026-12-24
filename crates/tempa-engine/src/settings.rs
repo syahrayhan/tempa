@@ -518,6 +518,8 @@ pub struct AppSettings {
     pub jira_site: String,
     // Onboarding
     pub onboarding_completed: bool,
+    /// Which histories the Usage page may read, and how it prices them.
+    pub usage: crate::usage::UsageSettings,
 }
 
 impl Default for AppSettings {
@@ -587,6 +589,7 @@ impl Default for AppSettings {
             linear_workspace: String::new(),
             jira_site: String::new(),
             onboarding_completed: false,
+            usage: Default::default(),
         }
     }
 }
