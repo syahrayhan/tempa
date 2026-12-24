@@ -35,7 +35,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_usage_access(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let usage = &self.settings.usage;
         let mut rows: Vec<AnyElement> = UsageProvider::ALL
             .into_iter()
@@ -86,7 +86,7 @@ impl SettingsView {
             Some("How long scanned usage is kept, even after an agent deletes its own.".into()),
             choices,
         ));
-        section_with_action(&look, "Usage access", None, card(&look, rows))
+        self.section(&look, Group::UsageAccess, rows).1
     }
 }
 

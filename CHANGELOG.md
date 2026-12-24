@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
+- Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
+- Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
 - A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
 - Your own model prices, "Map to" for models without a price, hidden models, and how long usage history is kept.
 - Limits for Claude Code, Antigravity and OpenCode beside Codex, and the `/usage-limits` command. They follow the account and the variables set for the agent, and are dropped when the sign-in changes.
@@ -23,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
 - Diff: compare the whole branch with a base you pick, only what is not committed, the latest or any earlier turn, or one commit. Every file is stacked under a header that folds, with a file tree beside it, find in diff, and buttons for layout, line wrapping, whitespace and test files. The scope, layout, tree and test choice are remembered.
 - Comment on diff or file lines and send all comments in one message.
+- Files show as one surface with a tree, breadcrumbs and a tab per file.
+- CSV, ZIP folders, fonts, large text and password-protected PDFs preview in place.
+- File links in replies open the file at its line; a right click offers Copy file.
+- Files outside the workspace open read only.
 - File edits save automatically; if the file changed on disk, you choose which version to keep. Kept copies can be copied or deleted under "Recovered edits".
 - One "Add project" dialog: open a folder, clone a repository from a URL in the background, or start a new project from a name, with a private GitHub repository if you want one.
 - Publish a local repository to GitHub, and find and link the repositories inside a project folder.
@@ -65,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
 - Changing a project's folder restarts its chats and repairs worktrees that were moved with it.

@@ -198,7 +198,7 @@ fn size_label(bytes: u64) -> String {
 
 impl Workspace {
     pub(super) fn sync_attachment_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = self.open.as_ref().filter(|_| self.panel == Panel::Chat);
+        let chat = self.open.as_ref().filter(|_| self.page() == Panel::Chat);
         let close_viewer = self
             .attachment_previews
             .viewer

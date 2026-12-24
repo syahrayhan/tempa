@@ -101,6 +101,12 @@ impl Finder {
 
 impl Workspace {
     pub(super) fn open_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Settings
+            && let Some((view, _)) = &self.settings_view
+        {
+            view.update(cx, |view, cx| view.focus_search(window, cx));
+            return;
+        }
         let Some(open) = self
             .open
             .as_ref()

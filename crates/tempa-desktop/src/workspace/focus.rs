@@ -147,7 +147,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.behind_palette(cx) {
+        if self.covered(cx) {
             return;
         }
         use Area::*;
