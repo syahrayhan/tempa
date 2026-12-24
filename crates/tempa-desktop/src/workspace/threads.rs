@@ -354,6 +354,8 @@ impl Workspace {
                 if settled {
                     let revert = undo::Revert::Place(thread_id.clone(), before);
                     self.offer_undo("Settled", revert, cx);
+                } else {
+                    self.undo.forget(thread_id);
                 }
             }
             Err(error) => self.fail("Couldn't settle the thread", error),
@@ -416,7 +418,10 @@ impl Workspace {
     /// Settles a chat whose pull request merged or closed.
     pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
         match self.engine.settle_for_pr(thread_id, number, state) {
-            Ok(Some(settings)) => self.settings = settings,
+            Ok(Some(settings)) => {
+                self.settings = settings;
+                self.undo.forget(thread_id);
+            }
             Ok(None) => {}
             Err(error) => self.fail("Couldn't settle the thread", error),
         }
@@ -558,6 +563,7 @@ impl Workspace {
     }
 
     pub(super) fn restore_thread(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        self.undo.forget(thread_id);
         match self.engine.unarchive_thread(thread_id) {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
@@ -662,13 +668,16 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let (before, result) = cx
                 .background_spawn(async move {
-                    if delete {
+                    // What an undone archive puts back.
+                    let before = engine.store().get_thread(&target).ok().flatten();
+                    let result = if delete {
                         engine.delete_thread(&target, true)
                     } else {
                         engine.archive_thread(&target, false)
-                    }
+                    };
+                    (before, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -678,8 +687,13 @@ impl Workspace {
                         if delete {
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
-                        } else {
-                            let revert = undo::Revert::Archive(thread_id.clone(), was_open);
+                        } else if let Some(before) = before {
+                            let revert = undo::Revert::Archive(
+                                thread_id.clone(),
+                                was_open,
+                                before.status,
+                                before.updated_at,
+                            );
                             this.offer_undo("Archived", revert, cx);
                         }
                     }

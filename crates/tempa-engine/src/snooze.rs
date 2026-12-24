@@ -16,6 +16,9 @@ pub struct SnoozeMark {
     pub until: Option<i64>,
 }
 
+/// A snoozed chat's ID and the snooze it was found due under.
+pub type DueSnooze = (String, Option<SnoozeMark>);
+
 /// A timed choice of the snooze menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnoozePreset {
@@ -184,15 +187,18 @@ impl Engine {
         self.update_settings(|s| wake(s, thread_id, now))
     }
 
-    /// Wakes every snoozed chat that is due; `None` when none was.
-    pub fn wake_due_snoozes(&self, now: i64) -> Result<Option<AppSettings>> {
+    /// The snoozed chats that are due, each with the snooze it was due under.
+    /// Only reads, so it can run off the UI thread;
+    /// [`Engine::wake_snoozed`] does the write.
+    pub fn due_snoozes(&self, now: i64) -> Result<Vec<DueSnooze>> {
         let settings = self.settings()?;
         let mut due = Vec::new();
         for id in &settings.snoozed_threads {
             let thread_id = ThreadId::from(id.clone());
+            let mark = settings.snooze_marks.get(id).copied();
             // A deleted chat is dropped from the list too.
             let Some(thread) = self.inner.store.get_thread(&thread_id)? else {
-                due.push(id.clone());
+                due.push((id.clone(), mark));
                 continue;
             };
             let last_run_at = self
@@ -200,20 +206,32 @@ impl Engine {
                 .store
                 .latest_run(&thread_id)?
                 .map(|run| run.started_at);
-            let mark = settings.snooze_marks.get(id).copied();
             if wakes(thread.status, thread.updated_at, last_run_at, mark, now) {
-                due.push(id.clone());
+                due.push((id.clone(), mark));
             }
         }
-        if due.is_empty() {
+        Ok(due)
+    }
+
+    /// Wakes `due`, leaving chats woken or snoozed again in the meantime;
+    /// `None` when that leaves none. Settings are written as one JSON value, so
+    /// call this where the other settings changes are made.
+    pub fn wake_snoozed(&self, due: &[DueSnooze], now: i64) -> Result<Option<AppSettings>> {
+        let settings = self.settings()?;
+        let still: Vec<&str> = due
+            .iter()
+            .filter(|(id, mark)| {
+                settings.snoozed_threads.contains(id)
+                    && settings.snooze_marks.get(id).copied() == *mark
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if still.is_empty() {
             return Ok(None);
         }
         self.update_settings(|s| {
-            for id in &due {
-                // Unless it was snoozed again while this looked.
-                if s.snooze_marks.get(id) == settings.snooze_marks.get(id) {
-                    wake(s, id, now);
-                }
+            for id in still {
+                wake(s, id, now);
             }
         })
         .map(Some)
@@ -301,17 +319,22 @@ mod tests {
             .create_thread(&project.id, "Later", crate::Isolation::ProjectRoot)
             .unwrap();
         let id = thread.id.as_str();
+        let wake_at = |now| {
+            let due = engine.due_snoozes(now).unwrap();
+            engine.wake_snoozed(&due, now).unwrap()
+        };
         engine.snooze_thread(id, Some(i64::MAX)).unwrap();
-        assert_eq!(engine.wake_due_snoozes(tempa_core::now_ms()).unwrap(), None);
+        assert_eq!(wake_at(tempa_core::now_ms()), None);
         engine.snooze_thread(id, Some(1)).unwrap();
-        let woken = engine
-            .wake_due_snoozes(tempa_core::now_ms())
-            .unwrap()
-            .unwrap();
+        // Snoozed again after it was found due: the newer snooze holds.
+        let due = engine.due_snoozes(tempa_core::now_ms()).unwrap();
+        engine.snooze_thread(id, None).unwrap();
+        assert_eq!(engine.wake_snoozed(&due, 2).unwrap(), None);
+        engine.snooze_thread(id, Some(1)).unwrap();
+        let woken = wake_at(tempa_core::now_ms()).unwrap();
         assert!(woken.snoozed_threads.is_empty() && woken.snooze_marks.is_empty());
         assert!(!woken.settle_marks[id].settled);
         engine.snooze_thread("gone", None).unwrap();
-        let after = engine.wake_due_snoozes(0).unwrap().unwrap();
-        assert!(after.snoozed_threads.is_empty());
+        assert!(wake_at(0).unwrap().snoozed_threads.is_empty());
     }
 }

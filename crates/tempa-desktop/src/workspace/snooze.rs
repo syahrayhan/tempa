@@ -14,7 +14,7 @@ struct SnoozeDialog {
     thread: ThreadId,
     custom: Entity<InputState>,
     invalid: bool,
-    _submit: Subscription,
+    _typed: Subscription,
 }
 
 impl SnoozeDialog {
@@ -26,15 +26,19 @@ impl SnoozeDialog {
         window.close_dialog(cx);
     }
 
-    fn pick_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Snoozes until the typed time; `false` when it can't be read.
+    fn submit_custom(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.custom.read(cx).value().to_string();
-        match tempa_engine::parse_snooze_until(&text, now_ms()) {
-            Some(until) => self.pick(Some(until), window, cx),
-            None => {
-                self.invalid = true;
-                cx.notify();
-            }
-        }
+        let Some(until) = tempa_engine::parse_snooze_until(&text, now_ms()) else {
+            self.invalid = true;
+            cx.notify();
+            return false;
+        };
+        let thread = self.thread.clone();
+        let _ = self
+            .owner
+            .update(cx, |ws, cx| ws.snooze_thread(&thread, Some(until), cx));
+        true
     }
 }
 
@@ -87,9 +91,11 @@ impl Render for SnoozeDialog {
                             .primary()
                             .small()
                             .label("Snooze")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_custom(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.submit_custom(cx) {
+                                    window.close_dialog(cx);
+                                }
+                            })),
                     ),
             )
             .child(
@@ -116,6 +122,17 @@ impl Workspace {
         until: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        // The dialog may have been open when the chat started to ask.
+        let asking = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .any(|thread| thread.id == *thread_id && thread.status == ThreadStatus::NeedsApproval);
+        if asking {
+            self.notice = Some("Answer the approval request before snoozing this thread.".into());
+            cx.notify();
+            return;
+        }
         let before = self.settings.placement(thread_id.as_str());
         match self.engine.snooze_thread(thread_id.as_str(), until) {
             Ok(settings) => {
@@ -129,6 +146,7 @@ impl Workspace {
     }
 
     pub(super) fn wake_thread(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        self.undo.forget(thread_id);
         match self.engine.wake_thread(thread_id.as_str()) {
             Ok(settings) => self.settings = settings,
             Err(error) => self.fail("Couldn't wake the thread", error),
@@ -141,17 +159,27 @@ impl Workspace {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let engine = engine.clone();
-                let woken = cx
-                    .background_spawn(async move { engine.wake_due_snoozes(now_ms()) })
+                let finder = engine.clone();
+                let due = cx
+                    .background_spawn(async move { finder.due_snoozes(now_ms()) })
                     .await;
-                let alive = this.update(cx, |this, cx| match woken {
-                    Ok(Some(settings)) => {
-                        this.settings = settings;
-                        cx.notify();
+                // The write happens here, like every other settings change.
+                let alive = this.update(cx, |this, cx| {
+                    let woken = due.and_then(|due| {
+                        let settings = engine.wake_snoozed(&due, now_ms())?;
+                        Ok(settings.map(|settings| (settings, due)))
+                    });
+                    match woken {
+                        Ok(Some((settings, due))) => {
+                            for (id, _) in due {
+                                this.undo.forget(&id.into());
+                            }
+                            this.settings = settings;
+                            cx.notify();
+                        }
+                        Ok(None) => {}
+                        Err(error) => log::warn!("waking snoozed chats: {error}"),
                     }
-                    Ok(None) => {}
-                    Err(error) => log::warn!("waking snoozed chats: {error}"),
                 });
                 if alive.is_err() {
                     break;
@@ -173,29 +201,26 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             let custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom time"));
-            let submit = cx.subscribe_in(
-                &custom,
-                window,
-                |this: &mut SnoozeDialog, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.pick_custom(window, cx),
-                    InputEvent::Change => {
-                        this.invalid = false;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            );
+            // Enter is the dialog's confirm, not an event of the field.
+            let typed = cx.subscribe(&custom, |this: &mut SnoozeDialog, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.invalid = false;
+                    cx.notify();
+                }
+            });
             SnoozeDialog {
                 owner,
                 thread: thread_id,
                 custom,
                 invalid: false,
-                _submit: submit,
+                _typed: typed,
             }
         });
         window.open_dialog(cx, move |frame, window, _| {
+            let submit = dialog.clone();
             frame
                 .title("Snooze thread")
+                .on_ok(move |_, _, cx| submit.update(cx, |this, cx| this.submit_custom(cx)))
                 .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(360.)))
                 .child(dialog.clone())
         });
@@ -271,5 +296,51 @@ mod tests {
         cx.executor().advance_clock(WAKE_CHECK * 2);
         cx.run_until_parked();
         cx.update(|app| assert!(owner.read(app).settings.snoozed_threads.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_bad_custom_time_keeps_the_dialog(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_snooze_dialog(ids[0].clone(), window, cx)
+            });
+            window.render_frame(app);
+            // The field sits left of its button.
+            let button = window.find("snooze-custom").bounds();
+            let field = gpui_kit::point(button.left() - px(60.), button.center().y);
+            window.drag(field, field, app);
+            window.render_frame(app);
+            for key in ["n", "o", "enter"] {
+                window.press(key, app);
+                window.render_frame(app);
+            }
+            assert!(window.has_active_dialog(app));
+            assert!(owner.read(app).settings.snoozed_threads.is_empty());
+            for key in ["backspace", "backspace", "4", "5", "m", "enter"] {
+                window.press(key, app);
+                window.render_frame(app);
+            }
+            assert!(!window.has_active_dialog(app));
+            let settings = &owner.read(app).settings;
+            assert!(settings.snooze_marks[ids[0].as_str()].until.is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_waiting_for_approval_can_t_be_snoozed(cx: &mut TestAppContext) {
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                let mut thread = view.engine.store().get_thread(&ids[0]).unwrap().unwrap();
+                thread.status = ThreadStatus::NeedsApproval;
+                view.engine.store().update_thread(&thread).unwrap();
+                view.reload_projects();
+                view.snooze_thread(&ids[0], None, cx);
+                assert!(view.settings.snoozed_threads.is_empty());
+                assert!(!view.undo.pending());
+            });
+        });
     }
 }

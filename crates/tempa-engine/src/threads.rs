@@ -273,6 +273,20 @@ impl Engine {
         Ok(self.inner.store.update_thread(&thread)?)
     }
 
+    /// Takes an archive back: the chat returns with the status and age it had,
+    /// so a settled or failed one stays so.
+    pub fn undo_archive(
+        &self,
+        thread_id: &ThreadId,
+        status: ThreadStatus,
+        updated_at: i64,
+    ) -> Result<()> {
+        let mut thread = self.thread_of(thread_id)?;
+        thread.status = status;
+        thread.updated_at = updated_at;
+        Ok(self.inner.store.update_thread(&thread)?)
+    }
+
     /// The project's archived threads, most recently updated first.
     pub fn archived_threads(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
         Ok(self

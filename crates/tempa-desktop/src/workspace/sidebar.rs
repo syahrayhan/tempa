@@ -47,6 +47,8 @@ pub(super) struct ThreadFlags {
     pub(super) keep_active: bool,
     /// Works or waits for the user, so it can't be settled.
     pub(super) busy: bool,
+    /// Waits for the user's approval, so it can't be snoozed.
+    pub(super) approval: bool,
     pub(super) confirm_archive: bool,
     pub(super) confirm_delete: bool,
 }
@@ -177,6 +179,7 @@ impl Workspace {
                 thread.status,
                 ThreadStatus::Running | ThreadStatus::NeedsApproval
             ),
+            approval: thread.status == ThreadStatus::NeedsApproval,
             confirm_archive: self.settings.confirm_archive,
             confirm_delete: self.settings.confirm_delete,
         }
@@ -226,29 +229,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar's list, top to bottom, so that what the keyboard steps
-    /// through is what is drawn.
-    fn sidebar_entries(&self) -> Vec<Entry<'_>> {
-        let query = self.sidebar_query.as_str();
-        let searching = !query.is_empty();
+    /// The chats `keep` lets through, by [`Section`] in its order, each in
+    /// the order it is listed in.
+    fn sections(&self, keep: impl Fn(&Project, &Thread) -> bool) -> [Vec<Listed<'_>>; 5] {
         let folders = self.settings.project_folders;
-        let in_scope = |project: &ProjectId| {
-            self.project_scope
-                .as_ref()
-                .is_none_or(|scope| scope == project)
-        };
-        // In the order of `Section`.
         let mut sections: [Vec<Listed>; 5] = Default::default();
-        for entry in self
-            .projects
-            .iter()
-            .filter(|entry| in_scope(&entry.project.id))
-        {
+        for entry in &self.projects {
             for thread in &entry.threads {
-                let matches = !searching
-                    || entry.project.name.to_lowercase().contains(query)
-                    || thread.title.to_lowercase().contains(query);
-                if matches {
+                if keep(&entry.project, thread) {
                     let section = section_of(
                         thread.status,
                         self.thread_flags(thread),
@@ -261,21 +249,16 @@ impl Workspace {
         for listed in &mut sections {
             listed.sort_by_key(|(thread, _)| Reverse(thread.updated_at));
         }
-        let nothing_found = searching && sections.iter().all(Vec::is_empty);
-        let [mut pinned, mut active, working, snoozed, mut settled] = sections;
-
-        // Chats that were never dragged stay first, newest first.
-        let dragged = |(thread, _): &Listed| {
-            self.settings
-                .thread_order
-                .iter()
-                .position(|id| id == thread.id.as_str())
+        let [pinned, active, _, _, settled] = &mut sections;
+        // A dragged chat sorts where it was dropped.
+        let dropped = |(thread, _): &Listed| {
+            let key = self.settings.thread_keys.get(thread.id.as_str()).copied();
+            Reverse(tempa_engine::order_key(key, thread.updated_at))
         };
         if !folders {
-            active.sort_by_key(dragged);
+            active.sort_by_key(dropped);
         }
-        settled.sort_by_key(dragged);
-
+        settled.sort_by_key(dropped);
         // Pins keep the order they were made in.
         pinned.sort_by_key(|(thread, _)| {
             self.settings
@@ -283,6 +266,42 @@ impl Workspace {
                 .iter()
                 .position(|id| id == thread.id.as_str())
         });
+        sections
+    }
+
+    /// Every chat of `list`, top to bottom, also those a filter or the
+    /// Settled page keeps out of sight.
+    pub(super) fn list_order(&self, list: SidebarList) -> Vec<String> {
+        let section = match list {
+            SidebarList::Pinned => Section::Pinned,
+            SidebarList::Active => Section::Active,
+            SidebarList::Settled => Section::Settled,
+        };
+        self.sections(|_, _| true)[section as usize]
+            .iter()
+            .map(|(thread, _)| thread.id.to_string())
+            .collect()
+    }
+
+    /// The sidebar's list, top to bottom, so that what the keyboard steps
+    /// through is what is drawn.
+    fn sidebar_entries(&self) -> Vec<Entry<'_>> {
+        let query = self.sidebar_query.as_str();
+        let searching = !query.is_empty();
+        let folders = self.settings.project_folders;
+        let in_scope = |project: &ProjectId| {
+            self.project_scope
+                .as_ref()
+                .is_none_or(|scope| scope == project)
+        };
+        let sections = self.sections(|project, thread| {
+            in_scope(&project.id)
+                && (!searching
+                    || project.name.to_lowercase().contains(query)
+                    || thread.title.to_lowercase().contains(query))
+        });
+        let nothing_found = searching && sections.iter().all(Vec::is_empty);
+        let [pinned, active, working, snoozed, settled] = sections;
         let mut list: Vec<Entry> = pinned
             .into_iter()
             .map(|chat| Entry::Row(chat, PINNED_SECTION, RowKind::Card))
@@ -1095,20 +1114,23 @@ impl Workspace {
             .gap_px()
             // Clicking an action must never fall through to the row's own click.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!flags.settled, |this| {
-                this.child(
-                    button("snooze", snooze_icon)
-                        .accessibility_label(snooze_label)
-                        .tooltip(snooze_label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if flags.snoozed {
-                                this.wake_thread(&snooze_id, cx)
-                            } else {
-                                this.open_snooze_dialog(snooze_id.clone(), window, cx)
-                            }
-                        })),
-                )
-            })
+            .when(
+                !flags.settled && (flags.snoozed || !flags.approval),
+                |this| {
+                    this.child(
+                        button("snooze", snooze_icon)
+                            .accessibility_label(snooze_label)
+                            .tooltip(snooze_label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if flags.snoozed {
+                                    this.wake_thread(&snooze_id, cx)
+                                } else {
+                                    this.open_snooze_dialog(snooze_id.clone(), window, cx)
+                                }
+                            })),
+                    )
+                },
+            )
             .when(!flags.busy && !flags.snoozed, |this| {
                 this.child(
                     button("settle", settle_icon)
@@ -1442,6 +1464,7 @@ impl Workspace {
             settled,
             keep_active,
             busy,
+            approval,
             confirm_archive,
             confirm_delete,
         } = flags;
@@ -1461,7 +1484,12 @@ impl Workspace {
                 },
             ),
         );
-        let menu = Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx).item(
+        let menu = if approval && !snoozed {
+            menu.item(context_menu::command("Snooze thread").disabled(true))
+        } else {
+            Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
+        };
+        let menu = menu.item(
             context_menu::command(if settled {
                 "Bring back thread"
             } else {

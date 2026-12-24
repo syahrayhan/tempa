@@ -52,7 +52,7 @@ impl Workspace {
             .flat_map(|entry| &entry.threads)
             .filter(|thread| thread.status == ThreadStatus::Running)
             .map(|thread| thread.id.as_str())
-            .filter(|id| self.settings.thread_order.iter().any(|other| other == id))
+            .filter(|id| self.settings.thread_keys.contains_key(*id))
             .collect();
         if working.is_empty() {
             return;
@@ -154,12 +154,7 @@ impl Workspace {
         if moved == target {
             return;
         }
-        let order: Vec<String> = self
-            .visible_threads()
-            .iter()
-            .filter(|id| self.list_of(id) == Some(list))
-            .map(ToString::to_string)
-            .collect();
+        let order = self.list_order(list);
         let order = moved_to(order, moved.as_str(), target.as_str());
         self.move_thread(moved, list, &order, cx);
     }
@@ -191,10 +186,16 @@ impl Workspace {
             return;
         }
         let before = self.settings.placement(thread_id.as_str());
-        match self
-            .engine
-            .place_thread(thread_id.as_str(), list, !stays, order)
-        {
+        let at = order.iter().position(|id| id == thread_id.as_str());
+        let above = at.and_then(|at| order.get(at.checked_sub(1)?));
+        let below = at.and_then(|at| order.get(at + 1));
+        match self.engine.place_thread(
+            thread_id.as_str(),
+            list,
+            !stays,
+            above.map(String::as_str),
+            below.map(String::as_str),
+        ) {
             Ok(settings) => {
                 self.settings = settings;
                 let verb = match list {
@@ -207,6 +208,8 @@ impl Workspace {
                 if let Some(verb) = verb {
                     let revert = undo::Revert::Place(thread_id.clone(), before);
                     self.offer_undo(verb, revert, cx);
+                } else {
+                    self.undo.forget(thread_id);
                 }
             }
             Err(error) => self.fail("Couldn't move the thread", error),
@@ -257,6 +260,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
+    use super::super::sidebar::SETTLED_PAGE;
     use super::*;
     use gpui_kit::{FileDropEvent, PlatformInput, TestAppContext, test::TestWindowExt as _};
 
@@ -328,6 +332,53 @@ mod tests {
             assert_eq!(owner.read(app).visible_threads(), order);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_drop_leaves_paged_and_filtered_chats_in_place_and_undoes_exactly(cx: &mut TestAppContext) {
+        let titles: Vec<String> = (0..SETTLED_PAGE + 3)
+            .map(|ix| format!("Chat {ix}"))
+            .collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &titles);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                let all: Vec<&str> = ids.iter().map(ThreadId::as_str).collect();
+                view.settings = view.engine.settle_threads(&all, true).unwrap();
+                view.settled_open = true;
+                let mut expected = ids.clone();
+                assert_eq!(view.visible_threads(), expected[..SETTLED_PAGE]);
+                // Past the first page.
+                view.drop_on_thread(&ids[2], &ids[0], cx);
+                let moved = expected.remove(2);
+                expected.insert(0, moved);
+                assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));
+                // Under a filter that shows Chat 1 and Chat 10 to 12 only.
+                view.sidebar_query = "chat 1".into();
+                view.drop_on_thread(&ids[12], &ids[1], cx);
+                view.sidebar_query.clear();
+                let moved = expected.pop().unwrap();
+                expected.insert(2, moved);
+                assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));
+                assert_eq!(view.settings.thread_keys.len(), 2);
+            });
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                // Pinned by dragging, then taken back: exactly as before.
+                let before = (view.settings.clone(), view.list_order(SidebarList::Settled));
+                view.move_thread(&ids[3], SidebarList::Pinned, &strings(&ids[3..4]), cx);
+                view.undo_last(window, cx);
+                assert_eq!(view.settings.thread_keys, before.0.thread_keys);
+                assert_eq!(view.settings.pinned_threads, before.0.pinned_threads);
+                assert_eq!(view.list_order(SidebarList::Settled), before.1);
+            });
+        })
+        .unwrap();
+    }
+
+    fn strings(ids: &[ThreadId]) -> Vec<String> {
+        ids.iter().map(ToString::to_string).collect()
     }
 
     fn ids_in(ids: &[ThreadId], order: [usize; 3]) -> Vec<ThreadId> {

@@ -462,8 +462,9 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
-    /// The order chats were dragged into; others are listed first, by recency.
-    pub thread_order: Vec<String>,
+    /// Where each dragged chat sorts in Active and Settled; see
+    /// [`crate::order_key`]. Others sort by their last change.
+    pub thread_keys: BTreeMap<String, i64>,
     /// When each snoozed chat wakes.
     pub snooze_marks: BTreeMap<String, SnoozeMark>,
     /// The last time each chat was settled or un-settled by hand; see
@@ -557,7 +558,7 @@ impl Default for AppSettings {
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
-            thread_order: Vec::new(),
+            thread_keys: BTreeMap::new(),
             snooze_marks: BTreeMap::new(),
             settle_marks: BTreeMap::new(),
             keep_active: Vec::new(),
@@ -751,8 +752,8 @@ impl Engine {
                     s.pinned_threads.retain(|pinned| pinned != id);
                     s.snoozed_threads.retain(|snoozed| snoozed != id);
                     s.snooze_marks.remove(*id);
-                    // It goes to the top of Settled.
-                    s.thread_order.retain(|other| other != id);
+                    // It loses the place it was dragged to.
+                    s.thread_keys.remove(*id);
                 }
             }
         })

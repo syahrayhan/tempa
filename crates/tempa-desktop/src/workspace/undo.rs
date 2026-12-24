@@ -10,8 +10,17 @@ const UNDO_FOR: Duration = Duration::from_secs(5);
 /// How one change is taken back.
 pub(super) enum Revert {
     Place(ThreadId, Placement),
-    /// An archived chat, and whether it was the one on screen.
-    Archive(ThreadId, bool),
+    /// An archived chat, whether it was the one on screen, and the status and
+    /// age it had.
+    Archive(ThreadId, bool, ThreadStatus, i64),
+}
+
+impl Revert {
+    fn thread(&self) -> &ThreadId {
+        match self {
+            Self::Place(id, _) | Self::Archive(id, ..) => id,
+        }
+    }
 }
 
 /// The changes the notice offers to undo.
@@ -29,6 +38,11 @@ pub(super) struct UndoState {
 impl UndoState {
     pub(super) fn pending(&self) -> bool {
         !self.reverts.is_empty()
+    }
+
+    /// A later change to `id` that offers no undo makes a pending one stale.
+    pub(super) fn forget(&mut self, id: &ThreadId) {
+        self.reverts.retain(|revert| revert.thread() != id);
     }
 
     fn summary(&self) -> String {
@@ -83,10 +97,15 @@ impl Workspace {
                         Err(error) => self.fail("Couldn't undo", error),
                     }
                 }
-                Revert::Archive(id, was_open) => {
-                    self.restore_thread(&id, cx);
-                    if was_open {
-                        self.open_thread(&id, window, cx);
+                Revert::Archive(id, was_open, status, updated_at) => {
+                    match self.engine.undo_archive(&id, status, updated_at) {
+                        Ok(()) => {
+                            self.reload_projects();
+                            if was_open {
+                                self.open_thread(&id, window, cx);
+                            }
+                        }
+                        Err(error) => self.fail("Couldn't undo", error),
                     }
                 }
             }
@@ -178,5 +197,48 @@ mod tests {
         cx.executor().advance_clock(UNDO_FOR * 2);
         cx.run_until_parked();
         cx.update(|app| assert!(!owner.read(app).undo.pending()));
+    }
+
+    #[gpui_kit::test]
+    fn an_undone_archive_keeps_the_status_and_age(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                let mut thread = view.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                thread.status = ThreadStatus::Failed;
+                thread.updated_at = 1;
+                view.engine.store().update_thread(&thread).unwrap();
+                view.reload_projects();
+                view.remove_thread(ids[1].clone(), false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| view.undo_last(window, cx));
+            let thread = owner.read(app).engine.store().get_thread(&ids[1]).unwrap();
+            let thread = thread.unwrap();
+            assert_eq!(
+                (thread.status, thread.updated_at),
+                (ThreadStatus::Failed, 1)
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_later_change_without_undo_drops_the_offer(cx: &mut TestAppContext) {
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.settle_thread(&ids[0], true, cx);
+                view.settle_thread(&ids[1], true, cx);
+                view.settle_thread(&ids[0], false, cx);
+                assert_eq!(view.undo.summary(), "Settled 1 thread");
+                view.snooze_thread(&ids[0], None, cx);
+                view.wake_thread(&ids[0], cx);
+                assert!(!view.undo.pending());
+            });
+        });
     }
 }

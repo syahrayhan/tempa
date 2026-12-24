@@ -523,6 +523,7 @@ impl Workspace {
                             .theme_preset
                             .clone_from(&settings.theme_preset);
                         this.settings.dark_mode = settings.dark_mode;
+                        this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
                         this.settings.mono_font_size = settings.mono_font_size;
                         this.settings.chat_width = settings.chat_width;

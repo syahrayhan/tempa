@@ -132,6 +132,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.behind_palette(cx) {
+            return;
+        }
         use Area::*;
         let areas: Vec<Area> = [Sidebar, Conversation, Composer, Dock, Terminal]
             .into_iter()

@@ -15,16 +15,26 @@ pub enum SidebarList {
     Settled,
 }
 
-/// Replaces `list`'s ids of `order` with `order`, keeping the ids it does not
-/// name (filtered out of sight) where they were.
-fn reorder(list: &mut Vec<String>, order: &[String]) {
-    let at = list
-        .iter()
-        .position(|id| order.contains(id))
-        .unwrap_or(list.len());
-    list.retain(|id| !order.contains(id));
-    let at = at.min(list.len());
-    list.splice(at..at, order.iter().cloned());
+/// Order keys are Unix milliseconds scaled up, so a chat dropped between two
+/// others gets a key of its own and theirs stay as they are.
+// shortcut: about 20 drops into one 1 ms gap tie two keys; renumber then.
+const KEY_SCALE: i64 = 1 << 20;
+
+/// Where a chat sorts in Active and Settled, greater first: where it was
+/// dropped, else by its last change.
+pub fn order_key(dragged: Option<i64>, updated_at: i64) -> i64 {
+    dragged.unwrap_or_else(|| updated_at.saturating_mul(KEY_SCALE))
+}
+
+/// A key for a chat dropped between `above` and `below`; `None` with neither.
+fn key_between(above: Option<i64>, below: Option<i64>) -> Option<i64> {
+    let second = 1000 * KEY_SCALE;
+    match (above, below) {
+        (Some(above), Some(below)) => Some(below + (above - below) / 2),
+        (Some(above), None) => Some(above.saturating_sub(second)),
+        (None, Some(below)) => Some(below.saturating_add(second)),
+        (None, None) => None,
+    }
 }
 
 /// One chat's saved place in the sidebar.
@@ -35,7 +45,7 @@ pub struct Placement {
     snoozed: bool,
     snooze: Option<SnoozeMark>,
     settle: Option<SettleMark>,
-    order: Option<usize>,
+    key: Option<i64>,
 }
 
 impl AppSettings {
@@ -46,7 +56,7 @@ impl AppSettings {
             snoozed: self.snoozed_threads.iter().any(|other| other == id),
             snooze: self.snooze_marks.get(id).copied(),
             settle: self.settle_marks.get(id).copied(),
-            order: self.thread_order.iter().position(|other| other == id),
+            key: self.thread_keys.get(id).copied(),
         }
     }
 }
@@ -95,38 +105,61 @@ impl Engine {
         self.update_settings(|s| {
             s.settled_prs.insert(key.clone(), number);
             s.settle_marks.insert(key.clone(), mark);
-            s.thread_order.retain(|other| *other != key);
+            s.thread_keys.remove(&key);
         })
         .map(Some)
     }
 
-    /// Puts `id` in `list`, which then reads as `order`. `moved` says it came
-    /// from somewhere else, which pins, settles, wakes or brings it back.
+    /// Puts `id` in `list`, between the chats `above` and `below` it there.
+    /// Only `id`'s own place is saved, so the chats the sidebar does not show
+    /// stay where they are. `moved` says it came from somewhere else, which
+    /// pins, settles, wakes or brings it back.
     pub fn place_thread(
         &self,
         id: &str,
         list: SidebarList,
         moved: bool,
-        order: &[String],
+        above: Option<&str>,
+        below: Option<&str>,
     ) -> Result<AppSettings> {
         let at = tempa_core::now_ms();
+        let keys = self.settings()?.thread_keys;
+        let key_of = |other: Option<&str>| -> Result<Option<i64>> {
+            let Some(other) = other else { return Ok(None) };
+            Ok(Some(match keys.get(other) {
+                Some(key) => *key,
+                None => order_key(None, self.thread_of(&other.to_owned().into())?.updated_at),
+            }))
+        };
+        // Pins are a list of their own and need no key.
+        let key = match list {
+            SidebarList::Pinned => None,
+            _ => key_between(key_of(above)?, key_of(below)?),
+        };
         self.update_settings(|s| {
             if moved {
                 s.pinned_threads.retain(|other| other != id);
                 s.snoozed_threads.retain(|other| other != id);
                 s.snooze_marks.remove(id);
-                s.thread_order.retain(|other| other != id);
+                s.thread_keys.remove(id);
                 if list != SidebarList::Pinned {
                     let settled = list == SidebarList::Settled;
                     s.settle_marks
                         .insert(id.to_owned(), SettleMark { settled, at });
                 }
             }
-            let target = match list {
-                SidebarList::Pinned => &mut s.pinned_threads,
-                SidebarList::Active | SidebarList::Settled => &mut s.thread_order,
-            };
-            reorder(target, order);
+            if list == SidebarList::Pinned {
+                let pins = &mut s.pinned_threads;
+                pins.retain(|other| other != id);
+                let find = |other: Option<&str>| pins.iter().position(|pin| Some(&**pin) == other);
+                let ix = find(above)
+                    .map(|ix| ix + 1)
+                    .or_else(|| find(below))
+                    .unwrap_or(pins.len());
+                pins.insert(ix, id.to_owned());
+            } else if let Some(key) = key {
+                s.thread_keys.insert(id.to_owned(), key);
+            }
         })
     }
 
@@ -134,7 +167,7 @@ impl Engine {
     /// back to the top of Active.
     pub fn forget_thread_order(&self, ids: &[&str]) -> Result<AppSettings> {
         self.update_settings(|s| {
-            s.thread_order.retain(|id| !ids.contains(&id.as_str()));
+            s.thread_keys.retain(|id, _| !ids.contains(&id.as_str()));
         })
     }
 
@@ -158,11 +191,10 @@ impl Engine {
                 Some(mark) => s.settle_marks.insert(id.to_owned(), mark),
                 None => s.settle_marks.remove(id),
             };
-            s.thread_order.retain(|other| other != id);
-            if let Some(ix) = place.order {
-                let ix = ix.min(s.thread_order.len());
-                s.thread_order.insert(ix, id.to_owned());
-            }
+            match place.key {
+                Some(key) => s.thread_keys.insert(id.to_owned(), key),
+                None => s.thread_keys.remove(id),
+            };
         })
     }
 }
@@ -199,29 +231,43 @@ mod tests {
     }
 
     #[test]
-    fn dragging_orders_a_list_and_moving_changes_it() {
+    fn dragging_saves_only_the_moved_chat_s_place() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
         let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
         engine.toggle_pin_thread("p").unwrap();
         engine.snooze_thread("a", None).unwrap();
         let s = engine
-            .place_thread("a", SidebarList::Pinned, true, &ids(&["a", "p"]))
+            .place_thread("a", SidebarList::Pinned, true, None, Some("p"))
             .unwrap();
-        assert_eq!(s.pinned_threads, ["a", "p"]);
+        assert_eq!(s.pinned_threads, ids(&["a", "p"]));
         assert!(s.snoozed_threads.is_empty());
         let s = engine
-            .place_thread("a", SidebarList::Settled, true, &ids(&["a"]))
+            .place_thread("a", SidebarList::Pinned, false, Some("p"), None)
+            .unwrap();
+        assert_eq!(s.pinned_threads, ids(&["p", "a"]));
+        let s = engine
+            .place_thread("a", SidebarList::Settled, true, None, None)
             .unwrap();
         assert!(s.settle_marks["a"].settled);
-        assert_eq!(
-            (s.pinned_threads, s.thread_order),
-            (ids(&["p"]), ids(&["a"]))
-        );
-        // Ids the list does not show keep their places.
-        let mut list = ids(&["x", "b", "hidden", "c"]);
-        reorder(&mut list, &ids(&["c", "b"]));
-        assert_eq!(list, ids(&["x", "c", "b", "hidden"]));
+        assert_eq!((s.pinned_threads, s.thread_keys.len()), (ids(&["p"]), 0));
+        // Between two chats never dragged, only the moved one gets a key.
+        let project_dir = tempfile::tempdir().unwrap();
+        let project = engine.add_project(project_dir.path()).unwrap();
+        let [older, newer] = ["Older", "Newer"].map(|title| {
+            let mut thread = engine
+                .create_thread(&project.id, title, crate::Isolation::ProjectRoot)
+                .unwrap();
+            thread.updated_at = if title == "Older" { 10 } else { 20 };
+            engine.store().update_thread(&thread).unwrap();
+            thread.id.to_string()
+        });
+        let s = engine
+            .place_thread("a", SidebarList::Active, true, Some(&newer), Some(&older))
+            .unwrap();
+        assert_eq!(s.thread_keys.keys().collect::<Vec<_>>(), ["a"]);
+        let key = s.thread_keys["a"];
+        assert!(order_key(None, 10) < key && key < order_key(None, 20));
     }
 
     #[test]

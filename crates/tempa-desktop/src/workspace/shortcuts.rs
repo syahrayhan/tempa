@@ -132,10 +132,12 @@ impl Workspace {
             this.copy_pull_request(true, window, cx)
         }))
         .on_action(
-            cx.listener(|this, _: &NavigateBack, window, cx| this.visit_history(true, window, cx)),
+            cx.listener(|this, _: &NavigateBack, window, cx| {
+                this.history_from_key(true, window, cx)
+            }),
         )
         .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
-            this.visit_history(false, window, cx)
+            this.history_from_key(false, window, cx)
         }))
         .on_action(
             cx.listener(|this, _: &ChangeTheme, window, cx| this.open_theme_picker(window, cx)),
@@ -205,6 +207,28 @@ impl Workspace {
         })
     }
 
+    /// Whether the command palette is open. The key then goes on to it rather
+    /// than acting on what is behind.
+    pub(super) fn behind_palette(&self, cx: &mut Context<Self>) -> bool {
+        if self.palette.is_some() {
+            cx.propagate();
+        }
+        self.palette.is_some()
+    }
+
+    /// Back and forward by shortcut. Off macOS their keys are a terminal's too
+    /// (Ctrl+[ is Escape), so a focused terminal keeps them.
+    fn history_from_key(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.behind_palette(cx) {
+            return;
+        }
+        if cfg!(not(target_os = "macos")) && self.terminal_focused(window, cx) {
+            cx.propagate();
+            return;
+        }
+        self.visit_history(back, window, cx);
+    }
+
     /// Opens the `ix`th chat of the sidebar, counted from the top.
     fn jump_to_thread(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() || self.model_menu_open {
@@ -259,6 +283,9 @@ impl Workspace {
     /// Copies the pull request's link or `#number`; without a pull request the
     /// link shortcut copies the thread ID, which pastes as a thread chip.
     fn copy_pull_request(&mut self, number: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.behind_palette(cx) {
+            return;
+        }
         let Some(open) = self
             .open
             .as_ref()
@@ -372,6 +399,9 @@ impl Workspace {
     }
 
     fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.behind_palette(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let thread = open.thread.id.clone();
         while let Some(ix) = self.keys.closed.iter().rposition(|(id, _)| *id == thread) {
@@ -531,5 +561,41 @@ pub(super) mod tests {
         assert_eq!(next_appearance(true, true), (false, Some(false)));
         assert_eq!(next_appearance(false, false), (false, Some(true)));
         assert_eq!(next_appearance(false, true), (true, None));
+    }
+
+    #[gpui_kit::test]
+    fn nothing_moves_behind_the_command_palette(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+                view.open_command_palette(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // Not `press`, which would move the focus out of the palette first.
+        let mut key = |key: &str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+                window.render_frame(app);
+                window.focused(app)
+            })
+            .unwrap()
+        };
+        let in_palette = key("f6");
+        assert!(key("f6") == in_palette, "F6 left the palette");
+        key(&format!("{main}-["));
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert!(view.palette.is_some());
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+        });
     }
 }
