@@ -64,10 +64,10 @@ use crate::terminal_view::TerminalView;
 use crate::theme;
 
 pub(crate) use shortcuts::{
-    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, JumpThread1, JumpThread2,
-    JumpThread3, JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9,
-    NavigateBack, NavigateForward, NextThread, PreviousThread, ReopenClosedPanel, StopTurn,
-    UndoThreadAction,
+    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
+    FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
+    JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
+    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 
 gpui_kit::actions!(
@@ -485,6 +485,9 @@ pub struct Workspace {
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
     attachment_origins: composer_attachments::AttachmentOrigins,
+    areas: focus::Areas,
+    /// The window's title as last set.
+    window_title: String,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
@@ -566,6 +569,7 @@ mod conflicts;
 mod cross_review;
 mod drafts;
 mod drag;
+mod focus;
 mod git;
 mod header;
 mod identity;
@@ -913,6 +917,8 @@ impl Workspace {
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
             attachment_origins: Default::default(),
+            areas: focus::Areas::new(cx),
+            window_title: String::new(),
             dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
@@ -970,6 +976,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);
         this
@@ -1086,7 +1093,6 @@ impl Workspace {
             .find(|(_, live)| live.thread_id == view.thread.id && live.recorder.is_some());
         let permission = running.and_then(|(_, live)| live.permission());
         let running = running.map(|(key, _)| key.clone());
-        window.set_window_title(&format!("{} — Tempa", view.thread.title));
         self.scroll_anim = None;
         self.deferred_upward_wheel = None;
         self.park_view_position();

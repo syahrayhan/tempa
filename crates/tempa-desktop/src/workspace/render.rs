@@ -2839,6 +2839,7 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.note_closed_panels();
+        self.areas.note_focused_row(window, cx);
         let browser = self.right_dock == Some(RightDockTab::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
@@ -2980,10 +2981,7 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
             )
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
-                if this.focus_handle.is_focused(window)
-                    && this.panel == Panel::Chat
-                    && this.palette.is_none()
-                {
+                if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
                     this.open_thread_find(window, cx);
                 } else {
                     cx.propagate();
@@ -3002,6 +3000,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(
+                cx.listener(|this, _: &FocusNextArea, window, cx| {
+                    this.cycle_area(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FocusPreviousArea, window, cx| {
+                this.cycle_area(false, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSideChat, window, cx| {
                     this.toggle_side_chat(window, cx)
@@ -3049,7 +3055,16 @@ impl Render for Workspace {
                                                     .child(
                                                         resizable_panel()
                                                             .size_range(px(160.)..px(8000.))
-                                                            .child(page_frame.present(main)),
+                                                            .child(
+                                                                div()
+                                                                    .size_full()
+                                                                    .track_focus(
+                                                                        &self.areas.conversation,
+                                                                    )
+                                                                    .child(
+                                                                        page_frame.present(main),
+                                                                    ),
+                                                            ),
                                                     )
                                                     .child(
                                                         resizable_panel()
@@ -3057,7 +3072,15 @@ impl Render for Workspace {
                                                             .size(px(240.))
                                                             .size_range(px(140.)..px(560.))
                                                             .children(terminal.map(|body| {
-                                                                terminal_frame.present(body)
+                                                                div()
+                                                                    .size_full()
+                                                                    .track_focus(
+                                                                        &self.areas.terminal,
+                                                                    )
+                                                                    .child(
+                                                                        terminal_frame
+                                                                            .present(body),
+                                                                    )
                                                             })),
                                                     ),
                                             ),
@@ -3074,10 +3097,11 @@ impl Render for Workspace {
                                             ..theme::layout::right_dock_max_w(),
                                     )
                                     .children(right_dock.map(|body| {
+                                        let area = div().size_full().track_focus(&self.areas.dock);
                                         if browser {
-                                            body
+                                            area.child(body)
                                         } else {
-                                            dock_frame.present(body)
+                                            area.child(dock_frame.present(body))
                                         }
                                     })),
                             ),

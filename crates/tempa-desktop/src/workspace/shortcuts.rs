@@ -28,7 +28,9 @@ gpui_kit::actions!(
         ChangeTheme,
         CycleAppearance,
         ReopenClosedPanel,
-        UndoThreadAction
+        UndoThreadAction,
+        FocusNextArea,
+        FocusPreviousArea
     ]
 );
 
@@ -236,7 +238,7 @@ impl Workspace {
     fn stop_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.focus_handle(cx).is_focused(window)
             && self.composer.read(cx).value().is_empty();
-        let idle_focus = composer || self.focus_handle.is_focused(window);
+        let idle_focus = composer || self.idle_focus(window);
         let running = self
             .open
             .as_ref()

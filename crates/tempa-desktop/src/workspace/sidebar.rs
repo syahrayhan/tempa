@@ -3,6 +3,8 @@
 
 use std::cmp::Reverse;
 
+use gpui_kit::KeyDownEvent;
+
 use tempa_engine::SidebarList;
 
 use super::header::icon_button;
@@ -106,6 +108,30 @@ fn rows<'a>(
         .map(move |chat| Entry::Row(chat, section, kind))
 }
 
+/// The element id of a chat's row.
+fn thread_key(section: &str, id: &ThreadId) -> SharedString {
+    format!("{section}-{id}").into()
+}
+
+fn folder_key(id: &ProjectId) -> SharedString {
+    format!("project-toggle-{id}").into()
+}
+
+/// A line of the list the keyboard can stop at, with its element id.
+enum Target {
+    Thread(SharedString, ThreadId),
+    Section(SharedString, &'static str),
+    Folder(SharedString, ProjectId),
+}
+
+impl Target {
+    fn key(&self) -> &SharedString {
+        match self {
+            Self::Thread(key, _) | Self::Section(key, _) | Self::Folder(key, _) => key,
+        }
+    }
+}
+
 /// One line of the sidebar's list.
 enum Entry<'a> {
     /// A chat, with the prefix of its element ids.
@@ -171,16 +197,19 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .text_color(cx.theme().sidebar_foreground)
+            .track_focus(&self.areas.sidebar)
+            .on_key_down(cx.listener(Self::browse_key))
             .child(self.render_sidebar_search(cx))
             .child(
-                div()
+                v_flex()
                     .id("thread-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.areas.list_scroll)
                     .px_2()
                     .pb_2()
-                    .child(v_flex().children(rows)),
+                    .children(rows),
             )
             .child(self.render_sidebar_footer(cx))
             .into_any_element()
@@ -358,17 +387,111 @@ impl Workspace {
             .collect()
     }
 
+    fn list_targets(&self) -> Vec<Target> {
+        self.sidebar_entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Row((thread, _), section, _) => Some(Target::Thread(
+                    thread_key(section, &thread.id),
+                    thread.id.clone(),
+                )),
+                Entry::Header(id, ..) => Some(Target::Section(format!("{id}-toggle").into(), id)),
+                Entry::Folder(entry, _) => Some(Target::Folder(
+                    folder_key(&entry.project.id),
+                    entry.project.id.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The row of the chat on screen, else the first one.
+    pub(super) fn current_row(&self) -> Option<SharedString> {
+        let open = self.open.as_ref().map(|open| &open.thread.id);
+        let targets = self.list_targets();
+        let threads = || {
+            targets.iter().filter_map(|target| match target {
+                Target::Thread(key, id) => Some((key, id)),
+                _ => None,
+            })
+        };
+        threads()
+            .find(|(_, id)| Some(*id) == open)
+            .or_else(|| threads().next())
+            .map(|(key, _)| key.clone())
+    }
+
+    fn section_open(&mut self, id: &str) -> &mut bool {
+        match id {
+            "working" => &mut self.working_open,
+            "snoozed" => &mut self.snoozed_open,
+            "settled" => &mut self.settled_open,
+            _ => &mut self.archived_open,
+        }
+    }
+
+    /// Up and Down move between chats without opening them, Right and Left
+    /// open and fold groups, F2 renames. Enter and Space click the line, and
+    /// Shift+F10 opens its menu.
+    fn browse_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let targets = self.list_targets();
+        let at = targets
+            .iter()
+            .position(|target| self.areas.row_is_focused(target.key(), window));
+        // The filter and the rename box keep their own keys.
+        if at.is_none() && !self.areas.sidebar.is_focused(window) {
+            return;
+        }
+        let focused = at.map(|at| &targets[at]);
+        match event.keystroke.key.as_str() {
+            key @ ("up" | "down") => {
+                let chat = |target: &&Target| matches!(target, Target::Thread(..));
+                let next = match at {
+                    Some(at) if key == "up" => targets[..at].iter().rev().find(chat),
+                    Some(at) => targets[at + 1..].iter().find(chat),
+                    None => targets.iter().find(chat),
+                };
+                if let Some(next) = next {
+                    self.areas.focus_row(next.key(), window, cx);
+                }
+            }
+            key @ ("left" | "right") => {
+                let open = key == "right";
+                match focused {
+                    Some(Target::Section(_, id)) => *self.section_open(id) = open,
+                    Some(Target::Folder(_, id)) => {
+                        if self.collapsed_projects.contains(id) == open {
+                            self.toggle_project_collapsed(id, cx);
+                        }
+                    }
+                    _ => return,
+                }
+            }
+            "f2" => match focused {
+                Some(Target::Thread(_, id)) => self.start_rename(id.clone(), window, cx),
+                _ => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
         let mut number = 0;
         for entry in self.sidebar_entries() {
+            let at = rows.len();
             rows.push(match entry {
                 Entry::Row(chat, section, kind) => {
                     number += 1;
                     let hint = (self.keys.jump_hints && number <= 9).then_some(number);
-                    self.render_thread_row(chat, section, kind, hint, cx)
+                    self.render_thread_row(chat, section, kind, hint, at, cx)
                 }
                 Entry::Header(id @ "settled", label, count, open) => {
-                    let header = self.section_header(id, label, count, open, cx);
+                    let header = self.section_header(id, label, count, open, at, cx);
                     let line = cx.theme().primary;
                     div()
                         .id("settled-drop")
@@ -385,9 +508,11 @@ impl Workspace {
                         .into_any_element()
                 }
                 Entry::Header(id, label, count, open) => {
-                    self.section_header(id, label, count, open, cx)
+                    self.section_header(id, label, count, open, at, cx)
                 }
-                Entry::Folder(entry, collapsed) => self.render_project_header(entry, collapsed, cx),
+                Entry::Folder(entry, collapsed) => {
+                    self.render_project_header(entry, collapsed, at, cx)
+                }
                 Entry::Empty(text) => self.empty_line(text, cx),
                 Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
                     Some(zone) => zone,
@@ -607,21 +732,24 @@ impl Workspace {
         label: &'static str,
         count: usize,
         open: bool,
+        at: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        ListItem::new(SharedString::from(format!("{id}-toggle")))
+        let key = SharedString::from(format!("{id}-toggle"));
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
+        ListItem::new(key)
+            .track_focus(&focus)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
             .mt_1()
             .h(px(32.))
             .px_2p5()
             .rounded(cx.theme().radius)
             .accessibility_label(format!("{label}, {count}"))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let open = match id {
-                    "working" => &mut this.working_open,
-                    "snoozed" => &mut this.snoozed_open,
-                    "settled" => &mut this.settled_open,
-                    _ => &mut this.archived_open,
-                };
+                let open = this.section_open(id);
                 *open = !*open;
                 cx.notify();
             }))
@@ -694,6 +822,7 @@ impl Workspace {
         section: &'static str,
         kind: RowKind,
         jump: Option<usize>,
+        at: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = theme::palette(cx);
@@ -731,7 +860,8 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread.id);
         let hover_key = row_id("row");
-        let hovered = self.hovered_row.as_ref() == Some(&hover_key);
+        let hovered = self.hovered_row.as_ref() == Some(&hover_key)
+            || self.areas.keyboard_row.as_ref() == Some(&thread_key(section, &thread.id));
         let jump = jump.and_then(|number| self.jump_label(number, cx));
         let corner = if let Some(jump) = jump {
             div()
@@ -870,9 +1000,16 @@ impl Workspace {
         };
         let thread_id = thread.id.clone();
         let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        let key = thread_key(section, &thread.id);
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
         let row =
-            div().id(row_id("drag")).py(px(1.)).child(
-                ListItem::new(SharedString::from(format!("{section}-{}", thread.id)))
+            div().id(row_id("drag")).child(
+                ListItem::new(key)
+                    .track_focus(&focus)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(move |style| style.border_color(ring))
                     .py_2()
                     .px_2p5()
                     .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
@@ -1035,9 +1172,13 @@ impl Workspace {
         &self,
         entry: &ProjectEntry,
         collapsed: bool,
+        at: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = cx.entity().downgrade();
+        let key = folder_key(&entry.project.id);
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
         let project = entry.project.clone();
         let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
         let (menu_project, context_project) = (project.clone(), project.clone());
@@ -1051,10 +1192,14 @@ impl Workspace {
             .child(
                 crate::motion::Row::new(
                     h_flex(),
-                    SharedString::from(format!("project-toggle-{}", project.id)),
+                    key,
                     cx.theme().list_hover.opacity(0.),
                     cx.theme().list_hover,
                 )
+                .track_focus(&focus)
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .focus_visible(move |style| style.border_color(ring))
                 .flex_1()
                 .min_w_0()
                 .h(px(32.))

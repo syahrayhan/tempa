@@ -8,12 +8,13 @@ use gpui_kit::{
 };
 
 use crate::workspace::{
-    ChangeTheme, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, JumpThread1,
-    JumpThread2, JumpThread3, JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8,
-    JumpThread9, KEY_CONTEXT, MinimizeWindow, NavigateBack, NavigateForward, NewChat, NextThread,
-    OpenCommandPalette, OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
-    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, UndoThreadAction, ZoomWindow,
+    ChangeTheme, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
+    FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
+    JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
+    NavigateBack, NavigateForward, NewChat, NextThread, OpenCommandPalette, OpenSettings,
+    PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser,
+    ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction,
+    ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -194,6 +195,18 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Undo Thread Action",
         default: "mod-z",
         action: &UndoThreadAction,
+    },
+    Shortcut {
+        id: "workspace.focusNext",
+        label: "Focus Next Area",
+        default: "f6",
+        action: &FocusNextArea,
+    },
+    Shortcut {
+        id: "workspace.focusPrevious",
+        label: "Focus Previous Area",
+        default: "shift-f6",
+        action: &FocusPreviousArea,
     },
     Shortcut {
         id: "rightPanel.reopen",

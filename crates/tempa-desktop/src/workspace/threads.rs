@@ -361,6 +361,44 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keeps the window title on the open chat and what it is doing, whether
+    /// or not the window is being drawn.
+    pub(super) fn watch_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_in(&cx.entity(), window, |this, _, window, _| {
+            let title = this.window_title();
+            if title != this.window_title {
+                window.set_window_title(&title);
+                this.window_title = title;
+            }
+        })
+        .detach();
+    }
+
+    fn window_title(&self) -> String {
+        let Some(open) = &self.open else {
+            return "Tempa".to_owned();
+        };
+        let id = &open.thread.id;
+        // The open chat's own copy is not refreshed while a turn runs.
+        let thread = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .find(|thread| thread.id == *id)
+            .unwrap_or(&open.thread);
+        let status = if thread.status == ThreadStatus::NeedsApproval || open.permission.is_some() {
+            Some("Needs approval")
+        } else if thread.status == ThreadStatus::Running || self.preparing.contains(id) {
+            Some("Working")
+        } else {
+            None
+        };
+        match status {
+            Some(status) => format!("{status}: {} — Tempa", thread.title),
+            None => format!("{} — Tempa", thread.title),
+        }
+    }
+
     /// Lets a chat follow the automatic settle rules, or never settle by itself.
     pub(super) fn set_auto_settle(
         &mut self,
@@ -583,7 +621,6 @@ impl Workspace {
                     self.open = None;
                     self.review = None;
                     self.panel = Panel::Chat;
-                    window.set_window_title("Tempa");
                 }
             }
         }
@@ -687,7 +724,6 @@ impl Workspace {
                 self.open = None;
                 self.review = None;
                 self.panel = Panel::Chat;
-                window.set_window_title("Tempa");
             }
         }
     }
@@ -720,6 +756,35 @@ fn carried_notice(carried: usize, thread: &Thread) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn the_window_title_leads_with_what_the_chat_is_doing(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut title = |status: ThreadStatus| {
+            cx.update_window(window, |_, _, app| {
+                owner.update(app, |view, cx| {
+                    for entry in &mut view.projects {
+                        for thread in &mut entry.threads {
+                            assert_eq!(thread.id, ids[0]);
+                            thread.status = status;
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            // The test platform keeps no title; this is what was last set.
+            cx.update(|app| owner.read(app).window_title.clone())
+        };
+        assert_eq!(title(ThreadStatus::Running), "Working: One — Tempa");
+        assert_eq!(
+            title(ThreadStatus::NeedsApproval),
+            "Needs approval: One — Tempa"
+        );
+        assert_eq!(title(ThreadStatus::Idle), "One — Tempa");
+    }
 
     #[test]
     fn carried_notice_counts_files() {
