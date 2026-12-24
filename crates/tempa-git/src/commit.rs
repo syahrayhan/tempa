@@ -2,7 +2,9 @@
 
 use std::path::{Component, Path};
 
-use crate::git::{Git, NETWORK_TIMEOUT, TempIndex, absolute, head_sha, uncancellable};
+use crate::git::{
+    Git, NETWORK_TIMEOUT, TempIndex, absolute, head_sha, index_entries, uncancellable,
+};
 use crate::{Error, Result};
 
 /// Stages everything (`git add -A`) and commits it, returning the new commit's SHA.
@@ -20,20 +22,20 @@ pub fn commit_all(worktree: &Path, message: &str) -> Result<String> {
     }
     let dir = absolute(worktree)?;
     let before = TempIndex::new(&dir, true)?;
-    let committed = Git::new(&dir, ["add", "-A"])
-        .run()
-        .and_then(|_| commit_index(&dir, message));
+    // A failed `add` writes nothing, so there is nothing to put back after one.
+    Git::new(&dir, ["add", "-A"]).run()?;
+    let added = uncancellable(|| index_entries(&dir))?;
+    let committed = commit_index(&dir, message);
     // No commit was made, so what `add` staged goes back too.
     if committed.is_err()
-        && let Err(error) = before.restore()
+        && let Err(error) = uncancellable(|| before.restore(&dir, &added))
     {
         log::warn!("couldn't restore the index after a failed commit: {error}");
     }
     committed
 }
 
-/// Commits what is staged. A cancel can arrive after git wrote the commit, so `HEAD`
-/// says what happened.
+/// Commits what is staged.
 fn commit_index(dir: &Path, message: &str) -> Result<String> {
     let staged = Git::new(dir, ["diff", "--cached", "--quiet"])
         .allow_exit(1)
@@ -45,12 +47,33 @@ fn commit_index(dir: &Path, message: &str) -> Result<String> {
     let run = Git::new(dir, ["commit", "--quiet", "-m"])
         .arg(message)
         .run();
-    let after = uncancellable(|| head_sha(dir))?;
-    match (run, after) {
-        (_, Some(sha)) if Some(&sha) != before.as_ref() => Ok(sha),
-        (Err(error), _) => Err(error),
-        (Ok(_), _) => Err(Error::Parse("HEAD is missing after commit".to_string())),
+    match run {
+        Ok(_) => uncancellable(|| head_sha(dir))?
+            .ok_or_else(|| Error::Parse("HEAD is missing after commit".to_string())),
+        // A cancel or timeout can arrive after git wrote the commit.
+        Err(error) => match uncancellable(|| landed(dir, before.as_deref(), message)) {
+            Ok(Some(sha)) => Ok(sha),
+            _ => Err(error),
+        },
     }
+}
+
+/// `HEAD`, when it is the commit of `message` on top of `before`. Anyone else's commit that
+/// arrived meanwhile is not.
+fn landed(dir: &Path, before: Option<&str>, message: &str) -> Result<Option<String>> {
+    let Some(head) = head_sha(dir)? else {
+        return Ok(None);
+    };
+    let commit = Git::new(dir, ["log", "-1", "--format=%P%x00%B"])
+        .arg(&head)
+        .run()?
+        .raw_text();
+    // Hooks may add to the message, so ours only has to be in it.
+    let wanted = Git::new(dir, ["stripspace"]).stdin(message).run()?.text();
+    let ours = commit.split_once('\0').is_some_and(|(parents, body)| {
+        parents.split_whitespace().next() == before && body.contains(&wanted)
+    });
+    Ok(ours.then_some(head))
 }
 
 fn check_path(path: &str) -> Result<()> {
@@ -271,9 +294,15 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Leaves a marker and hangs.
+    const HANG: &str = "touch .git/hook-ran\nexec sleep 30";
+    /// Puts someone else's commit on the branch.
+    const OTHER_COMMIT: &str =
+        "git update-ref HEAD $(git commit-tree -p HEAD -m other 'HEAD^{tree}')";
+
     /// A repository with `staged.txt` in the index, `loose.txt` not, and a `hook` that
-    /// hangs after leaving a marker.
-    fn repo(hook: &str) -> tempfile::TempDir {
+    /// runs `body`.
+    fn repo(hook: &str, body: &str) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         for args in [
@@ -288,7 +317,7 @@ mod tests {
         }
         std::fs::create_dir(dir.path().join("hooks")).unwrap();
         let script = dir.path().join("hooks").join(hook);
-        std::fs::write(&script, "#!/bin/sh\ntouch .git/hook-ran\nexec sleep 30\n").unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.path().join("staged.txt"), "a").unwrap();
         std::fs::write(dir.path().join("loose.txt"), "b").unwrap();
@@ -323,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_commit_leaves_the_index_as_it_was() {
-        let dir = repo("pre-commit");
+        let dir = repo("pre-commit", HANG);
         let head = head_sha(dir.path()).unwrap();
         assert!(commit_and_cancel(dir.path()).is_err());
         assert_eq!(head_sha(dir.path()).unwrap(), head);
@@ -332,9 +361,62 @@ mod tests {
 
     #[test]
     fn a_commit_that_finished_is_not_reported_as_cancelled() {
-        let dir = repo("post-commit");
+        let dir = repo("post-commit", HANG);
         let sha = commit_and_cancel(dir.path()).unwrap();
         assert_eq!(head_sha(dir.path()).unwrap(), Some(sha));
         assert_eq!(staged(dir.path()), "");
+    }
+
+    fn subject(dir: &Path) -> String {
+        Git::new(dir, ["log", "-1", "--format=%s"])
+            .run()
+            .unwrap()
+            .text()
+    }
+
+    #[test]
+    fn a_rejected_commit_is_an_error_when_another_one_lands() {
+        let dir = repo("pre-commit", &format!("{OTHER_COMMIT}\nexit 1"));
+        assert!(matches!(
+            commit_all(dir.path(), "change"),
+            Err(Error::Git { .. })
+        ));
+        assert_eq!(subject(dir.path()), "other");
+        assert_eq!(staged(dir.path()), "staged.txt");
+    }
+
+    #[test]
+    fn a_cancelled_commit_is_not_taken_for_another_one() {
+        let dir = repo("pre-commit", &format!("{OTHER_COMMIT}\n{HANG}"));
+        assert!(commit_and_cancel(dir.path()).is_err());
+        assert_eq!(subject(dir.path()), "other");
+        assert_eq!(staged(dir.path()), "staged.txt");
+    }
+
+    #[test]
+    fn staging_done_during_the_commit_is_kept() {
+        let dir = repo(
+            "pre-commit",
+            "echo late > late.txt\ngit add late.txt\nexit 1",
+        );
+        assert!(commit_all(dir.path(), "change").is_err());
+        assert_eq!(
+            staged(dir.path()),
+            "hooks/pre-commit\nlate.txt\nloose.txt\nstaged.txt"
+        );
+    }
+
+    #[test]
+    fn the_index_is_not_written_under_someone_elses_lock() {
+        let dir = repo("pre-commit", "touch .git/index.lock\nexit 1");
+        assert!(matches!(
+            commit_all(dir.path(), "change"),
+            Err(Error::Git { .. })
+        ));
+        assert!(dir.path().join(".git/index.lock").exists());
+        assert_eq!(
+            staged(dir.path()),
+            "hooks/pre-commit\nloose.txt\nstaged.txt"
+        );
     }
 }

@@ -327,6 +327,11 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// What the index holds: mode, blob, stage and path of every entry.
+pub(crate) fn index_entries(dir: &Path) -> Result<Vec<u8>> {
+    Ok(Git::new(dir, ["ls-files", "--stage", "-z"]).run()?.stdout)
+}
+
 /// Returns the id of the empty tree for the repository's hash algorithm.
 pub(crate) fn empty_tree(dir: &Path) -> Result<String> {
     Ok(Git::new(dir, ["hash-object", "-t", "tree", "--stdin"])
@@ -387,24 +392,43 @@ impl TempIndex {
         Ok(idx)
     }
 
-    /// Puts the real index back as it was when this seeded copy was taken.
-    pub fn restore(&self) -> Result<()> {
-        if !self.path.is_file() {
-            // There was no index yet.
-            if self.real.is_file() {
-                fs::remove_file(&self.real)?;
+    /// Puts the real index back as it was when this seeded copy was taken, unless it no
+    /// longer holds `left` because someone staged meanwhile. Works under git's own lock, so
+    /// no git command writes it meanwhile or reads half of it.
+    pub fn restore(&self, dir: &Path, left: &[u8]) -> Result<()> {
+        let mut lock = self.real.clone().into_os_string();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
+        let file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&lock)?;
+        let replaced = (|| -> Result<bool> {
+            let mut file = file;
+            if index_entries(dir)? != left {
+                log::warn!("the index changed during the commit; leaving it as it is");
+                return Ok(false);
             }
-            return Ok(());
+            if !self.path.is_file() {
+                // There was no index yet.
+                fs::remove_file(&self.real)?;
+                return Ok(false);
+            }
+            io::copy(&mut fs::File::open(&self.path)?, &mut file)?;
+            // git rechecks files no older than the index, so keep its old time.
+            if let Some(modified) = self.real_modified {
+                file.set_modified(modified)?;
+            }
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&lock, &self.real)?;
+            Ok(true)
+        })();
+        // Once renamed, a lock at that path is somebody else's.
+        if !matches!(replaced, Ok(true)) {
+            let _ = fs::remove_file(&lock);
         }
-        fs::copy(&self.path, &self.real)?;
-        // git rechecks files no older than the index, so keep its old time.
-        if let Some(modified) = self.real_modified {
-            fs::File::options()
-                .write(true)
-                .open(&self.real)?
-                .set_modified(modified)?;
-        }
-        Ok(())
+        replaced.map(drop)
     }
 
     /// A git invocation that uses this index.
