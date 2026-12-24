@@ -22,7 +22,7 @@ use gpui_kit::{
 use tempa_engine::{AgentChoice, AppSettings, Engine, RuntimeMode};
 
 use crate::motion::Button;
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings_view::{AccountStatus, SettingsEvent, SettingsView};
 use crate::theme;
 use access::{FolderAccess, GUARDED_FOLDERS, TOOLS};
 
@@ -39,6 +39,8 @@ pub enum OnboardingEvent {
     SettingsChanged(Box<AppSettings>),
     /// A provider account was added, removed, switched or signed in.
     ProvidersChanged,
+    /// The sign-in panel moved or probed a sign-in.
+    AccountStatusChanged(AccountStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,20 +264,27 @@ impl OnboardingView {
         if step == Step::SignIn && self.sign_in.is_none() && self.can_probe_providers() {
             let view = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
             let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
-                match event {
-                    SettingsEvent::ProvidersChanged => {
-                        this.agents = this.engine.agents();
-                        cx.emit(OnboardingEvent::ProvidersChanged);
-                    }
-                    SettingsEvent::SettingsChanged(settings) => {
-                        this.settings = (**settings).clone();
-                        cx.emit(OnboardingEvent::SettingsChanged(settings.clone()));
-                    }
-                    _ => {}
-                }
-                cx.notify();
+                this.on_sign_in_event(event, cx)
             });
             self.sign_in = Some((view, subscription));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn on_sign_in_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
+        match event {
+            SettingsEvent::ProvidersChanged => {
+                self.agents = self.engine.agents();
+                cx.emit(OnboardingEvent::ProvidersChanged);
+            }
+            SettingsEvent::SettingsChanged(settings) => {
+                self.settings = (**settings).clone();
+                cx.emit(OnboardingEvent::SettingsChanged(settings.clone()));
+            }
+            SettingsEvent::AccountStatusChanged(status) => {
+                cx.emit(OnboardingEvent::AccountStatusChanged(status.clone()));
+            }
+            _ => {}
         }
         cx.notify();
     }

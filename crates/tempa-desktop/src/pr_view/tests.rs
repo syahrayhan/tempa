@@ -1,0 +1,857 @@
+//! Tests of the column: what a late answer may change, what keeps the view alive, and what is
+//! drawn in each state. The worktree does not exist, so no load reaches `git` or a host CLI.
+
+use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
+use tempa_git::{CheckStatus, DetailCheck, PrNote, PrThread, RepoId};
+
+use super::*;
+
+const NUMBER: u64 = 7;
+
+fn info(number: u64, head: &str) -> PullRequestInfo {
+    PullRequestInfo {
+        host: PrHost::GitHub,
+        number,
+        title: "Sync offline edits on reconnect".into(),
+        url: format!("https://github.com/o/r/pull/{number}"),
+        state: "OPEN".into(),
+        is_draft: false,
+        head_branch: "feat/offline-sync".into(),
+        base_branch: "main".into(),
+        head_sha: head.into(),
+    }
+}
+
+fn detail(number: u64, head: &str) -> PrDetail {
+    PrDetail {
+        info: info(number, head),
+        state: PrState::Open,
+        repository: RepoId::from_pr_url("https://github.com/o/r/pull/1").unwrap(),
+        is_private: true,
+        body: "Queues edits while offline.".into(),
+        author: "ana".into(),
+        viewer: "ben".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-02T00:00:00Z".into(),
+        merged_at: None,
+        closed_at: None,
+        is_fork: false,
+        additions: 12,
+        deletions: 3,
+        changed_files: 2,
+        labels: Vec::new(),
+        reviewers: Vec::new(),
+        decision: None,
+        mergeable: Mergeability::Mergeable,
+        behind_base: false,
+        checks: vec![DetailCheck {
+            name: "build".into(),
+            status: CheckStatus::Success,
+            link: String::new(),
+        }],
+        checks_truncated: false,
+        commits: Vec::new(),
+        commits_truncated: false,
+        auto_merge: None,
+        can_auto_merge: false,
+        merge_methods: vec![MergeMethod::Squash],
+        can_write: true,
+    }
+}
+
+fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
+    Loaded {
+        host: PrHost::GitHub,
+        branch,
+        detail,
+        pick: None,
+    }
+}
+
+/// A column 540 px wide, and the directory that holds its engine.
+fn open(cx: &mut TestAppContext) -> (Entity<PrView>, WindowHandle<Root>, tempfile::TempDir) {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    cx.update(|app| {
+        gpui_kit::init(app);
+        crate::workspace::init(app);
+    });
+    let missing = data.path().join("no-worktree");
+    let mut view = None;
+    let window = cx.open_window(size(px(540.), px(800.)), |window, app| {
+        let entity = app.new(|cx| PrView::new(engine, missing, PrLayout::Panel, window, cx));
+        view = Some(entity.clone());
+        Root::new(entity, window, app)
+    });
+    (view.unwrap(), window, data)
+}
+
+/// Delivers `loaded` as the answer of a load asked just now.
+fn deliver(view: &Entity<PrView>, loaded: Loaded, cx: &mut App) {
+    view.update(cx, |view, cx| {
+        view.revision += 1;
+        view.apply(view.revision, loaded, cx);
+    });
+}
+
+fn update(
+    window: WindowHandle<Root>,
+    cx: &mut TestAppContext,
+    run: impl FnOnce(&mut Window, &mut App),
+) {
+    cx.update_window(window.into(), |_, window, app| run(window, app))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_late_answer_never_replaces_what_is_on_screen(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| {
+            view.show(PrTarget::Number(2), cx);
+            let current = view.revision;
+            // The answer of an older load.
+            view.apply(current - 1, loaded(Load::Ready(detail(2, "a")), None), cx);
+            assert_eq!(view.shown_number(), None);
+            // The answer about another pull request.
+            view.apply(current, loaded(Load::Ready(detail(1, "a")), None), cx);
+            assert_eq!(view.shown_number(), None);
+            view.apply(current, loaded(Load::Ready(detail(2, "a")), None), cx);
+            assert_eq!(view.shown_number(), Some(2));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn each_state_draws_its_controls(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("pr-refresh-bare").is_some());
+        assert!(window.try_find("pr-more").is_none());
+
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER, "a")), Some(info(NUMBER, "a"))),
+            app,
+        );
+        window.render_frame(app);
+        for id in [
+            "pr-more",
+            "pr-merge",
+            "pr-approve",
+            "pr-compose",
+            "pr-close",
+        ] {
+            assert!(window.try_find(id).is_some(), "{id}");
+        }
+        assert!(window.try_find("pr-section-description").is_some());
+
+        deliver(&view, loaded(Load::Missing, None), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-create").is_some());
+        assert!(window.try_find("pr-open-page").is_some());
+
+        deliver(&view, loaded(Load::Failed("boom".into()), None), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-retry").is_some());
+        assert!(window.try_find("pr-create").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn the_branchs_controls_stay_off_another_pull_request(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            view.set_ship(Some((false, "".into())), cx);
+            view.set_auto_fix(Some(false), cx);
+            view.reading.checks_open = true;
+        });
+        for (branch, ours) in [(NUMBER, true), (NUMBER + 1, false)] {
+            deliver(
+                &view,
+                loaded(Load::Ready(detail(NUMBER, "a")), Some(info(branch, "a"))),
+                app,
+            );
+            view.update(app, |view, _| view.reading.checks_open = true);
+            window.render_frame(app);
+            assert_eq!(window.try_find("pr-ship").is_some(), ours);
+            assert_eq!(window.try_find("pr-autofix").is_some(), ours);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn one_press_arms_the_merge_and_new_commits_keep_the_seen_head(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER, "1111111111")), None),
+            app,
+        );
+        window.render_frame(app);
+        window.click("pr-merge", app);
+        window.render_frame(app);
+        assert!(view.read(app).confirm.any());
+        assert!(view.read(app).pending.is_none());
+
+        // A press anywhere else disarms, so the next one only arms again.
+        window.click("pr-section-checks", app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+        window.click("pr-merge", app);
+        window.render_frame(app);
+        assert!(view.read(app).confirm.any());
+        assert!(view.read(app).pending.is_none());
+        // So does Escape.
+        window.press("escape", app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+        window.click("pr-merge", app);
+        window.render_frame(app);
+        // The second press on the armed button merges.
+        window.click("pr-merge", app);
+        assert!(view.read(app).pending.is_some());
+        view.update(app, |view, cx| {
+            view.pending = None;
+            view.press(("pr-merge", Some(PrAction::Ready)), cx);
+        });
+
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER, "2222222222")), None),
+            app,
+        );
+        window.render_frame(app);
+        let head = view.read(app).seen_head.clone().unwrap().1;
+        assert_eq!(head, "1111111111");
+        window.click("pr-load-commits", app);
+        assert_eq!(view.read(app).seen_head.clone().unwrap().1, "2222222222");
+        assert!(!view.read(app).confirm.any());
+    });
+}
+
+#[gpui_kit::test]
+fn an_accepted_merge_is_not_called_merged_until_the_host_says_so(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let merge = PrAction::Merge {
+                method: MergeMethod::Squash,
+                head: "a".into(),
+            };
+            view.finish(NUMBER, vec![merge], None, cx);
+        });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let (_, is_error, text) = view.read(app).status.clone().unwrap();
+        assert!(
+            !is_error && text.contains("has not merged this yet"),
+            "{text}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn an_unknown_merge_state_is_read_again_a_few_times_only(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        let mut unknown = detail(NUMBER, "a");
+        unknown.mergeable = Mergeability::Unknown;
+        for _ in 0..MAX_RETRIES + 2 {
+            deliver(&view, loaded(Load::Ready(unknown.clone()), None), app);
+        }
+        assert_eq!(view.read(app).unknown_reads, MAX_RETRIES);
+    });
+}
+
+#[gpui_kit::test]
+fn typed_text_keeps_the_view_and_stays_with_its_pull_request(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        assert!(!view.read(app).holds_state(app));
+        view.update(app, |view, cx| {
+            let first = view.composer(1, window, cx);
+            first.update(cx, |state, cx| state.set_value("Looks good", window, cx));
+            let second = view.composer(2, window, cx);
+            assert!(second.read(cx).value().is_empty());
+        });
+        assert!(view.read(app).holds_state(app));
+    });
+}
+
+#[gpui_kit::test]
+fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
+    let (view, _window, _data) = open(cx);
+    let busy = cx.update(git_busy);
+    let path = view.read_with(cx, |view, _| view.worktree.clone());
+    busy.update(cx, |busy, _| busy.insert(path.clone()));
+    view.update(cx, |view, cx| view.checkout(7, cx));
+    view.read_with(cx, |view, _| {
+        let refused = (Some(7), true, ANOTHER_GIT_STEP.into());
+        assert_eq!(view.status, Some(refused));
+        assert_eq!(view.checking_out, None);
+    });
+    busy.update(cx, |busy, _| {
+        assert!(busy.contains(&path), "the other step keeps it");
+        busy.clear();
+    });
+    view.update(cx, |view, cx| view.checkout(7, cx));
+    busy.read_with(cx, |busy, _| assert!(busy.contains(&path)));
+    cx.run_until_parked();
+    busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+}
+
+/// Delivers the branch's own pull request `detail`.
+fn deliver_own(view: &Entity<PrView>, detail: PrDetail, cx: &mut App) {
+    let branch = info(detail.info.number, "a");
+    deliver(view, loaded(Load::Ready(detail), Some(branch)), cx);
+}
+
+/// Everything the view asks of its owner from here on.
+fn events(
+    view: &Entity<PrView>,
+    cx: &mut TestAppContext,
+) -> Rc<std::cell::RefCell<Vec<PrViewEvent>>> {
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    cx.update(|app| {
+        app.subscribe(view, move |_, event: &PrViewEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    seen
+}
+
+fn timeout() -> tempa_git::Error {
+    std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+}
+
+/// The host's answer that `action` failed.
+fn fail(view: &mut PrView, action: PrAction, cx: &mut Context<PrView>) {
+    view.finish(NUMBER, Vec::new(), Some((action, timeout())), cx);
+}
+
+fn editor_text(view: &PrView, number: u64, title: bool, cx: &App) -> Option<String> {
+    let editor = view.editors.get(&(number, title))?;
+    Some(editor.state.read(cx).value().to_string())
+}
+
+fn set_editor(view: &PrView, title: bool, text: &str, window: &mut Window, cx: &mut App) {
+    let state = view.editors[&(NUMBER, title)].state.clone();
+    let text = text.to_string();
+    state.update(cx, |state, cx| state.set_value(text, window, cx));
+}
+
+/// Types into the focused `input` and answers what it holds then.
+fn type_into(input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> String {
+    input.update(cx, |state, cx| state.focus(window, cx));
+    window.render_frame(cx);
+    window.input("x", cx);
+    input.read(cx).value().to_string()
+}
+
+#[gpui_kit::test]
+fn a_comment_is_locked_while_it_is_posted(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let input = view.update(app, |view, cx| {
+            view.reading.composer_open = true;
+            view.composer(NUMBER, window, cx)
+        });
+        window.render_frame(app);
+        assert_eq!(type_into(&input, window, app), "x");
+        view.update(app, |view, cx| {
+            view.pending = Some((NUMBER, PrAction::Comment("x".into())));
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert_eq!(type_into(&input, window, app), "x");
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_pull_request_is_locked_while_it_is_created(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Missing, None), app);
+        window.render_frame(app);
+        let body = view.read(app).body_input.clone();
+        assert_eq!(type_into(&body, window, app), "x");
+        view.update(app, |view, cx| {
+            view.creating = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert_eq!(type_into(&body, window, app), "x");
+        let title = view.read(app).title_input.clone();
+        title.update(app, |state, cx| state.focus(window, cx));
+        window.render_frame(app);
+        window.input("x", app);
+        assert_eq!(title.read(app).value(), "");
+    });
+}
+
+#[gpui_kit::test]
+fn only_the_comment_that_was_sent_is_cleared(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let input = view.composer(NUMBER, window, cx);
+            input.update(cx, |state, cx| {
+                state.set_value("Looks good, and more", window, cx)
+            });
+            let sent = PrAction::Comment("Looks good".into());
+            view.finish(NUMBER, vec![sent], None, cx);
+            assert!(view.composers.contains_key(&NUMBER));
+            let sent = PrAction::Comment("Looks good, and more".into());
+            view.finish(NUMBER, vec![sent], None, cx);
+            assert!(!view.composers.contains_key(&NUMBER));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_pull_request_clears_only_what_was_sent(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            view.type_title("Sent, then more", window, cx);
+            view.body_input
+                .update(cx, |state, cx| state.set_value("Body", window, cx));
+            // A timeout keeps both and says the host may have it.
+            view.creating = true;
+            view.created(("Sent, then more", "Body"), Err(timeout()), window, cx);
+            let (_, is_error, text) = view.status.clone().unwrap();
+            assert!(is_error && text.contains("may have been created"), "{text}");
+            assert!(!view.creating && view.loading);
+            assert_eq!(view.body_input.read(cx).value(), "Body");
+
+            let url = "https://github.com/o/r/pull/9".to_string();
+            view.created(("Sent", "Body"), Ok(url), window, cx);
+            assert_eq!(view.title_input.read(cx).value(), "Sent, then more");
+            assert_eq!(view.body_input.read(cx).value(), "");
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn editors_of_other_fields_and_pull_requests_stay_open(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.edit(NUMBER, false, "Half a description".into(), window, cx);
+            view.edit(NUMBER, true, "Half a title".into(), window, cx);
+        });
+        deliver(&view, loaded(Load::Ready(detail(8, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.edit(8, true, "Another".into(), window, cx)
+        });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        window.render_frame(app);
+        let view = view.read(app);
+        let text = |number, title| editor_text(view, number, title, app);
+        assert_eq!(text(NUMBER, false).as_deref(), Some("Half a description"));
+        assert_eq!(text(NUMBER, true).as_deref(), Some("Half a title"));
+        assert_eq!(text(8, true).as_deref(), Some("Another"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_save_closes_only_the_editor_that_was_saved(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.edit(NUMBER, true, "New title".into(), window, cx);
+            let open = |view: &PrView, cx: &App| editor_text(view, NUMBER, true, cx).is_some();
+            view.finish(8, vec![PrAction::SetTitle("New title".into())], None, cx);
+            assert!(open(view, cx), "another pull request");
+            view.finish(
+                NUMBER,
+                vec![PrAction::SetBody("New title".into())],
+                None,
+                cx,
+            );
+            assert!(open(view, cx), "another field");
+            set_editor(view, true, "New title, more", window, cx);
+            view.finish(
+                NUMBER,
+                vec![PrAction::SetTitle("New title".into())],
+                None,
+                cx,
+            );
+            assert!(open(view, cx), "changed since it was sent");
+            let sent = PrAction::SetTitle("New title, more".into());
+            view.finish(NUMBER, vec![sent], None, cx);
+            assert!(!open(view, cx));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_the_merge_button_never_updates_the_branch(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let seen = events(&view, cx);
+    let mut conflicting = detail(NUMBER, "a");
+    conflicting.mergeable = Mergeability::Conflicting;
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.set_ship(Some((false, "".into())), cx));
+        deliver_own(&view, detail(NUMBER, "a"), app);
+        window.render_frame(app);
+        window.click("pr-merge", app);
+        assert!(view.read(app).confirm.any());
+        deliver_own(&view, conflicting.clone(), app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+        // The second press of a merge, landing on the new button.
+        window.click("pr-resolve-conflicts", app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+    });
+    assert!(seen.borrow().is_empty());
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-resolve-conflicts", app);
+        window.render_frame(app);
+        assert!(view.read(app).confirm.any());
+    });
+    assert!(seen.borrow().is_empty());
+    update(window, cx, |window, app| {
+        window.click("pr-resolve-conflicts", app);
+    });
+    assert!(matches!(seen.borrow()[..], [PrViewEvent::UpdateBranch]));
+}
+
+#[gpui_kit::test]
+fn a_ready_button_takes_two_presses_and_none_right_after_a_change(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let mut draft = detail(NUMBER, "a");
+    draft.state = PrState::Draft;
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        deliver(&view, loaded(Load::Ready(draft.clone()), None), app);
+        window.render_frame(app);
+        window.click("pr-ready", app);
+        assert!(view.read(app).pending.is_none());
+    });
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-ready", app);
+        window.render_frame(app);
+        assert!(view.read(app).pending.is_none());
+        window.click("pr-ready", app);
+        assert!(view.read(app).pending.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_close_never_reopens(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let mut closed = detail(NUMBER, "a");
+    closed.state = PrState::Closed;
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let input = view.composer(NUMBER, window, cx);
+            input.update(cx, |state, cx| state.set_value("Bye", window, cx));
+            view.reading.composer_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+        window.click("pr-comment-close", app);
+        assert!(view.read(app).confirm.any());
+        // Someone else closed it before the second press.
+        deliver(&view, loaded(Load::Ready(closed.clone()), None), app);
+        window.render_frame(app);
+        window.click("pr-comment-reopen", app);
+        assert!(view.read(app).pending.is_none());
+        assert!(!view.read(app).confirm.any());
+    });
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-comment-reopen", app);
+        assert!(view.read(app).pending.is_none());
+        view.update(app, |view, cx| {
+            view.confirm.disarm();
+            view.reading.composer_open = false;
+            view.reading.menu_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-menu-reopen", app);
+        window.render_frame(app);
+        assert!(view.read(app).pending.is_none());
+        window.click("pr-menu-reopen", app);
+        assert!(matches!(
+            view.read(app).pending,
+            Some((NUMBER, PrAction::Reopen))
+        ));
+    });
+}
+
+/// Presses `aimed`, refreshes to `now`, then presses `hit`, which took its place.
+fn press_through_a_refresh(
+    cx: &mut TestAppContext,
+    was: PrDetail,
+    aimed: &'static str,
+    now: PrDetail,
+    hit: &'static str,
+) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(was), None), app);
+        view.update(app, |view, cx| {
+            view.reading.menu_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click(aimed, app);
+        assert!(view.read(app).confirm.any());
+        deliver(&view, loaded(Load::Ready(now), None), app);
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_none());
+    });
+    // Once the refresh has settled the row works, with two presses of its own.
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.disarm(cx));
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_none());
+        window.render_frame(app);
+        window.click(hit, app);
+        assert!(view.read(app).pending.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_auto_merge_never_changes_the_draft_state(cx: &mut TestAppContext) {
+    let mut draft = detail(NUMBER, "a");
+    draft.state = PrState::Draft;
+    draft.can_auto_merge = true;
+    let ready = detail(NUMBER, "a");
+    press_through_a_refresh(cx, draft, "pr-menu-auto-on", ready, "pr-menu-draft");
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_auto_merge_never_disables_it(cx: &mut TestAppContext) {
+    let mut draft = detail(NUMBER, "a");
+    draft.state = PrState::Draft;
+    draft.can_auto_merge = true;
+    let mut armed = draft.clone();
+    armed.auto_merge = Some(MergeMethod::Squash);
+    press_through_a_refresh(cx, draft, "pr-menu-auto-on", armed, "pr-menu-auto-off");
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_a_resolved_conversation_never_resolves_the_next(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let thread = |id: &str, resolved| PrThread {
+        id: id.into(),
+        path: "src/a.rs".into(),
+        line: Some(3),
+        old_side: false,
+        resolved,
+        outdated: false,
+        notes: vec![PrNote {
+            id: format!("note-{id}"),
+            author: "ana".into(),
+            is_bot: false,
+            trusted: true,
+            body: "Rename this".into(),
+            url: String::new(),
+            at: "2026-01-02T00:00:00Z".into(),
+        }],
+    };
+    let activity = |first| {
+        Load::Ready(PrActivity {
+            threads: vec![thread("A", first), thread("B", false)],
+            ..Default::default()
+        })
+    };
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        // Someone else resolves the first one: its card folds and the second moves up.
+        for first in [false, true] {
+            view.update(app, |view, cx| view.show_activity(activity(first), cx));
+        }
+        window.render_frame(app);
+        window.click("pr-resolve-B", app);
+        assert!(view.read(app).pending.is_none());
+    });
+    // The read of its own that this view started fails: show the conversations again.
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.show_activity(activity(true), cx));
+    });
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        // Reading the same again moves nothing.
+        view.update(app, |view, cx| view.show_activity(activity(true), cx));
+        window.render_frame(app);
+        window.click("pr-resolve-B", app);
+        assert!(matches!(
+            &view.read(app).pending,
+            Some((NUMBER, PrAction::ResolveThread { id, resolved: true })) if id == "B"
+        ));
+    });
+}
+
+#[gpui_kit::test]
+fn draft_and_ready_never_trade_places_under_a_press(cx: &mut TestAppContext) {
+    let mut open = detail(NUMBER, "a");
+    open.mergeable = Mergeability::Conflicting;
+    let mut draft = open.clone();
+    draft.state = PrState::Draft;
+    press_through_a_refresh(cx, open, "pr-menu-draft", draft, "pr-menu-ready");
+}
+
+#[gpui_kit::test]
+fn updating_a_branch_that_is_behind_takes_two_presses(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let seen = events(&view, cx);
+    let mut behind = detail(NUMBER, "a");
+    behind.behind_base = true;
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.set_ship(Some((false, "".into())), cx));
+        deliver_own(&view, behind.clone(), app);
+        window.render_frame(app);
+        window.click("pr-behind-button", app);
+        window.render_frame(app);
+        window.click("pr-update", app);
+        window.render_frame(app);
+    });
+    assert!(seen.borrow().is_empty());
+    update(window, cx, |window, app| {
+        window.click("pr-update", app);
+    });
+    assert!(matches!(seen.borrow()[..], [PrViewEvent::UpdateBranch]));
+}
+
+#[gpui_kit::test]
+fn fix_findings_says_when_comments_are_not_in_it(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let seen = events(&view, cx);
+    for (activity, why) in [
+        (Load::Loading, "were still loading"),
+        (Load::Failed("boom".into()), "could not be read"),
+    ] {
+        seen.borrow_mut().clear();
+        update(window, cx, |window, app| {
+            deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+            view.update(app, |view, cx| {
+                view.activity = activity;
+                view.reading.menu_open = true;
+                cx.notify();
+            });
+            window.render_frame(app);
+            window.click("pr-menu-fix", app);
+        });
+        assert!(
+            matches!(&seen.borrow()[..], [PrViewEvent::AddToChat(text)] if text.contains(why)),
+            "{why}: {:?}",
+            seen.borrow()
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn an_answer_about_another_pull_request_stops_the_spinner(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| {
+            view.show(PrTarget::Number(2), cx);
+            view.apply(view.revision, loaded(Load::Ready(detail(1, "a")), None), cx);
+            assert!(!view.loading);
+            assert_eq!(view.shown_number(), None);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_load_never_undoes_a_merge_method_picked_meanwhile(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let mut both = detail(NUMBER, "a");
+    both.merge_methods = vec![MergeMethod::Squash, MergeMethod::Merge];
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(both.clone()), None), app);
+        view.update(app, |view, cx| {
+            view.load(cx);
+            view.pick_method(MergeMethod::Merge, cx);
+            // The load read the preference before the pick.
+            let mut late = loaded(Load::Ready(both.clone()), None);
+            late.pick = Some(MergeMethod::Squash);
+            view.apply(view.revision, late, cx);
+            assert_eq!(view.merge_method(&both), Some(MergeMethod::Merge));
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_timed_out_write_may_have_happened_and_keeps_the_text(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let input = view.composer(NUMBER, window, cx);
+            input.update(cx, |state, cx| state.set_value("Looks good", window, cx));
+            for (action, what) in [
+                (
+                    PrAction::Comment("Looks good".into()),
+                    "may have been posted",
+                ),
+                (
+                    PrAction::Approve { head: "a".into() },
+                    "may have been submitted",
+                ),
+                (
+                    PrAction::Merge {
+                        method: MergeMethod::Squash,
+                        head: "a".into(),
+                    },
+                    "may have been merged",
+                ),
+            ] {
+                view.loading = false;
+                fail(view, action, cx);
+                let (_, is_error, text) = view.status.clone().unwrap();
+                assert!(is_error && text.contains(what), "{text}");
+                // Read again, and nothing sent by itself.
+                assert!(view.loading && view.pending.is_none());
+                assert_eq!(input.read(cx).value(), "Looks good");
+            }
+        });
+    });
+}
+
+#[test]
+fn a_refusal_reads_as_the_sentence_it_is() {
+    let error = tempa_git::Error::InvalidInput("The branch moved.".into());
+    assert_eq!(error_text(error), "The branch moved.");
+    assert_eq!(age("not a time"), "");
+    assert_eq!(age("2020-01-01T00:00:00Z").chars().last(), Some('o'));
+}

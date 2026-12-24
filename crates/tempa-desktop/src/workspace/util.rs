@@ -263,7 +263,7 @@ pub(super) fn upsert(items: &mut Vec<Item>, item: Item) -> usize {
 /// A thread title from the first prompt: its first line, shortened.
 pub(super) fn title_from(text: &str) -> String {
     let text = text.strip_prefix(PLAN_PREFIX).unwrap_or(text);
-    let text = without_attachment_line(text);
+    let text = words_of(text);
     let line = text.lines().next().unwrap_or_default().trim();
     let mut title: String = line.chars().take(48).collect();
     if line.chars().count() > 48 {
@@ -303,6 +303,15 @@ pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {
         StreamingMode::Paragraphs => text.rfind("\n\n").map_or("", |end| &text[..end]),
         StreamingMode::OnFinish => "",
     }
+}
+
+/// What a sent message says: its typed words, or its first comment when it has only files.
+pub(super) fn words_of(sent: &str) -> std::borrow::Cow<'_, str> {
+    let (prompt, mut comments) = crate::review_comment::split_comments(sent);
+    if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {
+        return comments.swap_remove(0).text.into();
+    }
+    without_attachment_line(prompt).into()
 }
 
 /// `text` without a leading line made only of `@path` references, when words
@@ -401,10 +410,11 @@ pub(super) enum SlashCommand {
     Ship,
     Update,
     Continue,
+    UsageLimits,
 }
 
 impl SlashCommand {
-    pub(super) const ALL: [SlashCommand; 28] = [
+    pub(super) const ALL: [SlashCommand; 29] = [
         SlashCommand::Plan,
         SlashCommand::Default,
         SlashCommand::Review,
@@ -433,6 +443,7 @@ impl SlashCommand {
         SlashCommand::Ship,
         SlashCommand::Update,
         SlashCommand::Continue,
+        SlashCommand::UsageLimits,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -465,6 +476,7 @@ impl SlashCommand {
             SlashCommand::Ship => "/ship",
             SlashCommand::Update => "/update",
             SlashCommand::Continue => "/continue",
+            SlashCommand::UsageLimits => "/usage-limits",
         }
     }
 
@@ -478,6 +490,7 @@ impl SlashCommand {
             SlashCommand::Explorer => "Toggle the file explorer",
             SlashCommand::Terminal => "Toggle the terminal",
             SlashCommand::Settings => "Open Settings",
+            SlashCommand::UsageLimits => "Show the current model's usage limits",
             SlashCommand::Fork => "Fork the current thread",
             SlashCommand::Push => "Push the current branch",
             SlashCommand::New => "Start a new chat",
@@ -486,7 +499,7 @@ impl SlashCommand {
             SlashCommand::Clear => "Clear the composer and attachments",
             SlashCommand::Rename => "Rename the open thread",
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
-            SlashCommand::Model => "List models, or switch with /model <name>",
+            SlashCommand::Model => "Pick a model, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
             SlashCommand::Goal => {
                 "Work until the project check passes: /goal <task>, or /goal to stop"
@@ -519,6 +532,17 @@ impl SlashCommand {
         }
     }
 
+    /// Whether the command does nothing useful without text after its name.
+    pub(super) fn needs_text(self) -> bool {
+        matches!(
+            self,
+            SlashCommand::Goal
+                | SlashCommand::Btw
+                | SlashCommand::Multitask
+                | SlashCommand::Remember
+        )
+    }
+
     /// Whether the command reads text after its name.
     pub(super) fn takes_args(self) -> bool {
         matches!(
@@ -539,22 +563,6 @@ impl SlashCommand {
                 | SlashCommand::Ship
         )
     }
-}
-
-/// The commands `text` could still become: one line, starting with `/`, no
-/// space yet.
-pub(super) fn slash_matches(text: &str) -> Vec<SlashCommand> {
-    let typed = text.trim().to_lowercase();
-    if !typed.starts_with('/') || typed.contains(char::is_whitespace) {
-        return Vec::new();
-    }
-    SlashCommand::ALL
-        .into_iter()
-        .filter(|command| {
-            command.name().starts_with(&typed)
-                || (*command == SlashCommand::Btw && "/side".starts_with(&typed))
-        })
-        .collect()
 }
 
 /// The command `text` spells out in full.
@@ -1312,22 +1320,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_menu_matches_by_prefix_on_one_word() {
-        assert_eq!(slash_matches("/").len(), SlashCommand::ALL.len());
-        assert_eq!(slash_matches("/pl"), [SlashCommand::Plan]);
-        assert_eq!(slash_matches("  /PL"), [SlashCommand::Plan]);
-        assert_eq!(
-            slash_matches("/p"),
-            [SlashCommand::Plan, SlashCommand::Push]
-        );
-        assert!(slash_matches("/nope").is_empty());
-        assert!(slash_matches("plan").is_empty());
-        assert!(slash_matches("/plan it").is_empty());
-        assert!(slash_matches("/plan\nmore").is_empty());
-        assert!(slash_matches("").is_empty());
-    }
-
-    #[test]
     fn slash_exact_needs_the_whole_command() {
         assert_eq!(slash_exact("/review"), Some(SlashCommand::Review));
         assert_eq!(slash_exact(" /New "), Some(SlashCommand::New));
@@ -1408,6 +1400,12 @@ mod tests {
         // A real first line that merely starts with a mention stays.
         assert_eq!(title_from("@bob fix this"), "@bob fix this");
         assert_eq!(title_from("@a @b"), "@a @b");
+
+        // Files and a comment, but no words: the comment names the chat.
+        let comment =
+            crate::review_comment::ReviewComment::on_file("a.rs", "one", 1, 1, "Rename").unwrap();
+        let sent = crate::review_comment::with_comments("@a.png".into(), &[comment]);
+        assert_eq!(title_from(&sent), "Rename");
     }
 
     #[test]
@@ -1621,7 +1619,6 @@ mod tests {
             slash_parse("/side why"),
             Some((SlashCommand::Btw, "why".to_string()))
         );
-        assert!(slash_matches("/si").contains(&SlashCommand::Btw));
         assert_eq!(
             slash_parse("/plan  fix the login bug "),
             Some((SlashCommand::Plan, "fix the login bug".to_string()))

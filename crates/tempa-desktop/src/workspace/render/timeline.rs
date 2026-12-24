@@ -215,6 +215,7 @@ impl Workspace {
         } else {
             (None, Some(actions))
         };
+        let (prompt, comments) = crate::review_comment::split_comments(&item.text);
         let bubble = div()
             .id(element_id("prompt"))
             .test_support()
@@ -227,7 +228,8 @@ impl Workspace {
             .text_sm()
             .line_height(relative(1.6))
             .children(self.render_sent_reply(item, open, cx))
-            .child(item.text.clone())
+            .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
+            .children(review_comments::sent_comments(&item.id, comments, cx))
             .children(self.render_sent_attachments(item, open, cx))
             .children(beside.map(|actions| {
                 div()

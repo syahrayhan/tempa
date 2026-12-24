@@ -64,11 +64,6 @@ impl Workspace {
         if self.holding_send() {
             return;
         }
-        // Enter while an `@` word is being typed picks the top file.
-        if let Some(matches) = self.mention_matches(cx) {
-            self.accept_mention(&matches[0], window, cx);
-            return;
-        }
         let text = self.composer.read(cx).value().trim().to_string();
         // Commands work whether or not the menu is shown: the setting only
         // hides the list of suggestions.
@@ -1614,6 +1609,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         match command {
@@ -1681,6 +1677,7 @@ impl Workspace {
             SlashCommand::Explorer => self.toggle_file_explorer(window, cx),
             SlashCommand::Terminal => self.toggle_terminal(window, cx),
             SlashCommand::Settings => self.open_settings(window, cx),
+            SlashCommand::UsageLimits => self.show_usage_limits(window, cx),
             SlashCommand::Fork => self.fork(window, cx),
             SlashCommand::Push => self.push_branch(cx),
             SlashCommand::New => self.new_chat(window, cx),
@@ -1761,25 +1758,17 @@ impl Workspace {
         .detach();
     }
 
-    /// `/model`: lists the choices, or switches to the one `query` names.
+    /// `/model`: opens the picker, or switches to the model `query` names.
     fn slash_model(&mut self, query: &str, cx: &mut Context<Self>) {
         let choices = self.model_choices();
         if query.is_empty() {
-            let current = self.active_model().unwrap_or_default();
-            let names: Vec<&str> = choices.iter().map(|(id, _)| id.as_str()).collect();
-            self.notice = Some(
-                format!(
-                    "Model: {current}. Available: {}. Switch with /model <name>.",
-                    names.join(", ")
-                )
-                .into(),
-            );
+            self.open_model_menu(cx);
         } else if let Some(id) = pick_by_name(&choices, query) {
             self.select_model(id, cx);
             self.remember_pick();
         } else {
             self.notice =
-                Some(format!("No model matches \"{query}\". Type /model to list them.").into());
+                Some(format!("No model matches \"{query}\". Type /model to see them.").into());
         }
     }
 

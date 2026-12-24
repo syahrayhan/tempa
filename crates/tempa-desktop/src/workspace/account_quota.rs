@@ -2,7 +2,7 @@
 use super::*;
 use std::sync::Arc;
 use tempa_acp::{AccountQuotaError, AccountQuotaSnapshot};
-use tempa_engine::ProviderAccount;
+use tempa_engine::{ProviderAccount, UsageProvider};
 use time::OffsetDateTime;
 
 pub(super) struct LiveQuota {
@@ -58,6 +58,10 @@ impl LiveQuota {
             error: None,
             checked_at: None,
         })
+    }
+
+    pub(super) fn provider(&self) -> &str {
+        &self.account.provider_id
     }
 
     pub(super) fn current(&self, choice: &AgentChoice) -> bool {
@@ -135,6 +139,7 @@ impl Workspace {
         let live = self.active_live()?;
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
+            || !self.quota_allowed(&choice.provider)
             || !live.connection.can_read_account_quota()
             || live.native.is_none()
         {
@@ -176,6 +181,7 @@ impl Workspace {
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
             || !binding.expanded
+            || !self.quota_allowed(&choice.provider)
             || !live.connection.can_read_account_quota()
         {
             return None;
@@ -255,7 +261,10 @@ impl Workspace {
         let Some(binding) = live.quota.as_mut() else {
             return;
         };
-        if !self.agents.iter().any(|choice| binding.current(choice))
+        let allowed = UsageProvider::from_id(&binding.account.provider_id)
+            .is_none_or(|p| self.settings.usage.allowed(p));
+        if !allowed
+            || !self.agents.iter().any(|choice| binding.current(choice))
             || binding.loading
             || live.native.is_none()
             || !live.connection.can_read_account_quota()
@@ -423,6 +432,21 @@ while IFS= read -r more; do exit 1; done"#;
             if window.try_find("details-card").is_none() {
                 window.click("toggle-details", app);
             }
+            window.render_frame(app);
+            // Not asked yet: no button, and a refresh sends nothing.
+            assert!(window.try_find("live-account-quota").is_none());
+            owner.update(app, |w, cx| {
+                let key = w.live.keys().next().unwrap().clone();
+                w.refresh_bound_quota(key, false, cx);
+                assert!(!w.live.values().any(|l| l.quota.as_ref().unwrap().loading));
+                w.engine
+                    .update_usage_settings(|usage| {
+                        usage.access.insert("claude-code".into(), true);
+                    })
+                    .unwrap();
+                w.sync_usage_access(cx).unwrap();
+            });
+            window.render_frame(app);
             window.click("live-account-quota", app);
         })
         .unwrap();

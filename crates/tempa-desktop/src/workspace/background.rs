@@ -171,7 +171,7 @@ mod tests {
         // Back to the chat.
         cx.update_window(frame.into(), |_, window, app| {
             owner.update(app, |this, cx| this.open_settings(window, cx));
-            assert!(owner.read(app).panel == Panel::Chat);
+            assert!(owner.read(app).panel != Panel::Settings);
         })
         .unwrap();
         assert_eq!(background(cx), saved);

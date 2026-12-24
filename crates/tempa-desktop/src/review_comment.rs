@@ -297,7 +297,8 @@ impl ReviewComment {
         format!("{name} {}", self.range_label)
     }
 
-    fn block(&self) -> String {
+    /// The quoted lines as a fenced block, longer than any fence inside it.
+    pub(crate) fn fenced_quote(&self) -> String {
         let longest = self
             .quote
             .split(|c| c != '`')
@@ -305,6 +306,10 @@ impl ReviewComment {
             .max()
             .unwrap_or(0);
         let fence = "`".repeat(3.max(longest + 1));
+        format!("{fence}{}\n{}\n{fence}", self.fence_language, self.quote)
+    }
+
+    fn block(&self) -> String {
         let repository = self
             .repository
             .as_ref()
@@ -312,8 +317,7 @@ impl ReviewComment {
             .unwrap_or_default();
         format!(
             "<review_comment sectionId=\"{}\" sectionTitle=\"{}\"{repository} filePath=\"{}\" \
-             startIndex=\"{}\" endIndex=\"{}\" rangeLabel=\"{}\">\n{}\n{fence}{}\n{}\n{fence}\n\
-             </review_comment>",
+             startIndex=\"{}\" endIndex=\"{}\" rangeLabel=\"{}\">\n{}\n{}\n</review_comment>",
             attribute(&self.section_id),
             attribute(&self.section_title),
             attribute(&self.path),
@@ -321,11 +325,47 @@ impl ReviewComment {
             self.end_index,
             attribute(&self.range_label),
             self.text,
-            self.fence_language,
-            self.quote,
+            self.fenced_quote(),
         )
     }
+
+    /// Reads what [`Self::block`] wrote, and nothing else. The side of a diff comment is not in
+    /// it, so the diff does not show the comment again.
+    fn from_block(block: &str) -> Option<Self> {
+        let inner = block
+            .strip_prefix("<review_comment ")?
+            .strip_suffix("\n</review_comment>")?;
+        let (head, body) = inner.split_once(">\n")?;
+        let value = |name: &str| {
+            let (_, value) = head.split_once(&format!("{name}=\""))?;
+            Some(plain(value.split_once('"')?.0))
+        };
+        let fence = &body[body.trim_end_matches('`').len()..];
+        let excerpt = body.strip_suffix(fence)?.strip_suffix('\n')?;
+        let (text, quoted) = excerpt.rsplit_once(&format!("\n{fence}"))?;
+        let (fence_language, quote) = quoted.split_once('\n')?;
+        let end_index = value("endIndex")?.parse().ok()?;
+        let comment = Self {
+            id: next_id(),
+            section_id: value("sectionId")?,
+            section_title: value("sectionTitle")?,
+            repository: value("repository"),
+            path: value("filePath")?,
+            side: None,
+            last_line: end_index + 1,
+            start_index: value("startIndex")?.parse().ok()?,
+            end_index,
+            range_label: value("rangeLabel")?,
+            fence_language: fence_language.to_string(),
+            quote: quote.to_string(),
+            text: text.to_string(),
+        };
+        (comment.block() == block).then_some(comment)
+    }
 }
+
+const OPENING: &str = "<review_comment ";
+const CLOSING: &str = "</review_comment>";
 
 fn file_quote(lines: &[&str]) -> String {
     lines
@@ -349,6 +389,65 @@ pub(crate) fn with_comments(prompt: String, comments: &[ReviewComment]) -> Strin
         "" => blocks,
         prompt => format!("{prompt}\n\n{blocks}"),
     }
+}
+
+/// Takes a sent message apart again: what was typed, and the comments [`with_comments`] put
+/// behind it. A message that also holds such lines inside a comment stays text: where its
+/// comments end would be a guess.
+pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
+    // shortcut: this runs on every frame, so a longer message stays text. Keep the comments
+    // with the message when that gets in the way.
+    const LONGEST: usize = 256 * 1024;
+    let text = (message, Vec::new());
+    if message.len() > LONGEST || !message.ends_with(CLOSING) {
+        return text;
+    }
+    // Every line that starts (true) or ends (false) a block, wherever it stands.
+    let mut next = 0;
+    let lines: Vec<(usize, bool)> = message
+        .split_inclusive('\n')
+        .filter_map(|line| {
+            let at = next;
+            next += line.len();
+            let line = line.trim_end_matches(['\r', '\n']);
+            let starts = line.starts_with(OPENING)
+                && line.ends_with("\">")
+                && line.contains(" rangeLabel=\"");
+            (starts || line == CLOSING).then_some((at, starts))
+        })
+        .collect();
+    let mut rest = lines.as_slice();
+    let mut prompt = message;
+    let mut comments = Vec::new();
+    while let [before @ .., (from, true), (to, false)] = rest
+        && to + CLOSING.len() == prompt.len()
+    {
+        let apart = *from == 0 || prompt[..*from].ends_with("\n\n");
+        let Some(comment) = ReviewComment::from_block(&prompt[*from..]).filter(|_| apart) else {
+            return text;
+        };
+        comments.push(comment);
+        prompt = prompt[..*from].trim_end();
+        rest = before;
+    }
+    // What is left was typed, whole blocks at most.
+    if !rest
+        .chunks(2)
+        .all(|two| matches!(two, [(_, true), (_, false)]))
+    {
+        return text;
+    }
+    comments.reverse();
+    (prompt, comments)
+}
+
+/// Undoes [`attribute`].
+fn plain(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 fn attribute(value: &str) -> String {
@@ -557,6 +656,77 @@ mod tests {
              filePath=\"src/a.rs\" startIndex=\"1\" endIndex=\"3\" rangeLabel=\"2 to 3\">\n\
              why \"2\"?\n````diff\n@@ -2,1 +2,2 @@\n-two\n+2\n+```\n````\n</review_comment>"
         );
+    }
+
+    #[test]
+    fn a_sent_message_gives_its_comments_back() {
+        let tricky = ReviewComment::on_file(
+            "src/a & \"b\".md",
+            "```\n\n<review_comment sectionId=\"x\">\n````\nend",
+            1,
+            5,
+            "One\n\n```\nfence\n```\n\n<review_comment sectionId=\"mine\">",
+        )
+        .unwrap();
+        let mut other = ReviewComment::on_file("b.rs", "one\ntwo", 2, 2, "Rename").unwrap();
+        other.repository = Some("web".into());
+        let sent = with_comments("Look\n\nhere".into(), &[tricky.clone(), other.clone()]);
+        let (prompt, comments) = split_comments(&sent);
+        assert_eq!(prompt, "Look\n\nhere");
+        assert_eq!(comments.len(), 2);
+        for (back, was) in comments.iter().zip([tricky, other]) {
+            let same = ReviewComment { id: back.id, ..was };
+            assert_eq!(*back, same);
+        }
+        assert_eq!(
+            split_comments(&with_comments(String::new(), &comments)).0,
+            ""
+        );
+
+        // Words behind a pasted block: only the comment that was added is one.
+        let pasted = with_comments("Look".into(), &comments[1..]);
+        let sent = with_comments(format!("{pasted}\n\nThis one"), &comments[1..]);
+        let (prompt, back) = split_comments(&sent);
+        assert_eq!((prompt, back.len()), (&*format!("{pasted}\n\nThis one"), 1));
+
+        // Lines of blocks inside a comment or a cut-off block: it stays text.
+        let opening = pasted.lines().nth(2).unwrap();
+        assert!(opening.starts_with(OPENING));
+        let on = |path: &str, quote: &str, text: &str| {
+            ReviewComment::on_file(path, quote, 1, 1, text).unwrap()
+        };
+        let (closes, opens) = (on("a.md", CLOSING, "a"), on("z.md", opening, "z"));
+        let (says, plain) = (on("t.md", "q", &format!("t\n{opening}\nt")), &comments[1]);
+        let whole = on("b.md", "quote", &pasted);
+        let cut = format!("Look\n\n{opening}\nInner");
+        for (prompt, list) in [
+            ("Look", vec![&closes, plain]),
+            ("Look", vec![plain, &closes]),
+            ("Look", vec![&opens, plain]),
+            ("Look", vec![&closes, &opens]),
+            ("Look", vec![&opens, &closes]),
+            ("Look", vec![&closes, plain, &opens]),
+            ("Look", vec![&closes, &says]),
+            ("Look", vec![&says, &closes]),
+            ("Look", vec![&whole]),
+            (cut.as_str(), vec![plain]),
+            (cut.as_str(), vec![&closes]),
+        ] {
+            let list: Vec<_> = list.into_iter().cloned().collect();
+            let sent = with_comments(prompt.into(), &list);
+            assert_eq!(split_comments(&sent), (sent.as_str(), Vec::new()), "{sent}");
+        }
+
+        // Not what Tempa writes: it stays text.
+        let one = with_comments("Look".into(), &comments[1..]);
+        for text in [
+            "plain",
+            "</review_comment>",
+            "a <review_comment sectionId=\"x\">\nb\n</review_comment>",
+            &one.replace("endIndex=\"1\"", "endIndex=\"one\""),
+        ] {
+            assert_eq!(split_comments(text), (text, Vec::new()));
+        }
     }
 
     #[test]

@@ -29,10 +29,9 @@ impl Workspace {
     }
 
     pub(super) fn send_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A command or a file pick is not a message to move on from.
+        // A command is not a message to move on from.
         let text = self.composer.read(cx).value().trim().to_string();
-        if self.mention_matches(cx).is_some()
-            || tempa_engine::match_workflow(&self.settings.workflows, &text).is_some()
+        if tempa_engine::match_workflow(&self.settings.workflows, &text).is_some()
             || slash_parse(&text).is_some()
         {
             self.submit(window, cx);

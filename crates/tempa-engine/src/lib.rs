@@ -39,6 +39,7 @@ mod ci_fix;
 mod compare;
 mod conflicts;
 mod demo;
+mod devices;
 pub mod diagnostics;
 mod discover;
 mod engine;
@@ -55,6 +56,8 @@ mod memory;
 mod merged;
 mod multitask;
 mod permission_rules;
+mod pr_prefs;
+mod pr_prompts;
 mod preview;
 mod project_defaults;
 mod project_meta;
@@ -87,11 +90,18 @@ mod theme_vscode;
 mod threads;
 mod tour;
 mod turn;
+mod usage;
 mod workspace_folder;
 mod worktree_setup;
 
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use pr_prefs::choose_merge_method;
+pub use pr_prompts::{
+    PrRef, ReviewComments, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt,
+    fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
+    resolve_conflicts_prompt,
+};
 pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
@@ -114,6 +124,10 @@ pub use compare::{
     MIN_COMPARE_AGENTS,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
+pub use devices::{
+    AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
+    HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
+};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
@@ -137,7 +151,7 @@ pub use preview::{
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
-pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
+pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
@@ -191,3 +205,9 @@ pub use worktree_setup::{
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use tempa_store::history_backup;
+pub use usage::{
+    CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
+    Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,
+    UsageData, UsageProvider, UsageRange, UsageReport, UsageScan, UsageSettings, UsageSource,
+    UsageTotals, format_percent, format_tokens, format_usd, usage_report,
+};
