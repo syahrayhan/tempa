@@ -282,7 +282,7 @@ pub fn pr_activity(dir: &Path, repository: &RepoId, number: u64) -> Result<PrAct
             let api = |path: &str| read("glab", &["api", "--hostname", domain, path]);
             let base = format!(
                 "projects/{}/merge_requests/{number}",
-                encode(&repository.path, false)
+                encode(&repository.path)
             );
             let mr = parse_json(&api(&base)?)?;
             let (url, head) = (opt_str(&mr, "web_url"), opt_str(&mr, "sha"));

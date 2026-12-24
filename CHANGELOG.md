@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
 - Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
+- Pull request panel: one column with one main action and a `⋯` menu. Edit the title and description, resolve review threads, comment, approve, change the draft state, revert, and add findings to the chat.
+- Merging, approving, marking ready, closing, reverting and updating a branch ask for a second press. Merging and approving apply only to the commit that is shown. A branch is deleted only if it still ends at the commit that was checked.
+- Text typed in the pull request panel is kept while it is sent and after a failure, and closing the window warns about it.
 - The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
 - System, Light and Dark appearance, with a separate theme for light and dark, and new palettes: Orchid, Grove, Ocean, Ember and Iris.
 - Theme cards, a theme editor, import of T3 Code and VS Code themes, and JSON export. Custom themes and appearance modes are in the command palette too.
