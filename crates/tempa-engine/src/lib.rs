@@ -143,10 +143,13 @@ pub use spec::{
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::{SavedComposerDraft, SearchHit};
-pub use theme_color::{ThemeColors, default_theme_colors, normalize_color};
+pub use theme_color::{
+    ThemeColors, default_theme_colors, normalize_color, update_theme_color, vivid_theme_colors,
+};
 pub use theme_file::{
     BACKGROUND_MAX_BYTES, CustomTheme, ImportedTheme, SyntaxStyle, TEMPA_THEME_ROLES,
-    THEME_FILE_MAX_BYTES, ThemeSyntax, parse_theme_import, theme_id_from_name, unique_theme_name,
+    THEME_FILE_MAX_BYTES, ThemeSyntax, parse_theme_import, read_theme_file, theme_id_from_name,
+    unique_theme_name,
 };
 pub use theme_palettes::{
     EMBER_DARK, EMBER_LIGHT, GROVE_DARK, GROVE_LIGHT, IRIS_DARK, IRIS_LIGHT, OCEAN_DARK,

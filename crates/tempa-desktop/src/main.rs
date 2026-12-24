@@ -114,6 +114,9 @@ fn main() {
     engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
     let mut settings = engine.settings().unwrap_or_default();
     tempa_desktop::theme::adopt_single_mode(&mut settings);
+    if let Err(error) = tempa_desktop::theme::migrate_custom_colors(&engine, &mut settings) {
+        log::warn!("moving the custom colours into a theme failed: {error}");
+    }
     // Start the login shell now so the first agent spawn does not wait for it.
     std::thread::spawn(|| {
         tempa_acp::login_path();
@@ -152,7 +155,6 @@ fn main() {
         let themes = engine.custom_themes().unwrap_or_default();
         tempa_desktop::theme::apply_settings(&settings, &themes, mode, None, cx);
         tempa_desktop::theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
-        tempa_desktop::theme::apply_custom_colors(&settings.custom_theme_colors, cx);
         open_main_window(engine, data_dir, cx);
     });
 }

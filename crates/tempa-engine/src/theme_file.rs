@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::theme_color::{ThemeColors, default_theme_colors, normalize_color, vivid_colors};
+use crate::theme_color::{ThemeColors, default_theme_colors, normalize_color, vivid_theme_colors};
 use crate::theme_palettes::THEME_COLOR_ROLES;
 use crate::{Engine, Error, Result};
 
@@ -144,6 +144,19 @@ pub struct ImportedTheme {
     pub warning: Option<&'static str>,
 }
 
+/// The text of a picked theme file, read no further than the size cap.
+pub fn read_theme_file(path: &Path) -> std::result::Result<String, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            // One byte past the cap, so `parse_theme_import` can tell.
+            file.take(THEME_FILE_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| format!("Couldn't read that file: {error}."))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Reads a T3 Code theme file or a VS Code theme (JSON with comments).
 pub fn parse_theme_import(source: &str) -> std::result::Result<ImportedTheme, String> {
     if source.len() > THEME_FILE_MAX_BYTES {
@@ -210,7 +223,7 @@ fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
                         "The theme's \"{label}\" must be a literal CSS color."
                     ))
             };
-            vivid_colors(dark, &seed("canvas", canvas)?, &seed("accent", accent)?)
+            vivid_theme_colors(dark, &seed("canvas", canvas)?, &seed("accent", accent)?)
         }
         _ => default_theme_colors(dark),
     };

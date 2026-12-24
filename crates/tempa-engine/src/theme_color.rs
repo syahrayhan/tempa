@@ -397,7 +397,7 @@ fn status_colors(colors: &mut ThemeColors, canvas: Rgb) {
 
 /// A whole palette from a background and an accent, as T3's
 /// `createVividThemeColors` builds it.
-pub(crate) fn vivid_colors(dark_base: bool, background: &str, accent_value: &str) -> ThemeColors {
+pub fn vivid_theme_colors(dark_base: bool, background: &str, accent_value: &str) -> ThemeColors {
     let mut colors = default_theme_colors(dark_base);
     let canvas_rgb = rgb_of(
         background,
@@ -543,6 +543,130 @@ pub(crate) fn vivid_colors(dark_base: bool, background: &str, accent_value: &str
     colors
 }
 
+/// Sets `role` to `value` and recolours the roles that follow it, so text on a
+/// surface stays readable. Ports T3 Code's `updateThemeColorFamily`.
+pub fn update_theme_color(colors: &mut ThemeColors, dark: bool, role: &str, value: &str) {
+    let Some((parsed, alpha)) = parse(value) else {
+        return;
+    };
+    let chosen = oklch_to_rgb(parsed);
+    let value = with_alpha(chosen, alpha);
+    let fallback = if dark {
+        rgb8(24, 15, 27)
+    } else {
+        rgb8(250, 245, 250)
+    };
+    let of = |colors: &ThemeColors, role: &str, fallback: Rgb| {
+        colors.get(role).map_or(fallback, |v| rgb_of(v, fallback))
+    };
+    let canvas = of(colors, "canvas", fallback);
+    let accent = of(colors, "accent", rgb8(168, 67, 112));
+    let sidebar = of(colors, "sidebar", canvas);
+    // The chosen colour as it looks over `base`.
+    let over = |base: Rgb| mix(base, chosen, alpha);
+    let on_canvas = over(canvas);
+    let text_on = |surface: Rgb| hex(readable_foreground(surface));
+    let tone_on = |surface: Rgb| readable_on(&hex(chosen), surface, 4.6);
+    let mut set = |role: &str, value: String| {
+        colors.insert(role.to_owned(), value);
+    };
+    let same: &[&str] = match role {
+        "canvas" => &["canvas", "chrome", "toolbar"],
+        "text" => &["text", "toolbarForeground", "toolbarControlForeground"],
+        "mutedForeground" => &[
+            "textMuted",
+            "mutedForeground",
+            "placeholder",
+            "secondaryLabel",
+            "iconMuted",
+            "sidebarMutedForeground",
+        ],
+        "border" => &["border", "toolbarBorder", "sidebarBorder"],
+        "secondary" => &["secondary", "muted", "toolbarControl"],
+        "accentSurface" => &["accentSurface", "toolbarControlHover"],
+        "accent" => &["accent", "focus", "update", "terminalCursor"],
+        "sidebarRowSelected" => &["sidebarRowSelected"],
+        _ => &[],
+    };
+    for &follower in same {
+        set(follower, value.clone());
+    }
+    match role {
+        "secondary" => set("secondaryForeground", text_on(on_canvas)),
+        "accentSurface" => set("accentSurfaceForeground", text_on(on_canvas)),
+        "accent" => {
+            let update = mix(canvas, on_canvas, if is_dark(canvas) { 0.32 } else { 0.16 });
+            set("accentForeground", text_on(on_canvas));
+            set("updateForeground", tone_on(update));
+            set("updateSurface", hex(update));
+        }
+        "messageAction" => {
+            let foreground = readable_foreground(on_canvas);
+            // The hover moves away from the text colour: a light label darkens it.
+            let away = if foreground == LIGHT_FOREGROUND || foreground == WHITE {
+                BLACK
+            } else {
+                WHITE
+            };
+            set(role, value);
+            set("messageActionForeground", hex(foreground));
+            set(
+                "messageActionHover",
+                with_alpha(mix(chosen, away, 0.12), alpha),
+            );
+        }
+        "messageSurface" => {
+            set(role, value);
+            set("messageForeground", text_on(on_canvas));
+        }
+        "searchMatchBackground" => {
+            set(role, hex(on_canvas));
+            set("searchMatchForeground", text_on(on_canvas));
+        }
+        "searchMatchActiveBackground" => {
+            set(role, hex(on_canvas));
+            set("searchMatchActiveForeground", text_on(on_canvas));
+        }
+        "codeBackground" => {
+            set(role, value);
+            set("codeForeground", text_on(on_canvas));
+        }
+        "sidebar" => {
+            set(role, value);
+            set("sidebarForeground", text_on(on_canvas));
+        }
+        "sidebarRowSelected" => {
+            let selected = over(sidebar);
+            set("sidebarRowHover", hex(mix(sidebar, selected, 0.5)));
+            set("sidebarRowActive", hex(mix(sidebar, selected, 0.8)));
+        }
+        "terminalBackground" => {
+            let foreground = readable_foreground(on_canvas);
+            let night = is_dark(on_canvas);
+            set(role, value);
+            set("terminalForeground", hex(foreground));
+            set(
+                "terminalSelection",
+                hex(mix(on_canvas, accent, if night { 0.35 } else { 0.18 })),
+            );
+            let bar = |amount| hex(mix(on_canvas, foreground, amount));
+            set("terminalScrollbar", bar(if night { 0.42 } else { 0.22 }));
+            set(
+                "terminalScrollbarHover",
+                bar(if night { 0.55 } else { 0.32 }),
+            );
+        }
+        "error" | "warning" => {
+            let surface = mix(canvas, on_canvas, if is_dark(canvas) { 0.16 } else { 0.08 });
+            set(&format!("{role}Foreground"), tone_on(surface));
+            set(&format!("{role}Surface"), hex(surface));
+            set(role, value);
+        }
+        _ if same.is_empty() => set(role, value),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,7 +704,7 @@ mod tests {
     fn vivid_palette_reads_on_its_surfaces() {
         for (dark, canvas, accent) in [(true, "#002b36", "#268bd2"), (false, "#ffffff", "#c2410c")]
         {
-            let colors = vivid_colors(dark, canvas, accent);
+            let colors = vivid_theme_colors(dark, canvas, accent);
             let ratio =
                 |a: &str, b: &str| contrast(rgb_of(&colors[a], BLACK), rgb_of(&colors[b], BLACK));
             assert_eq!(colors.len(), default_theme_colors(dark).len());
@@ -588,5 +712,37 @@ mod tests {
             assert!(ratio("sidebarForeground", "sidebar") >= 4.5);
             assert!(ratio("messageForeground", "messageSurface") >= 4.5);
         }
+    }
+
+    #[test]
+    fn picking_a_surface_keeps_its_text_readable() {
+        let mut colors = default_theme_colors(true);
+        for role in [
+            "canvas",
+            "accent",
+            "messageAction",
+            "messageSurface",
+            "codeBackground",
+            "sidebar",
+            "terminalBackground",
+        ] {
+            update_theme_color(&mut colors, true, role, "#f5f5f5");
+        }
+        let reads = |a: &str, b: &str| {
+            contrast(rgb_of(&colors[a], BLACK), rgb_of(&colors[b], BLACK)) >= 4.5
+        };
+        assert_eq!(colors["chrome"], "#f5f5f5");
+        assert_eq!(colors["focus"], "#f5f5f5");
+        assert!(reads("accent", "accentForeground"));
+        assert!(reads("messageAction", "messageActionForeground"));
+        assert!(reads("messageSurface", "messageForeground"));
+        assert!(reads("codeBackground", "codeForeground"));
+        assert!(reads("sidebar", "sidebarForeground"));
+        assert!(reads("terminalBackground", "terminalForeground"));
+        update_theme_color(&mut colors, true, "diffAdded", "#00ff0080");
+        assert_eq!(colors["diffAdded"], "#00ff0080");
+        let before = colors.clone();
+        update_theme_color(&mut colors, true, "canvas", "not a colour");
+        assert_eq!(colors, before);
     }
 }

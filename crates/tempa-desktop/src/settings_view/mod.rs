@@ -7,6 +7,7 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod appearance;
 mod diagnostics;
 mod keyboard;
 mod navigation;
@@ -103,9 +104,7 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Composer, agent defaults, and notifications. Changes save as you go.",
-            Self::Appearance => {
-                "Preview themes and sizing immediately. Use Apply to save custom colors."
-            }
+            Self::Appearance => "Themes and sizing apply immediately.",
             Self::Providers => {
                 "Connect an agent, manage accounts, or find a provider in the ACP Registry."
             }
@@ -368,19 +367,6 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// `#RRGGBB` text for a valid hex field: blank stays blank, invalid is `None`.
-fn normalize_hex(input: &str) -> Option<String> {
-    let text = input.trim();
-    if text.is_empty() {
-        return Some(String::new());
-    }
-    theme::parse_hex_color(text)?;
-    Some(format!(
-        "#{}",
-        text.strip_prefix('#').unwrap_or(text).to_ascii_uppercase()
-    ))
-}
-
 /// `KEY=VALUE` pairs from comma- or whitespace-separated text. Tokens without
 /// `=` or with an empty key are dropped; only the first `=` splits, so values
 /// may contain `=`.
@@ -471,11 +457,7 @@ pub struct SettingsView {
     registry_search: Entity<InputState>,
     _registry_search_changed: Subscription,
     // Appearance
-    color_background: Entity<InputState>,
-    color_sidebar: Entity<InputState>,
-    color_surface: Entity<InputState>,
-    color_accent: Entity<InputState>,
-    color_text: Entity<InputState>,
+    appearance: appearance::AppearancePanel,
     // Threads
     title_instructions: Entity<InputState>,
     permission_rules: Entity<TextareaState>,
@@ -514,7 +496,6 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_custom_colors: bool,
     show_title_instructions: bool,
     show_permission_rules: bool,
     show_registry: bool,
@@ -627,12 +608,7 @@ impl SettingsView {
                 state.set_value(settings.permission_rules.clone(), window, cx)
             });
         }
-        let colors = settings.custom_theme_colors.clone();
-        let color_background = new_input(window, cx, "#121418", &colors.background);
-        let color_sidebar = new_input(window, cx, "#0D0F12", &colors.sidebar);
-        let color_surface = new_input(window, cx, "#181B22", &colors.surface);
-        let color_accent = new_input(window, cx, "#F0883E", &colors.accent);
-        let color_text = new_input(window, cx, "#F3F5F8", &colors.foreground);
+        let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let mcp_name = new_input(window, cx, "Name", "");
         let mcp_command = new_input(window, cx, "Command (e.g. npx)", "");
         let mcp_args = new_input(window, cx, "Args", "");
@@ -701,11 +677,7 @@ impl SettingsView {
             registry: registry::RegistryState::default(),
             registry_search,
             _registry_search_changed: registry_search_changed,
-            color_background,
-            color_sidebar,
-            color_surface,
-            color_accent,
-            color_text,
+            appearance,
             title_instructions,
             permission_rules,
             mcp_name,
@@ -731,7 +703,6 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_custom_colors: false,
             show_title_instructions: false,
             show_permission_rules: false,
             show_registry: false,
@@ -785,7 +756,6 @@ impl SettingsView {
         self.select_tab(group.tab(), window, cx);
         self.focused_group = Some(group);
         match group {
-            Group::Colors => self.show_custom_colors = true,
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
@@ -1327,14 +1297,6 @@ mod tests {
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
-    }
-
-    #[test]
-    fn hex_fields_normalize_or_reject() {
-        assert_eq!(normalize_hex(""), Some(String::new()));
-        assert_eq!(normalize_hex(" f0883e "), Some("#F0883E".to_owned()));
-        assert_eq!(normalize_hex("#0d0f12"), Some("#0D0F12".to_owned()));
-        assert_eq!(normalize_hex("#xyz"), None);
     }
 
     #[test]

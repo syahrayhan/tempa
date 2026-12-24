@@ -271,7 +271,6 @@ impl SettingsView {
             };
             let custom = self.engine.custom_themes().unwrap_or_default();
             theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
-            theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
             theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
             cx.emit(SettingsEvent::KeybindingsChanged(
                 self.settings.keybindings.clone(),

@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use crate::theme_color::{
     BLACK, Rgb, ThemeColors, WHITE, contrast, hex, hex_channels, is_dark, mix, readable_on, rgb_of,
-    vivid_colors,
+    vivid_theme_colors,
 };
 use crate::theme_file::{CustomTheme, SyntaxStyle, ThemeSyntax, theme_id_from_name};
 use crate::theme_palettes::{STANDARD_DARK, STANDARD_LIGHT};
@@ -285,7 +285,7 @@ pub(crate) fn parse(value: &Value) -> Result<CustomTheme, String> {
         },
         canvas,
     );
-    let derived: ThemeColors = vivid_colors(dark, &canvas_hex, &muted_accent);
+    let derived: ThemeColors = vivid_theme_colors(dark, &canvas_hex, &muted_accent);
     let from = |role: &str| derived.get(role).cloned().unwrap_or_default();
     let or = |base: Rgb, keys: &[&str], role: &str| {
         source.solid_over(base, keys).unwrap_or_else(|| from(role))
