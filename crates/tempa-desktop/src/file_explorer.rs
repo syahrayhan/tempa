@@ -404,6 +404,17 @@ impl FileExplorerView {
         cx.notify();
     }
 
+    /// The tab of `path` was closed: a read still on its way must not bring it back.
+    pub(crate) fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|rel| Path::new(rel) == path)
+        {
+            self.close_file(cx);
+        }
+    }
+
     /// The line the cursor is on in the editor of `rel`, from 0.
     #[cfg(test)]
     pub(crate) fn cursor_line(&self, rel: &str, cx: &App) -> Option<u32> {

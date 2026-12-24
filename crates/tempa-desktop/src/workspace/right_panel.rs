@@ -502,6 +502,11 @@ impl Workspace {
                 (tab, file)
             })
             .collect();
+        if let Some((explorer, _)) = &self.file_explorer {
+            for path in closed.iter().filter_map(|(_, file)| file.as_deref()) {
+                explorer.update(cx, |files, cx| files.forget(path, cx));
+            }
+        }
         // These start afresh, except that `reviews` and `pull_requests` keep
         // the views holding text the user typed.
         for (tab, _) in &closed {

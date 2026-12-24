@@ -188,6 +188,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_tab_closed_while_its_file_is_read_stays_closed(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_file_link("a.txt:2", window, cx));
+                this.close_tab(window, cx);
+                assert_eq!(this.surface(), None);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|app| owner.read(app).surface()), None);
+    }
+
+    #[gpui_kit::test]
     fn a_file_outside_the_folder_opens_read_only(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
