@@ -26,6 +26,9 @@ pub(crate) struct Inner {
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
     pub(crate) settings_writes: Mutex<()>,
+    /// Serialize secret-store changes with the settings that name them. Taken
+    /// before `settings_writes`, never after.
+    pub(crate) secret_writes: Mutex<()>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
@@ -280,6 +283,7 @@ impl Engine {
                 diagnostics: OnceLock::new(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
+                secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 preamble_owed: Mutex::default(),

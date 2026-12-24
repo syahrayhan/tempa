@@ -622,6 +622,7 @@ impl SettingsView {
                         .small()
                         .icon(IconName::Trash)
                         .accessibility_label("Remove agent")
+                        .disabled(self.removing.contains(&remove_id))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_registry_agent(&remove_id, cx)
                         })),

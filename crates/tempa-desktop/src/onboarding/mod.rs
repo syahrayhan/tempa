@@ -316,11 +316,7 @@ impl OnboardingView {
 
     fn change_settings(&mut self, f: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
         // Only the field just changed belongs to this view. Keep concurrent preferences.
-        let result = self.engine.settings().and_then(|mut latest| {
-            f(&mut latest);
-            self.engine.save_settings(&latest)?;
-            Ok(latest)
-        });
+        let result = self.engine.update_settings(f);
         self.publish_settings(result, cx);
     }
 

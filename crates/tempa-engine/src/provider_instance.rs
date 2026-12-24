@@ -32,20 +32,26 @@ impl Engine {
     pub fn set_provider_env(&self, provider: &str, vars: Vec<EnvVar>) -> Result<AppSettings> {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
-        let before = self.settings()?.provider_env.remove(provider);
-        let new = self.store_vars(
-            &scope(provider),
-            VarKind::Env,
-            &before.unwrap_or_default(),
-            vars,
-        )?;
-        let mut old = Vec::new();
+        let _secrets = self.secrets_write();
+        let old = self
+            .settings()?
+            .provider_env
+            .remove(provider)
+            .unwrap_or_default();
+        let new = self.store_vars(&scope(provider), VarKind::Env, &old, vars)?;
         let saved = self.update_settings(|s| {
-            old = s.provider_env.remove(provider).unwrap_or_default();
+            s.provider_env.remove(provider);
             if !new.is_empty() {
                 s.provider_env.insert(provider.to_owned(), new.clone());
             }
-        })?;
+        });
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.drop_secrets(&scope(provider), &new, &old);
+                return Err(error);
+            }
+        };
         self.drop_secrets(&scope(provider), &old, &new);
         self.forget_old_plain_text(&new);
         Ok(saved)
@@ -146,6 +152,16 @@ impl Engine {
         }
     }
 
+    /// Deletes the saved secrets of `provider` but keeps their rows, so it
+    /// won't start until each value is entered again.
+    pub(crate) fn forget_provider_secrets(&self, provider: &str) -> Result<()> {
+        let _secrets = self.secrets_write();
+        if let Some(rows) = self.settings()?.provider_env.get(provider) {
+            self.drop_secrets(&scope(provider), rows, &[]);
+        }
+        Ok(())
+    }
+
     /// Forgets everything set for a provider that was removed.
     pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<()> {
         self.set_provider_env(provider, Vec::new())?;
@@ -169,7 +185,7 @@ mod tests {
             name: name.into(),
             value: value.into(),
             sensitive,
-            keep_saved: false,
+            ..EnvVar::default()
         }
     }
 
@@ -179,6 +195,43 @@ mod tests {
             .into_iter()
             .find(|a| a.id == "codex")
             .expect("codex preset")
+    }
+
+    fn custom(label: &str) -> crate::settings::CustomProviderConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "", "label": label, "program": "agent"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn agents_with_unreadable_names_get_their_own_ids_and_secrets_stay_with_a_program() {
+        let (_dir, engine) = engine();
+        let first = engine
+            .add_custom_provider(custom("\u{65e5}\u{672c}"))
+            .unwrap();
+        let second = engine
+            .add_custom_provider(custom("\u{4e2d}\u{6587}"))
+            .unwrap();
+        assert_eq!(
+            [first.as_str(), second.as_str()],
+            ["custom-acp", "custom-acp-2"]
+        );
+        assert_eq!(engine.custom_providers().unwrap().len(), 2);
+
+        engine
+            .set_provider_env(&first, vec![var("KEY", "sk-first", true)])
+            .unwrap();
+        let mut changed = engine.custom_providers().unwrap().remove(0);
+        engine.upsert_custom_provider(changed.clone()).unwrap();
+        assert_eq!(engine.fake_secret_count(), 1);
+
+        changed.program = "another-program".into();
+        engine.upsert_custom_provider(changed).unwrap();
+        assert_eq!(engine.fake_secret_count(), 0);
+        let rows = engine.settings().unwrap().provider_env[&first].clone();
+        let error = engine.load_vars(&scope(&first), &rows).unwrap_err();
+        assert!(error.to_string().contains("Enter it again"), "{error}");
     }
 
     #[test]

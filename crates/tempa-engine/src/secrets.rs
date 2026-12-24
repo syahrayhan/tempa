@@ -26,6 +26,11 @@ pub struct EnvVar {
     /// Empty in the saved settings when `sensitive`.
     pub value: String,
     pub sensitive: bool,
+    /// Which secret-store entry holds a sensitive value: every write makes a
+    /// new one, so the saved row never points at a value it was not saved
+    /// with. Empty on rows saved before, whose entry is named by the row alone.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stored: String,
     /// Set by the form on a row it shows with a saved, hidden value: the blank
     /// `value` means "keep it". Without this a blank value is refused.
     #[serde(skip)]
@@ -43,6 +48,8 @@ enum Wire {
         value: String,
         #[serde(default)]
         sensitive: bool,
+        #[serde(default)]
+        stored: String,
     },
 }
 
@@ -53,16 +60,19 @@ impl From<Wire> for EnvVar {
                 name,
                 value,
                 sensitive: false,
+                stored: String::new(),
                 keep_saved: false,
             },
             Wire::Var {
                 name,
                 value,
                 sensitive,
+                stored,
             } => Self {
                 name,
                 value,
                 sensitive,
+                stored,
                 keep_saved: false,
             },
         }
@@ -97,10 +107,7 @@ impl Secrets {
                 value.as_bytes(),
             )
             .map_err(|e| e.to_string()),
-            Self::Memory(map) => {
-                lock(map).insert(account.to_owned(), value.to_owned());
-                Ok(())
-            }
+            Self::Memory(map) => fake_set(map, account, value),
         }
     }
 
@@ -143,10 +150,7 @@ impl Secrets {
     fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => Err("sensitive values need the macOS Keychain".to_owned()),
-            Self::Memory(map) => {
-                lock(map).insert(account.to_owned(), value.to_owned());
-                Ok(())
-            }
+            Self::Memory(map) => fake_set(map, account, value),
         }
     }
 
@@ -164,6 +168,19 @@ impl Secrets {
             lock(map).remove(account);
         }
     }
+}
+
+fn fake_set(
+    map: &Mutex<HashMap<String, String>>,
+    account: &str,
+    value: &str,
+) -> std::result::Result<(), String> {
+    #[cfg(test)]
+    if value == tests::FAIL_WRITE {
+        return Err("the fake store refused".to_owned());
+    }
+    lock(map).insert(account.to_owned(), value.to_owned());
+    Ok(())
 }
 
 fn lock(
@@ -217,14 +234,29 @@ fn check(kind: VarKind, vars: &mut [EnvVar]) -> Result<()> {
 }
 
 impl Engine {
-    fn secret_account(&self, scope: &str, name: &str) -> String {
-        format!("{}:{scope}/{name}", self.inner.data_dir.display())
+    fn secret_account(&self, scope: &str, var: &EnvVar) -> String {
+        let dir = self.inner.data_dir.display();
+        match var.stored.as_str() {
+            "" => format!("{dir}:{scope}/{}", var.name),
+            // No name holds `=`, so this can't be another row's entry.
+            stored => format!("{dir}:{scope}/{}={stored}", var.name),
+        }
     }
 
-    /// Checks `vars`, writes the sensitive values to the secret store and
-    /// returns the rows as they may be saved. A sensitive row with an empty
-    /// value and `keep_saved` keeps what was saved for that name before. Call
-    /// [`Engine::drop_secrets`] once the rows are saved.
+    /// Held from writing secrets until the rows naming them are saved and the
+    /// replaced ones deleted.
+    pub(crate) fn secrets_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .secret_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Checks `vars`, writes the sensitive values to new secret-store entries
+    /// and returns the rows as they may be saved. A sensitive row with an empty
+    /// value and `keep_saved` keeps the entry saved for that name before. Then
+    /// call [`Engine::drop_secrets`]: `(old, new)` once the rows are saved,
+    /// `(new, old)` when saving them failed.
     pub(crate) fn store_vars(
         &self,
         scope: &str,
@@ -246,18 +278,30 @@ impl Engine {
                 return Err(Error::Invalid(format!("Enter a value for {}.", var.name)));
             }
         }
-        for var in &mut vars {
+        for ix in 0..vars.len() {
+            let var = &mut vars[ix];
             var.keep_saved = false;
+            var.stored.clear();
             if !var.sensitive {
                 continue;
             }
-            if !var.value.is_empty() {
-                self.inner
-                    .secrets
-                    .set(&self.secret_account(scope, &var.name), &var.value)
-                    .map_err(|e| Error::Invalid(format!("Couldn't save {}: {e}.", var.name)))?;
-                var.value.clear();
+            if var.value.is_empty() {
+                if let Some(saved) = old.iter().find(|o| o.sensitive && o.name == var.name) {
+                    var.stored.clone_from(&saved.stored);
+                }
+                continue;
             }
+            var.stored = uuid::Uuid::now_v7().simple().to_string();
+            let written = self
+                .inner
+                .secrets
+                .set(&self.secret_account(scope, var), &var.value);
+            if let Err(e) = written {
+                let name = var.name.clone();
+                self.drop_secrets(scope, &vars[..ix], old);
+                return Err(Error::Invalid(format!("Couldn't save {name}: {e}.")));
+            }
+            var.value.clear();
         }
         Ok(vars)
     }
@@ -272,14 +316,18 @@ impl Engine {
         }
     }
 
-    /// Removes the secrets of the sensitive rows in `old` that `new` no
-    /// longer has as sensitive rows.
+    /// Removes the secret-store entries of the sensitive rows in `old` that no
+    /// sensitive row in `new` points at.
     pub(crate) fn drop_secrets(&self, scope: &str, old: &[EnvVar], new: &[EnvVar]) {
+        let kept: HashSet<String> = new
+            .iter()
+            .filter(|n| n.sensitive)
+            .map(|n| self.secret_account(scope, n))
+            .collect();
         for var in old.iter().filter(|o| o.sensitive) {
-            if !new.iter().any(|n| n.sensitive && n.name == var.name) {
-                self.inner
-                    .secrets
-                    .delete(&self.secret_account(scope, &var.name));
+            let account = self.secret_account(scope, var);
+            if !kept.contains(&account) {
+                self.inner.secrets.delete(&account);
             }
         }
     }
@@ -295,7 +343,7 @@ impl Engine {
                 let value = self
                     .inner
                     .secrets
-                    .get(&self.secret_account(scope, &var.name))
+                    .get(&self.secret_account(scope, var))
                     .map_err(|e| Error::Invalid(format!("Couldn't read {}: {e}.", var.name)))?
                     .ok_or_else(|| {
                         Error::Invalid(format!(
@@ -306,5 +354,94 @@ impl Engine {
                 Ok((var.name.clone(), value))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A value the fake store refuses to write.
+    pub(crate) const FAIL_WRITE: &str = "fake-store-refuses-this";
+
+    impl Engine {
+        /// How many entries the fake store holds.
+        pub(crate) fn fake_secret_count(&self) -> usize {
+            match &self.inner.secrets {
+                Secrets::Memory(map) => lock(map).len(),
+                Secrets::Keychain => unreachable!("tests use the fake store"),
+            }
+        }
+    }
+
+    fn var(name: &str, value: &str) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            value: value.into(),
+            sensitive: true,
+            ..EnvVar::default()
+        }
+    }
+
+    fn values(engine: &Engine) -> Vec<(String, String)> {
+        let rows = engine.settings().unwrap().provider_env["codex"].clone();
+        engine.load_vars("env/codex", &rows).unwrap()
+    }
+
+    #[test]
+    fn a_save_that_fails_half_way_leaves_the_saved_secrets_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        engine
+            .set_provider_env("codex", vec![var("A", "a1"), var("B", "b1")])
+            .unwrap();
+        let before = values(&engine);
+
+        // The second secret write fails.
+        let rows = vec![var("A", "a2"), var("B", FAIL_WRITE)];
+        assert!(engine.set_provider_env("codex", rows).is_err());
+        assert_eq!(values(&engine), before);
+        assert_eq!(engine.fake_secret_count(), 2);
+
+        // The settings write fails.
+        let mut broken = var("C", crate::settings::FAIL_SETTINGS_WRITE);
+        broken.sensitive = false;
+        let rows = vec![var("A", "a2"), var("B", "b2"), broken];
+        assert!(engine.set_provider_env("codex", rows).is_err());
+        assert_eq!(values(&engine), before);
+        assert_eq!(engine.fake_secret_count(), 2);
+
+        // A save that works leaves only the new entries.
+        engine
+            .set_provider_env("codex", vec![var("A", "a2")])
+            .unwrap();
+        assert_eq!(values(&engine), [("A".to_owned(), "a2".to_owned())]);
+        assert_eq!(engine.fake_secret_count(), 1);
+    }
+
+    #[test]
+    fn a_row_saved_before_entries_were_named_still_reads_and_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut old = var("A", "");
+        let account = engine.secret_account("env/codex", &old);
+        assert!(account.ends_with(":env/codex/A"));
+        engine.inner.secrets.set(&account, "a1").unwrap();
+        engine
+            .update_settings(|s| {
+                s.provider_env.insert("codex".into(), vec![old.clone()]);
+            })
+            .unwrap();
+        assert_eq!(values(&engine), [("A".to_owned(), "a1".to_owned())]);
+
+        old.keep_saved = true;
+        engine.set_provider_env("codex", vec![old.clone()]).unwrap();
+        assert_eq!(values(&engine), [("A".to_owned(), "a1".to_owned())]);
+
+        engine
+            .set_provider_env("codex", vec![var("A", "a2")])
+            .unwrap();
+        assert_eq!(values(&engine), [("A".to_owned(), "a2".to_owned())]);
+        assert_eq!(engine.fake_secret_count(), 1);
     }
 }

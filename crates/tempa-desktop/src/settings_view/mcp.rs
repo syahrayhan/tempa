@@ -445,15 +445,15 @@ impl SettingsView {
                         Switch::new(SharedString::from(format!("mcp-on-{id}")))
                             .accessibility_label(format!("Enable {}", server.name))
                             .checked(server.enabled)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                                 let on = *checked;
-                                this.set(cx, |s| {
-                                    if let Some(m) =
-                                        s.mcp_servers.iter_mut().find(|m| m.id == toggle_id)
-                                    {
-                                        m.enabled = on;
-                                    }
-                                });
+                                let id = toggle_id.clone();
+                                this.change_mcp(
+                                    window,
+                                    cx,
+                                    move |engine| engine.set_mcp_enabled(&id, on),
+                                    |_, _, _| {},
+                                );
                             })),
                     )
                     .child(
@@ -548,7 +548,7 @@ mod tests {
                         name: "Authorization".into(),
                         value: "Bearer typed".into(),
                         sensitive: true,
-                        keep_saved: false,
+                        ..Default::default()
                     }],
                     ..McpServerConfig::default()
                 };

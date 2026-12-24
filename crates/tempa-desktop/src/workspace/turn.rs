@@ -1343,13 +1343,14 @@ impl Workspace {
         let Some(agent) = self.agents.get(self.agent_ix) else {
             return;
         };
-        let mut settings = self.engine.settings().unwrap_or_default();
         // The scope stays the same whether the menu lists one account or several.
-        settings.default_provider_id = Some(agent.provider_scope());
-        settings.default_model_id = self.selected_model.clone();
-        self.settings.default_provider_id = settings.default_provider_id.clone();
-        self.settings.default_model_id = settings.default_model_id.clone();
-        if let Err(error) = self.engine.save_settings(&settings) {
+        let (provider, model) = (Some(agent.provider_scope()), self.selected_model.clone());
+        self.settings.default_provider_id = provider.clone();
+        self.settings.default_model_id = model.clone();
+        if let Err(error) = self.engine.update_settings(|settings| {
+            settings.default_provider_id = provider;
+            settings.default_model_id = model;
+        }) {
             self.fail("Couldn't save the setting", error);
         }
     }
@@ -1404,12 +1405,13 @@ impl Workspace {
     }
 
     pub(super) fn persist_modes(&mut self) {
-        let mut settings = self.engine.settings().unwrap_or_default();
-        settings.runtime_mode = self.runtime_mode;
-        settings.interaction_mode = self.interaction_mode;
-        self.settings.runtime_mode = self.runtime_mode;
-        self.settings.interaction_mode = self.interaction_mode;
-        if let Err(error) = self.engine.save_settings(&settings) {
+        let (runtime, interaction) = (self.runtime_mode, self.interaction_mode);
+        self.settings.runtime_mode = runtime;
+        self.settings.interaction_mode = interaction;
+        if let Err(error) = self.engine.update_settings(|settings| {
+            settings.runtime_mode = runtime;
+            settings.interaction_mode = interaction;
+        }) {
             self.fail("Couldn't save the setting", error);
         }
     }

@@ -83,8 +83,8 @@ pub fn replaced_by<'a>(servers: &'a [McpServerConfig], name: &str) -> Option<&'a
     servers.iter().find(|m| m.name == name)
 }
 
-/// An id no saved server has, readable where the name allows.
-fn new_id(servers: &[McpServerConfig], name: &str) -> String {
+/// An id not in `taken`, readable where the name allows.
+pub(crate) fn new_id(taken: &[&str], prefix: &str, unnamed: &str, name: &str) -> String {
     let slug = name
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -92,12 +92,12 @@ fn new_id(servers: &[McpServerConfig], name: &str) -> String {
         .collect::<Vec<_>>()
         .join("-");
     let base = match slug.as_str() {
-        "" => "mcp-server".to_owned(),
-        slug => format!("mcp-{slug}"),
+        "" => format!("{prefix}-{unnamed}"),
+        slug => format!("{prefix}-{slug}"),
     };
     std::iter::once(base.clone())
         .chain((2..).map(|n| format!("{base}-{n}")))
-        .find(|id| !servers.iter().any(|m| &m.id == id))
+        .find(|id| !taken.contains(&id.as_str()))
         .unwrap_or(base)
 }
 
@@ -207,11 +207,15 @@ impl Engine {
 
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
+        let _secrets = self.secrets_write();
         let servers = self.settings()?.mcp_servers;
         if server.id.is_empty() {
             server.id = match replaced_by(&servers, &server.name) {
                 Some(same) => same.id.clone(),
-                None => new_id(&servers, &server.name),
+                None => {
+                    let taken: Vec<&str> = servers.iter().map(|m| m.id.as_str()).collect();
+                    new_id(&taken, "mcp", "server", &server.name)
+                }
             };
         }
         let old = servers.iter().find(|m| m.id == server.id);
@@ -235,21 +239,51 @@ impl Engine {
         let old_headers = old.map(|m| m.headers.clone()).unwrap_or_default();
         let (env_scope, header_scope) = (env_scope(&server.id), header_scope(&server.id));
         server.env = self.store_vars(&env_scope, VarKind::Env, &old_env, server.env)?;
-        server.headers =
-            self.store_vars(&header_scope, VarKind::Header, &old_headers, server.headers)?;
-        let (new_env, new_headers) = (server.env.clone(), server.headers.clone());
-        let settings = self.update_settings(|s| {
+        let new_env = server.env.clone();
+        let stored = self.store_vars(
+            &header_scope,
+            VarKind::Header,
+            &old_headers,
+            server.headers.clone(),
+        );
+        server.headers = match stored {
+            Ok(headers) => headers,
+            Err(error) => {
+                self.drop_secrets(&env_scope, &new_env, &old_env);
+                return Err(error);
+            }
+        };
+        let new_headers = server.headers.clone();
+        let saved = self.update_settings(|s| {
             s.mcp_servers.retain(|m| m.id != server.id);
             s.mcp_servers.push(server);
-        })?;
+        });
+        let settings = match saved {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.drop_secrets(&env_scope, &new_env, &old_env);
+                self.drop_secrets(&header_scope, &new_headers, &old_headers);
+                return Err(error);
+            }
+        };
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
         self.forget_old_plain_text(&[new_env, new_headers].concat());
         Ok(settings)
     }
 
+    /// Turns one server on or off, leaving the others as they are saved.
+    pub fn set_mcp_enabled(&self, id: &str, on: bool) -> Result<AppSettings> {
+        self.update_settings(|s| {
+            if let Some(server) = s.mcp_servers.iter_mut().find(|m| m.id == id) {
+                server.enabled = on;
+            }
+        })
+    }
+
     /// Removes the server and its saved secrets.
     pub fn remove_mcp_server(&self, id: &str) -> Result<AppSettings> {
+        let _secrets = self.secrets_write();
         let mut old = None;
         let settings = self.update_settings(|s| {
             old = s.mcp_servers.iter().find(|m| m.id == id).cloned();
@@ -338,7 +372,7 @@ mod tests {
             name: name.into(),
             value: value.into(),
             sensitive,
-            keep_saved: false,
+            ..EnvVar::default()
         }
     }
 
@@ -522,6 +556,57 @@ mod tests {
                 "MCP server b was left out: header X-Key has characters that can't be sent once its variables are filled in."
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_server_save_keeps_the_old_secret_and_no_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut run = server("run");
+        run.command = "run".into();
+        run.env = vec![var("A", "old", true)];
+        engine.save_mcp_server(run.clone()).unwrap();
+        let header = |value: &str| var("X", value, true);
+
+        run.env = vec![var("A", "new", true)];
+        run.args = vec![crate::settings::FAIL_SETTINGS_WRITE.into()];
+        assert!(engine.save_mcp_server(run.clone()).is_err());
+        assert_eq!(engine.mcp_launch().servers[0].env[0].1, "old");
+        assert_eq!(engine.fake_secret_count(), 1);
+
+        // A new server's first secret is not left behind either.
+        let mut web = server("web");
+        web.url = "https://example.test/mcp".into();
+        web.headers = vec![
+            header("first"),
+            var("Y", crate::secrets::tests::FAIL_WRITE, true),
+        ];
+        assert!(engine.save_mcp_server(web).is_err());
+        assert_eq!(engine.fake_secret_count(), 1);
+    }
+
+    #[test]
+    fn switching_one_server_does_not_bring_back_a_removed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for id in ["x", "y"] {
+            let mut new = server(id);
+            new.command = "run".into();
+            engine.save_mcp_server(new).unwrap();
+        }
+        let stale = engine.settings().unwrap();
+        engine.remove_mcp_server("x").unwrap();
+        let saved = engine.set_mcp_enabled("y", false).unwrap();
+        assert_eq!(saved.mcp_servers.len(), 1);
+        assert!(!saved.mcp_servers[0].enabled);
+
+        // Nor does saving a whole copy that was read before.
+        let mut edited = stale.clone();
+        edited.font_size += 1;
+        edited.mcp_servers[1].command = "other".into();
+        let merged = crate::settings::merge_settings(&stale, &edited, &saved);
+        assert_eq!(merged.mcp_servers, saved.mcp_servers);
+        assert_eq!(merged.font_size, edited.font_size);
     }
 
     #[test]

@@ -422,6 +422,10 @@ pub struct CustomThemeColors {
     pub foreground: String,
 }
 
+/// Settings holding this text fail to save, to test what a failed save leaves.
+#[cfg(test)]
+pub(crate) const FAIL_SETTINGS_WRITE: &str = "fail-this-settings-write";
+
 /// Settings to save when `ours` was edited from `base` while something else
 /// may have saved `current` meanwhile: each field changed in `ours` wins, and
 /// every other field keeps its value in `current`, so two places that save
@@ -440,6 +444,11 @@ pub fn merge_settings(
         return ours.clone();
     };
     for (key, value) in our_map {
+        // Only the engine's own methods write these, together with their
+        // secrets: a whole copy would bring back what was removed meanwhile.
+        if key == "mcp_servers" || key == "provider_env" {
+            continue;
+        }
         if base_map.get(&key) != Some(&value) {
             merged.insert(key, value);
         }
@@ -803,6 +812,10 @@ impl Engine {
     fn write_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
+        #[cfg(test)]
+        if json.contains(FAIL_SETTINGS_WRITE) {
+            return Err(crate::error::Error::Invalid("the write failed".into()));
+        }
         if settings.recover_composer_drafts {
             self.inner.store.set_setting(SETTINGS_KEY, &json)?;
         } else {
@@ -826,29 +839,66 @@ impl Engine {
     }
 
     /// Replaces the saved list of custom ACP providers.
-    pub fn save_custom_providers(&self, providers: &[CustomProviderConfig]) -> Result<()> {
+    fn write_custom_providers(&self, providers: &[CustomProviderConfig]) -> Result<()> {
         let json = serde_json::to_string(providers)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing providers: {e}")))?;
         self.inner.store.set_setting(CUSTOM_PROVIDERS_KEY, &json)?;
         Ok(())
     }
 
-    /// Adds or replaces a custom ACP provider by `id`.
-    pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
+    /// Re-reads the custom providers, applies `change` and saves them, under
+    /// the settings lock.
+    fn update_custom_providers<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<CustomProviderConfig>) -> T,
+    ) -> Result<T> {
+        let _write = self.settings_write();
         let mut list = self.custom_providers()?;
-        if let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) {
-            *existing = provider;
-        } else {
+        let out = change(&mut list);
+        self.write_custom_providers(&list)?;
+        Ok(out)
+    }
+
+    /// Adds `provider` under an id no other has, and returns that id.
+    pub fn add_custom_provider(&self, mut provider: CustomProviderConfig) -> Result<String> {
+        self.update_custom_providers(|list| {
+            let taken: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+            provider.id = crate::mcp_config::new_id(&taken, "custom", "acp", &provider.label);
+            let id = provider.id.clone();
             list.push(provider);
+            id
+        })
+    }
+
+    /// Adds or replaces a custom ACP provider by `id`. When that changes what
+    /// runs, the saved secrets are deleted and must be entered again: they were
+    /// given to the old program.
+    pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
+        let id = provider.id.clone();
+        let moved = self.update_custom_providers(|list| {
+            let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) else {
+                list.push(provider);
+                return false;
+            };
+            // A new version of the same registry agent comes from the same place.
+            let same_agent = matches!(
+                (&existing.registry, &provider.registry),
+                (Some(a), Some(b)) if a.agent_id == b.agent_id
+            );
+            let moved = !same_agent
+                && (&existing.program, &existing.args) != (&provider.program, &provider.args);
+            *existing = provider;
+            moved
+        })?;
+        if moved {
+            self.forget_provider_secrets(&id)?;
         }
-        self.save_custom_providers(&list)
+        Ok(())
     }
 
     /// Removes a custom ACP provider by `id`.
     pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
-        let mut list = self.custom_providers()?;
-        list.retain(|p| p.id != id);
-        self.save_custom_providers(&list)?;
+        self.update_custom_providers(|list| list.retain(|p| p.id != id))?;
         self.forget_provider_instance(id)
     }
 
@@ -894,10 +944,7 @@ impl Engine {
 
     /// Re-reads the settings, applies `change` and saves them, under one lock
     /// so no other change is lost. Do slow work before calling, not in `change`.
-    pub(crate) fn update_settings(
-        &self,
-        change: impl FnOnce(&mut AppSettings),
-    ) -> Result<AppSettings> {
+    pub fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
         let _write = self.settings_write();
         let mut settings = self.settings()?;
         change(&mut settings);
@@ -1523,7 +1570,7 @@ mod tests {
                     name: "TOKEN_FILE".into(),
                     value: "/run/tok".into(),
                     sensitive: false,
-                    keep_saved: false,
+                    ..Default::default()
                 }],
                 enabled: true,
                 ..McpServerConfig::default()
@@ -1605,7 +1652,7 @@ mod tests {
                 name: "K".into(),
                 value: format!("v-{id}"),
                 sensitive: false,
-                keep_saved: false,
+                ..Default::default()
             }],
             enabled,
             ..McpServerConfig::default()

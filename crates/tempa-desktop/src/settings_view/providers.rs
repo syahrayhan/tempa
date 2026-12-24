@@ -34,7 +34,7 @@ use tempa_engine::{
 
 use super::{
     AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input,
-    disclosure, labeled_field, read_text, section_with_action, slugify,
+    disclosure, labeled_field, read_text, section_with_action,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -247,9 +247,8 @@ impl SettingsView {
         } else {
             model
         };
-        let id = format!("custom-{}", slugify(&label));
         let provider = CustomProviderConfig {
-            id,
+            id: String::new(),
             label,
             program,
             args,
@@ -258,8 +257,8 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
-        match self.engine.upsert_custom_provider(provider) {
-            Ok(()) => {
+        match self.engine.add_custom_provider(provider) {
+            Ok(_) => {
                 self.custom_providers = self.engine.custom_providers().unwrap_or_default();
                 self.refresh_agents();
                 for input in [
@@ -307,6 +306,10 @@ impl SettingsView {
         done: fn(&mut Self, &str, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
+        if !self.removing.insert(id.to_owned()) {
+            return;
+        }
+        cx.notify();
         let engine = self.engine.clone();
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
@@ -315,6 +318,7 @@ impl SettingsView {
                 .background_spawn(async move { remove(&engine, &job) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.removing.remove(&id);
                 match result {
                     Ok(()) => {
                         // Drop them here too, so a later save does not bring
@@ -1966,6 +1970,7 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
+                            .disabled(self.removing.contains(&id))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_custom_provider(&id, cx)
                             })),

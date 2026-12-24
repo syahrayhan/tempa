@@ -95,6 +95,7 @@ impl VarRows {
                     keep_saved: row.saved && value.is_empty(),
                     value,
                     sensitive: row.sensitive,
+                    ..EnvVar::default()
                 }
             })
             .filter(|var| !var.name.is_empty() || !var.value.is_empty())
@@ -238,10 +239,8 @@ impl SettingsView {
                         .label(add_label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let blank = EnvVar {
-                                name: String::new(),
-                                value: String::new(),
                                 sensitive: true,
-                                keep_saved: false,
+                                ..EnvVar::default()
                             };
                             let row = VarRow::new(&blank, false, window, cx);
                             this.var_rows(set).0.push(row);
@@ -649,7 +648,7 @@ mod tests {
                     name: "API_KEY".into(),
                     value: "sk-typed".into(),
                     sensitive: true,
-                    keep_saved: false,
+                    ..EnvVar::default()
                 };
                 this.instance.env = VarRows::new(&[typed], false, window, cx);
                 this.save_instance_env(window, cx);

@@ -428,6 +428,8 @@ pub struct SettingsView {
     /// view changed from those another part of the app saved meanwhile.
     saved_settings: AppSettings,
     custom_providers: Vec<CustomProviderConfig>,
+    /// Providers being removed, so their buttons can't start it twice.
+    removing: HashSet<String>,
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
@@ -704,6 +706,7 @@ impl SettingsView {
             saved_settings: settings.clone(),
             settings,
             custom_providers,
+            removing: HashSet::new(),
             agents: Vec::new(),
             clis: Vec::new(),
             new_label,
@@ -871,13 +874,14 @@ impl SettingsView {
     fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
-        if let Ok(current) = self.engine.settings() {
-            self.settings =
-                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &current);
-        }
-        let saved = match self.engine.save_settings(&self.settings) {
-            Ok(()) => {
-                self.saved_settings = self.settings.clone();
+        let (base, ours) = (&self.saved_settings, &self.settings);
+        let saved = self.engine.update_settings(|current| {
+            *current = tempa_engine::merge_settings(base, ours, current);
+        });
+        let saved = match saved {
+            Ok(settings) => {
+                self.settings = settings.clone();
+                self.saved_settings = settings;
                 self.notice = None;
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),

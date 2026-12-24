@@ -942,13 +942,14 @@ impl Workspace {
             ThemeMode::Dark
         };
         theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
-        let mut settings = self.engine.settings().unwrap_or_default();
-        settings.dark_mode = mode == ThemeMode::Dark;
-        settings.follow_system_appearance = false;
-        self.settings.dark_mode = settings.dark_mode;
+        let dark = mode == ThemeMode::Dark;
+        self.settings.dark_mode = dark;
         self.settings.follow_system_appearance = false;
         // Best effort: the toggle still works when the preference can't be saved.
-        let _ = self.engine.save_settings(&settings);
+        let _ = self.engine.update_settings(|settings| {
+            settings.dark_mode = dark;
+            settings.follow_system_appearance = false;
+        });
         cx.notify();
     }
 
