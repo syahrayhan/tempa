@@ -99,6 +99,7 @@ pub(super) struct ProviderInstancePanel {
     provider: Option<String>,
     pub(super) env: VarRows,
     model: Entity<InputState>,
+    compact: Entity<InputState>,
 }
 
 impl ProviderInstancePanel {
@@ -108,6 +109,7 @@ impl ProviderInstancePanel {
             provider: None,
             env: VarRows::default(),
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
+            compact: cx.new(|cx| InputState::new(window, cx).placeholder("Agent default")),
         }
     }
 }
@@ -233,6 +235,14 @@ impl SettingsView {
             .unwrap_or_default();
         self.instance.env = VarRows::new(&vars, true, window, cx);
         self.instance.provider = Some(provider.to_owned());
+        let window_text = self
+            .settings
+            .claude_auto_compact_window
+            .map(|w| w.to_string())
+            .unwrap_or_default();
+        self.instance
+            .compact
+            .update(cx, |s, cx| s.set_value(window_text, window, cx));
         cx.notify();
     }
 
@@ -386,6 +396,69 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn save_compact_window(&mut self, cx: &mut Context<Self>) {
+        let typed = self
+            .instance
+            .compact
+            .read(cx)
+            .value()
+            .replace([',', '_', ' '], "");
+        let window = match typed.as_str() {
+            "" => Ok(None),
+            text => text.parse().map(Some),
+        };
+        let result = match window {
+            Ok(window) => self.engine.set_claude_auto_compact_window(window),
+            Err(_) => Err(tempa_engine::Error::Invalid(
+                "Enter the window as a number of tokens.".into(),
+            )),
+        };
+        match result {
+            Ok(saved) => {
+                let window = saved.claude_auto_compact_window;
+                self.adopt_saved(|s| s.claude_auto_compact_window = window, cx);
+                self.notice = None;
+                self.status = Some("Auto-compact saved. New agent sessions use it.".into());
+            }
+            Err(error) => {
+                self.status = None;
+                self.notice = Some(error.to_string().into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().child("Auto-compact window"))
+            .child(div().text_xs().text_color(look.muted).child(
+                "Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.",
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.instance.compact)
+                                .aria_label("Auto-compact window in tokens")
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
+                    )
+                    .child(
+                        Button::new("compact-window-save")
+                            .outline()
+                            .small()
+                            .label("Save window")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.save_compact_window(cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Skills hidden from the composer's `$` picker, to bring back.
     fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
@@ -505,6 +578,9 @@ impl SettingsView {
                             ),
                         )
                         .child(self.render_custom_models(look, cx))
+                    })
+                    .when(selected == Some("claude-code"), |body| {
+                        body.child(self.render_compact_window(look, cx))
                     })
                     .when(!self.settings.hidden_skills.is_empty(), |body| {
                         body.child(self.render_hidden_skills(look, cx))

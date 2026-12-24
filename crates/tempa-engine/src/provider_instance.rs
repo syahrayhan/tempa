@@ -4,9 +4,15 @@
 use tempa_acp::{AgentLaunch, PresetModel};
 
 use crate::engine::{AgentChoice, Engine};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
 use crate::settings::AppSettings;
+
+/// The window sizes Claude Code takes.
+const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
+const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/// Claude Code compacts this far below its window.
+const COMPACT_RESERVE: u32 = 33_000;
 
 fn scope(provider: &str) -> String {
     format!("env/{provider}")
@@ -45,6 +51,15 @@ impl Engine {
         launch: &mut AgentLaunch,
     ) -> Result<()> {
         let settings = self.settings().unwrap_or_default();
+        // A variable of the same name set for this agent wins, below.
+        if choice.provider == "claude-code"
+            && let Some(window) = settings.claude_auto_compact_window
+        {
+            launch.env.retain(|(key, _)| key != COMPACT_WINDOW_VAR);
+            launch
+                .env
+                .push((COMPACT_WINDOW_VAR.to_owned(), window.to_string()));
+        }
         let Some(vars) = settings.provider_env.get(&choice.provider) else {
             return Ok(());
         };
@@ -61,6 +76,25 @@ impl Engine {
             launch.env.push((name, value));
         }
         Ok(())
+    }
+
+    /// Sets when Claude compacts by itself, or `None` for its own default.
+    pub fn set_claude_auto_compact_window(&self, window: Option<u32>) -> Result<AppSettings> {
+        if window.is_some_and(|w| !COMPACT_WINDOW.contains(&w)) {
+            return Err(Error::Invalid(
+                "Enter a window from 100,000 to 1,000,000 tokens, or leave it empty.".into(),
+            ));
+        }
+        let mut settings = self.settings()?;
+        settings.claude_auto_compact_window = window;
+        self.save_settings(&settings)?;
+        Ok(settings)
+    }
+
+    /// The token count at which `provider` compacts by itself, when set.
+    pub(crate) fn auto_compact_threshold(&self, provider: &str) -> Option<u32> {
+        let window = self.settings().ok()?.claude_auto_compact_window?;
+        (provider == "claude-code").then(|| window.saturating_sub(COMPACT_RESERVE))
     }
 
     /// Replaces the model ids the user added for `provider`.
@@ -228,5 +262,31 @@ mod tests {
         );
         engine.forget_provider_instance("codex").unwrap();
         assert!(engine.settings().unwrap().custom_models.is_empty());
+    }
+
+    #[test]
+    fn the_compact_window_reaches_claude_only_and_is_range_checked() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        assert!(engine.set_claude_auto_compact_window(Some(99_999)).is_err());
+        engine
+            .set_claude_auto_compact_window(Some(200_000))
+            .unwrap();
+        assert_eq!(engine.auto_compact_threshold("claude-code"), Some(167_000));
+        assert_eq!(engine.auto_compact_threshold("codex"), None);
+
+        let mut choice = engine.agents().remove(0);
+        for (provider, expected) in [("claude-code", Some("200000")), ("codex", None)] {
+            choice.provider = provider.into();
+            let mut launch = choice.launch.clone();
+            launch.env.clear();
+            engine.apply_provider_env(&choice, &mut launch).unwrap();
+            let got = launch
+                .env
+                .iter()
+                .find(|(key, _)| key == COMPACT_WINDOW_VAR)
+                .map(|(_, value)| value.as_str());
+            assert_eq!(got, expected, "{provider}");
+        }
     }
 }

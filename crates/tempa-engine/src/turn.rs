@@ -546,7 +546,7 @@ impl Engine {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
-            auto_compact_threshold: None,
+            auto_compact_threshold: self.auto_compact_threshold(&session.provider),
             native_context_estimate: 0,
             user_text,
             attachment_allowance: 0,

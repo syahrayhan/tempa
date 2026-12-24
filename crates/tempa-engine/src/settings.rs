@@ -496,6 +496,9 @@ pub struct AppSettings {
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     /// Model ids the user added per provider id.
     pub custom_models: BTreeMap<String, Vec<String>>,
+    /// Tokens at which Claude compacts a conversation by itself; `None` keeps
+    /// the agent's default.
+    pub claude_auto_compact_window: Option<u32>,
     /// Skill names left out of the pickers.
     pub hidden_skills: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
@@ -568,6 +571,7 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),
+            claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
