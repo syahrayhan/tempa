@@ -30,9 +30,9 @@ impl Render for MoveForm {
                 let id = id.clone();
                 Button::new(("move-to", ix))
                     .ghost()
-                    .justify_start()
                     .w_full()
-                    .label(name.clone())
+                    .accessibility_label(name.clone())
+                    .child(div().w_full().child(name.clone()))
                     .selected(self.target.as_ref() == Some(&id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.target = Some(id.clone());
@@ -58,6 +58,8 @@ impl Render for MoveForm {
             .child(
                 v_flex()
                     .id("move-destinations")
+                    // Room for a focus ring inside the scrolled area.
+                    .p_0p5()
                     .max_h(px(240.))
                     .overflow_y_scroll()
                     .children(choices),

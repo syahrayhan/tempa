@@ -201,6 +201,10 @@ impl Workspace {
         // Zero before the first layout; wide windows are the common case.
         let one_line = width <= 0. || width >= ONE_LINE_W;
         let name: SharedString = open.project.name.clone().into();
+        let scratch = self
+            .projects
+            .iter()
+            .any(|entry| entry.scratch && entry.project.id == open.project.id);
         let size = if one_line { px(30.) } else { px(16.) };
         let picker = Combobox::new(&self.project_picker.menu)
             .appearance(false)
@@ -255,7 +259,15 @@ impl Workspace {
             .flex_col()
             .justify_end()
             .items_center()
-            .child(if one_line {
+            .child(if scratch {
+                v_flex()
+                    .max_w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(ask("What should we work on?"))
+                    .child(div().max_w_full().child(picker))
+                    .into_any_element()
+            } else if one_line {
                 h_flex()
                     .max_w_full()
                     .items_center()

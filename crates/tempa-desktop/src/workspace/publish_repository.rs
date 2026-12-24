@@ -42,6 +42,10 @@ impl PublishForm {
             .outline()
             .label(label)
             .selected(self.private == private)
+            // Public or private must be unmistakable.
+            .when(self.private == private, |button| {
+                button.icon(IconName::Check)
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.private = private;
                 cx.notify();
