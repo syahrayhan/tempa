@@ -16,15 +16,15 @@ use gpui_kit::{
     px,
 };
 use tempa_engine::{
-    CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    QuitShortcut, RuleAction, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode,
-    WorkflowConfig, WorkflowSchedule, parse_permission_rules,
+    CustomThemeColors, DiffLayout, InteractionMode, PowerProfile, ProjectOrder, QuitShortcut,
+    RuleAction, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
+    WorkflowSchedule, parse_permission_rules,
 };
 
 use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, disclosure,
-    format_bytes, labeled_field, normalize_hex, parse_env_pairs, read_text, section_with_action,
-    setting_row, slugify,
+    format_bytes, labeled_field, normalize_hex, read_text, section_with_action, setting_row,
+    slugify,
 };
 use crate::theme::{self, ThemePreset};
 
@@ -117,46 +117,6 @@ impl SettingsView {
     }
 
     // ----- Integrations ------------------------------------------------------
-
-    pub(super) fn add_mcp_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = read_text(&self.mcp_name, cx);
-        let command = read_text(&self.mcp_command, cx);
-        if name.is_empty() || command.is_empty() {
-            self.notice = Some("Enter both a server name and a command.".into());
-            cx.notify();
-            return;
-        }
-        let args = read_text(&self.mcp_args, cx)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        let env = parse_env_pairs(&read_text(&self.new_mcp_env, cx));
-        let id = format!("mcp-{}", slugify(&name));
-        let previous = self.settings.mcp_servers.clone();
-        self.settings.mcp_servers.retain(|m| m.id != id);
-        self.settings.mcp_servers.push(McpServerConfig {
-            id,
-            name,
-            command,
-            args,
-            env,
-            enabled: true,
-        });
-        if !self.try_save_settings(cx) {
-            self.settings.mcp_servers = previous;
-            return;
-        }
-        for input in [
-            self.mcp_name.clone(),
-            self.mcp_command.clone(),
-            self.mcp_args.clone(),
-            self.new_mcp_env.clone(),
-        ] {
-            clear_input(&input, window, cx);
-        }
-        self.show_add_mcp = false;
-        cx.notify();
-    }
 
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = read_text(&self.wf_name, cx);
@@ -1244,74 +1204,6 @@ impl SettingsView {
         let look = Look::new(cx);
         let muted = look.muted;
 
-        let mcp_rows: Vec<AnyElement> = self
-            .settings
-            .mcp_servers
-            .iter()
-            .map(|server| {
-                let id = server.id.clone();
-                let toggle_id = id.clone();
-                let cmd = if server.args.is_empty() {
-                    server.command.clone()
-                } else {
-                    format!("{} {}", server.command, server.args.join(" "))
-                };
-                h_flex()
-                    .px_4()
-                    .py_3()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().child(server.name.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(look.mono.clone())
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(cmd),
-                            )
-                            .when(!server.env.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(format!("{} env var(s)", server.env.len())),
-                                )
-                            }),
-                    )
-                    .child(
-                        Switch::new(SharedString::from(format!("mcp-on-{id}")))
-                            .accessibility_label(format!("Enable {}", server.name))
-                            .checked(server.enabled)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                let on = *checked;
-                                this.set(cx, |s| {
-                                    if let Some(m) =
-                                        s.mcp_servers.iter_mut().find(|m| m.id == toggle_id)
-                                    {
-                                        m.enabled = on;
-                                    }
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("mcp-rm-{id}")))
-                            .accessibility_label(format!("Remove {}", server.name))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set(cx, |s| s.mcp_servers.retain(|m| m.id != id));
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
         let workflow_rows: Vec<AnyElement> = self
             .settings
             .workflows
@@ -1414,25 +1306,6 @@ impl SettingsView {
                 .into_any_element()
         };
 
-        let mcp_add_btn = Button::new("toggle-add-mcp")
-            .ghost()
-            .small()
-            .icon(if self.show_add_mcp {
-                IconName::Close
-            } else {
-                IconName::Plus
-            })
-            .label(if self.show_add_mcp {
-                "Cancel"
-            } else {
-                "Add server"
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_add_mcp = !this.show_add_mcp;
-                cx.notify();
-            }))
-            .into_any_element();
-
         let wf_add_btn = Button::new("toggle-add-wf")
             .ghost()
             .small()
@@ -1452,54 +1325,8 @@ impl SettingsView {
             }))
             .into_any_element();
 
-        let section_mcp = section_with_action(
-                &look,
-                Group::Mcp.title(),
-                Some(mcp_add_btn),
-                v_flex()
-                    .gap_2()
-                    .child(if mcp_rows.is_empty() {
-                        empty_row("No MCP servers yet. Add a server to make its tools available to compatible agents.")
-                    } else {
-                        card(&look, mcp_rows)
-                    })
-                    .when(self.show_add_mcp, |this| {
-                        this.child(form_box(vec![
-                            div().text_xs().text_color(muted).child("Enter a name and command. A matching server name replaces the existing configuration.").into_any_element(),
-                            h_flex().flex_wrap().items_end()
-                                .gap_2p5()
-                                .child(
-                                    labeled_field(&look, "Server name", &self.mcp_name),
-                                )
-                                .child(
-                                    labeled_field(&look, "Command", &self.mcp_command),
-                                )
-                                .into_any_element(),
-                            h_flex().flex_wrap().items_end()
-                                .gap_2p5()
-                                .child(
-                                    labeled_field(&look, "Arguments (optional)", &self.mcp_args),
-                                )
-                                .child(
-                                    labeled_field(&look, "Environment variables (optional)", &self.new_mcp_env),
-                                )
-                                .into_any_element(),
-                            h_flex()
-                                .justify_end()
-                                .child(
-                                    Button::new("mcp-add")
-                                        .primary()
-                                        .small()
-                                        .label("Add MCP server")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_mcp_server(window, cx)
-                                        })),
-                                )
-                                .into_any_element(),
-                        ]))
-                    })
-                    .into_any_element(),
-            );
+        let section_mcp = self.render_mcp_section(&look, cx);
+
         let section_workflows = section_with_action(
                 &look,
                 Group::Workflows.title(),

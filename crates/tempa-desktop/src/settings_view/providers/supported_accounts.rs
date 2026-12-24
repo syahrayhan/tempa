@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::InputState;
 use tempa_engine::supported_named_provider;
 
 const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
@@ -78,7 +79,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
+        let key = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("sk-…");
+            state.set_masked(true, window, cx);
+            state
+        });
         window.open_dialog(cx, move |dialog, _, _| {
+            let with_key = owner.clone();
+            let key_account = account.clone();
+            let typed = key.clone();
             let body =
                 v_flex()
                     .gap_2()
@@ -116,7 +125,29 @@ impl SettingsView {
                     )
                     .child(div().text_xs().child(
                         "Device codes must be enabled in your ChatGPT account or workspace.",
-                    ));
+                    ))
+                    .child(div().text_sm().child("Or use an API key"))
+                    .child(Input::new(&key).aria_label("OpenAI API key"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .child("Codex keeps the key in this account's own folder."),
+                    )
+                    .child(
+                        Button::new("guided-codex-key")
+                            .outline()
+                            .label("Sign in with API key")
+                            .on_click(move |_, window, app| {
+                                let value = typed.read(app).value().trim().to_string();
+                                if value.is_empty() {
+                                    return;
+                                }
+                                window.close_dialog(app);
+                                let _ = with_key.update(app, |this, cx| {
+                                    this.sign_in_codex_with_key(key_account.clone(), value, cx)
+                                });
+                            }),
+                    );
             let back = owner.clone();
             dialog.title("Connect Codex").child(body).footer(
                 h_flex()
@@ -142,6 +173,77 @@ impl SettingsView {
                     ),
             )
         });
+    }
+
+    /// Hands the key to `codex login` on its standard input, in the
+    /// account's own folder, off the UI thread.
+    fn sign_in_codex_with_key(
+        &mut self,
+        account: Option<ProviderAccount>,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.auth_running(cx) || self.named_override("codex") {
+            self.notice = Some(
+                "Finish the current sign-in and reset Codex's overrides before signing in.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(cli) = self.known_cli("codex") else {
+            self.notice =
+                Some("The provider CLI isn’t available. Install it and refresh Settings.".into());
+            cx.notify();
+            return;
+        };
+        let account =
+            match account.map_or_else(|| self.engine.add_pending_supported_profile("codex"), Ok) {
+                Ok(account) => account,
+                Err(error) => {
+                    self.notice = Some(format!("Couldn't add the account: {error}").into());
+                    cx.notify();
+                    return;
+                }
+            };
+        self.refresh_agents();
+        cx.emit(SettingsEvent::ProvidersChanged);
+        let Some(target) = self.account_target(&account) else {
+            return;
+        };
+        let lease = match self.engine.use_provider_profile("codex", &account.id) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.notice = Some(error.to_string().into());
+                cx.notify();
+                return;
+            }
+        };
+        self.status = Some("Signing in to Codex…".into());
+        cx.spawn(async move |this, cx| {
+            let probe = target.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let _lease = lease;
+                    tempa_acp::codex_api_key_login(&cli, &target.profile(), &key)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.notice = None;
+                        this.status = Some("Sign-in finished.".into());
+                        this.probe_target(probe, cx);
+                    }
+                    Err(error) => {
+                        this.status = None;
+                        this.notice = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn start_supported_login(

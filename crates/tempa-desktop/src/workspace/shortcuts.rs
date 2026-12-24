@@ -319,11 +319,10 @@ impl Workspace {
 
     /// Writes only the appearance, over the settings as they are on disk.
     fn save_appearance(&mut self) {
-        let saved = self.engine.settings().and_then(|mut settings| {
+        let saved = self.engine.update_settings(|settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
             settings.dark_mode = self.settings.dark_mode;
             settings.follow_system_appearance = self.settings.follow_system_appearance;
-            self.engine.save_settings(&settings)
         });
         if let Err(error) = saved {
             self.fail("Couldn't save the appearance", error);

@@ -271,7 +271,7 @@ impl SettingsView {
             return;
         };
         let result = (|| {
-            let mut latest = self
+            let latest = self
                 .engine
                 .settings()
                 .map_err(|_| "Could not read local settings.")?;
@@ -282,9 +282,9 @@ impl SettingsView {
             }
             // Preserve every non-allowlisted field from current persistence. The preview
             // decoded the target; without today's defaults it would not pass again.
-            preview.target.apply(&mut latest);
-            self.engine
-                .save_settings(&latest)
+            let latest = self
+                .engine
+                .update_settings(|latest| preview.target.apply(latest))
                 .map_err(|_| "Could not save the preset.")?;
             self.settings = latest.clone();
             self.saved_settings = latest;

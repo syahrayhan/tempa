@@ -1,5 +1,5 @@
-//! The list above the composer that completes a `/` command or an `@` file:
-//! the word at the caret decides what it offers, arrow keys and the pointer
+//! The list above the composer that completes a `/` command, a `$` skill or an
+//! `@` file: the word at the caret decides what it offers, arrow keys and the pointer
 //! move through it, Enter or Tab picks, Escape puts it away.
 
 use std::ops::Range;
@@ -26,6 +26,7 @@ const PATH_ROWS: usize = 40;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TriggerKind {
     Slash,
+    Skill,
     Path,
 }
 
@@ -33,7 +34,7 @@ pub(super) enum TriggerKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Trigger {
     pub(super) kind: TriggerKind,
-    /// What follows the `/` or `@`, up to the caret.
+    /// What follows the `/`, `$` or `@`, up to the caret.
     pub(super) query: String,
     /// The word up to the caret, in bytes.
     pub(super) range: Range<usize>,
@@ -51,6 +52,15 @@ pub(super) fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
         let word = text[start + 1..].split(char::is_whitespace).next()?;
         return (!word.contains(['/', '\\'])).then(|| Trigger {
             kind: TriggerKind::Slash,
+            query: query.to_owned(),
+            range: start..caret,
+        });
+    }
+    if let Some(query) = before[start..].strip_prefix('$') {
+        // `$5` is an amount of money.
+        let amount = query.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        return (!amount).then(|| Trigger {
+            kind: TriggerKind::Skill,
             query: query.to_owned(),
             range: start..caret,
         });
@@ -86,11 +96,37 @@ fn score(name: &str, description: &str, query: &str) -> Option<usize> {
         .or_else(|| mentions::is_subsequence(query, &name).then_some(20))
 }
 
+/// A skill's row in the `/` list reads `/skill:name`, so that can be typed too.
+fn slash_skill_score(name: &str, description: &str, query: &str) -> Option<usize> {
+    let wanted = query.strip_prefix("skill:").unwrap_or(query);
+    if wanted == "skill" {
+        return Some(0);
+    }
+    score(name, description, wanted).or_else(|| "skill".starts_with(query).then_some(usize::MAX))
+}
+
+/// The rows that fit, best first. Without a query they keep their order.
+fn ranked(
+    rows: impl Iterator<Item = Suggestion>,
+    query: &str,
+    score: impl Fn(&Suggestion) -> Option<usize>,
+) -> Vec<Suggestion> {
+    let mut rows: Vec<(usize, Suggestion)> =
+        rows.filter_map(|row| Some((score(&row)?, row))).collect();
+    if !query.is_empty() {
+        rows.sort_by_key(|(score, _)| *score);
+    }
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
     Command(SlashCommand),
     /// A saved workflow's slash name and its prompt.
     Workflow(String, String),
+    /// A slash command of the agent.
+    Agent(String),
+    Skill(agent_commands::OfferedSkill),
     Path(String),
 }
 
@@ -106,6 +142,8 @@ impl Suggestion {
         match &self.pick {
             Pick::Command(command) => format!("slash-{}", command.name()),
             Pick::Workflow(slash, _) => format!("workflow-{slash}"),
+            Pick::Agent(slash) => format!("agent-command-{slash}"),
+            Pick::Skill(skill) => format!("skill-{}", skill.name),
             Pick::Path(path) => format!("mention-{path}"),
         }
         .into()
@@ -135,6 +173,9 @@ impl Workspace {
 
     fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
         let query = trigger.query.to_lowercase();
+        let at_start = self.composer.read(cx).value()[..trigger.range.start]
+            .trim()
+            .is_empty();
         if trigger.kind == TriggerKind::Path {
             return self
                 .path_matches(&query)
@@ -151,6 +192,20 @@ impl Workspace {
                     }
                 })
                 .collect();
+        }
+        let (agent, mut skills) = self.offered_by_agent();
+        if !at_start && !self.takes_skills_anywhere() {
+            skills.clear();
+        }
+        let skills = skills.into_iter().map(|skill| Suggestion {
+            label: skill.name.clone(),
+            description: skill.description.clone(),
+            pick: Pick::Skill(skill),
+        });
+        if trigger.kind == TriggerKind::Skill {
+            return ranked(skills, &query, |row| {
+                score(&row.label, &row.description, &query)
+            });
         }
         let workflows: Vec<Suggestion> = self
             .settings
@@ -174,19 +229,27 @@ impl Workspace {
                 description: command.description().to_owned(),
                 pick: Pick::Command(command),
             });
-        // Only the model picker works in the middle of a message.
-        let at_start = self.composer.read(cx).value()[..trigger.range.start]
-            .trim()
-            .is_empty();
-        let mut rows: Vec<(usize, Suggestion)> = commands
+        let agent = agent
+            .into_iter()
+            .map(|command| (format!("/{}", command.name), command.description))
+            .filter(|(slash, _)| {
+                slash_exact(slash).is_none() && !workflows.iter().any(|w| w.label == *slash)
+            })
+            .map(|(slash, description)| Suggestion {
+                label: slash.clone(),
+                description,
+                pick: Pick::Agent(slash),
+            });
+        // Only skills and the model picker work in the middle of a message.
+        let rows = commands
             .chain(workflows.iter().cloned())
+            .chain(agent)
             .filter(|row| at_start || row.pick == Pick::Command(SlashCommand::Model))
-            .filter_map(|row| Some((score(&row.label[1..], &row.description, &query)?, row)))
-            .collect();
-        if !query.is_empty() {
-            rows.sort_by_key(|(score, _)| *score);
-        }
-        rows.into_iter().map(|(_, row)| row).collect()
+            .chain(skills);
+        ranked(rows, &query, |row| match &row.pick {
+            Pick::Skill(skill) => slash_skill_score(&skill.name, &skill.description, &query),
+            _ => score(&row.label[1..], &row.description, &query),
+        })
     }
 
     /// The files and folders matching `query`, folders with a `/` at the end.
@@ -207,18 +270,20 @@ impl Workspace {
             .map_or(0, |(_, ix)| *ix)
     }
 
-    /// Follows the text: a new `@` word lists the files again, and a list
-    /// that was put away comes back with the next word.
+    /// Follows the text: a new word reads the files or skills again, and a
+    /// list that was put away comes back with the next word.
     pub(super) fn composer_word_changed(&mut self, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
         let trigger = trigger_at(composer.value().as_ref(), composer.cursor());
         if trigger.as_ref().map(|t| t.range.start) != self.suggestion_menu.dismissed {
             self.suggestion_menu.dismissed = None;
         }
-        if let Some(trigger) = trigger
-            && trigger.kind == TriggerKind::Path
-        {
-            self.load_mention_files(trigger.query.is_empty(), cx);
+        match trigger {
+            Some(trigger) if trigger.kind == TriggerKind::Path => {
+                self.load_mention_files(trigger.query.is_empty(), cx);
+            }
+            Some(_) => self.load_skills(cx),
+            None => self.forget_skills(),
         }
         self.suggestion_menu.scroll.scroll_to_item(0);
     }
@@ -272,7 +337,8 @@ impl Workspace {
                 return self.run_workflow_here(prompt, window, cx);
             }
             Pick::Command(command) => command.name().to_owned(),
-            Pick::Workflow(slash, _) => slash,
+            Pick::Workflow(slash, _) | Pick::Agent(slash) => slash,
+            Pick::Skill(skill) => format!("${}", skill.name),
             Pick::Path(path) => mention_ref(&path),
         };
         self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
@@ -363,6 +429,13 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let (label, empty) = match trigger.kind {
             TriggerKind::Slash => ("Commands", "No matching command."),
+            TriggerKind::Skill if self.skills_loading() => {
+                ("Skills", "Searching workspace skills...")
+            }
+            TriggerKind::Skill => (
+                "Skills",
+                "No skills found. Try / to browse provider commands.",
+            ),
             TriggerKind::Path if self.mention_loading.is_some() => {
                 ("Files and folders", "Searching workspace files...")
             }
@@ -379,6 +452,7 @@ impl Workspace {
                 .child(empty)
                 .into_any_element()
         } else {
+            let trigger_kind = trigger.kind;
             let rows = rows.into_iter().enumerate().map(|(ix, row)| {
                 let trigger = trigger.clone();
                 let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -387,7 +461,7 @@ impl Workspace {
                         cx.notify();
                     }
                 });
-                self.suggestion_row(row, ix == active, highlight, cx)
+                self.suggestion_row(row, trigger_kind, ix == active, highlight, cx)
             });
             v_flex()
                 .id("suggestion-list")
@@ -435,6 +509,7 @@ impl Workspace {
     fn suggestion_row(
         &self,
         row: Suggestion,
+        kind: TriggerKind,
         active: bool,
         highlight: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
@@ -446,6 +521,10 @@ impl Workspace {
             _ => None,
         };
         let pick = row.pick.clone();
+        let skill = match &row.pick {
+            Pick::Skill(skill) => Some(skill.clone()),
+            _ => None,
+        };
         h_flex()
             .id(row.id())
             .test_support()
@@ -475,7 +554,13 @@ impl Workspace {
                     .truncate()
                     .text_size(rems(0.75))
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(row.label),
+                    .child(match (&row.pick, kind) {
+                        (Pick::Skill(_), TriggerKind::Slash) => h_flex()
+                            .child(div().text_color(muted).child("/skill:"))
+                            .child(row.label)
+                            .into_any_element(),
+                        _ => row.label.into_any_element(),
+                    }),
             )
             .child(
                 div()
@@ -486,6 +571,43 @@ impl Workspace {
                     .text_color(muted)
                     .child(row.description),
             )
+            .when_some(skill, |element, skill| {
+                let icon = match skill.source {
+                    "Project" => IconName::Folder,
+                    "Personal" => IconName::UserRound,
+                    _ => IconName::Package,
+                };
+                let name = skill.name;
+                element
+                    .when(active && kind == TriggerKind::Skill, |element| {
+                        element.child(
+                            Button::new(SharedString::from(format!("skill-hide-{name}")))
+                                .ghost()
+                                .xsmall()
+                                .label("Hide")
+                                .accessibility_label(format!("Hide the skill {name}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.hide_skill(&name, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .bg(cx.theme().secondary)
+                            .text_size(rems(0.75))
+                            .text_color(cx.theme().secondary_foreground)
+                            .child(Icon::new(icon).size(px(12.)))
+                            .child(match kind {
+                                TriggerKind::Skill => format!("{} Skill", skill.source),
+                                _ => skill.source.to_owned(),
+                            }),
+                    )
+            })
             .into_any_element()
     }
 }
@@ -520,6 +642,8 @@ mod tests {
         for text in ["/usr/bin", "/plan ", "a@b", "@main.rs:12", "plain", ""] {
             assert_eq!(at_end(text), None, "{text}");
         }
+        assert_eq!(at_end("run $de"), trigger(TriggerKind::Skill, "de", 4..7));
+        assert_eq!(at_end("$5.20"), None);
         // The rest of the word counts, also behind the caret.
         assert_eq!(trigger_at("/usr/bin", 4), None);
     }
@@ -649,5 +773,81 @@ mod tests {
         // In the middle of a message only the model picker opens.
         assert_eq!(caret_and_pick("fix /mod now", 8, cx), "fix  now");
         assert!(view.read_with(cx, |view, _| view.model_menu_open));
+    }
+
+    #[gpui_kit::test]
+    fn skills_are_offered_by_the_picked_agent(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (view, window, _dirs) = typed(cx, "fix it");
+        let write = |text: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |view, cx| {
+                    view.clear_composer(w, cx);
+                    view.composer.update(cx, |state, cx| state.focus(w, cx));
+                });
+                w.render_frame(app);
+                w.input(text, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+        };
+        let found = |id: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, _| w.try_find(id).is_some())
+                .unwrap()
+        };
+        let agent = |provider: &str, cx: &mut TestAppContext| {
+            view.update(cx, |view, _| {
+                let ix = view.agents.iter().position(|a| a.provider == provider);
+                view.agent_ix = ix.unwrap();
+            })
+        };
+        view.read_with(cx, |view, _| {
+            for root in [".claude/skills", ".agents/skills"] {
+                let folder = view.open.as_ref().unwrap().workdir.join(root);
+                std::fs::create_dir_all(folder.join("tempa-test-ship")).unwrap();
+                std::fs::write(
+                    folder.join("tempa-test-ship/SKILL.md"),
+                    "---\ndescription: Ship it\n---\n",
+                )
+                .unwrap();
+            }
+        });
+        agent("claude-code", cx);
+        write("$5", cx);
+        assert!(!found("composer-suggestions", cx), "money");
+        write("$tempa-test", cx);
+        assert!(found("skill-tempa-test-ship", cx));
+        write("/tempa-test", cx);
+        assert!(found("skill-tempa-test-ship", cx));
+        write("/skill:tempa-test", cx);
+        assert!(found("skill-tempa-test-ship", cx));
+        // Claude runs a skill only at the start of a message, Codex anywhere.
+        write("fix $tempa-test", cx);
+        assert!(!found("skill-tempa-test-ship", cx));
+        agent("codex", cx);
+        write("fix $tempa-test", cx);
+        assert!(found("skill-tempa-test-ship", cx));
+        cx.update_window(window, |_, w, app| w.press("enter", app))
+            .unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            let text = view.composer.read(cx).value();
+            assert_eq!(text.as_ref(), "fix $tempa-test-ship ");
+        });
+        // Hiding one takes it out of both lists, and does not pick it.
+        write("$tempa-test", cx);
+        cx.update_window(window, |_, w, app| {
+            w.click("skill-hide-tempa-test-ship", app)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| w.render_frame(app))
+            .unwrap();
+        assert!(!found("skill-tempa-test-ship", cx));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.composer.read(cx).value().as_ref(), "$tempa-test");
+        });
     }
 }

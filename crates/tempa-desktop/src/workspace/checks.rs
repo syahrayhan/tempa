@@ -183,8 +183,8 @@ impl Workspace {
                 }
                 GoalStep::Retry(round) => {
                     goal.round = round;
+                    // Waits like the rest when the queue was paused during the check.
                     self.queue.push(thread_id.clone(), outcome.failure_prompt());
-                    self.queue.resume(thread_id);
                     self.dispatch_queued_soon(cx);
                 }
                 GoalStep::GiveUp => {

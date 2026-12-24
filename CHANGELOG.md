@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
+- Environment variables per agent, with sensitive values kept in the Keychain, literal arguments for local agents, and custom model ids.
+- MCP servers over HTTP and SSE, `${NAME}` references to environment variables, and import from other agents' config files. Import shows the settings it leaves out and the project a server belongs to.
+- The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
 - The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.
@@ -56,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A failed or stale save no longer loses or mixes up settings, MCP servers or secrets, and an MCP value with several variables resolves correctly.
+- Named accounts no longer inherit API keys, base URLs or cloud backends from the environment Tempa started in.
+- A command from another agent's message is never run as one, and a command sent in plan mode waits until the agent confirms plan mode.
+- Custom agents with non-Latin names no longer replace each other.
+- A follow-up queued in a chat that was stopped earlier is sent again when its turn comes.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
 
 ## [0.1.0]

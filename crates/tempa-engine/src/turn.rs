@@ -25,11 +25,27 @@ pub struct UserMessageContext {
     reply_to: Option<ReplyContext>,
     attachments: Vec<SentAttachment>,
     more_attachments: usize,
+    as_typed: bool,
+    downgrade_prefix: Option<String>,
 }
 
 impl UserMessageContext {
     pub fn with_reply_to(mut self, source: ReplyContext) -> Self {
         self.reply_to = Some(source);
+        self
+    }
+
+    /// The message is one of the agent's own commands. Agents read a command
+    /// only when it is the whole prompt, so nothing is put around it.
+    pub fn as_agent_command(mut self) -> Self {
+        self.as_typed = true;
+        self
+    }
+
+    /// What goes in front of a command that has to be sent as an ordinary
+    /// message after all, such as the plan-mode instruction.
+    pub fn with_downgrade_prefix(mut self, prefix: &str) -> Self {
+        self.downgrade_prefix = Some(prefix.to_owned());
         self
     }
 
@@ -286,6 +302,8 @@ impl Engine {
 
         let mut new_items = Vec::new();
         let reply = context.reply_to.clone();
+        let as_typed = context.as_typed;
+        let downgrade_prefix = context.downgrade_prefix.clone();
         let user_id = ItemId::generate();
         let user_item = Item {
             detail: context.into_detail(thread_id, &user_id),
@@ -363,15 +381,35 @@ impl Engine {
         }
 
         // 5. The prompt.
+        // A command with history to carry goes as an ordinary message instead,
+        // so the history is not lost.
+        let command = as_typed && reply.is_none() && selection.is_none();
+        let request = match downgrade_prefix {
+            Some(prefix) if !command => format!("{prefix}{request}").into(),
+            _ => request,
+        };
         let body = match &selection {
             Some(selection) => render_inline(selection, &request),
             None => request.into_owned(),
         };
         let needs_new_native_session = session.native_session_id.is_none();
+        // A session that started with a command still has no preamble.
+        // shortcut: kept in memory, so a restart right after that command drops
+        // it; store it on the session if that shows up.
+        let owes_preamble = if command {
+            if needs_new_native_session {
+                self.set_preamble_owed(&session.id, true);
+            }
+            false
+        } else {
+            self.set_preamble_owed(&session.id, false) || needs_new_native_session
+        };
         let mut prompt_text = body;
         let mut memories_used = Vec::new();
         let mut pending_snapshot: Option<(Vec<(tempa_core::MemoryId, u64)>, bool)> = None;
-        if needs_new_native_session {
+        if command {
+            prompt_text = user_text.to_owned();
+        } else if owes_preamble {
             match self.context_preamble_with_snapshot(&thread.project_id, &workdir, user_text) {
                 Ok((preamble, snapshot)) => {
                     if !preamble.text.is_empty() {
@@ -521,7 +559,7 @@ impl Engine {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
-            auto_compact_threshold: None,
+            auto_compact_threshold: self.auto_compact_threshold(&session.provider),
             native_context_estimate: 0,
             user_text,
             attachment_allowance: 0,

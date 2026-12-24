@@ -10,8 +10,10 @@
 mod browser;
 mod diagnostics;
 mod keyboard;
+mod mcp;
 mod navigation;
 mod portable;
+mod provider_instance;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -387,19 +389,6 @@ fn normalize_hex(input: &str) -> Option<String> {
     ))
 }
 
-/// `KEY=VALUE` pairs from comma- or whitespace-separated text. Tokens without
-/// `=` or with an empty key are dropped; only the first `=` splits, so values
-/// may contain `=`.
-fn parse_env_pairs(raw: &str) -> Vec<(String, String)> {
-    raw.split(|c: char| c == ',' || c.is_whitespace())
-        .filter_map(|token| {
-            let (key, value) = token.split_once('=')?;
-            let key = key.trim();
-            (!key.is_empty()).then(|| (key.to_owned(), value.trim().to_owned()))
-        })
-        .collect()
-}
-
 /// What the last status probe of a built-in provider found.
 struct AuthProbe {
     /// The vendor CLI, `None` when it is not installed.
@@ -439,6 +428,8 @@ pub struct SettingsView {
     /// view changed from those another part of the app saved meanwhile.
     saved_settings: AppSettings,
     custom_providers: Vec<CustomProviderConfig>,
+    /// Providers being removed, so their buttons can't start it twice.
+    removing: HashSet<String>,
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
@@ -446,11 +437,12 @@ pub struct SettingsView {
     release_checks: provider_updates::ReleaseChecks,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
-    new_args: Entity<InputState>,
+    new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
     override_provider: Option<String>,
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
+    instance: provider_instance::ProviderInstancePanel,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -494,10 +486,7 @@ pub struct SettingsView {
     browser_size: crate::browser_view::size_fields::SizeFields,
     permission_rules: Entity<TextareaState>,
     // Integrations
-    mcp_name: Entity<InputState>,
-    mcp_command: Entity<InputState>,
-    mcp_args: Entity<InputState>,
-    new_mcp_env: Entity<InputState>,
+    mcp: mcp::McpPanel,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
     wf_schedule: Entity<InputState>,
@@ -598,7 +587,11 @@ impl SettingsView {
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
-        let new_args = new_input(window, cx, "Args (e.g. --acp)", "");
+        let new_args = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("One argument per line, e.g.\n--profile\nacp")
+        });
         let new_model = new_input(window, cx, "Default model (default)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
@@ -674,10 +667,6 @@ impl SettingsView {
         let color_surface = new_input(window, cx, "#181B22", &colors.surface);
         let color_accent = new_input(window, cx, "#F0883E", &colors.accent);
         let color_text = new_input(window, cx, "#F3F5F8", &colors.foreground);
-        let mcp_name = new_input(window, cx, "Name", "");
-        let mcp_command = new_input(window, cx, "Command (e.g. npx)", "");
-        let mcp_args = new_input(window, cx, "Args", "");
-        let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -717,6 +706,7 @@ impl SettingsView {
             saved_settings: settings.clone(),
             settings,
             custom_providers,
+            removing: HashSet::new(),
             agents: Vec::new(),
             clis: Vec::new(),
             new_label,
@@ -726,6 +716,7 @@ impl SettingsView {
             override_provider: None,
             override_path,
             override_args,
+            instance: provider_instance::ProviderInstancePanel::new(window, cx),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -760,10 +751,7 @@ impl SettingsView {
                 },
             ),
             permission_rules,
-            mcp_name,
-            mcp_command,
-            mcp_args,
-            new_mcp_env,
+            mcp: mcp::McpPanel::new(window, cx),
             wf_name,
             wf_trigger,
             wf_schedule,
@@ -842,6 +830,7 @@ impl SettingsView {
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
             Group::Overrides => self.show_overrides = true,
+            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
             _ => {}
         }
@@ -885,13 +874,14 @@ impl SettingsView {
     fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
-        if let Ok(current) = self.engine.settings() {
-            self.settings =
-                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &current);
-        }
-        let saved = match self.engine.save_settings(&self.settings) {
-            Ok(()) => {
-                self.saved_settings = self.settings.clone();
+        let (base, ours) = (&self.saved_settings, &self.settings);
+        let saved = self.engine.update_settings(|current| {
+            *current = tempa_engine::merge_settings(base, ours, current);
+        });
+        let saved = match saved {
+            Ok(settings) => {
+                self.settings = settings.clone();
+                self.saved_settings = settings;
                 self.notice = None;
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
@@ -1397,22 +1387,5 @@ mod tests {
     fn slugify_collapses_symbols() {
         assert_eq!(slugify("My  Agent!"), "my-agent");
         assert_eq!(slugify("!!!"), "custom-acp");
-    }
-
-    #[test]
-    fn parse_env_pairs_handles_commas_and_spaces() {
-        assert_eq!(
-            parse_env_pairs("A=1, B=two  C=x=y,,"),
-            vec![
-                ("A".to_owned(), "1".to_owned()),
-                ("B".to_owned(), "two".to_owned()),
-                ("C".to_owned(), "x=y".to_owned()),
-            ]
-        );
-        assert_eq!(
-            parse_env_pairs("NOEQUALS =v EMPTY="),
-            vec![("EMPTY".to_owned(), String::new())]
-        );
-        assert!(parse_env_pairs("   ").is_empty());
     }
 }
