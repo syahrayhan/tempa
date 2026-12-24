@@ -319,6 +319,8 @@ impl SettingsView {
                     Ok(saved) => {
                         let vars = saved.provider_env;
                         this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
+                        // They can name another sign-in.
+                        this.probe_provider(&provider, cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
                         if this.instance.provider.as_deref() == Some(provider.as_str()) {

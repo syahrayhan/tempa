@@ -34,6 +34,7 @@ pub(super) enum SettingsTab {
     Tools,
     Threads,
     Browser,
+    Devices,
     ScheduledTasks,
     SourceControl,
     Worktrees,
@@ -61,6 +62,7 @@ impl SettingsTab {
                 Self::Tools,
                 Self::Threads,
                 Self::Browser,
+                Self::Devices,
                 Self::ScheduledTasks,
             ],
         ),
@@ -79,6 +81,7 @@ impl SettingsTab {
             Self::Tools => "Tools",
             Self::Threads => "Threads",
             Self::Browser => "Browser",
+            Self::Devices => "Devices",
             Self::ScheduledTasks => "Scheduled tasks",
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
@@ -98,6 +101,7 @@ impl SettingsTab {
             Self::Tools => IconName::Plug,
             Self::Threads => IconName::MessagesSquare,
             Self::Browser => IconName::Globe,
+            Self::Devices => IconName::Smartphone,
             Self::ScheduledTasks => IconName::CalendarClock,
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
@@ -119,6 +123,7 @@ impl SettingsView {
             SettingsTab::Tools => self.tools_page(cx),
             SettingsTab::Threads => self.threads_page(cx),
             SettingsTab::Browser => self.render_browser_tab(cx),
+            SettingsTab::Devices => self.render_devices_tab(cx),
             SettingsTab::ScheduledTasks => self.scheduled_page(cx),
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
@@ -799,7 +804,12 @@ impl SettingsView {
     }
 
     /// `group` with its rows in one card.
-    fn section(&self, look: &Look, group: Group, rows: Vec<AnyElement>) -> (Group, AnyElement) {
+    pub(super) fn section(
+        &self,
+        look: &Look,
+        group: Group,
+        rows: Vec<AnyElement>,
+    ) -> (Group, AnyElement) {
         let body = section_with_action(look, group.title(), None, card(look, rows));
         (group, body)
     }

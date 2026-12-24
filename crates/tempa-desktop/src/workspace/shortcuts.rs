@@ -30,7 +30,8 @@ gpui_kit::actions!(
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,
-        FocusPreviousArea
+        FocusPreviousArea,
+        OpenUsage
     ]
 );
 
@@ -121,6 +122,7 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CycleAppearance, window, cx| this.cycle_appearance(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
         }))
