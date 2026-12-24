@@ -279,13 +279,9 @@ impl SettingsView {
                     "Settings changed since the preview. Paste the preset again to review changes.",
                 );
             }
-            let checked = PortablePreset::decode(
-                &serde_json::to_string(&preview.target)
-                    .map_err(|_| "Could not validate the preset.")?,
-                cx,
-            )?;
-            // Preserve every non-allowlisted field from current persistence.
-            checked.apply(&mut latest);
+            // Preserve every non-allowlisted field from current persistence. The preview
+            // decoded the target; without today's defaults it would not pass again.
+            preview.target.apply(&mut latest);
             self.engine
                 .save_settings(&latest)
                 .map_err(|_| "Could not save the preset.")?;
@@ -485,6 +481,12 @@ mod tests {
             let mut target = PortablePreset::from_settings(&before, app);
             target.always_reduce_motion = true;
             target.chat_width = 920;
+            // The first version named the browser's shortcut to free `mod-shift-b`; it is
+            // today's default, so the preview leaves it out.
+            target.keybindings.extend([
+                ("view.files".to_owned(), Some("mod-shift-b".to_owned())),
+                ("view.browser".to_owned(), Some("mod-shift-j".to_owned())),
+            ]);
             input.update(app, |input, cx| {
                 input.set_value(serde_json::to_string(&target).unwrap(), window, cx)
             });
@@ -513,6 +515,9 @@ mod tests {
             let mut after = before.clone();
             after.chat_width = 920;
             after.always_reduce_motion = true;
+            after
+                .keybindings
+                .insert("view.files".into(), Some("mod-shift-b".into()));
             assert_eq!(engine.settings().unwrap(), after);
         })
         .unwrap();
