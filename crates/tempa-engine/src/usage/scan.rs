@@ -369,8 +369,17 @@ fn read_transcript(
 }
 
 /// The databases right in `dir`, by name without `.db`.
-fn databases(dir: &Path, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+fn databases(
+    dir: &Path,
+    wanted: &dyn Fn(&str) -> bool,
+    out: &mut Vec<PathBuf>,
+    unread: &mut usize,
+) {
+    let entries = std::fs::read_dir(dir);
+    if entries.is_err() && dir.is_dir() {
+        *unread += 1;
+    }
+    for entry in entries.into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_str().and_then(|name| name.strip_suffix(".db"));
         if name.is_some_and(wanted) && entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -401,6 +410,7 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
                 root,
                 &|name| name == "opencode" || name.starts_with("opencode-"),
                 &mut files,
+                unread,
             );
             // `opencode.db` first: it wins over copies in the others.
             files.sort_by_key(|p| (!p.ends_with("opencode.db"), p.clone()));
@@ -410,14 +420,14 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
                 &mut files,
                 unread,
             );
-            !files.is_empty()
+            !files.is_empty() || *unread > 0
         }
         UsageProvider::Antigravity => {
             let nested = root.join("conversations");
             if nested.is_dir() {
                 walk(&nested, &|name| name.ends_with(".db"), &mut files, unread);
             } else {
-                databases(root, &|_| true, &mut files);
+                databases(root, &|_| true, &mut files, unread);
             }
             root.is_dir()
         }
@@ -1078,6 +1088,26 @@ mod tests {
             assert!(holds(provider, held), "{held}");
             assert!(!holds(provider, other), "{other}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_folder_that_cannot_be_read_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("locked");
+        std::fs::create_dir(&root).unwrap();
+        let mode = |mode| std::fs::set_permissions(&root, PermissionsExt::from_mode(mode)).unwrap();
+        mode(0o000);
+        let found = [UsageProvider::OpenCode, UsageProvider::Antigravity].map(|provider| {
+            let mut unread = 0;
+            let (exists, _) = discover(provider, &root, &mut unread);
+            let mut missing = 0;
+            discover(provider, &dir.path().join("none"), &mut missing);
+            (exists, unread, missing)
+        });
+        mode(0o700);
+        assert_eq!(found, [(true, 1, 0); 2]);
     }
 
     #[test]

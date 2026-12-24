@@ -301,10 +301,16 @@ impl Engine {
                     .or_else(|| std::env::var(key).ok())
             };
             let folders = scan::folder_vars(provider);
+            // OpenCode's own variable wins over the general one.
+            let own = env("OPENCODE_DATA_DIR")
+                .is_some_and(|dirs| dirs.split(',').any(|dir| !dir.trim().is_empty()));
+            let hides = |row: &crate::EnvVar| {
+                row.sensitive
+                    && folders.contains(&row.name.as_str())
+                    && !(own && row.name == "XDG_DATA_HOME")
+            };
             sources.push(scan::Sources {
-                hidden: rows
-                    .iter()
-                    .any(|row| row.sensitive && folders.contains(&row.name.as_str())),
+                hidden: rows.iter().any(hides),
                 ..scan::sources(
                     provider,
                     &home,
@@ -521,6 +527,39 @@ mod tests {
         assert!(history.contains("account-id"));
         let folder = dir.path().join("claude");
         assert!(!history.contains(folder.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_sensitive_general_folder_does_not_hide_opencodes_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let own = dir.path().join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("opencode.db"), "").unwrap();
+        let hidden = |own: &str| {
+            let rows = vec![
+                crate::EnvVar {
+                    name: "XDG_DATA_HOME".into(),
+                    sensitive: true,
+                    ..Default::default()
+                },
+                crate::EnvVar {
+                    name: "OPENCODE_DATA_DIR".into(),
+                    value: own.into(),
+                    ..Default::default()
+                },
+            ];
+            engine
+                .update_settings(|settings| {
+                    settings.provider_env.insert("opencode".into(), rows);
+                    settings.usage.access.insert("opencode".into(), true);
+                })
+                .unwrap();
+            let sources = engine.scan_usage().unwrap().sources;
+            sources.iter().any(|s| s.state == SourceState::Hidden)
+        };
+        assert!(!hidden(own.to_str().unwrap()));
+        assert!(hidden(" , "));
     }
 
     #[test]
