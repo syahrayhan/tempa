@@ -70,6 +70,16 @@ impl Workspace {
                             ),
                     )
                     .child(
+                        Button::new("welcome-scratch")
+                            .outline()
+                            .label("Start without a project")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.new_scratch_chat(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
                         Button::new("welcome-demo")
                             .outline()
                             .label("Try the demo project")
@@ -1747,6 +1757,11 @@ impl Render for Workspace {
                 this.cycle_terminal_tab(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewScratchChat, window, cx| {
+                    this.new_scratch_chat(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
                 this.toggle_appearance(window, cx)

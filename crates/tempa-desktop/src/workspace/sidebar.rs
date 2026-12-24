@@ -51,6 +51,8 @@ pub(super) struct ThreadFlags {
     pub(super) approval: bool,
     pub(super) confirm_archive: bool,
     pub(super) confirm_delete: bool,
+    /// A chat without a project.
+    pub(super) scratch: bool,
 }
 
 /// `collect_working` moves running chats out of the way of the ones that wait
@@ -182,6 +184,10 @@ impl Workspace {
             approval: thread.status == ThreadStatus::NeedsApproval,
             confirm_archive: self.settings.confirm_archive,
             confirm_delete: self.settings.confirm_delete,
+            scratch: self
+                .projects
+                .iter()
+                .any(|entry| entry.scratch && entry.project.id == thread.project_id),
         }
     }
 
@@ -1521,6 +1527,7 @@ impl Workspace {
             approval,
             confirm_archive,
             confirm_delete,
+            scratch,
         } = flags;
         let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
         let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
@@ -1555,65 +1562,73 @@ impl Workspace {
                     .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
             }),
         );
-        menu.submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
-            let choice = |label: &'static str, follow: bool| {
-                let (owner, id) = (auto_owner.clone(), auto_id.clone());
-                context_menu::command(label)
-                    .checked(follow != keep_active)
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
-                    })
-            };
-            menu.item(choice("Follow settings", true))
-                .item(choice("Never", false))
-        })
-        .item(
-            context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                let _ = rename_owner.update(cx, |this, cx| {
-                    this.start_rename(rename_id.clone(), in_header, window, cx)
-                });
-            }),
-        )
-        .item(
-            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-            }),
-        )
-        .item(
-            context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-            }),
-        )
-        .item(
-            context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-            }),
-        )
-        .separator()
-        .item(
-            context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &archive_owner,
-                    archive_id.clone(),
-                    false,
-                    confirm_archive,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .item(
-            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &delete_owner,
-                    delete_id.clone(),
-                    true,
-                    confirm_delete,
-                    window,
-                    cx,
-                );
-            }),
-        )
+        let menu = menu
+            .submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
+                let choice = |label: &'static str, follow: bool| {
+                    let (owner, id) = (auto_owner.clone(), auto_id.clone());
+                    context_menu::command(label)
+                        .checked(follow != keep_active)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
+                        })
+                };
+                menu.item(choice("Follow settings", true))
+                    .item(choice("Never", false))
+            })
+            .item(
+                context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                    let _ = rename_owner.update(cx, |this, cx| {
+                        this.start_rename(rename_id.clone(), in_header, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                    let _ =
+                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+                }),
+            )
+            .item(
+                context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+                }),
+            );
+        let menu = if scratch {
+            Self::scratch_menu(menu, owner, thread_id, busy)
+        } else {
+            menu
+        };
+        menu.separator()
+            .item(
+                context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &archive_owner,
+                        archive_id.clone(),
+                        false,
+                        confirm_archive,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .item(
+                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &delete_owner,
+                        delete_id.clone(),
+                        true,
+                        confirm_delete,
+                        window,
+                        cx,
+                    );
+                }),
+            )
     }
 }
 

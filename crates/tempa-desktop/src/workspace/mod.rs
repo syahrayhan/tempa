@@ -76,6 +76,7 @@ gpui_kit::actions!(
     [
         ToggleTerminal,
         NewChat,
+        NewScratchChat,
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
@@ -141,6 +142,8 @@ struct ProjectEntry {
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
     meta: tempa_engine::ProjectMeta,
+    /// The "No project" entry.
+    scratch: bool,
 }
 
 /// Which pane is currently active in the unified right inspector dock.
@@ -613,6 +616,7 @@ mod repos;
 mod resume;
 mod review;
 mod rewind;
+mod scratch;
 mod scripts;
 mod scroll;
 mod ship;
@@ -1051,6 +1055,7 @@ impl Workspace {
                         let repos = self.engine.linked_repos(&project.id).unwrap_or_default();
                         let meta = self.engine.project_meta(&project.id).unwrap_or_default();
                         ProjectEntry {
+                            scratch: self.engine.is_scratch_project(&project),
                             project,
                             threads,
                             repos,

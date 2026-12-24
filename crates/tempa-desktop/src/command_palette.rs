@@ -23,8 +23,9 @@ use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
 use crate::workspace::{
-    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance,
-    ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, NewScratchChat, OpenSettings,
+    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
+    ToggleTerminal,
 };
 
 const PALETTE_CONTEXT: &str = "TempaCommandPalette";
@@ -49,6 +50,8 @@ pub enum PaletteEvent {
     AddProject,
     NewProject,
     PublishRepository,
+    NewScratchChat,
+    InitializeGit,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -73,6 +76,7 @@ impl PaletteEvent {
     fn shortcut_action(&self) -> Option<&dyn Action> {
         match self {
             Self::NewChat => Some(&NewChat),
+            Self::NewScratchChat => Some(&NewScratchChat),
             Self::ToggleFileExplorer => Some(&ToggleFileExplorer),
             Self::ToggleTerminal => Some(&ToggleTerminal),
             Self::ToggleBrowser => Some(&ToggleBrowser),
@@ -380,6 +384,16 @@ impl CommandPaletteView {
                 label: "Publish repository",
                 icon: IconName::Globe,
                 event: PaletteEvent::PublishRepository,
+            },
+            PaletteEntry::Command {
+                label: "New chat without project",
+                icon: IconName::SquarePen,
+                event: PaletteEvent::NewScratchChat,
+            },
+            PaletteEntry::Command {
+                label: "Initialize Git",
+                icon: IconName::GitBranch,
+                event: PaletteEvent::InitializeGit,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",

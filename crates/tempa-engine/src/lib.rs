@@ -65,6 +65,7 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod schedule;
+mod scratch;
 mod settings;
 mod sha256;
 mod ship;
@@ -133,6 +134,7 @@ pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
+pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,

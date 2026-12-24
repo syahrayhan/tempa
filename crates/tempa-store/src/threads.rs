@@ -116,6 +116,18 @@ impl Store {
         })
     }
 
+    /// Puts the thread in another project, at that project's root.
+    pub fn move_thread(&self, id: &ThreadId, project_id: &ProjectId) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
+                 WHERE id = ?1",
+                params![id.as_str(), project_id.as_str()],
+            )?;
+            expect_changed(changed, "thread", id.as_str())
+        })
+    }
+
     /// The thread with this id, if any.
     pub fn get_thread(&self, id: &ThreadId) -> Result<Option<Thread>> {
         self.with_conn(|conn| {
@@ -160,6 +172,10 @@ impl Store {
         self.with_tx(|tx| {
             let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
             tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
+            tx.execute(
+                "DELETE FROM kv WHERE key = ?1",
+                [format!("thread_folder.{id}")],
+            )?;
             let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })
