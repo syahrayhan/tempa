@@ -332,6 +332,7 @@ impl SettingsView {
                     cx,
                 )
             });
+            let failed = view.read(cx).failed_to_start();
             let exit_id = id.clone();
             let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {
                 let Some(active) = this.auth_terminal.as_ref() else {
@@ -380,7 +381,14 @@ impl SettingsView {
                     dropped.join(", ")
                 )
             };
-            self.registry.sign_in.insert(id, SignIn::Waiting(note));
+            // A program that never started sends no exit event.
+            let state = if failed {
+                self.auth_terminal = None;
+                SignIn::Failed(format!("Could not start {program}."))
+            } else {
+                SignIn::Waiting(note)
+            };
+            self.registry.sign_in.insert(id, state);
             cx.notify();
             return;
         }
@@ -763,16 +771,46 @@ mod tests {
         assert_eq!(age(0, 72 * hour), "3 days ago");
     }
 
-    #[test]
-    fn terminal_sign_in_reuses_the_launch_and_drops_unsafe_env() {
-        let choice = AgentChoice {
+    #[gpui_kit::test]
+    fn a_sign_in_that_cannot_start_does_not_wait(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let missing = data.path().join("missing").to_string_lossy().into_owned();
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |this, window, cx| {
+                this.agents.push(choice(&missing));
+                let method = AuthMethod {
+                    id: "login".into(),
+                    name: "Log in".into(),
+                    description: None,
+                    terminal: Some(TerminalAuth {
+                        args: Vec::new(),
+                        env: Vec::new(),
+                    }),
+                };
+                this.run_sign_in("registry-x", method, window, cx);
+                assert!(matches!(
+                    this.registry.sign_in.get("registry-x"),
+                    Some(SignIn::Failed(_))
+                ));
+                assert!(this.auth_terminal.is_none());
+                assert!(!this.unfinished(cx));
+            })
+            .unwrap();
+    }
+
+    fn choice(program: &str) -> AgentChoice {
+        AgentChoice {
             id: "registry-x".into(),
             label: "X".into(),
             provider: "registry-x".into(),
             model: "default".into(),
             launch: AgentLaunch {
                 name: "X".into(),
-                program: "/data/registry/x/1/x".into(),
+                program: program.into(),
                 args: vec!["--acp".into()],
                 env: vec![("MODE".into(), "acp".into())],
                 env_remove: Vec::new(),
@@ -783,7 +821,12 @@ mod tests {
             options: Vec::new(),
             account: None,
             needs_account: false,
-        };
+        }
+    }
+
+    #[test]
+    fn terminal_sign_in_reuses_the_launch_and_drops_unsafe_env() {
+        let choice = choice("/data/registry/x/1/x");
         let method = AuthMethod {
             id: "login".into(),
             name: "Log in".into(),

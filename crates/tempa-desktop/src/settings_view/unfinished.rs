@@ -80,6 +80,7 @@ impl SettingsView {
         } else {
             // As in a new view: a login may have changed meanwhile, and a theme was put aside.
             self.probe_all_auth(cx);
+            self.registry.error = None;
             self.open_registry(cx);
             if self.tab == SettingsTab::Appearance {
                 self.restore_theme_editor(window, cx);

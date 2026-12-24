@@ -669,7 +669,10 @@ impl SettingsView {
 
     pub(super) fn restore_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = cx.default_global::<ParkedEditor>().0.take() {
+            // "Add theme" may be open next to the editor, with a pasted theme in it.
+            let import = self.appearance.import.take();
             self.open_editor(draft, window, cx);
+            self.appearance.import = import;
         }
     }
 
@@ -1768,6 +1771,30 @@ mod tests {
         .unwrap();
         assert!(engine.custom_themes().unwrap().is_empty());
         assert_eq!(engine.settings().unwrap().theme_dark, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_theme_waits_while_settings_is_closed(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |view, window, cx| {
+                let file = r##"{"version":1,"name":"Ink","appearance":"dark","colors":{"canvas":"#000011"}}"##;
+                view.import_theme(file, window, cx);
+                view.edit_theme("custom:ink", false, window, cx);
+                view.toggle_import(window, cx);
+                let text = view.appearance.import.clone().unwrap();
+                text.update(cx, |text, cx| text.set_value("{pasted", window, cx));
+                view.park_theme_editor(cx);
+                view.restore_theme_editor(window, cx);
+                assert!(view.appearance.editor.is_some());
+                let text = view.appearance.import.clone().unwrap();
+                assert_eq!(text.read(cx).value().as_ref(), "{pasted");
+            })
+            .unwrap();
     }
 
     #[gpui_kit::test]
