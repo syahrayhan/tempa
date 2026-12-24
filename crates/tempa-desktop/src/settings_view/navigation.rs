@@ -66,7 +66,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact comfortable project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -276,7 +276,7 @@ impl Group {
                 "Group threads by project",
                 "Project order",
                 "Working section",
-                "Sidebar density",
+                "Sidebar thread rows",
             ],
             Self::Confirmations => &[
                 "Archive confirmation",
@@ -453,7 +453,7 @@ impl Group {
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
-                sidebar_density => "Sidebar density",
+                sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
                 confirm_archive => "Archive confirmation",

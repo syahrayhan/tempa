@@ -5,14 +5,17 @@ use std::cmp::Reverse;
 
 use gpui_kit::KeyDownEvent;
 
-use tempa_engine::SidebarList;
+use tempa_engine::{RowLayout, SidebarList};
 
+use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
 use super::render::context_menu;
+use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
 
 /// Settled chats listed before "Show more".
 pub(super) const SETTLED_PAGE: usize = 10;
+const SETTLED_MORE: &str = "settled-more";
 
 /// Which part of the sidebar a chat is listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,22 +78,16 @@ pub(super) fn section_of(
     }
 }
 
-/// How a chat is drawn in the list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RowKind {
-    /// Project, title and branch on lines of their own.
-    Card,
-    /// One line, for sections that are out of the way.
-    Slim,
-    /// One line below its project's folder.
-    Folder,
-}
-
-/// The mark in a row's top right corner; without one the row shows its age.
-struct RowStatus {
-    label: SharedString,
-    icon: IconName,
-    color: gpui_kit::Hsla,
+/// Where a row is drawn.
+struct Place<'a> {
+    /// Keeps element ids unique between the lists a chat can appear in.
+    section: &'static str,
+    kind: RowKind,
+    /// The number of the key that opens it, while the keys are shown.
+    jump: Option<usize>,
+    /// Its line in the list.
+    at: usize,
+    layout: &'a RowLayout,
 }
 
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
@@ -103,9 +100,9 @@ fn working_label(elapsed_ms: i64) -> String {
     }
 }
 
-type Listed<'a> = (&'a Thread, &'a Project);
+pub(super) type Listed<'a> = (&'a Thread, &'a Project);
 
-fn rows<'a>(
+pub(super) fn rows<'a>(
     chats: Vec<Listed<'a>>,
     section: &'static str,
     kind: RowKind,
@@ -116,12 +113,8 @@ fn rows<'a>(
 }
 
 /// The element id of a chat's row.
-fn thread_key(section: &str, id: &ThreadId) -> SharedString {
+pub(super) fn thread_key(section: &str, id: &ThreadId) -> SharedString {
     format!("{section}-{id}").into()
-}
-
-fn folder_key(id: &ProjectId) -> SharedString {
-    format!("project-toggle-{id}").into()
 }
 
 /// A line of the list the keyboard can stop at, with its element id.
@@ -129,29 +122,35 @@ enum Target {
     Thread(SharedString, ThreadId),
     Section(SharedString, &'static str),
     Folder(SharedString, ProjectId),
+    More(SharedString),
 }
 
 impl Target {
     fn key(&self) -> &SharedString {
         match self {
-            Self::Thread(key, _) | Self::Section(key, _) | Self::Folder(key, _) => key,
+            Self::Thread(key, _)
+            | Self::Section(key, _)
+            | Self::Folder(key, _)
+            | Self::More(key) => key,
         }
     }
 }
 
 /// One line of the sidebar's list.
-enum Entry<'a> {
+pub(super) enum Entry<'a> {
     /// A chat, with the prefix of its element ids.
     Row(Listed<'a>, &'static str, RowKind),
     /// A section's id, name, size and whether it is open.
     Header(&'static str, &'static str, usize, bool),
-    /// A project's folder, and whether it is collapsed.
-    Folder(&'a ProjectEntry, bool),
+    Folder(Folder<'a>),
+    /// A folder's chats beyond its preview: how many there are to show, or
+    /// none left and a way back.
+    FolderMore(&'a ProjectId, usize),
     Empty(&'static str),
     /// Where to drop into an empty list.
     Zone(SidebarList, &'static str),
-    /// More settled chats to show.
-    ShowMore,
+    /// How many more settled chats a click shows.
+    ShowMore(usize),
     Archived(&'a Project, &'a Thread),
 }
 
@@ -298,7 +297,7 @@ impl Workspace {
 
     /// The sidebar's list, top to bottom, so that what the keyboard steps
     /// through is what is drawn.
-    fn sidebar_entries(&self) -> Vec<Entry<'_>> {
+    pub(super) fn sidebar_entries(&self) -> Vec<Entry<'_>> {
         let query = self.sidebar_query.as_str();
         let searching = !query.is_empty();
         let folders = self.settings.project_folders;
@@ -359,7 +358,8 @@ impl Workspace {
                 let page = settled.into_iter().take(self.settled_shown).collect();
                 list.extend(rows(page, "settled", RowKind::Slim));
                 if count > self.settled_shown {
-                    list.push(Entry::ShowMore);
+                    let more = (count - self.settled_shown).min(SETTLED_PAGE);
+                    list.push(Entry::ShowMore(more));
                 }
             }
         }
@@ -377,52 +377,6 @@ impl Workspace {
             }
         }
         list
-    }
-
-    /// The active chats below their projects' folders.
-    fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
-        let searching = !self.sidebar_query.is_empty();
-        let keys: Vec<ProjectKey> = self
-            .projects
-            .iter()
-            .map(|entry| ProjectKey {
-                name: entry.project.name.to_lowercase(),
-                created_at: entry.project.created_at,
-                last_used: entry
-                    .threads
-                    .iter()
-                    .map(|thread| thread.updated_at)
-                    .max()
-                    .unwrap_or(entry.project.created_at),
-                meta: entry.meta.clone(),
-            })
-            .collect();
-        for ix in project_order(&keys, self.settings.project_order) {
-            let entry = &self.projects[ix];
-            let chats: Vec<Listed> = active
-                .iter()
-                .copied()
-                .filter(|(_, project)| project.id == entry.project.id)
-                .collect();
-            let hidden = self
-                .project_scope
-                .as_ref()
-                .is_some_and(|scope| *scope != entry.project.id);
-            // An archived project keeps a folder only for its active chats.
-            if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
-                continue;
-            }
-            let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
-            list.push(Entry::Folder(entry, collapsed));
-            if entry.threads.is_empty() && !collapsed {
-                list.push(Entry::Empty("No chats yet"));
-            }
-            // A folded folder still shows the chats that wait for the user.
-            let folder = chats
-                .into_iter()
-                .filter(|chat| !collapsed || chat.0.status == ThreadStatus::NeedsApproval);
-            list.extend(folder.map(|chat| Entry::Row(chat, "thread", RowKind::Folder)));
-        }
     }
 
     /// The chats listed right now, top to bottom; `mod+1` opens the first.
@@ -445,10 +399,11 @@ impl Workspace {
                     thread.id.clone(),
                 )),
                 Entry::Header(id, ..) => Some(Target::Section(format!("{id}-toggle").into(), id)),
-                Entry::Folder(entry, _) => Some(Target::Folder(
-                    folder_key(&entry.project.id),
-                    entry.project.id.clone(),
-                )),
+                Entry::Folder(folder) => {
+                    Some(Target::Folder(folder_key(folder.id()), folder.id().clone()))
+                }
+                Entry::FolderMore(id, _) => Some(Target::More(more_key(id))),
+                Entry::ShowMore(_) => Some(Target::More(SETTLED_MORE.into())),
                 _ => None,
             })
             .collect()
@@ -531,13 +486,20 @@ impl Workspace {
 
     fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
         let mut number = 0;
+        let layout = RowLayout::resolve(&self.settings.sidebar_row_layout);
         for entry in self.sidebar_entries() {
             let at = rows.len();
             rows.push(match entry {
                 Entry::Row(chat, section, kind) => {
                     number += 1;
-                    let hint = (self.keys.jump_hints && number <= 9).then_some(number);
-                    self.render_thread_row(chat, section, kind, hint, at, cx)
+                    let place = Place {
+                        section,
+                        kind,
+                        jump: (self.keys.jump_hints && number <= 9).then_some(number),
+                        at,
+                        layout: &layout,
+                    };
+                    self.render_thread_row(chat, place, cx)
                 }
                 Entry::Header(id @ "settled", label, count, open) => {
                     let header = self.section_header(id, label, count, open, at, cx);
@@ -559,24 +521,25 @@ impl Workspace {
                 Entry::Header(id, label, count, open) => {
                     self.section_header(id, label, count, open, at, cx)
                 }
-                Entry::Folder(entry, collapsed) => {
-                    self.render_project_header(entry, collapsed, at, cx)
+                Entry::Folder(folder) => self.render_folder(folder, at, cx),
+                Entry::FolderMore(id, more) => {
+                    let project = id.clone();
+                    self.reveal_row(more_key(id), more, at, cx, move |this, _| {
+                        if !this.whole_folders.remove(&project) {
+                            this.whole_folders.insert(project.clone());
+                        }
+                    })
                 }
                 Entry::Empty(text) => self.empty_line(text, cx),
                 Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
                     Some(zone) => zone,
                     None => continue,
                 },
-                Entry::ShowMore => Button::new("settled-more")
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .label("Show more")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settled_shown += SETTLED_PAGE;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                Entry::ShowMore(more) => {
+                    self.reveal_row(SETTLED_MORE.into(), more, at, cx, |this, _| {
+                        this.settled_shown += SETTLED_PAGE
+                    })
+                }
                 Entry::Archived(project, thread) => self.render_archived_row(project, thread, cx),
             });
         }
@@ -588,6 +551,46 @@ impl Workspace {
         let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
         let chord = (*keys.get(id.as_str())?)?;
         Some(crate::keybindings::display_chord(chord))
+    }
+
+    /// "Show 4 more", or "Show less" when there is nothing `more`.
+    fn reveal_row(
+        &self,
+        key: SharedString,
+        more: usize,
+        at: usize,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
+        let (icon, label) = if more > 0 {
+            (IconName::ChevronDown, format!("Show {more} more"))
+        } else {
+            (IconName::ChevronUp, "Show less".to_owned())
+        };
+        ListItem::new(key)
+            .track_focus(&focus)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+            .h(px(36.))
+            .px_2p5()
+            .rounded(cx.theme().radius)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                click(this, cx);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(icon).small())
+                    .child(label),
+            )
+            .into_any_element()
     }
 
     fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
@@ -875,19 +878,103 @@ impl Workspace {
         }
     }
 
-    /// One chat in the sidebar. `section` keeps element ids unique between the
-    /// lists a chat can appear in.
+    /// What `thread`'s row shows.
+    fn chat_row(&self, (thread, project): Listed, flags: ThreadFlags, cx: &App) -> ChatRow {
+        let now = now_ms();
+        let selected = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread.id);
+        let unseen = self.unseen.contains(&thread.id);
+        let wakes = self
+            .settings
+            .snooze_marks
+            .get(thread.id.as_str())
+            .filter(|_| flags.snoozed)
+            .and_then(|mark| mark.until)
+            .map(|until| tempa_engine::wake_label(now, until));
+        let status = self.row_status(thread, now, cx).or_else(|| {
+            // The clock tells a wake time from an age at a glance.
+            wakes.map(|label| RowStatus {
+                label: label.into(),
+                icon: IconName::AlarmClock,
+                color: theme::palette(cx).info,
+            })
+        });
+        let folder = thread
+            .worktree_path
+            .as_deref()
+            .map(std::path::Path::new)
+            .or_else(|| selected.then_some(std::path::Path::new(&project.root_path)));
+        // shortcut: chats in the project's own folder share its terminals, so
+        // only the one on screen shows them; count per chat once terminals
+        // belong to a chat.
+        let terminals = folder
+            .and_then(|folder| self.terminals.get(folder))
+            .map_or(0, |tabs| {
+                tabs.iter().filter(|tab| tab.read(cx).is_busy()).count()
+            });
+        let subagents = self
+            .projects
+            .iter()
+            .filter(|entry| entry.project.id == project.id)
+            .flat_map(|entry| &entry.threads)
+            .filter(|child| {
+                child.parent_thread_id.as_ref() == Some(&thread.id)
+                    && child.forked_from_item_id.is_none()
+                    && child.status == ThreadStatus::Running
+            })
+            .count();
+        ChatRow {
+            title: thread.title.clone().into(),
+            project: project.name.clone().into(),
+            icon: self.project_icon(&project.id).cloned(),
+            branch: thread
+                .branch
+                .clone()
+                .filter(|branch| !branch.is_empty())
+                .map(Into::into),
+            worktree: thread.worktree_path.is_some(),
+            terminals,
+            subagents,
+            provider: self
+                .thread_providers
+                .get(&thread.id)
+                .map(|provider| provider.clone().into()),
+            pinned: flags.pinned,
+            draft: self
+                .drafts
+                .get(&thread.id)
+                .is_some_and(|draft| !draft.is_empty()),
+            status,
+            time: age(now, thread.updated_at).to_string().into(),
+            selected,
+            hovered: false,
+            recedes: !selected
+                && match thread.status {
+                    ThreadStatus::Running => true,
+                    ThreadStatus::Failed => false,
+                    _ => !unseen && !self.resumes.contains_key(&thread.id),
+                },
+            open_terminal: None,
+        }
+    }
+
+    /// One chat in the sidebar.
     fn render_thread_row(
         &self,
         (thread, project): Listed,
-        section: &'static str,
-        kind: RowKind,
-        jump: Option<usize>,
-        at: usize,
+        place: Place,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Place {
+            section,
+            kind,
+            jump,
+            at,
+            layout,
+        } = place;
         let palette = theme::palette(cx);
-        let now = now_ms();
         let flags = self.thread_flags(thread);
         let row_id = |part: &str| SharedString::from(format!("{part}-{section}-{}", thread.id));
         if self.renaming_thread.as_ref() == Some(&thread.id) && !self.renaming_in_header {
@@ -916,165 +1003,57 @@ impl Workspace {
                 )
                 .into_any_element();
         }
-        let selected = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == thread.id);
+        let key = thread_key(section, &thread.id);
         let hover_key = row_id("row");
-        let hovered = self.hovered_row.as_ref() == Some(&hover_key)
-            || self.areas.keyboard_row.as_ref() == Some(&thread_key(section, &thread.id));
+        let mut row = self.chat_row((thread, project), flags, cx);
+        row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
+            || self.snoozing_row.as_ref() == Some(&key)
+            || self.areas.keyboard_row.as_ref() == Some(&key);
+        if row.terminals > 0 {
+            let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
+            row.open_terminal = Some(Rc::new(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.open_thread(&id, window, cx);
+                    if !this.terminal_open {
+                        this.toggle_terminal(window, cx);
+                    }
+                });
+            }));
+        }
         let jump = jump.and_then(|number| self.jump_label(number, cx));
         let corner = if let Some(jump) = jump {
-            div()
-                .flex_none()
-                .px_1()
-                .rounded(px(4.))
-                .bg(palette.inset)
-                .text_xs()
-                .font_medium()
-                .text_color(cx.theme().sidebar_foreground)
-                .child(jump)
-                .into_any_element()
-        } else if hovered {
-            self.render_row_actions(thread, section, flags, cx)
-        } else if let Some(status) = self.row_status(thread, now, cx) {
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .items_center()
-                .text_xs()
-                .font_medium()
-                .text_color(status.color)
-                .child(Icon::new(status.icon).size(px(14.)))
-                .child(status.label)
-                .into_any_element()
+            Some(
+                div()
+                    .flex_none()
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(palette.inset)
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().sidebar_foreground)
+                    .child(jump)
+                    .into_any_element(),
+            )
         } else {
-            let until = self.settings.snooze_marks.get(thread.id.as_str());
-            let wakes = until
-                .filter(|_| flags.snoozed)
-                .and_then(|mark| mark.until)
-                .map(|until| tempa_engine::wake_label(now, until));
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(wakes.unwrap_or_else(|| age(now, thread.updated_at).to_string()))
-                .into_any_element()
+            row.hovered
+                .then(|| self.render_row_actions(thread, &key, kind, flags, cx))
         };
-        let title = |cx: &App| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .when(kind == RowKind::Card, |this| this.font_medium())
-                .text_color(if kind == RowKind::Slim && !selected {
-                    palette.text_secondary
-                } else {
-                    cx.theme().sidebar_foreground
-                })
-                .child(thread.title.clone())
-        };
-        let mark = |icon: IconName| {
-            Icon::new(icon)
-                .size(px(12.))
-                .text_color(cx.theme().muted_foreground)
-        };
-        // The branch has a line of its own; without one the provider's mark
-        // moves up beside the title.
-        let branch = thread
-            .branch
-            .clone()
-            .filter(|branch| !branch.is_empty())
-            .filter(|_| self.settings.sidebar_density == SidebarDensity::Comfortable);
-        let has_draft = self
-            .drafts
-            .get(&thread.id)
-            .is_some_and(|draft| !draft.is_empty());
-        let body = match kind {
-            RowKind::Card => v_flex()
-                .w_full()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .h(px(20.))
-                        .gap_1p5()
-                        .items_center()
-                        .child(identity::project_tile(
-                            &project.name,
-                            self.project_icon(&project.id),
-                            16.,
-                            cx,
-                        ))
-                        .when(flags.pinned, |this| this.child(mark(IconName::Pin)))
-                        .when(thread.parent_thread_id.is_some(), |this| {
-                            this.child(mark(IconName::GitFork))
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(palette.text_secondary)
-                                .child(project.name.clone()),
-                        )
-                        .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
-                        .child(corner),
-                )
-                .child(
-                    h_flex()
-                        .h(px(24.))
-                        .gap_1p5()
-                        .items_center()
-                        .child(title(cx))
-                        .when(branch.is_none(), |this| {
-                            this.children(self.thread_provider_mark(thread, cx))
-                        }),
-                )
-                .when_some(branch, |this, branch| {
-                    this.child(
-                        h_flex()
-                            .mt_0p5()
-                            .h(px(16.))
-                            .gap_1()
-                            .items_center()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(mark(if thread.worktree_path.is_some() {
-                                IconName::FolderGit2
-                            } else {
-                                IconName::GitBranch
-                            }))
-                            .child(div().flex_1().min_w_0().truncate().child(branch))
-                            .children(self.thread_provider_mark(thread, cx)),
-                    )
-                })
-                .into_any_element(),
-            RowKind::Slim | RowKind::Folder => h_flex()
-                .w_full()
-                .h(px(20.))
-                .gap_2p5()
-                .items_center()
-                .when(kind == RowKind::Slim, |this| {
-                    this.child(
-                        identity::project_tile(
-                            &project.name,
-                            self.project_icon(&project.id),
-                            16.,
-                            cx,
-                        )
-                        .opacity(0.7),
-                    )
-                })
-                .child(title(cx))
-                .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
-                .child(corner)
-                .into_any_element(),
-        };
+        let label = [
+            Some(row.title.clone()),
+            row.status.as_ref().map(|status| status.label.clone()),
+            Some(row.project.clone()),
+        ];
+        let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let selected = row.selected;
+        let draft = (row.draft && !selected).then(|| {
+            palette
+                .warning
+                .opacity(if row.hovered { 0.08 } else { 0.04 })
+        });
+        let steps_back = row.recedes && !row.hovered && thread.status == ThreadStatus::Running;
+        let body = row.render(&key, kind, layout, corner, cx);
         let thread_id = thread.id.clone();
         let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
-        let key = thread_key(section, &thread.id);
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
         let row =
@@ -1088,8 +1067,10 @@ impl Workspace {
                     .px_2p5()
                     .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
                     .rounded(cx.theme().radius)
+                    .when_some(draft, |this, color| this.bg(color))
+                    .when(steps_back, |this| this.opacity(0.7))
                     .selected(selected)
-                    .accessibility_label(thread.title.clone())
+                    .accessibility_label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_thread(&thread_id, window, cx)
                     }))
@@ -1115,67 +1096,82 @@ impl Workspace {
         self.draggable_row(row, thread, cx).into_any_element()
     }
 
-    fn thread_provider_mark(&self, thread: &Thread, cx: &App) -> Option<AnyElement> {
-        self.thread_providers
-            .get(&thread.id)
-            .map(|provider| identity::provider_mark(provider, 14., cx.theme().muted_foreground))
-    }
-
     /// Snooze and settle, in place of a hovered row's status.
     fn render_row_actions(
         &self,
         thread: &Thread,
-        section: &str,
+        key: &SharedString,
+        kind: RowKind,
         flags: ThreadFlags,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (snooze_id, settle_id) = (thread.id.clone(), thread.id.clone());
-        let button = |action: &str, icon| {
-            Button::new(SharedString::from(format!(
-                "{action}-{section}-{}",
-                thread.id
-            )))
-            .ghost()
-            .xsmall()
-            .icon(icon)
-        };
-        let (snooze_icon, snooze_label) = if flags.snoozed {
-            (IconName::AlarmClockOff, "Wake")
-        } else {
-            (IconName::AlarmClock, "Snooze")
+        let (draft_id, wake_id, settle_id) =
+            (thread.id.clone(), thread.id.clone(), thread.id.clone());
+        let button = |action: &str, icon, label: &'static str| {
+            Button::new(SharedString::from(format!("{action}-{key}")))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .accessibility_label(label)
+                .tooltip(label)
         };
         let (settle_icon, settle_label) = if flags.settled {
             (IconName::Undo2, "Bring back")
         } else {
             (IconName::Check, "Settle")
         };
+        let has_draft = self
+            .drafts
+            .get(&thread.id)
+            .is_some_and(|draft| !draft.is_empty());
+        let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        let (open_owner, open_key) = (menu_owner.clone(), key.clone());
         h_flex()
             .flex_none()
             .gap_px()
             // Clicking an action must never fall through to the row's own click.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(has_draft && kind == RowKind::Card, |this| {
+                this.child(
+                    button("discard", IconName::X, "Discard draft").on_click(
+                        cx.listener(move |this, _, _, cx| this.discard_draft(&draft_id, cx)),
+                    ),
+                )
+            })
+            .when(flags.snoozed, |this| {
+                this.child(
+                    button("snooze", IconName::AlarmClockOff, "Wake").on_click(
+                        cx.listener(move |this, _, _, cx| this.wake_thread(&wake_id, cx)),
+                    ),
+                )
+            })
             .when(
-                !flags.settled && (flags.snoozed || !flags.approval),
+                !flags.settled && !flags.snoozed && !flags.approval,
                 |this| {
                     this.child(
-                        button("snooze", snooze_icon)
-                            .accessibility_label(snooze_label)
-                            .tooltip(snooze_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if flags.snoozed {
-                                    this.wake_thread(&snooze_id, cx)
-                                } else {
-                                    this.open_snooze_dialog(snooze_id.clone(), window, cx)
-                                }
-                            })),
+                        button("snooze", IconName::Clock, "Snooze")
+                            .dropdown_menu(move |menu, _, _| {
+                                Self::snooze_items(menu, &menu_owner, &menu_id)
+                            })
+                            .anchor(gpui_kit::Anchor::TopRight)
+                            // The open menu takes the pointer, so the row is
+                            // held as if it were still under it.
+                            .on_open_change(move |open, _, cx| {
+                                let row = open.then(|| open_key.clone());
+                                let _ = open_owner.update(cx, |this, cx| {
+                                    this.snoozing_row = row;
+                                    cx.notify();
+                                });
+                            }),
                     )
                 },
             )
             .when(!flags.busy && !flags.snoozed, |this| {
                 this.child(
-                    button("settle", settle_icon)
-                        .accessibility_label(settle_label)
-                        .tooltip(settle_label)
+                    button("settle", settle_icon, settle_label)
+                        .when(kind == RowKind::Card && !flags.settled, |this| {
+                            this.label(settle_label)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settle_thread(&settle_id, !flags.settled, cx)
                         })),
@@ -1237,119 +1233,6 @@ impl Workspace {
                             confirm_delete,
                             window,
                             cx,
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    /// A project's folder: a click folds it, with "new chat" and its menu.
-    fn render_project_header(
-        &self,
-        entry: &ProjectEntry,
-        collapsed: bool,
-        at: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let owner = cx.entity().downgrade();
-        let key = folder_key(&entry.project.id);
-        let focus = self.areas.row(&key, at, cx);
-        let ring = cx.theme().ring;
-        let project = entry.project.clone();
-        let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
-        let (menu_project, context_project) = (project.clone(), project.clone());
-        let (menu_repos, context_repos) = (entry.repos.clone(), entry.repos.clone());
-        let (menu_meta, context_meta) = (entry.meta.clone(), entry.meta.clone());
-        let (menu_owner, context_owner) = (owner.clone(), owner);
-        h_flex()
-            .h(px(36.))
-            .pr_1()
-            .gap_0p5()
-            .items_center()
-            .child(
-                crate::motion::Row::new(
-                    h_flex(),
-                    key,
-                    cx.theme().list_hover.opacity(0.),
-                    cx.theme().list_hover,
-                )
-                .track_focus(&focus)
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .focus_visible(move |style| style.border_color(ring))
-                .flex_1()
-                .min_w_0()
-                .h(px(32.))
-                .px_2p5()
-                .gap_2()
-                .items_center()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.toggle_project_collapsed(&toggle_id, cx)
-                    }),
-                )
-                .child(identity::project_tile(
-                    &project.name,
-                    self.project_icon(&project.id),
-                    16.,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_medium()
-                        .child(project.name.clone()),
-                )
-                .child(
-                    Icon::new(if collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .xsmall()
-                    .text_color(cx.theme().muted_foreground),
-                )
-                .context_menu(move |menu, _, _| {
-                    Self::project_menu(
-                        menu,
-                        &context_owner,
-                        &context_project,
-                        &context_repos,
-                        &context_meta,
-                    )
-                }),
-            )
-            .child(
-                Button::new(SharedString::from(format!("new-in-{}", project.id)))
-                    .ghost()
-                    .small()
-                    .icon(IconName::SquarePen)
-                    .accessibility_label(format!("New chat in {}", project.name))
-                    .tooltip("New chat in this project")
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.new_thread(&new_id, window, cx)
-                        }),
-                    ),
-            )
-            .child(
-                Button::new(SharedString::from(format!("project-menu-{}", project.id)))
-                    .ghost()
-                    .small()
-                    .icon(IconName::Ellipsis)
-                    .accessibility_label("Project menu")
-                    .tooltip("Project menu")
-                    .dropdown_menu(move |menu, _, _| {
-                        Self::project_menu(
-                            menu,
-                            &menu_owner,
-                            &menu_project,
-                            &menu_repos,
-                            &menu_meta,
                         )
                     }),
             )
@@ -1670,6 +1553,57 @@ mod tests {
         assert_eq!(section_of(Idle, settled, true), Section::Settled);
         assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
         assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[gpui_kit::test]
+    fn a_hovered_row_discards_a_draft_with_undo_and_snoozes_from_a_menu(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let row = thread_key("thread", &ids[1]);
+        let button = |action: &str| SharedString::from(format!("{action}-{row}"));
+        let (discard, snooze) = (button("discard"), button("snooze"));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_thread(&ids[1], window, cx);
+                this.composer
+                    .update(cx, |input, cx| input.set_value("Not sent", window, cx));
+                this.open_thread(&ids[0], window, cx);
+            });
+            window.render_frame(app);
+            assert!(window.try_find(discard.clone()).is_none(), "only on hover");
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(discard, app);
+            owner.update(app, |this, cx| {
+                assert!(!this.drafts.contains_key(&ids[1]));
+                this.undo_last(window, cx);
+                assert_eq!(this.open.as_ref().unwrap().thread.id, ids[0]);
+                assert_eq!(this.drafts[&ids[1]].text, "Not sent");
+            });
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(snooze, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(owner.read(app).snoozing_row, Some(row));
+            crate::settings_view::choose_menu_item(window, "Indefinitely", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let this = owner.read(app);
+            let thread = &this.projects[0].threads;
+            let thread = thread.iter().find(|thread| thread.id == ids[1]).unwrap();
+            assert!(this.is_snoozed(thread));
+            assert_eq!(this.snoozing_row, None);
+        });
     }
 
     #[gpui_kit::test]

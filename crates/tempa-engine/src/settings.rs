@@ -199,15 +199,6 @@ settings_enum! {
 }
 
 settings_enum! {
-    /// Row spacing of the sidebar thread list.
-    SidebarDensity {
-        #[default]
-        Comfortable => ("comfortable", "Comfortable"),
-        Compact => ("compact", "Compact"),
-    }
-}
-
-settings_enum! {
     /// Sort order of projects in the sidebar.
     ProjectOrder {
         #[default]
@@ -623,7 +614,8 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
-    pub sidebar_density: SidebarDensity,
+    /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
+    pub sidebar_row_layout: crate::StoredRowLayout,
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
@@ -756,7 +748,7 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
-            sidebar_density: SidebarDensity::default(),
+            sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
@@ -1536,12 +1528,6 @@ mod tests {
             DiffLayout::from_id,
         );
         check(
-            SidebarDensity::ALL,
-            SidebarDensity::id,
-            SidebarDensity::label,
-            SidebarDensity::from_id,
-        );
-        check(
             ProjectOrder::ALL,
             ProjectOrder::id,
             ProjectOrder::label,
@@ -1768,7 +1754,7 @@ mod tests {
             confirm_archive: true,
             confirm_delete: false,
             custom_title_instructions: "short titles".into(),
-            sidebar_density: SidebarDensity::Compact,
+            sidebar_row_layout: [("top".to_owned(), vec!["title".to_owned()])].into(),
             project_order: ProjectOrder::Recent,
             pinned_threads: vec!["t1".into()],
             snoozed_threads: vec!["t2".into()],

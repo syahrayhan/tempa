@@ -122,6 +122,8 @@ impl Workspace {
         until: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        // The row leaves with its menu, which then never says it closed.
+        self.snoozing_row = None;
         // The dialog may have been open when the chat started to ask.
         let asking = self
             .projects
@@ -190,8 +192,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Every snooze choice at once, for the sidebar's hover button and the
-    /// menu's "Custom…".
+    /// Every snooze choice at once, for the menu's "Custom…".
     pub(super) fn open_snooze_dialog(
         &mut self,
         thread_id: ThreadId,
@@ -244,30 +245,38 @@ impl Workspace {
             ));
         }
         menu.submenu("Snooze thread", window, cx, move |menu, _, _| {
-            let snooze = |label: SharedString, until: Option<i64>| {
-                let (owner, id) = (owner.clone(), id.clone());
-                render::context_menu::command(label).on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.snooze_thread(&id, until, cx));
-                })
-            };
-            let menu =
-                tempa_engine::snooze_presets(now_ms())
-                    .into_iter()
-                    .fold(menu, |menu, preset| {
-                        let label = format!("{} ({})", preset.label, preset.when);
-                        menu.item(snooze(label.into(), Some(preset.until)))
-                    });
-            let (owner, id) = (owner.clone(), id.clone());
-            menu.separator()
-                .item(
-                    render::context_menu::command("Custom…").on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |this, cx| {
-                            this.open_snooze_dialog(id.clone(), window, cx)
-                        });
-                    }),
-                )
-                .item(snooze("Indefinitely".into(), None))
+            Self::snooze_items(menu, &owner, &id)
         })
+    }
+
+    /// When a thread can come back.
+    pub(super) fn snooze_items(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        thread_id: &ThreadId,
+    ) -> PopupMenu {
+        let snooze = |label: SharedString, until: Option<i64>| {
+            let (owner, id) = (owner.clone(), thread_id.clone());
+            render::context_menu::command(label).on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| this.snooze_thread(&id, until, cx));
+            })
+        };
+        let menu = tempa_engine::snooze_presets(now_ms())
+            .into_iter()
+            .fold(menu, |menu, preset| {
+                let label = format!("{} ({})", preset.label, preset.when);
+                menu.item(snooze(label.into(), Some(preset.until)))
+            });
+        let (owner, id) = (owner.clone(), thread_id.clone());
+        menu.separator()
+            .item(
+                render::context_menu::command("Custom…").on_click(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.open_snooze_dialog(id.clone(), window, cx)
+                    });
+                }),
+            )
+            .item(snooze("Indefinitely".into(), None))
     }
 }
 

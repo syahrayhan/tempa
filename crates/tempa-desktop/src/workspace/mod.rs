@@ -46,7 +46,7 @@ use tempa_core::{
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
     ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut,
-    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
+    StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
     parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -452,6 +452,8 @@ pub struct Workspace {
     project_scope: Option<ProjectId>,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
+    /// Folders that list all their chats, not only the first few.
+    whole_folders: HashSet<ProjectId>,
     /// Archived threads with their project, for the sidebar drawer.
     archived: Vec<(Project, Thread)>,
     /// Which sections of the sidebar are unfolded.
@@ -576,6 +578,8 @@ pub struct Workspace {
     renaming_in_header: bool,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
     hovered_row: Option<SharedString>,
+    /// The sidebar row whose snooze menu is open, by its element id.
+    snoozing_row: Option<SharedString>,
     /// Width of the chat's area at its last layout.
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
@@ -643,6 +647,7 @@ mod discover;
 mod drafts;
 mod drag;
 mod focus;
+mod folders;
 mod git;
 mod header;
 mod identity;
@@ -692,6 +697,7 @@ mod split;
 mod spotlight;
 mod suggestions;
 mod thread_find;
+pub(crate) mod thread_row;
 mod threads;
 mod transcript;
 mod turn;
@@ -952,6 +958,7 @@ impl Workspace {
             .detach();
         }
         let sidebar = sidebar_edge::SavedSidebar::load(&engine);
+        let collapsed_projects = Self::load_collapsed(&engine);
         let mut this = Self {
             engine,
             data_dir,
@@ -1011,7 +1018,8 @@ impl Workspace {
             sidebar_unplaced: !sidebar.open,
             sidebar_drag: false,
             project_scope: None,
-            collapsed_projects: HashSet::new(),
+            collapsed_projects,
+            whole_folders: HashSet::new(),
             archived: Vec::new(),
             archived_open: false,
             snoozed_open: false,
@@ -1084,6 +1092,7 @@ impl Workspace {
             renaming_thread: None,
             renaming_in_header: false,
             hovered_row: None,
+            snoozing_row: None,
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),

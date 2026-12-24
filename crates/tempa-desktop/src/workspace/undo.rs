@@ -13,12 +13,14 @@ pub(super) enum Revert {
     /// An archived chat, whether it was the one on screen, and the status and
     /// age it had.
     Archive(ThreadId, bool, ThreadStatus, i64),
+    /// The unsent message of a chat.
+    Draft(ThreadId, Box<ComposerDraft>),
 }
 
 impl Revert {
     fn thread(&self) -> &ThreadId {
         match self {
-            Self::Place(id, _) | Self::Archive(id, ..) => id,
+            Self::Place(id, _) | Self::Archive(id, ..) | Self::Draft(id, _) => id,
         }
     }
 }
@@ -46,9 +48,13 @@ impl UndoState {
     }
 
     fn summary(&self) -> String {
+        let noun = match self.reverts.first() {
+            Some(Revert::Draft(..)) => "draft",
+            _ => "thread",
+        };
         match self.reverts.len() {
-            1 => format!("{} 1 thread", self.verb),
-            n => format!("{} {n} threads", self.verb),
+            1 => format!("{} 1 {noun}", self.verb),
+            n => format!("{} {n} {noun}s", self.verb),
         }
     }
 
@@ -97,6 +103,7 @@ impl Workspace {
                         Err(error) => self.fail("Couldn't undo", error),
                     }
                 }
+                Revert::Draft(id, draft) => self.recover_draft(&id, *draft, window, cx),
                 Revert::Archive(id, was_open, status, updated_at) => {
                     match self.engine.undo_archive(&id, status, updated_at) {
                         Ok(()) => {
