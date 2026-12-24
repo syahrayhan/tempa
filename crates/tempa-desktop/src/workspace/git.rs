@@ -221,12 +221,14 @@ impl Workspace {
         let open_workdir = open.workdir.clone();
         let revision = self.revision;
         self.publishing.insert(thread_id.clone());
-        self.git_busy
-            .update(cx, |busy, _| busy.insert(open_workdir.clone()));
+        self.git_busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(open_workdir.clone())
+        });
         self.notice = Some("Publishing the branch…".into());
         cx.notify();
         let saves = commit.then(|| save_pending(&open_workdir, cx));
-        let claimed = open_workdir;
+        let (busy, claimed) = (self.git_busy.clone(), open_workdir);
         cx.spawn(async move |this, cx| {
             let id = thread_id.clone();
             let saved = match saves {
@@ -243,12 +245,10 @@ impl Workspace {
                     .await
                 }
             };
+            // Freed even when this window is gone.
+            release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
                 this.publishing.remove(&thread_id);
-                this.git_busy.update(cx, |busy, cx| {
-                    busy.remove(&claimed);
-                    cx.notify();
-                });
                 match result {
                     Ok(Some(url)) => {
                         this.notice = Some(format!("Pull request created: {url}").into());

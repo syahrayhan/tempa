@@ -1,6 +1,7 @@
 //! Typed text outlives the view it was typed in.
 
 use super::*;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
 
@@ -217,4 +218,81 @@ fn a_setting_is_not_saved_over_settings_that_cannot_be_read(cx: &mut TestAppCont
     });
     let stored = chats.engine.store().get_setting("app_settings").unwrap();
     assert_eq!(stored.as_deref(), Some("{broken"));
+}
+
+#[gpui_kit::test]
+fn closing_the_window_asks_while_something_would_be_lost(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (window, ws) = open_workspace(&chats, cx);
+    let may_close = |cx: &mut TestAppContext| {
+        gpui_kit::VisualTestContext::from_window(window, cx).simulate_close()
+    };
+    assert!(may_close(cx));
+
+    let busy = ws.read_with(cx, |ws, _| ws.git_busy.clone());
+    busy.update(cx, |busy, _| busy.insert(chats.repo.path().into()));
+    assert!(!may_close(cx));
+    // A window opened again sees the step that is still running.
+    let (_, again) = open_workspace(&chats, cx);
+    again.read_with(cx, |again, _| {
+        assert_eq!(again.git_busy.entity_id(), busy.entity_id());
+    });
+    busy.update(cx, |busy, _| busy.clear());
+
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            ws.open_review(window, cx);
+            let review = ws.review.as_ref().unwrap().0.clone();
+            let message = review.read(cx).commit_message.clone();
+            message.update(cx, |input, cx| {
+                input.set_value("Half a message", window, cx)
+            });
+            // The menu and the title bar close this way.
+            ws.close_window(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, app| {
+        assert!(window.has_active_dialog(app));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recovered_edits_of_a_missing_file_can_be_copied_and_deleted(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let entry = chats
+        .data
+        .path()
+        .join("recovery/00000000000000000001-1-0.txt");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "{\"root\":\"/gone\",\"path\":\".env\"}\nSECRET=1").unwrap();
+    chats
+        .engine
+        .store()
+        .set_setting("app_settings", "{broken")
+        .unwrap();
+    let (window, ws) = open_workspace(&chats, cx);
+    ws.read_with(cx, |ws, _| {
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("Settings could not be loaded"), "{notice}");
+        assert!(notice.contains("kept unsaved text for 1 file."), "{notice}");
+    });
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click("notice-recovered", cx);
+    click("recovered-copy-0", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("SECRET=1"));
+    assert!(entry.exists());
+    click("recovered-delete-0", cx);
+    assert!(!entry.exists());
 }

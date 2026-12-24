@@ -101,11 +101,16 @@ impl Document {
 
     /// Writes `text` only while the file still holds `expected`.
     pub fn write(&self, expected: &str, text: &str) -> Result<(), String> {
-        self.replace(Some(&[expected]), text)
+        self.replace(&[expected], text)
     }
 
-    /// Writes `text` if the file holds one of `expected`, or whatever it holds when `None`.
-    pub fn replace(&self, expected: Option<&[&str]>, text: &str) -> Result<(), String> {
+    /// What the file holds now.
+    pub fn text(&self) -> Result<String, String> {
+        read_text(&mut self.file(false)?, &self.key.path)
+    }
+
+    /// Writes `text` only while the file holds one of `expected`.
+    pub fn replace(&self, expected: &[&str], text: &str) -> Result<(), String> {
         if text.len() > MAX_EDIT_BYTES {
             return Err("The edited file exceeds the 2 MiB limit.".into());
         }
@@ -115,7 +120,7 @@ impl Document {
         let _save = SAVES.lock().unwrap_or_else(|error| error.into_inner());
         let mut file = self.file(true)?;
         let current = read_text(&mut file, &self.key.path)?;
-        if expected.is_some_and(|expected| !expected.contains(&current.as_str())) {
+        if !expected.contains(&current.as_str()) {
             return Err(self.changed_message());
         }
         file.rewind()
