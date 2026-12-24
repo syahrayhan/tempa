@@ -205,6 +205,7 @@ impl Workspace {
             Panel::Prs => Some("Pull requests"),
             Panel::Devices => Some("Devices"),
             Panel::Board => Some("Board"),
+            Panel::Usage => Some("Usage"),
             Panel::Chat | Panel::Review | Panel::Memory | Panel::Preview => None,
         };
         let (Some(open), None) = (&self.open, page) else {

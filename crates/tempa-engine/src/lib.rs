@@ -111,7 +111,7 @@ pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
-pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, find_agy};
+pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
@@ -153,6 +153,6 @@ pub use tempa_store::history_backup;
 pub use usage::{
     CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
     Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,
-    UsageProvider, UsageRange, UsageReport, UsageScan, UsageSettings, UsageSource, UsageTotals,
-    format_percent, format_tokens, format_usd, usage_report,
+    UsageData, UsageProvider, UsageRange, UsageReport, UsageScan, UsageSettings, UsageSource,
+    UsageTotals, format_percent, format_tokens, format_usd, usage_report,
 };

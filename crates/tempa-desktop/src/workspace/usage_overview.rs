@@ -1,10 +1,11 @@
-//! One read-only current-account overview. A separate explicit Refresh
-//! reuses only verified Codex logins and profile-bound live ACP connections.
+//! The Limits view of the Usage page and `/usage-limits`. An explicit Refresh
+//! reads verified Codex logins, profile-bound live ACP connections, and the
+//! agents the user gave usage access.
 use super::*;
 use crate::settings_view::VerifiedCodex;
 use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
 use tempa_acp::AccountQuotaSnapshot;
-use tempa_engine::{ProviderUsage, UsageAmount};
+use tempa_engine::{ProviderUsage, UsageAmount, UsageProvider, limits_cli};
 use time::OffsetDateTime;
 
 const STALE_AFTER: i64 = 300;
@@ -13,9 +14,15 @@ const WORKERS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct UsageOverview {
+    pub(super) page: super::usage_page::Page,
     codex: HashMap<Option<String>, CodexReading>,
     checking: HashSet<Option<String>>,
+    /// Direct readings by provider and account.
+    readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
+    reading: HashSet<LimitsKey>,
 }
+
+type LimitsKey = (String, Option<String>);
 
 struct CodexReading {
     origin: VerifiedCodex,
@@ -25,6 +32,7 @@ struct CodexReading {
 
 /// This presentation never carries a CLI path, profile id or account details.
 struct UsageRow {
+    scope: String,
     title: String,
     status: &'static str,
     blocks: Vec<UsageBlock>,
@@ -33,6 +41,8 @@ struct UsageRow {
 struct UsageBlock {
     provenance: String,
     lines: Vec<String>,
+    /// The used share behind each line, for its bar.
+    used: Vec<Option<f32>>,
 }
 
 fn stamp(at: OffsetDateTime) -> String {
@@ -81,8 +91,18 @@ fn percent(value: f64) -> Option<String> {
 }
 
 fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime) -> UsageBlock {
+    block("Codex official account rate limits", reading, at, now)
+}
+
+fn block(
+    source: &str,
+    reading: &ProviderUsage,
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> UsageBlock {
     let mut expired = false;
-    let (source, lines) = match reading {
+    let mut used = Vec::new();
+    let lines = match reading {
         ProviderUsage::Reported { windows, .. } if !windows.is_empty() => {
             let mut lines = Vec::new();
             for window in windows.iter().take(MAX_METERS) {
@@ -108,6 +128,11 @@ fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime)
                     expired |= reset <= now;
                     segments.push(format!("resets {}", stamp(reset)));
                 }
+                used.push(match window.amount {
+                    UsageAmount::UsedPercent(value) => Some(value as f32 / 100.),
+                    UsageAmount::RemainingPercent(value) => Some(1. - value as f32 / 100.),
+                    UsageAmount::RemainingCount(_) => None,
+                });
                 lines.push(format!(
                     "{}: {}",
                     public_label(&window.label, "Account window"),
@@ -117,24 +142,16 @@ fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime)
             if windows.len() > MAX_METERS {
                 lines.push("Additional windows were reported.".into());
             }
-            ("Codex official account rate limits", lines)
+            lines
         }
-        ProviderUsage::Unsupported => (
-            "Codex official account rate limits",
-            vec!["This version does not report account quota.".into()],
-        ),
-        ProviderUsage::Unavailable { reason } => (
-            "Codex official account rate limits",
-            vec![format!("Usage unavailable: {reason}")],
-        ),
-        _ => (
-            "Codex official account rate limits",
-            vec!["No usage window reported.".into()],
-        ),
+        ProviderUsage::Unsupported => vec!["This version does not report account quota.".into()],
+        ProviderUsage::Unavailable { reason } => vec![format!("Usage unavailable: {reason}")],
+        _ => vec!["No usage window reported.".into()],
     };
     UsageBlock {
         provenance: format!("{source} · {}", freshness(Some(at), now, expired)),
         lines,
+        used,
     }
 }
 
@@ -272,8 +289,27 @@ impl Workspace {
                         blocks.push(UsageBlock {
                             provenance: "Codex official account rate limits".into(),
                             lines: vec!["Refreshing verified login…".into()],
+                            used: Vec::new(),
                         });
                     }
+                }
+                let key = (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                );
+                if let Some((at, reading)) = self.usage_overview.readings.get(&key) {
+                    let source = match reading {
+                        ProviderUsage::Reported { source, .. } => (*source).to_owned(),
+                        _ => format!("{} limits", choice.provider),
+                    };
+                    blocks.push(block(&source, reading, *at, now));
+                }
+                if self.usage_overview.reading.contains(&key) {
+                    blocks.push(UsageBlock {
+                        provenance: "Account limits".into(),
+                        lines: vec!["Refreshing…".into()],
+                        used: Vec::new(),
+                    });
                 }
                 if let Some(live) = live
                     && let Some(binding) = live.quota.as_ref()
@@ -292,6 +328,7 @@ impl Workspace {
                         )
                     };
                     blocks.push(UsageBlock {
+                        used: Vec::new(),
                         provenance: format!(
                             "Connected ACP agent · {}",
                             freshness(
@@ -328,6 +365,7 @@ impl Workspace {
                     choice.label.clone()
                 };
                 UsageRow {
+                    scope: choice.provider_scope(),
                     title,
                     status,
                     blocks,
@@ -349,6 +387,9 @@ impl Workspace {
             .collect();
         for key in live_keys {
             self.refresh_bound_quota(key, false, cx);
+        }
+        for key in self.limits_keys() {
+            self.read_limits(key, cx);
         }
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
         for (index, verified) in self.verified_codex(cx).into_iter().enumerate() {
@@ -406,50 +447,183 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn open_usage_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let Some(workspace) = owner.upgrade() else { return dialog.title("Usage overview") };
-            let workspace = workspace.read(cx);
-            let verified = workspace.verified_codex(cx);
-            let rows = workspace.usage_rows(&verified, OffsetDateTime::now_utc());
-            let can_refresh = !verified.is_empty() || workspace.agents.iter().any(|choice| {
-                workspace.bound_quota(choice).is_some_and(|(_, live)| live.connection.can_read_account_quota())
-            });
-            let busy = !workspace.usage_overview.checking.is_empty()
-                || workspace.live.values().any(|live| live.quota.as_ref().is_some_and(|binding| binding.loading));
-            let max = window.viewport_size();
-            let foreground = cx.theme().foreground;
-            let muted = cx.theme().muted_foreground;
-            let refresh = owner.clone();
-            let body = v_flex().gap_2().text_sm()
-                .child(div().text_color(muted).child("Provider-reported usage by login. Windows and units are never combined."))
-                .when(rows.is_empty(), |view| view.child(div().id("usage-overview-empty").test_support().child("No providers or accounts are available yet. Manage sign-ins in Settings → Providers.")))
-                .child(v_flex().id("usage-overview-rows").max_h((max.height - px(188.)).clamp(px(96.), px(460.))).overflow_y_scroll().gap_2()
-                    .children(rows.into_iter().enumerate().map(|(index, row)| {
-                        v_flex().id(SharedString::from(format!("usage-overview-row-{index}"))).test_support()
-                            .p_2().gap_1().border_1().rounded_md().border_color(cx.theme().border)
-                            .child(div().font_semibold().text_color(foreground).child(row.title))
-                            .child(div().text_xs().text_color(muted).child(row.status))
-                            .children(row.blocks.into_iter().map(|block| v_flex().text_xs().gap_1().py_1()
-                                .child(div().text_color(muted).child(block.provenance))
-                                .children(block.lines.into_iter().map(|line| div().child(line)))))
-                    })));
-            dialog.title("Usage overview")
-                .w((max.width - px(40.)).clamp(px(260.), px(670.)))
-                .child(body)
-                .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("refresh-usage-overview").outline().small().icon(IconName::RefreshCw)
-                        .label(if busy { "Refreshing…" } else { "Refresh usage" })
-                        .disabled(!can_refresh || busy)
-                        .tooltip("Read verified logins and connected agents only; no sign-in or model requests")
-                        .on_click(move |_, _, cx| {
-                            let _ = refresh.update(cx, |this, cx| this.refresh_usage_overview(cx));
-                        }))
-                    .child(Button::new("close-usage-overview").ghost().small().label("Close")
-                        .on_click(|_, window, cx| window.close_dialog(cx))))
-        });
+    /// Accounts whose limits are read directly: those of the agents the user
+    /// gave usage access. Codex has its own verified-login route.
+    fn limits_keys(&self) -> Vec<LimitsKey> {
+        let Ok(settings) = self.engine.settings() else {
+            return Vec::new();
+        };
+        let mut keys: Vec<LimitsKey> = self
+            .agents
+            .iter()
+            .filter(|choice| !choice.offline && !choice.needs_account)
+            .filter(|choice| {
+                UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
+                    provider != UsageProvider::Codex && settings.usage.allowed(provider)
+                })
+            })
+            .map(|choice| {
+                (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                )
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
     }
+
+    fn read_limits(&mut self, key: LimitsKey, cx: &mut Context<Self>) {
+        if !self.usage_overview.reading.insert(key.clone()) {
+            return;
+        }
+        let engine = self.engine.clone();
+        let (provider, account) = key.clone();
+        cx.spawn(async move |this, cx| {
+            let reading = cx
+                .background_spawn(async move {
+                    let allowed = UsageProvider::from_id(&provider).is_none_or(|p| {
+                        p == UsageProvider::Codex
+                            || engine.settings().is_ok_and(|s| s.usage.allowed(p))
+                    });
+                    match limits_cli(&provider) {
+                        _ if !allowed => ProviderUsage::Unavailable {
+                            reason: "Allow usage access in Settings → Providers to see limits.",
+                        },
+                        Some(cli) => engine.provider_usage(&provider, account.as_deref(), &cli),
+                        None => ProviderUsage::Unavailable {
+                            reason: "The agent's command is not installed.",
+                        },
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.usage_overview.reading.remove(&key);
+                this.usage_overview
+                    .readings
+                    .insert(key, (OffsetDateTime::now_utc(), reading));
+                cx.notify();
+                // A dialog over the page does not observe the workspace.
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn limits_can_refresh(&self, verified: &[VerifiedCodex]) -> bool {
+        !verified.is_empty()
+            || !self.limits_keys().is_empty()
+            || self.agents.iter().any(|choice| {
+                self.bound_quota(choice)
+                    .is_some_and(|(_, live)| live.connection.can_read_account_quota())
+            })
+    }
+
+    fn limits_busy(&self) -> bool {
+        !self.usage_overview.checking.is_empty()
+            || !self.usage_overview.reading.is_empty()
+            || self
+                .live
+                .values()
+                .any(|live| live.quota.as_ref().is_some_and(|binding| binding.loading))
+    }
+
+    pub(super) fn render_usage_limits(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let verified = self.verified_codex(cx);
+        let rows = self.usage_rows(&verified, OffsetDateTime::now_utc());
+        let busy = self.limits_busy();
+        let can_refresh = self.limits_can_refresh(&verified);
+        let settings = &self.usage_overview.page.settings;
+        let denied = UsageProvider::ALL
+            .into_iter()
+            .any(|p| p != UsageProvider::Codex && !settings.allowed(p));
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(muted).child(
+                        "Provider-reported usage by login. Windows and units are never combined.",
+                    ))
+                    .child(
+                        Button::new("refresh-usage-overview")
+                            .outline()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label(if busy {
+                                "Refreshing…"
+                            } else {
+                                "Refresh usage"
+                            })
+                            .disabled(!can_refresh || busy)
+                            .tooltip(
+                                "Read verified logins and connected agents only; no sign-in or \
+                                 model requests",
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.refresh_usage_overview(cx)),
+                            ),
+                    ),
+            )
+            .when(denied, |view| {
+                view.child(div().text_xs().text_color(muted).child(
+                    "Limits for Claude Code, OpenCode and Antigravity need usage access in \
+                     Settings → Providers.",
+                ))
+            })
+            .when(rows.is_empty(), |view| {
+                view.child(div().id("usage-overview-empty").test_support().child(
+                    "No providers or accounts are available yet. Manage sign-ins in \
+                             Settings → Providers.",
+                ))
+            })
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, row)| limits_row(index, row, cx)),
+            )
+            .into_any_element()
+    }
+}
+
+fn limits_row(index: usize, row: UsageRow, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let (bar, track) = (cx.theme().chart_1, cx.theme().muted);
+    v_flex()
+        .id(SharedString::from(format!("usage-overview-row-{index}")))
+        .test_support()
+        .p_2()
+        .gap_1()
+        .text_sm()
+        .border_1()
+        .rounded_md()
+        .border_color(cx.theme().border)
+        .child(div().font_semibold().child(row.title))
+        .child(div().text_xs().text_color(muted).child(row.status))
+        .children(row.blocks.into_iter().map(move |block| {
+            let mut used = block.used.into_iter();
+            v_flex()
+                .text_xs()
+                .gap_1()
+                .py_1()
+                .child(div().text_color(muted).child(block.provenance))
+                .children(block.lines.into_iter().map(move |line| {
+                    v_flex()
+                        .gap_1()
+                        .child(line)
+                        .children(used.next().flatten().map(|share| {
+                            div().h(px(4.)).w_full().bg(track).child(
+                                div()
+                                    .h_full()
+                                    .w(gpui_kit::relative(share.clamp(0., 1.)))
+                                    .bg(bar),
+                            )
+                        }))
+                }))
+        }))
 }
 
 #[cfg(test)]
@@ -574,6 +748,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 .unwrap();
         }
         cx.update(gpui_kit::init);
+        cx.update(crate::workspace::init);
         let mut workspace = None;
         let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
             let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
@@ -590,11 +765,16 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(w.find_by_label("Usage").visible());
             w.click("open-usage-overview", app);
             w.render_frame(app);
+            assert!(workspace.read(app).panel == Panel::Usage);
+            // Nothing is read before the access question is answered.
+            w.click("usage-deny", app);
+            w.press("l", app);
+            w.render_frame(app);
             assert!(w.find("usage-overview-empty").visible());
             assert!(workspace.read(app).settings_view.is_none());
             assert!(workspace.read(app).live.is_empty());
             w.press("escape", app);
-            assert!(!w.has_active_dialog(app));
+            assert!(workspace.read(app).panel == Panel::Chat);
             workspace.update(app, |this, cx| {
                 this.agents = choices
                     .into_iter()
@@ -650,7 +830,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(ws.live.is_empty());
             assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
             w.press("escape", app);
-            assert!(!w.has_active_dialog(app));
+            assert!(workspace.read(app).panel == Panel::Chat);
         })
         .unwrap();
     }

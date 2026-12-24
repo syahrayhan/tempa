@@ -12,9 +12,9 @@ use crate::workspace::{
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
     NavigateBack, NavigateForward, NewChat, NextThread, OpenCommandPalette, OpenSettings,
-    PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser,
-    ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction,
-    ZoomWindow,
+    OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance,
+    ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -39,6 +39,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Command Palette",
         default: "mod-k",
         action: &OpenCommandPalette,
+    },
+    Shortcut {
+        id: "usage.open",
+        label: "Usage",
+        default: "mod-u",
+        action: &OpenUsage,
     },
     Shortcut {
         id: "app.settings",
@@ -528,7 +534,8 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         }
         // On Ctrl platforms a remap could consume readline, shell or editor keys
         // that a terminal handles as raw input. Only mask our changed action there.
-        if cfg!(not(target_os = "macos")) && chord != item.default {
+        // Usage never opens from a terminal, as in T3: Ctrl+U clears its line.
+        if item.id == "usage.open" || (cfg!(not(target_os = "macos")) && chord != item.default) {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }
     }

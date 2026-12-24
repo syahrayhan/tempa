@@ -1723,6 +1723,7 @@ impl Render for Workspace {
                 None => self.render_welcome(cx),
             },
             (_, Panel::Board) => self.render_board(cx),
+            (_, Panel::Usage) => self.render_usage(cx),
             (None, _) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
             (Some(open), Panel::Review) => match &self.review {

@@ -243,6 +243,15 @@ pub struct UsageScan {
     pub sources: Vec<UsageSource>,
 }
 
+/// Everything the Usage page draws, from one scan.
+#[derive(Debug, Default)]
+pub struct UsageData {
+    pub settings: UsageSettings,
+    /// One per [`UsageRange::ALL`], in that order.
+    pub reports: Vec<UsageReport>,
+    pub sources: Vec<UsageSource>,
+}
+
 const HISTORY_FILE: &str = "usage-history.json";
 
 impl Engine {
@@ -272,6 +281,39 @@ impl Engine {
         };
         let (records, sources) = scan::scan(&self.data_dir().join(HISTORY_FILE), &sources, cutoff)?;
         Ok(UsageScan { records, sources })
+    }
+
+    /// Scans, then totals every range. Blocking: call it off the UI thread.
+    pub fn usage_data(&self) -> Result<UsageData> {
+        let scan = self.scan_usage()?;
+        let settings = self.settings()?.usage;
+        let now = jiff::Timestamp::now().as_millisecond();
+        let zone = jiff::tz::TimeZone::system();
+        let reports = UsageRange::ALL
+            .into_iter()
+            .map(|range| {
+                usage_report(
+                    &scan.records,
+                    &settings,
+                    RateTable::built_in(),
+                    range,
+                    now,
+                    &zone,
+                )
+            })
+            .collect();
+        Ok(UsageData {
+            settings,
+            reports,
+            sources: scan.sources,
+        })
+    }
+
+    /// The only way the app changes usage settings; a settings page saving its
+    /// older copy keeps what is stored.
+    pub fn update_usage_settings(&self, change: impl FnOnce(&mut UsageSettings)) -> Result<()> {
+        self.update_settings(|settings| change(&mut settings.usage))?;
+        Ok(())
     }
 }
 

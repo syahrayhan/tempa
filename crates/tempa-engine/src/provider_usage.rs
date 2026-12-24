@@ -84,11 +84,16 @@ impl ProfileGuard {
     }
 }
 
-/// The `agy` command on the login shell's PATH.
-pub fn find_agy() -> Option<PathBuf> {
-    std::env::split_paths(&tempa_acp::login_path())
-        .map(|dir| dir.join("agy"))
-        .find(|path| path.is_file())
+/// The command [`Engine::provider_usage`] runs for a provider's limits, on the
+/// login shell's PATH. OpenCode needs none.
+pub fn limits_cli(provider: &str) -> Option<PathBuf> {
+    match provider {
+        "claude-code" => tempa_acp::resolve_program("claude"),
+        "codex" => tempa_acp::resolve_program("codex"),
+        "antigravity" => tempa_acp::resolve_program("agy"),
+        "opencode" => Some(PathBuf::new()),
+        _ => None,
+    }
 }
 
 impl Engine {

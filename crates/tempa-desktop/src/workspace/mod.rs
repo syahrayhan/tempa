@@ -68,7 +68,7 @@ pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
     FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
-    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 
 gpui_kit::actions!(
@@ -120,6 +120,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    usage_page::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -267,6 +268,7 @@ enum Panel {
     Devices,
     Preview,
     Board,
+    Usage,
 }
 
 /// Only the new supported named providers get the strict disconnected
@@ -623,6 +625,8 @@ mod transcript;
 mod turn;
 mod undo;
 mod usage_overview;
+mod usage_page;
+mod usage_prices;
 mod util;
 mod view_position;
 
