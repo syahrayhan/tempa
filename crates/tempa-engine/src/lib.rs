@@ -90,6 +90,7 @@ mod theme_vscode;
 mod threads;
 mod tour;
 mod turn;
+mod usage;
 mod workspace_folder;
 mod worktree_setup;
 
@@ -150,7 +151,7 @@ pub use preview::{
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
-pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
+pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
@@ -204,3 +205,9 @@ pub use worktree_setup::{
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use tempa_store::history_backup;
+pub use usage::{
+    CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
+    Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,
+    UsageData, UsageProvider, UsageRange, UsageReport, UsageScan, UsageSettings, UsageSource,
+    UsageTotals, format_percent, format_tokens, format_usd, usage_report,
+};

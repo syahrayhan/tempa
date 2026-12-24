@@ -589,8 +589,13 @@ impl Workspace {
                         this.composer_scopes = composer_scopes(&this.engine, &this.agents);
                         this.panel = Panel::Chat;
                     }
-                    SettingsEvent::AccountStatusChanged => {
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                    SettingsEvent::UsageAccessChanged => {
+                        if let Err(error) = this.sync_usage_access(cx) {
+                            this.fail("Couldn't read usage settings", error);
+                        }
+                    }
+                    SettingsEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
@@ -644,7 +649,11 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        // The caller's copy may predate an answer given on the Usage page.
+        let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
+        self.settings.usage = usage;
+        self.provider_env_changed(cx);
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.
@@ -666,6 +675,7 @@ impl Workspace {
         // A sign-in, removal, or replacement invalidates old account readings and
         // any profile handle captured by a turn still being prepared.
         self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
+        self.forget_limits(None);
         for live in self.live.values_mut() {
             live.quota = None;
             live.connection.forget_account_quota();
@@ -750,6 +760,9 @@ impl Workspace {
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();
+                    }
+                    OnboardingEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                 }
                 cx.notify();

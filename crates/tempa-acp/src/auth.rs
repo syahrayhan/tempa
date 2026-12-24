@@ -120,6 +120,18 @@ pub struct CliCommand {
     pub env_remove: Vec<String>,
 }
 
+impl CliCommand {
+    /// Adds what the user set for this agent; it wins over the rest.
+    pub fn with_vars(mut self, vars: &[(String, String)]) -> Self {
+        self.env_remove
+            .retain(|name| !vars.iter().any(|(set, _)| set == name));
+        for (name, value) in vars {
+            set_env(&mut self.env, name.clone(), value.clone());
+        }
+        self
+    }
+}
+
 /// What a vendor CLI says about the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthStatus {
@@ -515,8 +527,15 @@ fn parse_opencode(stdout: &str) -> AuthStatus {
 /// An isolated Antigravity profile is judged by its token file alone, because
 /// `agy login --status` ignores the isolation and reports the default
 /// account. Providers without a known status command report
-/// [`AuthStatus::Unknown`], never a guessed sign-in.
-pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Duration) -> AuthStatus {
+/// [`AuthStatus::Unknown`], never a guessed sign-in. `vars` is what the user
+/// set for the agent, which can name another sign-in.
+pub fn status(
+    provider: &str,
+    cli: &Path,
+    profile: &Profile<'_>,
+    vars: &[(String, String)],
+    timeout: Duration,
+) -> AuthStatus {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
         return if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
             AuthStatus::SignedIn { detail: None }
@@ -533,8 +552,8 @@ pub fn status(provider: &str, cli: &Path, profile: &Profile<'_>, timeout: Durati
         "opencode" => &["auth", "list"],
         _ => return unknown("no status command known for this provider"),
     };
-    let mut process = to_process(&cli_command(provider, cli, args, profile));
-    let output = match run_with_timeout(&mut process, timeout) {
+    let command = cli_command(provider, cli, args, profile).with_vars(vars);
+    let output = match run_with_timeout(&mut to_process(&command), timeout) {
         Ok(output) => output,
         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
             return unknown("the status check timed out");
@@ -570,7 +589,12 @@ pub fn logout_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Opti
 /// Sign the account out. An isolated Antigravity profile just loses its token
 /// file. OpenCode asks which credential to remove, so it needs a terminal:
 /// run [`logout_command`] there instead.
-pub fn logout(provider: &str, cli: &Path, profile: &Profile<'_>) -> io::Result<()> {
+pub fn logout(
+    provider: &str,
+    cli: &Path,
+    profile: &Profile<'_>,
+    vars: &[(String, String)],
+) -> io::Result<()> {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
         return match std::fs::remove_file(dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -589,6 +613,7 @@ pub fn logout(provider: &str, cli: &Path, profile: &Profile<'_>) -> io::Result<(
             "this provider has no CLI sign-out",
         ));
     };
+    let command = command.with_vars(vars);
     let output = run_with_timeout(&mut to_process(&command), LOGOUT_TIMEOUT)?;
     if output.status.success() {
         Ok(())
@@ -968,12 +993,26 @@ mod tests {
     }
 
     #[test]
+    fn a_status_check_runs_with_the_variables_set_for_the_agent() {
+        let command = cli_command("codex", Path::new("codex"), &["login", "status"], &DEFAULT);
+        let removed = command.env_remove[0].clone();
+        let vars = [
+            ("CODEX_HOME".to_owned(), "/work".to_owned()),
+            (removed.clone(), "kept".to_owned()),
+        ];
+        let command = command.with_vars(&vars);
+        assert!(vars.iter().all(|var| command.env.contains(var)));
+        assert!(!command.env_remove.contains(&removed));
+    }
+
+    #[test]
     fn providers_without_a_status_command_are_unknown() {
         for provider in ["gemini", "fx", "pi", "custom"] {
             let s = status(
                 provider,
                 Path::new("/nonexistent"),
                 &DEFAULT,
+                &[],
                 Duration::from_secs(1),
             );
             assert!(matches!(s, AuthStatus::Unknown { .. }), "{provider}");
@@ -986,6 +1025,7 @@ mod tests {
             "codex",
             Path::new("/definitely/not/here/codex"),
             &DEFAULT,
+            &[],
             Duration::from_secs(1),
         );
         assert!(matches!(s, AuthStatus::Unknown { .. }), "{s:?}");
@@ -998,7 +1038,7 @@ mod tests {
         let cli = Path::new("/nonexistent");
         let timeout = Duration::from_secs(1);
         assert_eq!(
-            status("antigravity", cli, &profile, timeout),
+            status("antigravity", cli, &profile, &[], timeout),
             AuthStatus::SignedOut
         );
 
@@ -1006,17 +1046,17 @@ mod tests {
         let token = dir.path().join("antigravity-acp").join("acp_token.json");
         std::fs::write(&token, "").unwrap();
         assert_eq!(
-            status("antigravity", cli, &profile, timeout),
+            status("antigravity", cli, &profile, &[], timeout),
             AuthStatus::SignedOut
         );
         std::fs::write(&token, "{}").unwrap();
         assert_eq!(
-            status("antigravity", cli, &profile, timeout),
+            status("antigravity", cli, &profile, &[], timeout),
             AuthStatus::SignedIn { detail: None }
         );
-        logout("antigravity", cli, &profile).unwrap();
+        logout("antigravity", cli, &profile, &[]).unwrap();
         assert!(!token.exists());
-        logout("antigravity", cli, &profile).unwrap();
+        logout("antigravity", cli, &profile, &[]).unwrap();
     }
 
     #[test]
@@ -1154,7 +1194,7 @@ fi"#,
         let timeout = Duration::from_secs(10);
         for (profile, expected) in [(isolated(&account), "unset"), (DEFAULT, "https://proxy")] {
             std::fs::write(&seen, "").unwrap();
-            status("claude-code", &cli, &profile, timeout);
+            status("claude-code", &cli, &profile, &[], timeout);
             let sign_in = login_command("claude-code", &cli, &profile).unwrap();
             run_with_timeout(&mut to_process(&sign_in), timeout).unwrap();
             let mut session = launch("/bin/sh", &[]);
@@ -1184,7 +1224,13 @@ fi"#,
             dir.path(),
             "if [ \"$1 $2 $3\" = \"auth status --json\" ] && [ -z \"$CLAUDECODE\" ]; then\n  echo '{\"loggedIn\":true,\"email\":\"a@b.c\"}'\nelse\n  echo '{\"loggedIn\":false}'\nfi",
         );
-        let s = status("claude-code", &script, &DEFAULT, Duration::from_secs(10));
+        let s = status(
+            "claude-code",
+            &script,
+            &DEFAULT,
+            &[],
+            Duration::from_secs(10),
+        );
         assert_eq!(
             s,
             AuthStatus::SignedIn {
@@ -1217,7 +1263,7 @@ fi"#,
         ];
         for (body, provider, want) in cases {
             let script = fake_cli(dir.path(), body);
-            let got = status(provider, &script, &DEFAULT, Duration::from_secs(10));
+            let got = status(provider, &script, &DEFAULT, &[], Duration::from_secs(10));
             match want {
                 AuthStatus::Unknown { .. } => {
                     assert!(matches!(got, AuthStatus::Unknown { .. }), "{body}: {got:?}")
