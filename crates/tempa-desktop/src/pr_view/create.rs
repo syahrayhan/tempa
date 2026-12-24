@@ -1,0 +1,262 @@
+//! What stands in the column without a pull request: loading, not found, failed, and the form
+//! that opens one for the branch.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, Textarea},
+    skeleton::Skeleton,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported};
+use crate::motion::Button;
+use crate::theme;
+
+/// What the column says when the remote has no pull requests Tempa can read.
+pub(super) const UNSUPPORTED: &str =
+    "Pull requests are only supported for GitHub and GitLab remotes.";
+/// The usual reason a supported host answers nothing.
+const CLI_HINT: &str = "Check that `gh` or `glab` is installed and signed in.";
+
+impl PrView {
+    pub(super) fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let content = match &self.detail {
+            // A pull request on screen is drawn by the column itself.
+            Load::Ready(_) => return div().into_any_element(),
+            Load::Loading => return self.render_skeleton(cx),
+            Load::Failed(error) => message(
+                "Could not load pull requests",
+                error.clone(),
+                Some(CLI_HINT),
+                cx,
+            )
+            .child(h_flex().justify_center().child(self.retry(cx))),
+            Load::Missing => match self.target {
+                PrTarget::Number(number) => message(
+                    format!("Pull request #{number} not found"),
+                    "It may be an issue rather than a pull request, or this account can't see it."
+                        .into(),
+                    None,
+                    cx,
+                )
+                .child(h_flex().justify_center().child(self.retry(cx))),
+                PrTarget::Branch if self.host.is_some_and(|host| !host_supported(host)) => div()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_center()
+                            .text_color(muted)
+                            .child(UNSUPPORTED),
+                    ),
+                PrTarget::Branch => self.render_empty_branch(cx),
+            },
+        };
+        v_flex()
+            .id("pr-placeholder")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_4()
+            .py_6()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn retry(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("pr-retry")
+            .outline()
+            .small()
+            .label("Retry")
+            .loading(self.loading)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.detail = Load::Loading;
+                this.refresh_all(cx);
+            }))
+    }
+
+    fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
+        // The page's list already knows the title.
+        let title = match self.target {
+            PrTarget::Number(number) => self
+                .prs
+                .iter()
+                .find(|pr| pr.number == number)
+                .map(|pr| pr.title.clone()),
+            PrTarget::Branch => None,
+        };
+        v_flex()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .map(|this| match title {
+                Some(title) => this.child(div().text_base().font_semibold().child(title)),
+                None => this.child(Skeleton::new().w(gpui_kit::relative(0.7))),
+            })
+            .child(Skeleton::new().w(gpui_kit::relative(0.45)))
+            .child(Skeleton::new().secondary().w(gpui_kit::relative(0.6)))
+            .child(div().h(px(1.)).bg(cx.theme().border))
+            .child(Skeleton::new().secondary())
+            .child(Skeleton::new().secondary().w(gpui_kit::relative(0.8)))
+            .into_any_element()
+    }
+
+    /// The branch has no pull request: open one, ship the branch, or look at the others.
+    fn render_empty_branch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .child("No pull request for this branch"),
+            )
+            .child(self.render_form(cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .children(self.render_ship(cx))
+                    .when(self.layout == PrLayout::Panel, |this| {
+                        this.child(
+                            Button::new("pr-open-page")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::GitPullRequest)
+                                .label("Open pull requests")
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::OpenPage)),
+                                ),
+                        )
+                    }),
+            )
+            .child(div().text_xs().text_color(muted).child(format!(
+                "If you expected a pull request, {}",
+                "check that `gh` or `glab` is installed and signed in."
+            )))
+    }
+
+    pub(super) fn render_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let creating = self.creating;
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Pushes the current branch, then opens the PR."),
+            )
+            .child(
+                Input::new(&self.title_input)
+                    .px_3()
+                    .h(theme::layout::input_h()),
+            )
+            .child(Textarea::new(&self.body_input))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Switch::new("pr-draft")
+                            .checked(self.draft)
+                            .accessibility_label("Draft")
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_sm().child("Draft"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("pr-create")
+                            .primary()
+                            .small()
+                            .label("Create")
+                            .loading(creating)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let title = self.title_input.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            self.status = Some((None, true, "Write a title first.".into()));
+            cx.notify();
+            return;
+        }
+        let body = self.body_input.read(cx).value().trim().to_string();
+        let draft = self.draft;
+        self.creating = true;
+        self.status = None;
+        let worktree = self.worktree.clone();
+        self._action_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::push_branch(&worktree).map_err(error_text)?;
+                    tempa_git::create_pr(&worktree, &title, &body, draft).map_err(error_text)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.creating = false;
+                match result {
+                    Ok(url) => {
+                        let url = url.trim();
+                        let text: SharedString = format!("PR created: {url}").into();
+                        this.status = Some((None, false, text));
+                        this.form_open = false;
+                        this.draft = false;
+                        this.title_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        this.body_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        if let Some(number) =
+                            url.rsplit('/').next().and_then(|last| last.parse().ok())
+                        {
+                            cx.emit(PrViewEvent::Changed(number));
+                        }
+                        this.refresh_all(cx);
+                    }
+                    Err(error) => this.status = Some((None, true, error.into())),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+}
+
+/// A heading, the reason and a hint, centred.
+fn message(
+    title: impl Into<SharedString>,
+    reason: SharedString,
+    hint: Option<&'static str>,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Div {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .gap_2()
+        .items_center()
+        .text_center()
+        .child(div().text_sm().font_medium().child(title.into()))
+        .child(div().text_sm().text_color(muted).child(reason))
+        .when_some(hint, |this, hint| {
+            this.child(div().text_xs().text_color(muted).child(hint))
+        })
+}

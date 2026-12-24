@@ -49,17 +49,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     ReviewEvent::SendReviewComments(formatted) => {
-                        this.uncover_chat(window, cx);
-                        let current = this.composer.read(cx).value().to_string();
-                        let text = if current.trim().is_empty() {
-                            formatted.clone()
-                        } else {
-                            format!("{current}\n\n{formatted}")
-                        };
-                        this.composer.update(cx, |state, cx| {
-                            state.set_value(text, window, cx);
-                            state.focus(window, cx);
-                        });
+                        this.add_to_composer(formatted, window, cx);
                     }
                 }
                 cx.notify();
@@ -67,6 +57,21 @@ impl Workspace {
         );
         self.review = Some((review, subscription));
         self.refresh_compare_strip(cx);
+    }
+
+    /// Appends `text` to what is typed in the chat's composer and focuses it. Nothing is sent.
+    fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.uncover_chat(window, cx);
+        let current = self.composer.read(cx).value().to_string();
+        let text = if current.trim().is_empty() {
+            text.to_string()
+        } else {
+            format!("{current}\n\n{text}")
+        };
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.focus(window, cx);
+        });
     }
 
     /// Toggles the page with the pull requests of the open chat's repository.
@@ -77,8 +82,8 @@ impl Workspace {
             if self.open.is_none() {
                 return;
             }
-            self.ensure_prs(window, cx);
             self.panel = Panel::Prs;
+            self.ensure_prs(window, cx);
         }
         self.ensure_surface(window, cx);
         cx.notify();
@@ -86,8 +91,16 @@ impl Workspace {
 
     /// The pull requests, read again.
     pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = if self.panel == Panel::Prs {
+            PrLayout::Page
+        } else {
+            PrLayout::Panel
+        };
         if let Some((view, _)) = &self.pr_view {
-            return view.update(cx, |view, cx| view.refresh(cx));
+            return view.update(cx, |view, cx| {
+                view.set_layout(layout, cx);
+                view.refresh(cx);
+            });
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
@@ -98,11 +111,15 @@ impl Workspace {
             .retain(|(_, view)| view.read(cx).holds_state(cx));
         let view = match self.pull_requests.iter().find(|(dir, _)| *dir == workdir) {
             Some((_, view)) => {
-                view.update(cx, |view, cx| view.refresh(cx));
+                view.update(cx, |view, cx| {
+                    view.set_layout(layout, cx);
+                    view.refresh(cx);
+                });
                 view.clone()
             }
             None => {
-                let view = cx.new(|cx| PrView::new(workdir.clone(), window, cx));
+                let engine = self.engine.clone();
+                let view = cx.new(|cx| PrView::new(engine, workdir.clone(), layout, window, cx));
                 self.pull_requests.push((workdir, view.clone()));
                 view
             }
@@ -131,6 +148,15 @@ impl Workspace {
                     PrViewEvent::StartFromIssue(issue) => {
                         this.start_from_issue(issue.clone(), window, cx)
                     }
+                    PrViewEvent::AddToChat(text) => {
+                        if this.panel == Panel::Prs {
+                            this.open_prs(window, cx);
+                        }
+                        this.add_to_composer(text, window, cx);
+                    }
+                    PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
+                    PrViewEvent::OpenPage => {}
+                    PrViewEvent::Changed(_) => this.refresh_side_data(cx),
                 }
                 cx.notify();
             });
