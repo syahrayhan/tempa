@@ -77,10 +77,16 @@ pub(super) fn sent_comments(
                 Button::new(id.clone())
                     .outline()
                     .xsmall()
+                    .max_w_full()
                     .icon(IconName::MessageSquare)
                     .accessibility_label(format!("Show comment on {label}"))
-                    .tooltip(comment.text.clone())
-                    .label(label),
+                    .tooltip(
+                        words_of(&comment.text)
+                            .chars()
+                            .take(200)
+                            .collect::<String>(),
+                    )
+                    .child(div().min_w_0().truncate().child(label)),
             )
             .content(move |_, _, cx| sent_comment_card(&id, &comment, cx))
     });

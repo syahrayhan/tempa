@@ -364,6 +364,9 @@ impl ReviewComment {
     }
 }
 
+const OPENING: &str = "<review_comment ";
+const CLOSING: &str = "</review_comment>";
+
 fn file_quote(lines: &[&str]) -> String {
     lines
         .iter()
@@ -389,24 +392,46 @@ pub(crate) fn with_comments(prompt: String, comments: &[ReviewComment]) -> Strin
 }
 
 /// Takes a sent message apart again: what was typed, and the comments [`with_comments`] put
-/// behind it. A block that says anything else stays text.
+/// behind it. A message that can be read in more than one way stays text.
 pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
+    // shortcut: a longer message, or a comment that quotes 8 openings, stays text; this runs on
+    // every frame. Keep the comments with the message when that gets in the way.
+    const LONGEST: usize = 256 * 1024;
     let mut prompt = message;
     let mut comments = Vec::new();
-    while prompt.ends_with("</review_comment>") {
-        // The nearest opening may be a line that the comment quotes, so try the ones before it.
-        // shortcut: a comment that quotes 50 openings stays text, this runs on every frame.
+    if message.len() > LONGEST {
+        return (message, comments);
+    }
+    while prompt.ends_with(CLOSING) {
+        // The nearest opening may be a line that the comment quotes: then the comment's own
+        // opening is left without an end, and the ones before it are tried.
         let found = prompt
-            .rmatch_indices("<review_comment ")
+            .rmatch_indices(OPENING)
             .map(|(at, _)| at)
             .filter(|&at| at == 0 || prompt[..at].ends_with("\n\n"))
-            .take(50)
-            .find_map(|at| Some((at, ReviewComment::from_block(&prompt[at..])?)));
-        let Some((at, comment)) = found else { break };
-        comments.insert(0, comment);
+            .take(8)
+            .find_map(|at| {
+                let comment = ReviewComment::from_block(&prompt[at..])?;
+                every_block_ends(&prompt[..at]).then_some((at, comment))
+            });
+        let Some((at, comment)) = found else {
+            return (message, Vec::new());
+        };
+        comments.push(comment);
         prompt = prompt[..at].trim_end();
     }
+    comments.reverse();
     (prompt, comments)
+}
+
+/// Whether `text` has as many ends of comment blocks as complete first lines of them.
+fn every_block_ends(text: &str) -> bool {
+    let starts = text
+        .lines()
+        .filter(|line| line.starts_with(OPENING) && line.ends_with("\">"))
+        .filter(|line| line.contains(" rangeLabel=\""))
+        .count();
+    starts == text.lines().filter(|line| *line == CLOSING).count()
 }
 
 /// Undoes [`attribute`].
@@ -649,6 +674,18 @@ mod tests {
         assert_eq!(
             split_comments(&with_comments(String::new(), &comments)).0,
             ""
+        );
+
+        // A comment into which a whole message with a comment was pasted.
+        let pasted = with_comments("Look".into(), &comments[1..]);
+        let outer = ReviewComment::on_file("b.md", "quote", 1, 1, &pasted).unwrap();
+        let sent = with_comments("See".into(), std::slice::from_ref(&outer));
+        let (prompt, back) = split_comments(&sent);
+        assert_eq!(prompt, "See");
+        assert_eq!(back.len(), 1);
+        assert_eq!(
+            (back[0].path.as_str(), back[0].text.as_str()),
+            ("b.md", pasted.as_str())
         );
 
         // Not what Tempa writes: it stays text.

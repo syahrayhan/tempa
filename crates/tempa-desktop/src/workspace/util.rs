@@ -263,11 +263,7 @@ pub(super) fn upsert(items: &mut Vec<Item>, item: Item) -> usize {
 /// A thread title from the first prompt: its first line, shortened.
 pub(super) fn title_from(text: &str) -> String {
     let text = text.strip_prefix(PLAN_PREFIX).unwrap_or(text);
-    let (prompt, comments) = crate::review_comment::split_comments(text);
-    let text = match comments.first() {
-        Some(comment) if prompt.is_empty() => &comment.text,
-        _ => without_attachment_line(prompt),
-    };
+    let text = words_of(text);
     let line = text.lines().next().unwrap_or_default().trim();
     let mut title: String = line.chars().take(48).collect();
     if line.chars().count() > 48 {
@@ -307,6 +303,15 @@ pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {
         StreamingMode::Paragraphs => text.rfind("\n\n").map_or("", |end| &text[..end]),
         StreamingMode::OnFinish => "",
     }
+}
+
+/// What a sent message says: its typed words, or its first comment when it has only files.
+pub(super) fn words_of(sent: &str) -> std::borrow::Cow<'_, str> {
+    let (prompt, mut comments) = crate::review_comment::split_comments(sent);
+    if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {
+        return comments.swap_remove(0).text.into();
+    }
+    without_attachment_line(prompt).into()
 }
 
 /// `text` without a leading line made only of `@path` references, when words
@@ -1387,6 +1392,12 @@ mod tests {
         // A real first line that merely starts with a mention stays.
         assert_eq!(title_from("@bob fix this"), "@bob fix this");
         assert_eq!(title_from("@a @b"), "@a @b");
+
+        // Files and a comment, but no words: the comment names the chat.
+        let comment =
+            crate::review_comment::ReviewComment::on_file("a.rs", "one", 1, 1, "Rename").unwrap();
+        let sent = crate::review_comment::with_comments("@a.png".into(), &[comment]);
+        assert_eq!(title_from(&sent), "Rename");
     }
 
     #[test]
