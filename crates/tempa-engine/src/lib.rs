@@ -52,6 +52,8 @@ mod memory;
 mod merged;
 mod multitask;
 mod permission_rules;
+mod pr_prefs;
+mod pr_prompts;
 mod preview;
 mod project_defaults;
 mod provider_usage;
@@ -76,6 +78,12 @@ mod tour;
 mod turn;
 mod worktree_setup;
 
+pub use pr_prefs::choose_merge_method;
+pub use pr_prompts::{
+    PrRef, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt, fix_check_prompt,
+    fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
+    resolve_conflicts_prompt,
+};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 pub use accounts::{
