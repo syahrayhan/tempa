@@ -1,0 +1,1 @@
+[{"name":"build","status":"success","web_url":"u1"},{"name":"flaky","status":"failed","allow_failure":true,"web_url":"u2"},{"name":"test","status":"running","web_url":"u3"}]

@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::git::{NETWORK_TIMEOUT, absolute};
 use crate::pr::{
     PrCheck, PrHost, PullRequestInfo, cli_failed, detect_pr_host, github_pr_from_value, parse_json,
-    pr_checks, run_cli, run_cli_with_timeout, str_field,
+    pr_checks, run_cli, run_cli_tail, str_field,
 };
 use crate::{Error, Result};
 
@@ -264,7 +264,7 @@ fn read_failed_log(dir: &Path, run: u64, job: Option<u64>) -> Result<String> {
         None => args.push(run.to_string()),
     }
     args.push("--log-failed".to_string());
-    let out = run_cli_with_timeout(dir, "gh", &args, NETWORK_TIMEOUT)?
+    let out = run_cli_tail(dir, "gh", &args, NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput("`gh` CLI not found on PATH".to_string()))?;
     if out.code != Some(0) {
         return Err(cli_failed("gh", "run view", &out));

@@ -28,7 +28,8 @@ use gpui_kit::{
     Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_git::{
-    FeedbackItem, FeedbackKind, IssueInfo, PrCheck, PrHost, PullRequestInfo, check_failed,
+    FeedbackItem, FeedbackKind, IssueInfo, MergeMethod, PrAction, PrCheck, PrHost, PullRequestInfo,
+    RepoId, check_failed,
 };
 
 use crate::theme::{self, Palette};
@@ -543,46 +544,65 @@ impl PrView {
         cx.notify();
     }
 
-    fn confirm_merge(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before merging `pr` at the head commit it had when the button was pressed.
+    fn confirm_merge(&mut self, pr: PullRequestInfo, window: &mut Window, cx: &mut Context<Self>) {
         if self.action_busy() {
             return;
         }
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
+            let pr = pr.clone();
+            let number = pr.number;
             alert
                 .title(format!("Merge PR #{number}?"))
                 .description("This will squash-merge the pull request on the remote.")
                 .confirm()
                 .ok_text("Merge")
                 .on_ok(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.merge(number, cx));
+                    let _ = owner.update(cx, |this, cx| this.merge(&pr, cx));
                     true
                 })
         });
     }
 
-    fn merge(&mut self, number: u64, cx: &mut Context<Self>) {
+    fn merge(&mut self, pr: &PullRequestInfo, cx: &mut Context<Self>) {
         if self.action_busy() {
             return;
         }
+        let number = pr.number;
+        let Some(repository) = RepoId::from_pr_url(&pr.url) else {
+            self.status = Some((true, format!("Couldn't read the URL of #{number}.").into()));
+            cx.notify();
+            return;
+        };
+        // GitLab keeps the project's own merge method, as before.
+        let action = PrAction::Merge {
+            method: if pr.host == PrHost::GitHub {
+                MergeMethod::Squash
+            } else {
+                MergeMethod::Merge
+            },
+            head: pr.head_sha.clone(),
+        };
         self.merging = Some(number);
         self.status = None;
-        let action = self.action_revision;
+        let revision = self.action_revision;
         let worktree = self.worktree.clone();
         self._action_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::merge_pr(&worktree, number).map_err(|e| e.to_string())
+                    tempa_git::run_pr_change(&worktree, &repository, number, &action)
+                        .map_err(|e| e.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.action_revision != action {
+                if this.action_revision != revision {
                     return;
                 }
                 this.merging = None;
                 match result {
-                    Ok(_) => {
+                    Ok(()) => {
                         this.status = Some((false, format!("Merged #{number}.").into()));
                         this.selected = None;
                         this.load(cx);
@@ -1109,6 +1129,8 @@ impl PrView {
         };
         let number = pr.number;
         let url = pr.url.clone();
+        // What a press of "Merge PR" merges: this pull request at this head commit.
+        let shown = pr.clone();
         let busy = self.action_busy();
         let is_current = self.current.as_ref().is_some_and(|c| c.number == number);
         let state_color = match pr.state.as_str() {
@@ -1208,7 +1230,7 @@ impl PrView {
                                 .disabled(busy)
                                 .tooltip("Squash-merge this pull request")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_merge(number, window, cx)
+                                    this.confirm_merge(shown.clone(), window, cx)
                                 })),
                         )
                     }),
