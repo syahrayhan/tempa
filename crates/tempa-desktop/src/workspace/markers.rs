@@ -156,7 +156,7 @@ impl MarkerWheel {
 
 /// One-line preview of a prompt: attachments dropped, whitespace collapsed.
 pub(super) fn marker_preview(text: &str) -> String {
-    let flat = without_attachment_line(text)
+    let flat = without_attachment_line(crate::review_comment::split_comments(text).0)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

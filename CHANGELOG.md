@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
 - System, Light and Dark appearance, with a separate theme for light and dark, and new palettes: Orchid, Grove, Ocean, Ember and Iris.
 - Theme cards, a theme editor, import of T3 Code and VS Code themes, and JSON export. Custom themes and appearance modes are in the command palette too.

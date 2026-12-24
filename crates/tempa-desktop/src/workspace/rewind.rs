@@ -123,10 +123,14 @@ impl Workspace {
         let text = rewind
             .text
             .strip_prefix(PLAN_PREFIX)
-            .unwrap_or(&rewind.text)
-            .to_string();
+            .unwrap_or(&rewind.text);
+        let (text, comments) = crate::review_comment::split_comments(text);
+        self.review_comments.update(cx, |list, cx| {
+            list.splice(0..0, comments);
+            cx.notify();
+        });
         self.composer.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
+            state.set_value(text.to_owned(), window, cx);
             state.focus(window, cx);
         });
         self.flush_composer_draft(cx);

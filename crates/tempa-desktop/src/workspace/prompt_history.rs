@@ -17,7 +17,8 @@ fn step(
     let mut sent: Vec<(&ItemId, &str)> = Vec::new();
     for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
-        let text = text.trim();
+        // Comments quote lines that may have changed; they do not come back.
+        let text = crate::review_comment::split_comments(text).0.trim();
         if text.is_empty() {
             continue;
         }

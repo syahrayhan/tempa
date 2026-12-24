@@ -263,7 +263,11 @@ pub(super) fn upsert(items: &mut Vec<Item>, item: Item) -> usize {
 /// A thread title from the first prompt: its first line, shortened.
 pub(super) fn title_from(text: &str) -> String {
     let text = text.strip_prefix(PLAN_PREFIX).unwrap_or(text);
-    let text = without_attachment_line(text);
+    let (prompt, comments) = crate::review_comment::split_comments(text);
+    let text = match comments.first() {
+        Some(comment) if prompt.is_empty() => &comment.text,
+        _ => without_attachment_line(prompt),
+    };
     let line = text.lines().next().unwrap_or_default().trim();
     let mut title: String = line.chars().take(48).collect();
     if line.chars().count() > 48 {
