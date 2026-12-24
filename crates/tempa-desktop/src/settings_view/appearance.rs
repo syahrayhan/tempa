@@ -21,9 +21,9 @@ use gpui_kit::{
     Window, WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
-    AppSettings, CustomTheme, DiffColors, DiffLayout, Engine, ThemeColors, default_theme_colors,
-    normalize_color, parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name,
-    update_theme_color, vivid_theme_colors,
+    AppSettings, CustomTheme, Engine, ThemeColors, default_theme_colors, normalize_color,
+    parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name, update_theme_color,
+    vivid_theme_colors,
 };
 
 use super::{
@@ -475,7 +475,7 @@ fn framed(panes: &[Preview], width: f32, border: Hsla) -> AnyElement {
 
 impl SettingsView {
     /// Puts the themes and the mode the settings name on screen.
-    fn apply_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = if self.settings.dark_mode {
             ThemeMode::Dark
         } else {
@@ -1222,6 +1222,7 @@ impl SettingsView {
         let present = editor.colors().is_some();
         let mode = self.segmented(
             "theme-editor-mode",
+            "Edit the look for",
             &[("Light", false), ("Dark", true)],
             editor.dark,
             |this, dark, window, cx| this.edit_mode(dark, window, cx),
@@ -1418,7 +1419,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
 
         let mode_tiles = self.render_mode_tiles(&look, cx);
         let cards: Vec<AnyElement> = listed_themes(&self.appearance.themes)
@@ -1475,6 +1476,7 @@ impl SettingsView {
 
         let motion = self.segmented(
             "motion-mode",
+            "Reduced motion",
             &[("Follow system", false), ("Always reduce", true)],
             self.settings.always_reduce_motion,
             |this, forced, _, cx| {
@@ -1505,6 +1507,7 @@ impl SettingsView {
 
         let ui_size = self.segmented(
             "ui-font",
+            "Interface font size (px)",
             &UI_FONT_SIZES,
             self.settings.font_size,
             |this, size, _, cx| {
@@ -1516,6 +1519,7 @@ impl SettingsView {
         );
         let mono_size = self.segmented(
             "mono-font",
+            "Monospace font size (px)",
             &MONO_FONT_SIZES,
             self.settings.mono_font_size,
             |this, size, _, cx| {
@@ -1527,60 +1531,10 @@ impl SettingsView {
         );
         let chat_width = self.segmented(
             "chat-width",
+            "Chat column width (px)",
             &CHAT_WIDTHS,
             self.settings.chat_width,
             |this, w, _, cx| this.set(cx, |s| s.chat_width = w),
-            cx,
-        );
-        let diff = self.segmented(
-            "diff-layout",
-            &[
-                ("Unified", DiffLayout::Unified),
-                ("Split", DiffLayout::Split),
-            ],
-            self.settings.default_diff_layout,
-            |this, v, _, cx| this.set(cx, |s| s.default_diff_layout = v),
-            cx,
-        );
-        let diff_colors = self.segmented(
-            "diff-colors",
-            &[
-                ("Red & green", DiffColors::RedGreen),
-                ("Blue & orange", DiffColors::BlueOrange),
-            ],
-            self.settings.diff_colors,
-            |this, v, _, cx| {
-                this.set(cx, |s| s.diff_colors = v);
-                theme::apply_diff_colors(v, cx);
-            },
-            cx,
-        );
-        let hide_whitespace = self.toggle(
-            "diff-whitespace",
-            "Hide whitespace changes",
-            self.settings.diff_ignore_whitespace,
-            |s, v| s.diff_ignore_whitespace = v,
-            cx,
-        );
-        let file_state = self.segmented(
-            "diff-file-state",
-            &[("Collapsed", true), ("Expanded", false)],
-            self.settings.diff_files_collapsed,
-            |this, v, _, cx| this.set(cx, |s| s.diff_files_collapsed = v),
-            cx,
-        );
-        let git_actions = self.toggle(
-            "show-git-actions",
-            "Git actions",
-            self.settings.show_git_actions,
-            |s, v| s.show_git_actions = v,
-            cx,
-        );
-        let open_changes = self.toggle(
-            "open-changes-proactively",
-            "Open the changes panel proactively",
-            self.settings.open_changes_proactively,
-            |s, v| s.open_changes_proactively = v,
             cx,
         );
         let mut type_rows = self.render_font_rows(&look, cx);
@@ -1588,17 +1542,6 @@ impl SettingsView {
             setting_row(&look, "Interface font size (px)", None, ui_size),
             setting_row(&look, "Monospace font size (px)", None, mono_size),
             setting_row(&look, "Chat column width (px)", None, chat_width),
-            setting_row(&look, "Default diff layout", None, diff),
-            setting_row(&look, "Diff colors", None, diff_colors),
-            setting_row(&look, "Hide whitespace changes", None, hide_whitespace),
-            setting_row(&look, "Default diff file state", None, file_state),
-            setting_row(&look, "Git actions", None, git_actions),
-            setting_row(
-                &look,
-                "Open the changes panel proactively",
-                None,
-                open_changes,
-            ),
         ]);
         let section_type =
             section_with_action(&look, Group::Type.title(), None, card(&look, type_rows));

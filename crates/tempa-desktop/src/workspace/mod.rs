@@ -372,6 +372,8 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    /// What Settings lies over, to come back to.
+    behind_settings: Panel,
     board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
@@ -921,6 +923,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            behind_settings: Panel::Chat,
             board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
@@ -1135,7 +1138,7 @@ impl Workspace {
                     })
                     .collect();
                 self.reload_row_details();
-                if self.panel == Panel::Board {
+                if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
             }

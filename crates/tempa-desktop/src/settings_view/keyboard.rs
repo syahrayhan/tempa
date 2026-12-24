@@ -170,7 +170,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_keybindings_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let query = read_text(&self.keyboard.search, cx)
             .trim()
             .to_ascii_lowercase();

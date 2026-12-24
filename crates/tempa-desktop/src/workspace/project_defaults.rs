@@ -336,17 +336,7 @@ mod tests {
     use gpui_kit::{base::Root, size, test::TestWindowExt as _};
     use tempa_acp::ModelOption;
 
-    fn choose_menu_item(window: &mut Window, label: &str, app: &mut App) {
-        let origin = window.find("popup-menu").bounds().origin;
-        let item = window.within("popup-menu").find_by_label(label);
-        assert!(item.visible());
-        let center = item.bounds().center();
-        window.click_at(
-            "popup-menu",
-            gpui_kit::point(center.x - origin.x, center.y - origin.y),
-            app,
-        );
-    }
+    use crate::settings_view::choose_menu_item;
 
     #[gpui_kit::test]
     fn project_menu_saves_a_scoped_default_without_starting_an_agent_or_shell(

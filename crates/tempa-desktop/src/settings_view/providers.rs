@@ -1442,7 +1442,7 @@ impl SettingsView {
     /// with the active guided sign-in card right at the top and unavailable/demo
     /// agents tucked into a collapsible disclosure in full Settings.
     pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let mut visible_cards = Vec::new();
         let mut installed = 0usize;
         let mut signed_in = 0usize;
@@ -1814,7 +1814,7 @@ impl SettingsView {
 
     /// Quick sign-in shortcuts and the terminal a sign-in or sign-out runs in (used by onboarding).
     pub(super) fn render_auth_terminal_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let muted = look.muted;
         let quick_auth = h_flex()
             .gap_2()
@@ -1843,7 +1843,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let mono = look.mono.clone();
         let muted = look.muted;
 

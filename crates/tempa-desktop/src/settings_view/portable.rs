@@ -393,7 +393,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_portable(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let preview = self.portable.preview.as_ref();
         let mut body = v_flex().p_4().gap_2()
             .child(div().text_sm().child("Move appearance and workspace shortcuts between Tempa installs. Does not include account, project, permission, or provider data. Custom themes stay local."))
@@ -548,7 +548,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut opened = None;
         let mut preset = String::new();
-        let handle = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(1400.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 view.open_group(Group::Portable, window, cx);

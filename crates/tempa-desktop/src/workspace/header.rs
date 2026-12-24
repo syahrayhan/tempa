@@ -159,7 +159,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.merge_back(window, cx))),
                 )
             })
-            .when(self.panel == Panel::Chat && self.open.is_some(), |this| {
+            .when(self.page() == Panel::Chat && self.open.is_some(), |this| {
                 this.child(
                     icon_button("toggle-details", IconName::SquareMenu)
                         .toggled(self.details_shown())
@@ -191,7 +191,7 @@ impl Workspace {
                 .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
         ];
-        if self.panel == Panel::Chat && self.open.is_some() {
+        if self.page() == Panel::Chat && self.open.is_some() {
             toggles.push(
                 icon_button("toggle-right-panel", IconName::PanelRight)
                     .toggled(shown)
@@ -210,12 +210,11 @@ impl Workspace {
     /// the chat's menu and renames on a double click.
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let page = match self.panel {
-            Panel::Settings => Some("Settings"),
+        let page = match self.page() {
             Panel::Onboarding => Some("Welcome"),
             Panel::Prs => Some("Pull requests"),
             Panel::Board => Some("Board"),
-            Panel::Chat | Panel::Memory => None,
+            Panel::Chat | Panel::Memory | Panel::Settings => None,
         };
         let (Some(open), None) = (&self.open, page) else {
             return div()

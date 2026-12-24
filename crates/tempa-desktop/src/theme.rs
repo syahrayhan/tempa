@@ -1438,8 +1438,8 @@ pub mod layout {
     pub const RIGHT_DOCK_W_PX: f32 = 540.;
     pub const RIGHT_DOCK_MIN_W_PX: f32 = 240.;
     pub const INSPECTOR_LIST_W_PX: f32 = 280.;
-    pub const SETTINGS_RAIL_W_PX: f32 = 216.;
-    pub const PAGE_MAX_W_PX: f32 = 760.;
+    pub const SETTINGS_RAIL_W_PX: f32 = 240.;
+    pub const PAGE_MAX_W_PX: f32 = 896.;
 
     pub fn sidebar_w() -> Pixels {
         px(SIDEBAR_W_PX)

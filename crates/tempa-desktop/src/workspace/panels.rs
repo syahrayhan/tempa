@@ -550,12 +550,26 @@ impl Workspace {
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Settings {
-            self.composer_scopes = composer_scopes(&self.engine, &self.agents);
-            self.panel = Panel::Chat;
-            cx.notify();
-            return;
+            self.close_settings(window, cx);
+        } else {
+            self.show_settings(false, window, cx);
         }
-        self.show_settings(false, window, cx);
+    }
+
+    /// Goes back to what Settings was opened over.
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer_scopes = composer_scopes(&self.engine, &self.agents);
+        self.panel = self.page();
+        self.focus_content(window, cx);
+        cx.notify();
+    }
+
+    /// The page on screen, also while Settings lies over it.
+    pub(super) fn page(&self) -> Panel {
+        match self.panel {
+            Panel::Settings => self.behind_settings,
+            page => page,
+        }
     }
 
     pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -576,10 +590,7 @@ impl Workspace {
             window,
             |this, _, event: &SettingsEvent, window, cx| {
                 match event {
-                    SettingsEvent::Close => {
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
-                        this.panel = Panel::Chat;
-                    }
+                    SettingsEvent::Close => this.close_settings(window, cx),
                     SettingsEvent::AccountStatusChanged => {
                         this.composer_scopes = composer_scopes(&this.engine, &this.agents);
                     }
@@ -612,7 +623,9 @@ impl Workspace {
                 cx.notify();
             },
         );
+        view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
+        self.behind_settings = self.page();
         self.panel = Panel::Settings;
         cx.notify();
     }

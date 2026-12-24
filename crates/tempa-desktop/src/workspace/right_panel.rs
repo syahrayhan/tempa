@@ -215,7 +215,7 @@ impl Render for DraggedTab {
 impl Workspace {
     /// The open chat's tabs, while the chat is on screen and shows its panel.
     fn shown_tabs(&self) -> Option<&Tabs> {
-        let open = self.open.as_ref().filter(|_| self.panel == Panel::Chat)?;
+        let open = self.open.as_ref().filter(|_| self.page() == Panel::Chat)?;
         self.right
             .tabs
             .get(&open.thread.id)
@@ -451,7 +451,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_panel_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.right_panel_shown() {
+        if !self.right_panel_shown() || self.panel != Panel::Chat {
             return;
         }
         let Some(tabs) = self.tabs_mut() else { return };
@@ -478,6 +478,7 @@ impl Workspace {
             return;
         }
         match self.surface() {
+            _ if self.panel == Panel::Settings => self.close_settings(window, cx),
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
             None => self.close_window(window, cx),
@@ -1080,6 +1081,7 @@ impl Workspace {
             return;
         }
         match self.shown_tabs() {
+            _ if self.panel == Panel::Settings => {}
             None => self.toggle_right_panel(window, cx),
             Some(tabs) if tabs.active.is_none() => self.right.launcher.focus(window, cx),
             Some(_) => {
