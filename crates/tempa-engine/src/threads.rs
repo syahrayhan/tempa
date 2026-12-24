@@ -133,12 +133,24 @@ impl Engine {
             created_at: now,
             updated_at: now,
         };
+        // A helper chat works on its parent's files; a chat without a project
+        // gets a folder of its own.
+        let folder = match &thread.parent_thread_id {
+            Some(parent) => self.thread_folder(parent)?,
+            None if self.is_scratch_project(&project) => {
+                Some(self.claim_scratch_folder(&thread.id, title)?)
+            }
+            None => None,
+        };
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
                 self.remove_linked_worktrees(&project.id, path, true);
                 remove_worktree_quietly(&project, path);
             }
             return Err(error.into());
+        }
+        if let Some(folder) = &folder {
+            self.set_thread_folder(&thread.id, Some(folder))?;
         }
         Ok((thread, carried))
     }
@@ -343,10 +355,14 @@ impl Engine {
         Ok(())
     }
 
-    /// The directory the thread works in: its worktree, or the project root.
+    /// The directory the thread works in: its worktree, its own folder, or
+    /// the project root.
     pub fn workdir(&self, thread: &Thread) -> Result<PathBuf> {
-        match &thread.worktree_path {
-            Some(path) => Ok(PathBuf::from(path)),
+        if let Some(path) = &thread.worktree_path {
+            return Ok(PathBuf::from(path));
+        }
+        match self.thread_folder(&thread.id)? {
+            Some(folder) => Ok(folder),
             None => Ok(PathBuf::from(
                 self.project_of(&thread.project_id)?.root_path,
             )),

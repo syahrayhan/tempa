@@ -1119,10 +1119,17 @@ impl ReviewView {
             let checkpoint = checkpoint.clone();
             alert
                 .title(format!("Restore checkpoint {}?", short_id(&checkpoint.id)))
-                .description(
+                .description(format!(
                     "The working tree goes back to this snapshot. Files changed or created \
-                     since then are overwritten or deleted. This can't be undone.",
-                )
+                     since then are overwritten or deleted. This can't be undone.{}",
+                    match checkpoint.folder {
+                        Some(_) => "",
+                        None => {
+                            " An older Tempa made it without noting the folder: it may hold \
+                             the files of another worktree."
+                        }
+                    }
+                ))
                 .confirm()
                 .ok_text("Restore")
                 .ok_variant(ButtonVariant::Danger)
@@ -1529,11 +1536,15 @@ fn checkpoint_label(checkpoint: &tempa_git::Checkpoint, now_ms: u64) -> String {
         Some((run, _)) if run.starts_with("run-") => run,
         _ => label,
     };
-    if label.is_empty() {
+    let mut text = if label.is_empty() {
         base
     } else {
         format!("{base}  {label}")
+    };
+    if checkpoint.folder.is_none() {
+        text.push_str("  (folder unknown)");
     }
+    text
 }
 
 /// Whether `path` looks like a test or spec file: a `test`/`tests`/`spec`/`specs`/`__tests__`
@@ -2365,10 +2376,11 @@ index 444..0000000
             reference: "refs/tempa/checkpoints/1".into(),
             label: " before refactor ".into(),
             created_at_ms: 0,
+            folder: None,
         };
         assert_eq!(
             checkpoint_label(&cp, 3_600_000),
-            "0123456  1h ago  before refactor"
+            "0123456  1h ago  before refactor  (folder unknown)"
         );
     }
 

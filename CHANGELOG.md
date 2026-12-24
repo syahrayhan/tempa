@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Diff: compare the whole branch with a base you pick, only what is not committed, the latest or any earlier turn, or one commit. Every file is stacked under a header that folds, with a file tree beside it, find in diff, and buttons for layout, line wrapping, whitespace and test files. The scope, layout, tree and test choice are remembered.
 - Comment on diff or file lines and send all comments in one message.
 - File edits save automatically; if the file changed on disk, you choose which version to keep. Kept copies can be copied or deleted under "Recovered edits".
+- One "Add project" dialog: open a folder, clone a repository from a URL in the background, or start a new project from a name, with a private GitHub repository if you want one.
+- Publish a local repository to GitHub, and find and link the repositories inside a project folder.
+- Pin and archive projects, and give a project an emoji, a monogram or a picture as its icon.
+- Start a chat without a project (`Cmd+Option+N`, `Ctrl+Alt+N` elsewhere), turn its folder into a project or initialize Git in it, and move a chat to another project.
+- A chat whose folder is missing pauses until you find the folder, or choose another one.
 - Choose the diff colours, whether files start folded, and whether changes open after a turn.
 - "Commit & push", and Cancel for a running commit or push.
 - The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
@@ -53,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
+- Changing a project's folder restarts its chats and repairs worktrees that were moved with it.
 - Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
 - The diff opens on the whole branch instead of only uncommitted changes. Edit, stage, unstage and revert moved to the "…" menu of each file, checkpoints to the "…" menu of the panel, and the commit row is hidden until you turn on "Git actions" there.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
@@ -67,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
+- Publishing pushes to the new repository also when the branch follows another remote or a tag has the branch's name.
+- Moving a chat and "Turn into project" no longer freeze the window, and closing the window stops running clones.
+- Follow-ups that wait in a chat are sent after a folder change failed.
 - Leaving Settings no longer keeps an unsaved theme on screen; the draft returns when you reopen Appearance.
 - An older single-mode theme no longer undoes your Light or Dark choice at each launch.
 - Error text is readable in every built-in theme.
