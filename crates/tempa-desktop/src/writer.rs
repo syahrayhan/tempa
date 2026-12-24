@@ -36,6 +36,18 @@ impl Writer {
             .ok_or_else(|| "Couldn't write a commit message. Write one yourself.".to_owned())
     }
 
+    /// Blocking: the message of a commit whose box is empty. The chat's title
+    /// when none can be written, so the commit still goes on.
+    pub(crate) fn commit_message_or_title(
+        &self,
+        dir: &Path,
+        staged_only: bool,
+    ) -> Result<String, String> {
+        self.engine
+            .commit_message_or_title(&self.thread, dir, staged_only)
+            .map_err(|error| format!("Couldn't write a commit message: {error}"))
+    }
+
     /// Blocking: a title and a body for the branch's pull request.
     pub(crate) fn pull_request(
         &self,

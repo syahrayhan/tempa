@@ -438,6 +438,12 @@ impl Engine {
         if !tempa_git::status(&dir)?.is_empty() {
             let fallback = commit_message(thread.title.trim(), record.pr_number.is_some());
             let message = self.commit_message_or(thread_id, &dir, &fallback);
+            // Writing it can take a minute.
+            if tempa_git::Repo::discover(&dir)?.current_branch()?.as_ref() != Some(&branch) {
+                return Ok(ShipStep::Stopped(format!(
+                    "The worktree left {branch} before the commit. Switch back, then ship again."
+                )));
+            }
             match tempa_git::commit_all(&dir, &message) {
                 Ok(_) => done.push("committed the agent's changes".to_owned()),
                 Err(tempa_git::Error::NothingToCommit) => {}

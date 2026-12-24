@@ -16,7 +16,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -358,12 +358,18 @@ impl Engine {
             let now = self.writers(purpose)?;
             Ok(now.iter().any(|w| w.identity() == writer.identity()))
         };
+        let ends = Instant::now() + timeout;
         let mut failed = None;
         for writer in self.writers(purpose)? {
             if !allowed(&writer)? {
                 return Ok(None);
             }
-            match self.ask(&writer, prompt, timeout) {
+            // The time is for all of them together.
+            let left = ends.saturating_duration_since(Instant::now());
+            if failed.is_some() && left.is_zero() {
+                break;
+            }
+            match self.ask(&writer, prompt, left) {
                 Ok(value) => return Ok(allowed(&writer)?.then_some(value)),
                 Err(error) => {
                     let stop = error.to_string().ends_with(CANCELLED);
@@ -596,6 +602,23 @@ impl Engine {
                 conventional,
             )
         }))
+    }
+
+    /// Blocking: the message for a commit nobody typed one for. The chat's
+    /// title when none can be written, as for a published branch.
+    pub fn commit_message_or_title(
+        &self,
+        thread: &ThreadId,
+        dir: &Path,
+        staged_only: bool,
+    ) -> Result<String> {
+        match self.write_commit_message(Some(thread), dir, staged_only, FALLBACK_TIMEOUT) {
+            Ok(Some(written)) => return Ok(written),
+            Ok(None) => {}
+            Err(error) if error.to_string().ends_with(CANCELLED) => return Err(error),
+            Err(error) => log::warn!("couldn't write a commit message: {error}"),
+        }
+        Ok(self.thread_of(thread)?.title)
     }
 
     /// The written message for everything changed in `dir`, else `fallback`.
@@ -846,8 +869,10 @@ fn repository_file(dir: &Path, name: &str) -> String {
         let path = root.join(name).canonicalize().ok()?;
         let meta = path.metadata().ok()?;
         // A link may point at a file whose content never leaves.
-        let secret = tempa_git::is_secret_path(&path.file_name()?.to_string_lossy());
-        (path.starts_with(&root) && !secret && meta.is_file() && meta.len() <= INSTRUCTIONS_BYTES)
+        let inside = path.strip_prefix(&root).ok()?;
+        let secret = tempa_git::is_secret_path(&path.file_name()?.to_string_lossy())
+            || inside.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+        (!secret && meta.is_file() && meta.len() <= INSTRUCTIONS_BYTES)
             .then(|| std::fs::read_to_string(&path).ok())
             .flatten()
     };

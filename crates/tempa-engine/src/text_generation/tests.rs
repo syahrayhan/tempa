@@ -37,7 +37,7 @@ fn repository(dir: &Path) {
 }
 
 /// A model as `codex debug models` lists it, with the tools it brings.
-const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-6-luna","shell_type":"unified_exec","apply_patch_tool_type":"freeform","tool_mode":"code_mode_only","multi_agent_version":"v2","experimental_supported_tools":["clock"],"supports_search_tool":true,"input_modalities":["text","image"]}]}"#;
+const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-6-luna","shell_type":"unified_exec","apply_patch_tool_type":"freeform","tool_mode":"code_mode_only","multi_agent_version":"v2","experimental_supported_tools":["clock"],"supports_search_tool":true,"input_modalities":["text","image"]},{"slug":"big-model"}]}"#;
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
@@ -374,6 +374,77 @@ fn instructions_that_link_to_a_secret_file_are_not_sent() {
     let prompt = f.read("stdin");
     assert!(prompt.contains("+two"));
     assert!(!prompt.contains("hunter2"), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn instructions_that_link_into_the_git_folder_are_not_sent() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"subject":"Change","body":""}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let root = Path::new(&f.project.root_path);
+    git(
+        root,
+        &["config", "remote.origin.url", "https://hunter2@host"],
+    );
+    std::os::unix::fs::symlink(".git/config", root.join("AGENTS.md")).unwrap();
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    f.engine
+        .write_commit_message(Some(&id), root, false, FALLBACK_TIMEOUT)
+        .unwrap();
+    let prompt = f.read("stdin");
+    assert!(prompt.contains("+two"));
+    assert!(!prompt.contains("hunter2"), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_model_whose_tools_stay_on_is_never_run() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"subject":"Change","body":""}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let agent = f.agent("codex").id;
+    f.settings(|s| {
+        s.model = TextModel::Agent {
+            agent,
+            model: "newer-model".into(),
+        }
+    });
+    let root = Path::new(&f.project.root_path);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    let error = f
+        .engine
+        .write_commit_message(Some(&id), root, false, FALLBACK_TIMEOUT)
+        .unwrap_err();
+    assert!(error.to_string().contains("newer-model"), "{error}");
+    assert_eq!(f.read("runs"), "");
+    // The commit goes on under the chat's title.
+    assert_eq!(
+        f.engine.commit_message_or_title(&id, root, false).unwrap(),
+        f.title(&id)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_left_its_branch_while_the_message_was_written_is_not_committed() {
+    let f = fixture();
+    let id = f.chat("codex", Isolation::Worktree);
+    let thread = f.engine.thread_of(&id).unwrap();
+    let (branch, dir) = (thread.branch.unwrap(), thread.worktree_path.unwrap());
+    f.stand_in(
+        "codex",
+        r#"{"subject":"Change","body":""}"#,
+        &format!("git -C '{dir}' checkout -q --detach"),
+    );
+    let dir = Path::new(&dir);
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    let error = f
+        .engine
+        .publish(&id, &branch, Some("Search box"), None)
+        .unwrap_err();
+    assert!(error.to_string().contains(&branch), "{error}");
+    assert!(!tempa_git::status(dir).unwrap().is_empty());
 }
 
 #[test]

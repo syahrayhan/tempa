@@ -920,6 +920,8 @@ impl Engine {
             && !tempa_git::status(&dir)?.is_empty()
         {
             let message = self.commit_message_or(thread_id, &dir, message);
+            // Writing it can take a minute.
+            still_here()?;
             tempa_git::commit_all(&dir, &message)?;
             still_here()?;
         }

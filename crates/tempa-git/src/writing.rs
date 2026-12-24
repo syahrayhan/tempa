@@ -13,6 +13,8 @@ const PATCH_BYTES: u64 = 200 * 1024;
 const LIST_BYTES: u64 = 8 * 1024 * 1024;
 /// Files whose content goes into one excerpt.
 const PATCH_FILES: usize = 400;
+/// Tracked secret files that a changed file is compared with.
+const SECRET_FILES: usize = 2000;
 
 /// The changes a model is asked to describe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,31 +87,58 @@ fn sendable(listed: &str) -> Vec<&str> {
 
 /// The patch of `args` (a diff selection) over the files that are not secret.
 fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
-    let git = |flags: &[&str], paths: &[&str]| {
-        let mut all = vec!["diff", "--no-ext-diff", "--no-textconv"];
+    let git = |args: Vec<&str>| match index {
+        Some(index) => index.git(dir, args),
+        None => Git::new(dir, args),
+    };
+    let diff = |flags: &[&str], paths: &[&str]| {
+        // A submodule is one line: the user's settings may ask for its files.
+        let mut all = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+        ];
         all.extend(flags);
         all.extend(args);
         all.push("--");
         all.extend(paths);
-        match index {
-            Some(index) => index.git(dir, all),
-            None => Git::new(dir, all),
-        }
+        git(all)
     };
     // Low thresholds: a renamed secret that was edited is still one.
     let names = ["--name-status", "-z", "-M20%", "-C20%", "-l0"];
-    let listed = git(&names, &[]).limit(LIST_BYTES).run()?.raw_text();
+    let listed = diff(&names, &[]).limit(LIST_BYTES).run()?.raw_text();
+    let tracked = git(vec!["ls-files", "-z"])
+        .limit(LIST_BYTES)
+        .run()?
+        .raw_text();
+    let secrets: Vec<&str> = tracked.split('\0').filter(|p| is_secret_path(p)).collect();
     // A cut list could hide a secret below a listed folder.
-    if listed.len() as u64 > LIST_BYTES {
+    if listed.len() as u64 > LIST_BYTES
+        || tracked.len() as u64 > LIST_BYTES
+        || secrets.len() > SECRET_FILES
+    {
         return Ok(String::new());
     }
     let mut files = sendable(&listed);
     files.truncate(PATCH_FILES);
+    // Git finds the copy of a file that did not change only when it is asked
+    // to look at that file too.
+    // shortcut: a copy of a secret that git does not track is not recognised,
+    // read the ignored secret files as well when that matters.
+    let again;
+    if !files.is_empty() && !secrets.is_empty() {
+        let mut names = names.to_vec();
+        names.push("--find-copies-harder");
+        files.extend(&secrets);
+        again = diff(&names, &files).limit(LIST_BYTES).run()?.raw_text();
+        files = sendable(&again);
+    }
     // No path at all would mean every path.
     if files.is_empty() {
         return Ok(String::new());
     }
-    Ok(git(&["--no-renames"], &files)
+    Ok(diff(&["--no-renames"], &files)
         .limit(PATCH_BYTES)
         .run()?
         .raw_text())
@@ -389,6 +418,43 @@ mod tests {
         let range = range_context(path, "main").unwrap().unwrap();
         assert!(range.patch.contains("+two"));
         assert!(!range.patch.contains("hunter"), "{}", range.patch);
+    }
+
+    #[test]
+    fn a_copy_of_an_unchanged_secret_is_left_out() {
+        let dir = repo();
+        let path = dir.path();
+        std::fs::write(path.join(".env"), "A=1\nB=2\nTOKEN=hunter2\n").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "secrets"]);
+        std::fs::copy(path.join(".env"), path.join("notes.txt")).unwrap();
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("+two"));
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
+    }
+
+    #[test]
+    fn the_files_of_a_submodule_are_never_quoted() {
+        let (dir, inner) = (repo(), repo());
+        let (path, inner) = (dir.path(), inner.path());
+        let url = inner.to_str().unwrap();
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        git(path, &[&add[..], &[url, "sub"]].concat());
+        git(path, &["commit", "-qm", "sub"]);
+        // The user asks git for the changes inside submodules.
+        git(path, &["config", "diff.submodule", "diff"]);
+        let sub = path.join("sub");
+        git(&sub, &["config", "user.email", "t@example.com"]);
+        git(&sub, &["config", "user.name", "T"]);
+        std::fs::write(sub.join(".env"), "TOKEN=hunter2\n").unwrap();
+        git(&sub, &["add", "-A"]);
+        git(&sub, &["commit", "-qm", "token"]);
+
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("Subproject commit"), "{}", all.patch);
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
     }
 
     #[test]

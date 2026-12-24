@@ -155,9 +155,13 @@ fn run_git_action(
     if action == GitAction::Push {
         return (Some(false), tempa_git::push_branch(worktree).map_err(text));
     }
-    if let Ok(repo) = tempa_git::Repo::discover(worktree)
-        && let Ok(Some(branch)) = repo.current_branch()
-        && tempa_git::is_protected_branch(&branch)
+    let current = || {
+        let repo = tempa_git::Repo::discover(worktree).ok()?;
+        repo.current_branch().ok().flatten()
+    };
+    let started = current();
+    if let Some(branch) = &started
+        && tempa_git::is_protected_branch(branch)
     {
         return (
             Some(false),
@@ -170,6 +174,16 @@ fn run_git_action(
         Ok(message) => message,
         Err(error) => return (Some(false), Err(error)),
     };
+    // Writing the message can take a minute.
+    if current() != started {
+        return (
+            Some(false),
+            Err(
+                "The folder moved to another branch while the message was written. Nothing was committed."
+                    .to_owned(),
+            ),
+        );
+    }
     let commit = if action == GitAction::CommitStaged {
         tempa_git::commit_staged(worktree, &message)
     } else {
@@ -1071,7 +1085,8 @@ impl ReviewView {
                             let write = || match writer {
                                 Some(writer) if message.is_empty() => {
                                     let staged = action == GitAction::CommitStaged;
-                                    let written = writer.commit_message(&worktree, staged)?;
+                                    let written =
+                                        writer.commit_message_or_title(&worktree, staged)?;
                                     subject = written.lines().next().map(str::to_owned);
                                     Ok(written)
                                 }
@@ -2588,6 +2603,24 @@ index 444..0000000
             std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
             "theirs\n"
         );
+    }
+
+    #[test]
+    fn a_branch_that_changes_while_the_message_is_written_stops_the_commit() {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (committed, result) = run_git_action(repo.path(), GitAction::CommitAll, || {
+            let moved = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["checkout", "-qb", "other"])
+                .status();
+            assert!(moved.unwrap().success());
+            Ok("change".to_owned())
+        });
+        assert_eq!(committed, Some(false));
+        assert!(result.unwrap_err().contains("another branch"));
+        assert!(!tempa_git::status(repo.path()).unwrap().is_empty());
     }
 
     #[gpui_kit::test]

@@ -209,8 +209,14 @@ const CODEX_OFF: [&str; 16] = [
 ];
 
 /// Codex's built-in model list with the tools each model brings taken out:
-/// no feature setting removes its shell, patch or code-mode tools.
-fn codex_models(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Value, String> {
+/// no feature setting removes its shell, patch or code-mode tools. A model
+/// outside the list would keep them, so it is refused.
+fn codex_models(
+    cli: &Path,
+    launch: &AgentLaunch,
+    cwd: &Path,
+    model: &str,
+) -> Result<Value, String> {
     const FAILED: &str =
         "This Codex can't be run without tools. Update Codex, or pick another text model.";
     let mut command = command(cli, launch, cwd);
@@ -228,10 +234,12 @@ fn codex_models(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Value, S
         .then(|| serde_json::from_slice(&out.stdout).ok())
         .flatten()
         .ok_or(FAILED)?;
-    let models = list["models"]
-        .as_array_mut()
-        .filter(|models| !models.is_empty())
-        .ok_or(FAILED)?;
+    let models = list["models"].as_array_mut().ok_or(FAILED)?;
+    if !models.iter().any(|known| known["slug"] == model) {
+        return Err(format!(
+            "This Codex can't run {model} without tools. Update Codex, or pick another text model."
+        ));
+    }
     for model in models {
         let model = model.as_object_mut().ok_or(FAILED)?;
         for (key, value) in [
@@ -307,7 +315,10 @@ pub(super) fn codex(
     let cwd = dir.empty()?;
     let schema = dir.write("schema.json", &prompt.schema().to_string())?;
     let output = dir.0.join("answer.json");
-    let models = dir.write("models.json", &codex_models(cli, launch, &cwd)?.to_string())?;
+    let models = dir.write(
+        "models.json",
+        &codex_models(cli, launch, &cwd, model)?.to_string(),
+    )?;
     let servers = codex_mcp_servers(cli, launch, &cwd)?;
 
     let mut command = command(cli, launch, &cwd);
