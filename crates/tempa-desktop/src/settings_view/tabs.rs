@@ -595,6 +595,16 @@ impl SettingsView {
                 ],
             ),
         );
+        let shell_note = if s.terminal_shell.is_empty() || s.terminal_shell_program().is_some() {
+            "Executable name or full path, without arguments. Used for new terminals when the project does not choose one."
+        } else {
+            "That shell was not found. New terminals use your login shell."
+        };
+        let shell = div().w(px(220.)).child(
+            Input::new(&self.terminal_shell)
+                .aria_label("Terminal shell")
+                .h(theme::layout::input_h()),
+        );
         let section_system = section_with_action(
             &look,
             Group::System.title(),
@@ -627,6 +637,7 @@ impl SettingsView {
                         ),
                         quit,
                     ),
+                    setting_row(&look, "Terminal shell", Some(shell_note.into()), shell),
                 ],
             ),
         );
@@ -657,6 +668,7 @@ impl SettingsView {
             dark,
             |this, is_dark, window, cx| {
                 this.settings.dark_mode = is_dark;
+                this.settings.follow_system_appearance = false;
                 let current = ThemePreset::from_id(&this.settings.theme_preset);
                 let preset =
                     if !current.has_both_modes() && current.default_mode().is_dark() != is_dark {
@@ -703,6 +715,7 @@ impl SettingsView {
                         this.settings.theme_preset = preset.id().to_owned();
                         let mode = preset.default_mode();
                         this.settings.dark_mode = mode.is_dark();
+                        this.settings.follow_system_appearance = false;
                         theme::apply_preset(preset, mode, Some(window), cx);
                         theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
                         this.save_settings(cx);

@@ -8,6 +8,7 @@ pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;
 mod keybindings;
+mod links;
 mod mermaid;
 mod motion;
 pub mod motion_preference;

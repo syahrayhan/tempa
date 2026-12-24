@@ -246,15 +246,23 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Some(shell) = shell {
+        // The project's choice wins over the app-wide "Terminal shell".
+        let program = shell
+            .map(|shell| shell.executable().to_string())
+            .or_else(|| {
+                let path = self.settings.terminal_shell_program()?;
+                Some(path.to_string_lossy().into_owned())
+            });
+        if let Some(program) = &program {
             env.retain(|(name, _)| name != "SHELL");
-            env.push(("SHELL".into(), shell.executable().into()));
+            env.push(("SHELL".into(), program.clone()));
         }
-        let view = cx.new(|cx| match shell {
-            Some(shell) => TerminalView::with_command_env(
+        let view = cx.new(|cx| match &program {
+            Some(program) => TerminalView::with_command_env(
                 cwd.clone(),
-                shell.executable(),
-                &["-l"],
+                program,
+                // PowerShell and cmd do not take a login flag.
+                if cfg!(windows) { &[] } else { &["-l"] },
                 env,
                 Vec::new(),
                 window,
@@ -262,6 +270,8 @@ impl Workspace {
             ),
             None => TerminalView::with_env(cwd.clone(), env, window, cx),
         });
+        let open = Workspace::link_opener(cx);
+        view.update(cx, |view, _| view.set_link_opener(open));
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);
@@ -347,6 +357,22 @@ impl Workspace {
         self.active_terminal.insert(cwd, ix);
         self.focus_terminal(window, cx);
         cx.notify();
+    }
+
+    /// Shows the shell tab `step` places from the active one, wrapping around.
+    pub(super) fn cycle_terminal_tab(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.terminal_dir();
+        let Some(count) = self.terminals.get(&cwd).map(Vec::len).filter(|&n| n > 1) else {
+            return;
+        };
+        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        let next = (ix.min(count - 1) as isize + step).rem_euclid(count as isize) as usize;
+        self.select_terminal_tab(next, window, cx);
     }
 
     /// Closes shell tab `ix`; closing the last one hides the drawer.
@@ -546,6 +572,7 @@ impl Workspace {
                             .theme_preset
                             .clone_from(&settings.theme_preset);
                         this.settings.dark_mode = settings.dark_mode;
+                        this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
                         this.settings.mono_font_size = settings.mono_font_size;
                         this.settings.chat_width = settings.chat_width;
@@ -858,6 +885,8 @@ impl Workspace {
                     event,
                     PaletteEvent::Close
                         | PaletteEvent::ToggleAppearance
+                        | PaletteEvent::CycleAppearance
+                        | PaletteEvent::SetTheme(_)
                         | PaletteEvent::ToggleSidebar
                 ) {
                     this.close_palette(window, cx);
@@ -887,6 +916,9 @@ impl Workspace {
                     }
                     PaletteEvent::OpenSettings => this.open_settings(window, cx),
                     PaletteEvent::ToggleAppearance => this.toggle_appearance(window, cx),
+                    PaletteEvent::CycleAppearance => this.cycle_appearance(window, cx),
+                    PaletteEvent::ChooseTheme => this.open_theme_picker(window, cx),
+                    PaletteEvent::SetTheme(id) => this.set_theme(id, window, cx),
                     PaletteEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     PaletteEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                 }
@@ -929,9 +961,11 @@ impl Workspace {
         };
         theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
         self.settings.dark_mode = mode == ThemeMode::Dark;
+        self.settings.follow_system_appearance = false;
         // Best effort: the toggle still works when the preference can't be saved.
         if let Some(mut settings) = self.settings_to_edit() {
             settings.dark_mode = self.settings.dark_mode;
+            settings.follow_system_appearance = false;
             let _ = self.engine.save_settings(&settings);
         }
         cx.notify();
@@ -1079,5 +1113,83 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod terminal_tab_tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{base::Root, px, size};
+
+    #[gpui_kit::test]
+    fn keys_move_between_terminal_tabs(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        let (next, previous) = if cfg!(target_os = "macos") {
+            ("cmd-}", "cmd-{")
+        } else {
+            ("ctrl-alt-]", "ctrl-alt-[")
+        };
+        cx.update_window(frame.into(), |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.toggle_terminal(window, cx);
+                view.add_terminal_tab(window, cx);
+            });
+            let active = |app: &App| {
+                let view = owner.read(app);
+                view.active_terminal[&view.terminal_dir()]
+            };
+            window.render_frame(app);
+            assert_eq!(active(app), 1);
+            window.press(next, app);
+            assert_eq!(active(app), 0);
+            window.render_frame(app);
+            window.press(previous, app);
+            assert_eq!(active(app), 1);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn new_terminals_run_the_chosen_shell(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            entity.update(app, |view, cx| {
+                view.settings.terminal_shell = "/bin/sh".into();
+                view.toggle_terminal(window, cx);
+            });
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let terminal = cx.read(|app| owner.unwrap().read(app).active_terminal_view().cloned());
+        let terminal = terminal.unwrap();
+        cx.read(|app| terminal.read(app).send_text("echo \"<$SHELL>\"\n"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !cx.read(|app| terminal.read(app).recent_text(100).contains("</bin/sh>")) {
+            assert!(std::time::Instant::now() < deadline, "wrong shell");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
