@@ -778,17 +778,35 @@ impl Core {
                 session_id,
                 mode_id,
             } => {
+                let option = lock(&self.state).mode_options.get(&session_id).cloned();
+                let mut current = None;
                 if let Some(options) = result.get("configOptions") {
                     let config_options = wire::parse_config_options(options);
+                    current = option.as_ref().and_then(|id| {
+                        let option = config_options.iter().find(|option| option.id == *id)?;
+                        Some(option.current_value.clone())
+                    });
                     self.emit(AgentEvent::ConfigOptionsUpdated {
                         session_id: session_id.clone(),
                         config_options,
                     });
                 }
-                self.emit(AgentEvent::ModeUpdated {
-                    session_id,
-                    mode_id,
-                });
+                // Where the mode is a config option the answer holds it, and
+                // says which mode the agent is in now: success is not enough.
+                let stayed = option.is_some() && current.as_ref() != Some(&mode_id);
+                if let Some(mode_id) = current.or_else(|| option.is_none().then_some(mode_id)) {
+                    self.emit(AgentEvent::ModeUpdated {
+                        session_id,
+                        mode_id,
+                    });
+                }
+                if stayed {
+                    self.emit(AgentEvent::Error {
+                        message: "session/set_mode failed: the agent did not say it is in the \
+                                  mode asked for"
+                            .to_owned(),
+                    });
+                }
             }
             Pending::SetConfigOption { session_id } => {
                 if let Some(options) = result.get("configOptions") {

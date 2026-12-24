@@ -460,6 +460,72 @@ fn modes_offered_as_a_config_option_are_read_and_switched_there() {
     conn.shutdown();
 }
 
+/// An agent that answers success and stays where it was has not switched.
+#[cfg(unix)]
+#[test]
+fn a_mode_option_the_answer_does_not_show_is_not_confirmed() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    // It says it is still in `yolo`, and then says nothing about the mode.
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; read -r a; echo '{}'; read -r a; echo '{}'; \
+         cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(
+            2,
+            serde_json::json!({"sessionId": "s", "configOptions": option("yolo")})
+        ),
+        answer(3, serde_json::json!({"configOptions": option("yolo")})),
+        answer(4, serde_json::json!({})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    conn.new_session(dir.path().into()).unwrap();
+    let next = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match events.try_recv() {
+                Ok(event) => break event,
+                Err(_) => assert!(std::time::Instant::now() < deadline, "nothing more came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The modes said until the switch is reported failed.
+    let until_error = || {
+        let mut modes = Vec::new();
+        loop {
+            match next() {
+                AgentEvent::ModeUpdated { mode_id, .. } => modes.push(mode_id),
+                AgentEvent::Error { message } => {
+                    assert!(message.starts_with("session/set_mode failed"), "{message}");
+                    break modes;
+                }
+                _ => {}
+            }
+        }
+    };
+    while !matches!(next(), AgentEvent::SessionStarted { .. }) {}
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(until_error(), ["yolo"]);
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(until_error(), Vec::<String>::new());
+    conn.shutdown();
+}
+
 #[test]
 fn a_client_file_write_is_never_done() {
     let mut h = Harness::start();
