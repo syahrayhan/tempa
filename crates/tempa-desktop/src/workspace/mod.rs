@@ -485,6 +485,8 @@ pub struct Workspace {
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
     attachment_origins: composer_attachments::AttachmentOrigins,
+    /// The preview of the sidebar chat being dragged, while it lasts.
+    dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -911,6 +913,7 @@ impl Workspace {
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
             attachment_origins: Default::default(),
+            dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,

@@ -1,9 +1,9 @@
-//! Dragging chats in the sidebar: reordering a section, and moving a chat
-//! between Pinned, Active and Settled.
+//! Dragging in the sidebar: reordering a section, moving a chat between
+//! Pinned, Active and Settled, and dropping files onto a chat.
 
 use super::sidebar::section_of;
 use super::*;
-use gpui_kit::{Div, Stateful};
+use gpui_kit::{Div, ExternalPaths, Stateful};
 use tempa_engine::SidebarList;
 
 /// The chat under the pointer while it is dragged.
@@ -76,18 +76,60 @@ impl Workspace {
         };
         let target = thread.id.clone();
         let line = cx.theme().primary;
+        let fill = cx.theme().primary.opacity(0.12);
+        let files_to = thread.id.clone();
         let takes_drops = self.list_of(&thread.id).is_some();
-        row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .when(takes_drops, |row| {
-                row.drag_over::<DraggedThread>(move |style, _, _, _| {
-                    style.border_t_2().border_color(line)
-                })
-                .on_drop(cx.listener(
-                    move |this, dragged: &DraggedThread, _, cx| {
-                        this.drop_on_thread(&dragged.id, &target, cx)
-                    },
-                ))
+        let owner = cx.entity().downgrade();
+        row.on_drag(dragged, move |dragged, _, _, cx| {
+            let preview = cx.new(|_| dragged.clone());
+            let _ = owner.update(cx, |this, cx| {
+                this.dragged_row = Some(preview.downgrade());
+                cx.notify();
+            });
+            preview
+        })
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(fill))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            this.attach_to_thread(&files_to, paths, window, cx)
+        }))
+        .when(takes_drops, |row| {
+            row.drag_over::<DraggedThread>(move |style, _, _, _| {
+                style.border_t_2().border_color(line)
             })
+            .on_drop(cx.listener(move |this, dragged: &DraggedThread, _, cx| {
+                this.drop_on_thread(&dragged.id, &target, cx)
+            }))
+        })
+    }
+
+    /// Opens `thread_id` and attaches files dropped on its row to its draft.
+    fn attach_to_thread(
+        &mut self,
+        thread_id: &ThreadId,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_thread(thread_id, window, cx);
+        let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|open| open.thread.id == *thread_id)
+        else {
+            return;
+        };
+        let workdir = open.workdir.clone();
+        for path in paths.paths() {
+            composer_attachments::add_attachment(
+                &mut self.attached_files,
+                &mut self.attachment_origins,
+                path,
+                &workdir,
+                false,
+            );
+        }
+        self.flush_composer_draft(cx);
+        cx.notify();
     }
 
     /// The list `thread_id` is in, when chats can be dropped there.
@@ -173,14 +215,19 @@ impl Workspace {
     }
 
     /// Where to drop a chat into a list that has no rows to drop onto. Shown
-    /// only while a chat is being dragged.
+    /// only while a chat is being dragged, not for files from outside.
     pub(super) fn drop_zone(
         &self,
         list: SidebarList,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !cx.has_active_drag() {
+        // The preview lives exactly as long as the drag does.
+        let dragging = self
+            .dragged_row
+            .as_ref()
+            .is_some_and(|preview| preview.upgrade().is_some());
+        if !dragging || !cx.has_active_drag() {
             return None;
         }
         let line = cx.theme().primary;
@@ -211,7 +258,7 @@ impl Workspace {
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+    use gpui_kit::{FileDropEvent, PlatformInput, TestAppContext, test::TestWindowExt as _};
 
     #[test]
     fn a_drop_takes_the_target_s_place() {
@@ -221,6 +268,30 @@ mod tests {
         assert_eq!(moved_to(abc.clone(), "c", "a"), list(&["c", "a", "b"]));
         assert_eq!(moved_to(abc.clone(), "x", "b"), list(&["a", "x", "b", "c"]));
         assert_eq!(moved_to(vec![], "x", "b"), list(&["x"]));
+    }
+
+    #[gpui_kit::test]
+    fn files_dropped_on_a_row_join_that_chat_s_draft(cx: &mut TestAppContext) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        let file = dirs[1].path().join("notes.txt");
+        std::fs::write(&file, "notes").unwrap();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let row = SharedString::from(format!("thread-{}", ids[1]));
+            let position = window.find(row).bounds().center();
+            let paths = ExternalPaths(vec![file.clone()].into());
+            for event in [
+                FileDropEvent::Entered { position, paths },
+                FileDropEvent::Submit { position },
+            ] {
+                window.dispatch_event(PlatformInput::FileDrop(event), app);
+                window.render_frame(app);
+            }
+            let view = owner.read(app);
+            assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
+            assert_eq!(view.attached_files.len(), 1);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
