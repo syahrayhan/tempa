@@ -1066,23 +1066,50 @@ pub fn apply_preset(
     set_mode(mode, window, cx);
 }
 
+/// Saves [`update_older_settings`] once, so a later choice stays. `settings`
+/// keeps the changes when saving fails.
+pub fn adopt_older_settings(
+    engine: &Engine,
+    settings: &mut AppSettings,
+) -> tempa_engine::Result<()> {
+    if update_older_settings(engine, settings) {
+        engine.save_settings(settings)?;
+    }
+    Ok(())
+}
+
+/// Changes what an older version saved and this one must not use as it is.
+/// Whoever loads the settings calls it, in case the launch could not save it.
+pub(crate) fn update_older_settings(engine: &Engine, settings: &mut AppSettings) -> bool {
+    // An animated background was accepted once; it must not be drawn.
+    let animated = settings.background_image.as_deref().is_some_and(|name| {
+        crate::attachment_preview::is_animated_file(&engine.background_image_path(name))
+    });
+    if animated {
+        settings.background_image = None;
+    }
+    let moved = move_single_mode(settings);
+    animated || moved
+}
+
 /// Older versions showed a single-mode theme whatever `dark_mode` said. Moves
-/// it, once, to the theme of the mode it has and saves that, so a later choice
-/// of the other mode stays. `settings` keeps the move when saving fails.
-pub fn adopt_single_mode(engine: &Engine, settings: &mut AppSettings) -> tempa_engine::Result<()> {
+/// it to the theme of the mode it has. Returns whether it did.
+fn move_single_mode(settings: &mut AppSettings) -> bool {
     let preset = ThemePreset::from_id(&settings.theme_preset);
     if settings.theme_preset.starts_with(CUSTOM_PREFIX)
         || preset.has_both_modes()
-        || settings.follow_system_appearance
         || settings.theme_light.is_some()
         || settings.theme_dark.is_some()
     {
-        return Ok(());
+        return false;
     }
-    settings.dark_mode = preset.default_mode().is_dark();
+    // Following the system, the mode stays the system's.
+    if !settings.follow_system_appearance {
+        settings.dark_mode = preset.default_mode().is_dark();
+    }
     pick_theme(settings, &[], preset.id(), None);
     settings.theme_preset = ThemePreset::default().id().to_owned();
-    engine.save_settings(settings)
+    true
 }
 
 /// Installs the themes the settings name for light and dark, then shows `mode`.
@@ -1622,7 +1649,7 @@ mod tests {
                 dark_mode: !was_dark,
                 ..AppSettings::default()
             };
-            adopt_single_mode(&engine, &mut settings).unwrap();
+            adopt_older_settings(&engine, &mut settings).unwrap();
             assert_eq!(settings.dark_mode, was_dark, "{id}");
             assert_eq!(theme_for(&settings, &[], was_dark), id);
             assert_eq!(engine.settings().unwrap(), settings);
@@ -1630,8 +1657,32 @@ mod tests {
             settings.dark_mode = !was_dark;
             engine.save_settings(&settings).unwrap();
             let mut next = engine.settings().unwrap();
-            adopt_single_mode(&engine, &mut next).unwrap();
+            adopt_older_settings(&engine, &mut next).unwrap();
             assert_eq!(next.dark_mode, !was_dark, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_system_users_first_light_or_dark_choice_stays() {
+        for (id, own) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: true,
+                dark_mode: !own,
+                ..AppSettings::default()
+            };
+            adopt_older_settings(&engine, &mut settings).unwrap();
+            assert_eq!(settings.dark_mode, !own, "{id}");
+            assert_eq!(theme_for(&settings, &[], own), id);
+            assert_eq!(engine.settings().unwrap(), settings);
+            // The user picks the other mode than the theme's.
+            settings.follow_system_appearance = false;
+            engine.save_settings(&settings).unwrap();
+            let mut next = engine.settings().unwrap();
+            adopt_older_settings(&engine, &mut next).unwrap();
+            assert_eq!(next.dark_mode, !own, "{id}");
         }
     }
 

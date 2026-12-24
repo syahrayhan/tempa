@@ -381,7 +381,8 @@ impl Workspace {
     /// Matches the system's light or dark mode when the user follows it.
     fn match_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = system_is_dark(window);
-        if self.settings.follow_system_appearance && dark != cx.theme().is_dark() {
+        // Not the mode on screen: a theme preview can show the other one.
+        if self.settings.follow_system_appearance && dark != self.settings.dark_mode {
             self.show_mode(dark, window, cx);
         }
     }

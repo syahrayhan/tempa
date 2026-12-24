@@ -685,7 +685,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (settings, startup_notice) = match engine.settings() {
+        let (mut settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -694,6 +694,7 @@ impl Workspace {
                 ))),
             ),
         };
+        theme::update_older_settings(&engine, &mut settings);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });

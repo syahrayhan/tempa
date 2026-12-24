@@ -113,8 +113,8 @@ fn main() {
     engine.start_local_diagnostics();
     engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
     let mut settings = engine.settings().unwrap_or_default();
-    if let Err(error) = tempa_desktop::theme::adopt_single_mode(&engine, &mut settings) {
-        log::warn!("saving the theme of the older settings failed: {error}");
+    if let Err(error) = tempa_desktop::theme::adopt_older_settings(&engine, &mut settings) {
+        log::warn!("saving the changes to older settings failed: {error}");
     }
     if let Err(error) = tempa_desktop::theme::migrate_custom_colors(&engine, &mut settings) {
         log::warn!("moving the custom colours into a theme failed: {error}");

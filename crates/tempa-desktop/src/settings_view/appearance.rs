@@ -17,8 +17,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, IntoElement as _,
-    ParentElement as _, PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Window,
-    WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
+    ParentElement as _, PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Task,
+    Window, WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
     AppSettings, CustomTheme, DiffLayout, Engine, ThemeColors, default_theme_colors,
@@ -181,6 +181,11 @@ pub(super) struct AppearancePanel {
     error: Option<SharedString>,
     fonts: Vec<(FontSlot, FontSelect)>,
     _font_subscriptions: Vec<Subscription>,
+    /// Counts the picks and removals of a background: only the latest is kept.
+    background_change: u64,
+    /// The work of the latest one. Each waits for the one before, so that no
+    /// cleanup runs beside a copy.
+    background_task: Task<()>,
 }
 
 impl AppearancePanel {
@@ -245,6 +250,8 @@ impl AppearancePanel {
             error: None,
             fonts,
             _font_subscriptions: subscriptions,
+            background_change: 0,
+            background_task: Task::ready(()),
         }
     }
 }
@@ -326,6 +333,11 @@ fn hex_of(color: Hsla) -> Option<String> {
 
 #[cfg(test)]
 impl SettingsView {
+    /// Saves as any change on the page does.
+    pub(crate) fn save_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.save_settings(cx);
+    }
+
     /// Opens Appearance and leaves an edited, unsaved copy of Tempa on screen.
     pub(crate) fn leave_a_theme_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_tab(super::SettingsTab::Appearance, window, cx);
@@ -925,40 +937,64 @@ impl SettingsView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.set_background(path, cx));
+            let _ = this.update(cx, |this, cx| this.change_background(Some(path), cx));
         })
         .detach();
     }
 
-    fn set_background(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// Copies `pick` in and shows it, or removes the background for `None`.
+    fn change_background(&mut self, pick: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.appearance.background_change += 1;
+        let change = self.appearance.background_change;
+        // A removal shows at once; its images go after any copy still running.
+        let removed = pick.is_none() && {
+            self.settings.background_image = None;
+            self.try_save_settings(cx)
+        };
+        let previous = std::mem::replace(&mut self.appearance.background_task, Task::ready(()));
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let stored = cx
-                .background_spawn(async move {
-                    engine.set_background_image(&path, attachment_preview::check_background)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| match stored {
-                Ok(name) => this.keep_background(Some(name), cx),
-                Err(error) => {
-                    this.notice = Some(error.to_string().into());
-                    cx.notify();
+        self.appearance.background_task = cx.spawn(async move |this, cx| {
+            previous.await;
+            let latest = |this: &Self| this.appearance.background_change == change;
+            if !this.read_with(cx, |this, _| latest(this)).unwrap_or(false) {
+                return;
+            }
+            let keep = match pick {
+                // A failed save keeps the images: the settings still name one.
+                None if removed => None,
+                None => return,
+                Some(path) => {
+                    let copier = engine.clone();
+                    let stored = cx
+                        .background_spawn(async move {
+                            copier.set_background_image(&path, attachment_preview::check_background)
+                        })
+                        .await;
+                    let shown = this.update(cx, |this, cx| {
+                        if !latest(this) {
+                            return None;
+                        }
+                        match stored {
+                            Ok(name) => {
+                                this.settings.background_image = Some(name.clone());
+                                this.try_save_settings(cx).then_some(name)
+                            }
+                            Err(error) => {
+                                this.notice = Some(error.to_string().into());
+                                cx.notify();
+                                None
+                            }
+                        }
+                    });
+                    let Ok(Some(name)) = shown else {
+                        return;
+                    };
+                    Some(name)
                 }
-            });
-        })
-        .detach();
-    }
-
-    /// Saves `name` as the background, then deletes the other stored images.
-    /// A failed save keeps them: the settings on disk still name one.
-    fn keep_background(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.settings.background_image.clone_from(&name);
-        if !self.try_save_settings(cx) {
-            return;
-        }
-        let engine = self.engine.clone();
-        cx.background_spawn(async move { engine.remove_background_images(name.as_deref()) })
-            .detach();
+            };
+            cx.background_spawn(async move { engine.remove_background_images(keep.as_deref()) })
+                .await;
+        });
     }
 
     // ----- Rendering ----------------------------------------------------------
@@ -1373,7 +1409,7 @@ impl SettingsView {
                     .small()
                     .label("Remove")
                     .disabled(!set)
-                    .on_click(cx.listener(|this, _, _, cx| this.keep_background(None, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.change_background(None, cx))),
             );
         setting_row(
             look,
@@ -1560,6 +1596,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_last_background_pick_or_removal_wins(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let _window = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            gpui_kit::base::Root::new(settings, window, app)
+        });
+        let view = view.unwrap();
+        // Two pictures that differ in size, to tell the copies apart.
+        let picture = |side: u32| {
+            let path = data.path().join(format!("{side}.png"));
+            image::RgbImage::new(side, side).save(&path).unwrap();
+            path
+        };
+        let (first, second) = (picture(2), picture(3));
+        let stored = || {
+            std::fs::read_dir(data.path())
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("background-")
+                })
+                .count()
+        };
+        let pick = |cx: &mut gpui_kit::TestAppContext, path: Option<&PathBuf>| {
+            view.update(cx, |view, cx| view.change_background(path.cloned(), cx));
+        };
+
+        pick(cx, Some(&first));
+        pick(cx, Some(&second));
+        cx.run_until_parked();
+        let name = engine.settings().unwrap().background_image.unwrap();
+        assert_eq!(
+            std::fs::read(engine.background_image_path(&name)).unwrap(),
+            std::fs::read(&second).unwrap()
+        );
+        assert_eq!(stored(), 1);
+
+        // Removed while the next pick is still being read.
+        pick(cx, Some(&first));
+        pick(cx, None);
+        cx.run_until_parked();
+        assert_eq!(engine.settings().unwrap().background_image, None);
+        assert_eq!(stored(), 0);
     }
 
     #[gpui_kit::test]

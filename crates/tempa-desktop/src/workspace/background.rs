@@ -44,13 +44,88 @@ impl Workspace {
 mod tests {
     use gpui_kit::component::{ActiveTheme as _, Root, ThemeMode};
     use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
-    use tempa_engine::Engine;
+    use tempa_engine::{AppSettings, Engine};
 
     use super::super::{Panel, Workspace};
     use crate::settings_view::SettingsView;
 
     fn settings_view(workspace: &Entity<Workspace>, cx: &gpui_kit::App) -> Entity<SettingsView> {
         workspace.read(cx).settings_view.as_ref().unwrap().0.clone()
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_applies_what_the_launch_could_not_save(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        std::fs::write(
+            data.path().join("background-1.webp"),
+            crate::attachment_preview::animated_webp(),
+        )
+        .unwrap();
+        engine
+            .save_settings(&AppSettings {
+                theme_preset: "one-dark".into(),
+                follow_system_appearance: true,
+                background_image: Some("background-1.webp".into()),
+                ..AppSettings::default()
+            })
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let (engine, path) = (engine.clone(), data.path().to_path_buf());
+            let entity = app.new(|cx| Workspace::new(engine, path, window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let settings = &owner.read(app).settings;
+            assert_eq!(settings.theme_preset, "tempa");
+            assert_eq!(settings.theme_dark.as_deref(), Some("one-dark"));
+            assert_eq!(settings.background_image, None);
+        });
+        // Settings saves it with the next change there.
+        cx.update_window(frame.into(), |_, window, app| {
+            owner.update(app, |this, cx| this.open_settings(window, cx));
+            settings_view(&owner, app).update(app, |view, cx| view.save_unchanged(cx));
+        })
+        .unwrap();
+        let saved = engine.settings().unwrap();
+        assert_eq!(saved.theme_preset, "tempa");
+        assert_eq!(saved.theme_dark.as_deref(), Some("one-dark"));
+        assert_eq!(saved.background_image, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_system_user_gets_the_systems_mode_whatever_is_on_screen(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        // Saved as dark, while the test system and the screen are light, as a
+        // theme preview leaves them when the system changes.
+        engine
+            .save_settings(&AppSettings {
+                follow_system_appearance: true,
+                dark_mode: true,
+                ..AppSettings::default()
+            })
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+            crate::theme::apply(ThemeMode::Light, None, app);
+        });
+        cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let (engine, path) = (engine.clone(), data.path().to_path_buf());
+            let entity = app.new(|cx| Workspace::new(engine, path, window, cx));
+            Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        assert!(!engine.settings().unwrap().dark_mode);
     }
 
     #[gpui_kit::test]

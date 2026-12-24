@@ -560,7 +560,10 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = engine.settings().unwrap_or_default();
+        let mut settings = engine.settings().unwrap_or_default();
+        let saved_settings = settings.clone();
+        // Not in `saved_settings`: what the launch could not save goes out with the next save.
+        theme::update_older_settings(&engine, &mut settings);
         let search = new_input(window, cx, "Find a setting…", "");
         let search_changed = cx.subscribe_in(
             &search,
@@ -690,7 +693,7 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
             portable: portable::PortablePanel::new(window, cx),
-            saved_settings: settings.clone(),
+            saved_settings,
             settings,
             custom_providers,
             agents: Vec::new(),
