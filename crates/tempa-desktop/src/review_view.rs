@@ -37,6 +37,12 @@ use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 use crate::theme::{self, Palette};
 
 mod edit;
+mod find;
+
+/// Registers the review's own shortcuts at application startup.
+pub(crate) fn init(cx: &mut App) {
+    find::init(cx);
+}
 
 /// Events a [`ReviewView`] emits for its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +171,8 @@ pub struct ReviewView {
     files_collapsed: bool,
     /// Files the user folded or unfolded against `files_collapsed`.
     toggled: HashSet<String>,
+    /// The open "Find in diff" bar.
+    find: Option<find::Find>,
     refreshing: bool,
     reverting: bool,
     /// Commit message typed in the commit bar.
@@ -280,6 +288,7 @@ impl ReviewView {
             ignore_whitespace: true,
             files_collapsed: true,
             toggled: HashSet::new(),
+            find: None,
             refreshing: false,
             reverting: false,
             repositories: Vec::new(),
@@ -560,6 +569,7 @@ impl ReviewView {
                             self.diff
                                 .update(cx, |state, cx| state.set_files(diff.files, cx));
                             self.apply_folds(cx);
+                            self.search(cx);
                         }
                     }
                     Err(error) => {
@@ -1917,13 +1927,17 @@ impl ReviewView {
                     }),
             )
         } else {
-            Diff::new(&self.diff).line_number(true).into_any_element()
+            Diff::new(&self.diff)
+                .line_number(true)
+                .span_highlights(self.find_highlights(cx))
+                .into_any_element()
         };
         v_flex()
             .size_full()
             .min_w_0()
             .min_h_0()
             .child(self.render_path_bar(&change, cx))
+            .children(self.render_find_bar(cx))
             .child(div().flex_1().min_h_0().min_w_0().child(body))
             .child(self.render_comment_bar(&change.path, cx))
             .into_any_element()
@@ -1954,6 +1968,8 @@ impl Render for ReviewView {
         };
         v_flex()
             .id("review")
+            .key_context("TempaReview")
+            .on_action(cx.listener(Self::open_find))
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -2623,6 +2639,46 @@ mod tests {
         });
         view.update(cx, |view, cx| view.set_diff_options(false, false, cx));
         view.read_with(cx, |view, cx| assert!(!folded(view, cx, "b.txt")));
+    }
+
+    #[gpui_kit::test]
+    fn find_in_diff_counts_matches_across_files_and_walks_them(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "one\nneedle\n").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "NEEDLE\n").unwrap();
+        let (frame, view) = open_review(repo.path(), cx);
+        cx.update(init);
+        cx.update_window(frame, |_, window, app| {
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-f"
+                } else {
+                    "ctrl-f"
+                },
+                app,
+            );
+            window.render_frame(app);
+            assert!(window.try_find("review-find").is_some());
+            for key in "needle".chars() {
+                window.press(&key.to_string(), app);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(view.read(app).find_highlights(app).len(), 2);
+            assert!(!view.read(app).diff.read(app).is_file_collapsed("a.txt"));
+            window.press("enter", app);
+            window.press("enter", app);
+            window.press("shift-enter", app);
+            window.press("escape", app);
+            window.render_frame(app);
+            assert!(window.try_find("review-find").is_none());
+            assert!(view.read(app).find_highlights(app).is_empty());
+        })
+        .unwrap();
     }
 
     #[test]
