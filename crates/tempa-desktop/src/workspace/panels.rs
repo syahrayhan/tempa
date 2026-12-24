@@ -3,7 +3,18 @@
 use super::*;
 
 impl Workspace {
+    /// Opens the changes, read again.
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((review, _)) = &self.review {
+            review.update(cx, |view, cx| view.refresh(cx));
+        }
+        self.open_surface(Surface::Diff, window, cx);
+    }
+
+    pub(super) fn ensure_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.is_some() {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let review = cx.new(|cx| ReviewView::new(open.workdir.clone(), window, cx));
         let mode = diff_mode_for(self.settings.default_diff_layout);
@@ -17,7 +28,7 @@ impl Workspace {
             window,
             |this, _, event: &ReviewEvent, window, cx| {
                 match event {
-                    ReviewEvent::Closed => this.panel = Panel::Chat,
+                    ReviewEvent::Closed => this.close_surface(Surface::Diff, window, cx),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);
@@ -30,7 +41,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     ReviewEvent::SendReviewComments(formatted) => {
-                        this.panel = Panel::Chat;
+                        this.uncover_chat(window, cx);
                         let current = this.composer.read(cx).value().to_string();
                         let text = if current.trim().is_empty() {
                             formatted.clone()
@@ -47,16 +58,26 @@ impl Workspace {
             },
         );
         self.review = Some((review, subscription));
-        self.panel = Panel::Review;
         self.refresh_compare_strip(cx);
-        cx.notify();
     }
 
-    /// Toggles the pull / merge request panel for the open thread's checkout.
+    /// Toggles the page with the pull requests of the open chat's repository.
     pub(super) fn open_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Prs {
             self.panel = Panel::Chat;
-            cx.notify();
+        } else {
+            if self.open.is_none() {
+                return;
+            }
+            self.ensure_prs(window, cx);
+            self.panel = Panel::Prs;
+        }
+        self.ensure_surface(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pr_view.is_some() {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -74,7 +95,8 @@ impl Workspace {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
                 match event {
-                    PrViewEvent::Close => this.panel = Panel::Chat,
+                    PrViewEvent::Close if this.panel == Panel::Prs => this.open_prs(window, cx),
+                    PrViewEvent::Close => this.close_surface(Surface::PullRequest, window, cx),
                     PrViewEvent::CheckedOut(_) => {
                         this.reload_open_thread();
                         this.refresh_side_data(cx);
@@ -93,15 +115,11 @@ impl Workspace {
                 cx.notify();
             });
         self.pr_view = Some((view, subscription));
-        self.panel = Panel::Prs;
-        cx.notify();
     }
 
-    /// Toggles the iOS Simulator / Android device panel.
-    pub(super) fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel == Panel::Devices {
-            self.panel = Panel::Chat;
-            cx.notify();
+    /// The iOS Simulator and Android devices.
+    pub(super) fn ensure_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.device_view.is_some() {
             return;
         }
         let dir = self.data_dir.join("screenshots");
@@ -109,14 +127,14 @@ impl Workspace {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &DeviceEvent, window, cx| {
                 match event {
-                    DeviceEvent::Close => this.panel = Panel::Chat,
+                    DeviceEvent::Close => this.close_surface(Surface::Device, window, cx),
                     DeviceEvent::AttachScreenshot(path) => {
                         let workdir = this.terminal_dir();
                         let shown = attachment_label(path, &workdir);
                         if !this.attached_files.contains(&shown) {
                             this.attached_files.push(shown);
                         }
-                        this.panel = Panel::Chat;
+                        this.uncover_chat(window, cx);
                         this.composer
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
@@ -124,23 +142,31 @@ impl Workspace {
                 cx.notify();
             });
         self.device_view = Some((view, subscription));
-        self.panel = Panel::Devices;
-        cx.notify();
     }
 
-    /// Opens the rich file preview, on `file` when given. Toggles off when the
-    /// panel is already showing and no file is asked for.
+    /// Opens the rich file preview, on `file` when given.
     pub(super) fn open_preview(
         &mut self,
         file: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel == Panel::Preview && file.is_none() {
-            self.panel = Panel::Chat;
-            cx.notify();
+        if self.open.is_none() {
             return;
         }
+        if file.is_some() || self.preview_view.is_none() {
+            self.show_file(file, window, cx);
+        }
+        self.open_surface(Surface::Preview, window, cx);
+    }
+
+    pub(super) fn ensure_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_view.is_none() {
+            self.show_file(None, window, cx);
+        }
+    }
+
+    fn show_file(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let root = open.workdir.clone();
         let view = cx.new(|cx| PreviewView::new(root, file, window, cx));
@@ -149,10 +175,10 @@ impl Workspace {
             window,
             |this, _, event: &PreviewEvent, window, cx| {
                 match event {
-                    PreviewEvent::Close => this.panel = Panel::Chat,
+                    PreviewEvent::Close => this.close_surface(Surface::Preview, window, cx),
                     PreviewEvent::MentionFile(rel) => {
                         this.mention_file(rel, window, cx);
-                        this.panel = Panel::Chat;
+                        this.uncover_chat(window, cx);
                         this.composer
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
@@ -161,8 +187,6 @@ impl Workspace {
             },
         );
         self.preview_view = Some((view, subscription));
-        self.panel = Panel::Preview;
-        cx.notify();
     }
 
     /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
@@ -310,13 +334,26 @@ impl Workspace {
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_open = !self.terminal_open;
         if self.terminal_open {
-            self.ensure_terminal(window, cx);
-            self.focus_terminal(window, cx);
-        } else {
+            self.terminal_open = false;
             self.focus_content(window, cx);
+        } else {
+            // The shells move here from the right panel.
+            self.close_surface(Surface::Terminal, window, cx);
+            self.show_terminal(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Shows the shells: in the right panel while they are there, else in the
+    /// drawer under the chat.
+    pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_open = self.surface() != Some(Surface::Terminal);
+        if self.terminal_open {
+            self.close_surface(Surface::Terminal, window, cx);
+        }
+        self.ensure_terminal(window, cx);
+        self.focus_terminal(window, cx);
         cx.notify();
     }
 
@@ -355,7 +392,7 @@ impl Workspace {
         self.select_terminal_tab(next, window, cx);
     }
 
-    /// Closes shell tab `ix`; closing the last one hides the drawer.
+    /// Closes shell tab `ix`; closing the last one hides the terminal.
     pub(super) fn close_terminal_tab(
         &mut self,
         ix: usize,
@@ -373,6 +410,7 @@ impl Workspace {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
             self.terminal_open = false;
+            self.close_surface(Surface::Terminal, window, cx);
             self.focus_content(window, cx);
         } else {
             let last = tabs.len() - 1;
@@ -409,11 +447,7 @@ impl Workspace {
                             }
                         }
                     }
-                    FileExplorerEvent::Close => {
-                        if this.right_dock == Some(RightDockTab::Files) {
-                            this.close_right_dock(window, cx);
-                        }
-                    }
+                    FileExplorerEvent::Close => this.close_surface(Surface::Files, window, cx),
                 }
                 cx.notify();
             },
@@ -421,75 +455,8 @@ impl Workspace {
         self.file_explorer = Some((view, subscription));
     }
 
-    pub(super) fn open_dock_tab(
-        &mut self,
-        tab: RightDockTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(tab, RightDockTab::SideChat | RightDockTab::Files) && self.open.is_none() {
-            return;
-        }
-        let leaving_side =
-            self.right_dock == Some(RightDockTab::SideChat) && tab != RightDockTab::SideChat;
-        self.right_dock = Some(tab);
-        self.last_dock_tab = tab;
-        if leaving_side {
-            // The tab button can take focus before this activation runs. Do
-            // not depend on the old input still being the focused element.
-            self.focus_content(window, cx);
-        }
-        match tab {
-            RightDockTab::Files => self.ensure_explorer(window, cx),
-            RightDockTab::SideChat => {
-                self.side_chat_input
-                    .update(cx, |state, cx| state.focus(window, cx));
-            }
-            RightDockTab::Browser => {
-                self.ensure_browser(window, cx);
-                self.sync_browser(cx);
-            }
-        }
-        self.sync_browser_visibility(cx);
-        cx.notify();
-    }
-
-    pub(super) fn toggle_dock_tab(
-        &mut self,
-        tab: RightDockTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.right_dock == Some(tab) {
-            self.close_right_dock(window, cx);
-        } else {
-            self.open_dock_tab(tab, window, cx);
-        }
-    }
-
-    pub(super) fn close_right_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.right_dock = None;
-        self.sync_browser_visibility(cx);
-        self.focus_content(window, cx);
-        cx.notify();
-    }
-
-    /// Closes the right panel, or opens it on the tab it last showed.
-    pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_dock.is_some() {
-            self.close_right_dock(window, cx);
-            return;
-        }
-        let tab = match self.last_dock_tab {
-            // The other tabs belong to a chat.
-            _ if self.open.is_none() => RightDockTab::Browser,
-            tab => tab,
-        };
-        self.open_dock_tab(tab, window, cx);
-    }
-
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_dock_tab(RightDockTab::Files, window, cx);
+        self.toggle_surface(Surface::Files, window, cx);
     }
 
     /// Appends ` @path ` to the composer.
@@ -884,7 +851,7 @@ impl Workspace {
                     PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
-                    PaletteEvent::OpenDevices => this.open_devices(window, cx),
+                    PaletteEvent::OpenDevices => this.open_surface(Surface::Device, window, cx),
                     PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
                     PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),
                     PaletteEvent::OpenMemory => {

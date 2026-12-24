@@ -13,12 +13,12 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Workspace {
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_dock_tab(RightDockTab::Browser, window, cx);
+        self.toggle_surface(Surface::Browser, window, cx);
     }
 
     /// Opens the pane (if closed) on the worktree's own app.
     pub(super) fn show_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_dock_tab(RightDockTab::Browser, window, cx);
+        self.open_surface(Surface::Browser, window, cx);
     }
 
     pub(super) fn ensure_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -32,11 +32,7 @@ impl Workspace {
             window,
             |this, _, event: &BrowserEvent, window, cx| {
                 match event {
-                    BrowserEvent::Close => {
-                        if this.right_dock == Some(RightDockTab::Browser) {
-                            this.close_right_dock(window, cx);
-                        }
-                    }
+                    BrowserEvent::Close => this.close_surface(Surface::Browser, window, cx),
                     BrowserEvent::Navigated(url) => {
                         let dir = this.terminal_dir();
                         let auto = this.browser_auto_url(cx);
@@ -58,7 +54,7 @@ impl Workspace {
                         origin,
                         text,
                     } => {
-                        if this.right_dock == Some(RightDockTab::Browser)
+                        if this.surface() == Some(Surface::Browser)
                             && this.local_preview_scope(cx).is_some_and(|scope| {
                                 scope.thread == *thread && scope.origin == *origin
                             })
@@ -73,7 +69,7 @@ impl Workspace {
                         png,
                         text,
                     } => {
-                        if this.right_dock == Some(RightDockTab::Browser)
+                        if this.surface() == Some(Surface::Browser)
                             && this.local_preview_scope(cx).is_some_and(|scope| {
                                 scope.thread == *thread && scope.origin == *origin
                             })
@@ -224,7 +220,7 @@ impl Workspace {
     /// Points the pane at the open worktree's page: the one the user chose
     /// there, else its own app.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock != Some(RightDockTab::Browser) {
+        if self.surface() != Some(Surface::Browser) {
             return;
         }
         let Some((view, _)) = &self.browser else {
@@ -248,11 +244,11 @@ impl Workspace {
     }
 
     /// The native page draws above everything in its bounds, so it is hidden
-    /// while the pane is closed or the command palette or onboarding is up.
+    /// while the pane is closed or the command palette or a menu of the panel is up.
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
-        let shown = self.right_dock == Some(RightDockTab::Browser)
+        let shown = self.surface() == Some(Surface::Browser)
             && self.palette.is_none()
-            && self.panel != Panel::Onboarding;
+            && !self.right.menu_is_open();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
@@ -291,7 +287,7 @@ impl Workspace {
             return;
         }
         let dir = self.terminal_dir();
-        let browser_active = self.right_dock == Some(RightDockTab::Browser);
+        let browser_active = self.surface() == Some(Surface::Browser);
         let wants_url = browser_active || self.browser_open_on_url.contains(&dir);
         if wants_url
             && let Some(view) = self.run_tab(cx)
@@ -408,9 +404,10 @@ mod tests {
             png: b"picture".to_vec(),
             text: "Annotated region".into(),
         };
-        cx.update_window(frame.into(), |_, _, cx| {
+        cx.update_window(frame.into(), |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
                 // The second thread is open: the first one's picture is dropped.
+                workspace.show_browser(window, cx);
                 let dir = workspace.terminal_dir();
                 workspace.browser_run_urls.insert(dir, origin.into());
                 let (browser, _) = workspace.browser.as_ref().unwrap();
@@ -479,12 +476,12 @@ mod tests {
                 workspace.open_thread(&thread, window, cx);
                 // The default is the default browser.
                 workspace.open_link(url, false, window, cx);
-                assert_ne!(workspace.right_dock, Some(RightDockTab::Browser));
+                assert_ne!(workspace.surface(), Some(Surface::Browser));
                 workspace.settings.browser_link_target = tempa_engine::BrowserLinkTarget::App;
                 workspace.open_link(url, true, window, cx);
-                assert_ne!(workspace.right_dock, Some(RightDockTab::Browser));
+                assert_ne!(workspace.surface(), Some(Surface::Browser));
                 workspace.open_link(url, false, window, cx);
-                assert_eq!(workspace.right_dock, Some(RightDockTab::Browser));
+                assert_eq!(workspace.surface(), Some(Surface::Browser));
                 let (browser, _) = workspace.browser.as_ref().unwrap();
                 assert_eq!(browser.read(cx).url(), Some(url));
             });

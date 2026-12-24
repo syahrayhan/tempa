@@ -319,6 +319,13 @@ impl BrowserView {
     }
 
     /// The page shown or waited for.
+    /// The site on show, to name the pane by.
+    pub(crate) fn title(&self) -> Option<SharedString> {
+        let rest = self.url.as_deref()?.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        (!host.is_empty()).then(|| host.to_owned().into())
+    }
+
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }

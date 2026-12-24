@@ -99,7 +99,7 @@ impl Workspace {
             Area::Sidebar => self.sidebar_open,
             Area::Conversation => true,
             Area::Composer => self.panel == Panel::Chat && self.open.is_some(),
-            Area::Dock => self.right_dock.is_some() && self.panel != Panel::Onboarding,
+            Area::Dock => self.right_panel_shown(),
             Area::Terminal => self.terminal_open && self.active_terminal_view().is_some(),
         }
     }

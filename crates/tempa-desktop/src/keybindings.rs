@@ -8,13 +8,13 @@ use gpui_kit::{
 };
 
 use crate::workspace::{
-    ChangeTheme, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
+    ChangeTheme, CloseTab, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
-    NavigateBack, NavigateForward, NewChat, NextThread, OpenCommandPalette, OpenSettings,
-    PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser,
-    ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction,
-    ZoomWindow,
+    NavigateBack, NavigateForward, NewChat, NewPanelTab, NextThread, OpenCommandPalette,
+    OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance,
+    ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize,
+    ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -49,13 +49,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         id: "view.sidebar",
         label: "Toggle Sidebar",
-        default: "mod-\\",
+        default: "mod-b",
         action: &ToggleSidebar,
     },
     Shortcut {
         id: "view.files",
         label: "Toggle File Explorer",
-        default: "mod-b",
+        default: "mod-\\",
         action: &ToggleFileExplorer,
     },
     Shortcut {
@@ -67,8 +67,38 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         id: "view.browser",
         label: "Toggle Browser",
-        default: "mod-shift-b",
+        default: "mod-shift-j",
         action: &ToggleBrowser,
+    },
+    Shortcut {
+        id: "threadPanel.toggle",
+        label: "Toggle Thread Details",
+        default: "mod-shift-b",
+        action: &ToggleDetails,
+    },
+    Shortcut {
+        id: "rightPanel.toggle",
+        label: "Toggle Right Panel",
+        default: "mod-alt-b",
+        action: &ToggleRightPanel,
+    },
+    Shortcut {
+        id: "rightPanel.toggleMaximized",
+        label: "Maximize Right Panel",
+        default: "mod-alt-e",
+        action: &TogglePanelSize,
+    },
+    Shortcut {
+        id: "rightPanel.new",
+        label: "New Panel Tab",
+        default: "mod-t",
+        action: &NewPanelTab,
+    },
+    Shortcut {
+        id: "diff.toggle",
+        label: "Toggle Diff",
+        default: "mod-d",
+        action: &ToggleDiff,
     },
     Shortcut {
         id: "view.sideChat",
@@ -547,6 +577,7 @@ fn refresh_menus(cx: &App) {
         Menu::new("File").items([
             MenuItem::action("New Chat", NewChat),
             MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -563,6 +594,8 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::action("Toggle Browser", ToggleBrowser),
+            MenuItem::action("Toggle Diff", ToggleDiff),
+            MenuItem::action("Toggle Right Panel", ToggleRightPanel),
             MenuItem::action("Command Palette", OpenCommandPalette),
             MenuItem::action("Toggle Appearance", ToggleAppearance),
             MenuItem::action("Change Theme…", ChangeTheme),

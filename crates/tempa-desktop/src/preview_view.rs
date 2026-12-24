@@ -338,6 +338,11 @@ impl PreviewView {
         }
     }
 
+    pub(crate) fn file_name(&self) -> Option<SharedString> {
+        let name = self.path.as_ref()?.file_name()?;
+        Some(name.to_string_lossy().into_owned().into())
+    }
+
     /// Previews `path` (relative paths resolve against the root). The file is read on
     /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1787,7 +1792,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.html", cx);
             window.click("file-preview", cx);
         })
@@ -1828,6 +1835,10 @@ mod tests {
             }
             assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.md", cx);
             window.click("file-preview", cx);
         })
@@ -1879,7 +1890,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.csv", cx);
             window.click("file-preview", cx);
         })
@@ -1890,6 +1903,10 @@ mod tests {
             assert!(window.find("preview-data-table").visible());
             assert!(window.try_find("preview-external").is_none());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.ipynb", cx);
             window.click("file-preview", cx);
         })
@@ -1959,7 +1976,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-example.svg", cx);
             window.click("file-preview", cx);
         })
@@ -1970,6 +1989,10 @@ mod tests {
             assert!(window.find("preview-zoom-fit").visible());
             assert!(window.try_find("preview-external").is_none());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.zip", cx);
             window.click("file-preview", cx);
         })
@@ -2031,7 +2054,9 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
-            window.click("toggle-explorer", cx);
+            window.click("toggle-right-panel", cx);
+            window.render_frame(cx);
+            window.click("surface-files", cx);
             window.click("file-row-flow.mmd", cx);
             window.click("file-preview", cx);
         })
@@ -2057,6 +2082,10 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-sequence.mmd", cx);
             window.click("file-preview", cx);
         })
@@ -2077,6 +2106,10 @@ mod tests {
             assert!(request.bounds().origin.y < note.bounds().origin.y);
             assert!(note.bounds().origin.y < reply.bounds().origin.y);
             window.click("preview-back", cx);
+        })
+        .unwrap();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-messages.mermaid", cx);
             window.click("file-preview", cx);
         })

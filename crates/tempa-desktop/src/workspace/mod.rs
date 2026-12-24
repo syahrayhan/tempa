@@ -6,7 +6,7 @@
 //! [`tempa_acp::AgentConnection`] and their events are folded into history by
 //! the engine's [`TurnRecorder`].
 
-use crate::motion::{Button, Surface};
+use crate::motion::{self, Button};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -64,6 +64,7 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
 
+use right_panel::Surface;
 pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
     FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
@@ -84,6 +85,12 @@ gpui_kit::actions!(
         OpenSettings,
         ToggleSidebar,
         ToggleBrowser,
+        ToggleDetails,
+        ToggleDiff,
+        ToggleRightPanel,
+        TogglePanelSize,
+        NewPanelTab,
+        CloseTab,
         QuitApp,
         ToggleSideChat,
         MinimizeWindow,
@@ -129,7 +136,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseWindow, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
     ]);
     crate::keybindings::install(&settings.keybindings, cx);
 }
@@ -140,14 +147,6 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
-}
-
-/// Which pane is currently active in the unified right inspector dock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RightDockTab {
-    Files,
-    SideChat,
-    Browser,
 }
 
 /// A running agent process and the turn it is working on, if any.
@@ -251,13 +250,10 @@ struct OpenThread {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
     Chat,
-    Review,
     Memory,
     Settings,
     Onboarding,
     Prs,
-    Devices,
-    Preview,
     Board,
 }
 
@@ -333,15 +329,15 @@ struct ChatModelChoice {
 
 #[derive(Default)]
 struct WorkspaceMotion {
-    page: Surface<(Panel, Option<ThreadId>)>,
-    sidebar: Surface<()>,
-    terminal: Surface<()>,
-    dock: Surface<RightDockTab>,
-    split: Surface<()>,
-    palette: Surface<()>,
-    model_picker: Surface<()>,
-    notice: Surface<SharedString>,
-    permission: Surface<(ThreadId, String)>,
+    page: motion::Surface<(Panel, Option<ThreadId>)>,
+    sidebar: motion::Surface<()>,
+    terminal: motion::Surface<()>,
+    dock: motion::Surface<Surface>,
+    split: motion::Surface<()>,
+    palette: motion::Surface<()>,
+    model_picker: motion::Surface<()>,
+    notice: motion::Surface<SharedString>,
+    permission: motion::Surface<(ThreadId, String)>,
 }
 
 /// The root view of a Tempa window.
@@ -391,10 +387,7 @@ pub struct Workspace {
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
-    /// Active tab in the unified right inspector dock, if open.
-    right_dock: Option<RightDockTab>,
-    /// The tab the right panel opens on.
-    last_dock_tab: RightDockTab,
+    right: right_panel::RightPanel,
     /// Widths of the sidebar, the chat and the right panel.
     columns: Entity<ResizableState>,
     /// Heights of the chat and the terminal under it.
@@ -606,6 +599,7 @@ mod repos;
 mod resume;
 mod review;
 mod rewind;
+mod right_panel;
 mod scripts;
 mod scroll;
 mod ship;
@@ -876,8 +870,7 @@ impl Workspace {
             device_view: None,
             preview_view: None,
             browser: None,
-            right_dock: None,
-            last_dock_tab: RightDockTab::Files,
+            right: right_panel::RightPanel::new(cx),
             columns: cx.new(|_| ResizableState::default()),
             rows: cx.new(|_| ResizableState::default()),
             browser_urls: HashMap::new(),
@@ -1297,9 +1290,8 @@ impl Workspace {
             if let Some(root) = root {
                 explorer.update(cx, |explorer, cx| explorer.set_root(root, Vec::new(), cx));
             }
-        } else if self.right_dock == Some(RightDockTab::Files) {
-            self.ensure_explorer(window, cx);
         }
+        self.ensure_surface(window, cx);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
