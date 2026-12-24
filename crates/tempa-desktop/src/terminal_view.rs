@@ -1153,7 +1153,7 @@ impl CellMetrics {
     /// line height.
     fn measure(window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
-        let font = font(theme.mono_font_family.clone());
+        let font = font(crate::theme::terminal_font(cx));
         let font_size = theme.mono_font_size;
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
@@ -1191,6 +1191,7 @@ impl CellMetrics {
 struct Colors {
     foreground: Hsla,
     background: Hsla,
+    cursor: Hsla,
     ansi: [Hsla; 16],
 }
 
@@ -1199,8 +1200,9 @@ impl Colors {
         let theme = cx.theme();
         let dark = theme.is_dark();
         Self {
-            foreground: theme.foreground,
+            foreground: palette.terminal_foreground,
             background: palette.terminal,
+            cursor: palette.terminal_cursor,
             ansi: [
                 if dark {
                     palette.text_faint
@@ -1260,7 +1262,7 @@ impl Colors {
         let mut color = fg.unwrap_or(self.foreground);
         if cursor {
             color = self.background;
-            bg = Some(self.foreground);
+            bg = Some(self.cursor);
         } else {
             if style.dim {
                 color = color.opacity(DIM_OPACITY);
@@ -1395,7 +1397,7 @@ impl Render for TerminalView {
         } else {
             self.selection.map(|sel| sel.ordered())
         };
-        let selection_bg = cx.theme().accent.opacity(0.32);
+        let selection_bg = palette.terminal_selection;
 
         let rows: Vec<Div> = self
             .screen

@@ -136,7 +136,7 @@ impl Workspace {
                                 model: None,
                                 options: Vec::new(),
                             };
-                            if this.launch_turn(target, choice.clone(), task.clone(), Vec::new(), window, cx) {
+                            if this.launch_turn(target, choice.clone(), TurnMessage::Typed(task.clone()), Vec::new(), window, cx) {
                                 started += 1;
                             }
                         }

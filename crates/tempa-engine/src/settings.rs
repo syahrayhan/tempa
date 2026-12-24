@@ -169,6 +169,36 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// What the diff panel compares in a chat that has not picked anything else.
+    DiffViewScope {
+        #[default]
+        Branch => ("branch", "Changes"),
+        Uncommitted => ("uncommitted", "Uncommitted"),
+        LatestTurn => ("latest-turn", "Latest turn"),
+    }
+}
+
+/// How the diff panel was left, for the next chat that opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffView {
+    pub scope: DiffViewScope,
+    /// The file tree shows beside the diff.
+    pub file_tree: bool,
+    /// Test files are left out.
+    pub hide_tests: bool,
+}
+
+settings_enum! {
+    /// Colours of added and removed lines.
+    DiffColors {
+        #[default]
+        RedGreen => ("red-green", "Red & green"),
+        BlueOrange => ("blue-orange", "Blue & orange"),
+    }
+}
+
+settings_enum! {
     /// Row spacing of the sidebar thread list.
     SidebarDensity {
         #[default]
@@ -239,18 +269,26 @@ settings_enum! {
     }
 }
 
-/// A user-configured MCP server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A user-configured MCP server: a command (`url` empty) or a remote one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub env: Vec<(String, String)>,
+    pub env: Vec<crate::EnvVar>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    /// The URL speaks the older SSE transport instead of streamable HTTP.
+    #[serde(default)]
+    pub sse: bool,
+    #[serde(default)]
+    pub headers: Vec<crate::EnvVar>,
 }
 
 /// A user-defined workflow: a named prompt fired by a trigger (for example a
@@ -402,8 +440,8 @@ impl CustomProviderConfig {
     }
 }
 
-/// User hex overrides (`#RRGGBB`) layered over the active theme preset. An
-/// empty string keeps the preset's own colour.
+/// Hex overrides from older versions, kept only so they can be moved into a
+/// custom theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomThemeColors {
@@ -413,6 +451,10 @@ pub struct CustomThemeColors {
     pub accent: String,
     pub foreground: String,
 }
+
+/// Settings holding this text fail to save, to test what a failed save leaves.
+#[cfg(test)]
+pub(crate) const FAIL_SETTINGS_WRITE: &str = "fail-this-settings-write";
 
 /// Settings to save when `ours` was edited from `base` while something else
 /// may have saved `current` meanwhile: each field changed in `ours` wins, and
@@ -432,6 +474,11 @@ pub fn merge_settings(
         return ours.clone();
     };
     for (key, value) in our_map {
+        // Only the engine's own methods write these, together with their
+        // secrets: a whole copy would bring back what was removed meanwhile.
+        if key == "mcp_servers" || key == "provider_env" {
+            continue;
+        }
         if base_map.get(&key) != Some(&value) {
             merged.insert(key, value);
         }
@@ -479,16 +526,43 @@ impl AppSettings {
 #[serde(default)]
 pub struct AppSettings {
     // Appearance
+    /// The theme for both appearances: a preset id or `custom:<id>`.
     pub theme_preset: String,
+    /// A theme for the light appearance only, over `theme_preset`.
+    pub theme_light: Option<String>,
+    /// A theme for the dark appearance only, over `theme_preset`.
+    pub theme_dark: Option<String>,
     pub dark_mode: bool,
     /// Keep `dark_mode` matching the system's light or dark mode.
     pub follow_system_appearance: bool,
+    /// Font families; blank keeps the platform's.
+    pub ui_font: String,
+    pub prompt_font: String,
+    pub code_font: String,
+    pub terminal_font: String,
+    /// Prompt and terminal take their own families rather than the interface
+    /// and code ones.
+    pub separate_fonts: bool,
+    /// Wrap long lines in code blocks, diffs and file previews.
+    pub word_wrap: bool,
+    /// File name, in the data folder, of the image behind the conversation.
+    pub background_image: Option<String>,
     pub font_size: u16,
     pub mono_font_size: u16,
     /// True forces reduced motion in Tempa only. False follows platform preferences.
     pub always_reduce_motion: bool,
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
+    pub diff_view: DiffView,
+    pub diff_colors: DiffColors,
+    /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
+    pub diff_ignore_whitespace: bool,
+    /// Files in the diff pane start collapsed to their headers.
+    pub diff_files_collapsed: bool,
+    /// Show the commit and push row under the diff pane.
+    pub show_git_actions: bool,
+    /// Open the changes panel when a turn finishes with changes.
+    pub open_changes_proactively: bool,
     pub custom_theme_colors: CustomThemeColors,
     // Behavior
     pub runtime_mode: RuntimeMode,
@@ -593,6 +667,15 @@ pub struct AppSettings {
     /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
     pub check_provider_releases: bool,
     pub provider_overrides: Vec<ProviderOverride>,
+    /// Environment variables per provider id; see [`Engine::set_provider_env`].
+    pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
+    /// Model ids the user added per provider id.
+    pub custom_models: BTreeMap<String, Vec<String>>,
+    /// Tokens at which Claude compacts a conversation by itself; `None` keeps
+    /// the agent's default.
+    pub claude_auto_compact_window: Option<u32>,
+    /// Skill names left out of the pickers.
+    pub hidden_skills: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
     /// Tempa chats in every project. Off unless the user turns it on, since
@@ -613,13 +696,28 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme_preset: "tempa".to_owned(),
+            theme_light: None,
+            theme_dark: None,
             dark_mode: true,
-            follow_system_appearance: false,
+            follow_system_appearance: true,
+            ui_font: String::new(),
+            prompt_font: String::new(),
+            code_font: String::new(),
+            terminal_font: String::new(),
+            separate_fonts: false,
+            word_wrap: true,
+            background_image: None,
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
+            diff_view: DiffView::default(),
+            diff_colors: DiffColors::default(),
+            diff_ignore_whitespace: true,
+            diff_files_collapsed: true,
+            show_git_actions: false,
+            open_changes_proactively: false,
             custom_theme_colors: CustomThemeColors::default(),
             runtime_mode: RuntimeMode::default(),
             interaction_mode: InteractionMode::default(),
@@ -679,6 +777,10 @@ impl Default for AppSettings {
             power_profile: PowerProfile::default(),
             check_provider_releases: false,
             provider_overrides: Vec::new(),
+            provider_env: BTreeMap::new(),
+            custom_models: BTreeMap::new(),
+            claude_auto_compact_window: None,
+            hidden_skills: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
             agents_manage_chats: false,
@@ -754,7 +856,14 @@ impl Engine {
             return Ok(AppSettings::default());
         };
         match serde_json::from_str::<AppSettings>(&raw) {
-            Ok(settings) => Ok(settings.adopt_redesign()),
+            Ok(mut settings) => {
+                // New installs follow the system; settings saved before it
+                // could be followed keep the mode they chose.
+                if !raw.contains("\"follow_system_appearance\"") {
+                    settings.follow_system_appearance = false;
+                }
+                Ok(settings.adopt_redesign())
+            }
             Err(e) => Err(self.back_up_corrupt(SETTINGS_BACKUP_KEY, &raw, "settings", &e)),
         }
     }
@@ -778,8 +887,24 @@ impl Engine {
 
     /// Persists application settings.
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let _write = self.settings_write();
+        self.write_settings(settings)
+    }
+
+    fn settings_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .settings_writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
+        #[cfg(test)]
+        if json.contains(FAIL_SETTINGS_WRITE) {
+            return Err(crate::error::Error::Invalid("the write failed".into()));
+        }
         if settings.recover_composer_drafts {
             self.inner.store.set_setting(SETTINGS_KEY, &json)?;
         } else {
@@ -803,29 +928,76 @@ impl Engine {
     }
 
     /// Replaces the saved list of custom ACP providers.
-    pub fn save_custom_providers(&self, providers: &[CustomProviderConfig]) -> Result<()> {
+    fn write_custom_providers(&self, providers: &[CustomProviderConfig]) -> Result<()> {
         let json = serde_json::to_string(providers)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing providers: {e}")))?;
         self.inner.store.set_setting(CUSTOM_PROVIDERS_KEY, &json)?;
         Ok(())
     }
 
-    /// Adds or replaces a custom ACP provider by `id`.
-    pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
+    /// Re-reads the custom providers, applies `change` and saves them, under
+    /// the settings lock.
+    fn update_custom_providers<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<CustomProviderConfig>) -> T,
+    ) -> Result<T> {
+        let _write = self.settings_write();
         let mut list = self.custom_providers()?;
-        if let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) {
-            *existing = provider;
-        } else {
+        let out = change(&mut list);
+        self.write_custom_providers(&list)?;
+        Ok(out)
+    }
+
+    /// Adds `provider` under an id no other has, and returns that id.
+    pub fn add_custom_provider(&self, mut provider: CustomProviderConfig) -> Result<String> {
+        let _secrets = self.secrets_write();
+        // An id that still has variables stays taken, so no new agent gets them.
+        let used: Vec<String> = self.settings()?.provider_env.into_keys().collect();
+        self.update_custom_providers(|list| {
+            let taken: Vec<&str> = list
+                .iter()
+                .map(|p| p.id.as_str())
+                .chain(used.iter().map(String::as_str))
+                .collect();
+            provider.id = crate::mcp_config::new_id(&taken, "custom", "acp", &provider.label);
+            let id = provider.id.clone();
             list.push(provider);
+            id
+        })
+    }
+
+    /// Adds or replaces a custom ACP provider by `id`. When that changes what
+    /// runs, the saved secrets are deleted and must be entered again: they were
+    /// given to the old program.
+    pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
+        // Held to the end, so no start pairs the old secrets with the new program.
+        let _secrets = self.secrets_write();
+        let moved = self.custom_providers()?.iter().any(|existing| {
+            // A new version of the same registry agent comes from the same place.
+            let same_agent = matches!(
+                (&existing.registry, &provider.registry),
+                (Some(a), Some(b)) if a.agent_id == b.agent_id
+            );
+            existing.id == provider.id
+                && !same_agent
+                && (&existing.program, &existing.args) != (&provider.program, &provider.args)
+        });
+        // Cleared first: if that fails the old program stays.
+        if moved {
+            self.forget_provider_secrets(&provider.id)?;
         }
-        self.save_custom_providers(&list)
+        self.update_custom_providers(|list| match list.iter_mut().find(|p| p.id == provider.id) {
+            Some(existing) => *existing = provider,
+            None => list.push(provider),
+        })
     }
 
     /// Removes a custom ACP provider by `id`.
     pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
-        let mut list = self.custom_providers()?;
-        list.retain(|p| p.id != id);
-        self.save_custom_providers(&list)
+        let _secrets = self.secrets_write();
+        // Cleared first: if that fails the agent stays listed, to remove again.
+        self.forget_provider_instance(id)?;
+        self.update_custom_providers(|list| list.retain(|p| p.id != id))
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.
@@ -868,37 +1040,13 @@ impl Engine {
         self.update_settings(|s| s.onboarding_completed = false)
     }
 
-    /// Enabled MCP servers from the settings, as ACP `session/new` specs.
-    /// Unreadable settings yield no servers.
-    pub fn enabled_mcp_specs(&self) -> Vec<tempa_acp::McpServerSpec> {
-        let Ok(settings) = self.settings() else {
-            return Vec::new();
-        };
-        settings
-            .mcp_servers
-            .into_iter()
-            .filter(|m| m.enabled)
-            .map(|m| tempa_acp::McpServerSpec {
-                name: m.name,
-                command: m.command,
-                args: m.args,
-                env: m.env.clone(),
-            })
-            .chain(
-                (settings.share_chats_with_agents || settings.agents_manage_chats)
-                    .then(|| self.builtin_mcp())
-                    .flatten(),
-            )
-            .collect()
-    }
-
-    pub(crate) fn update_settings(
-        &self,
-        change: impl FnOnce(&mut AppSettings),
-    ) -> Result<AppSettings> {
+    /// Re-reads the settings, applies `change` and saves them, under one lock
+    /// so no other change is lost. Do slow work before calling, not in `change`.
+    pub fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
+        let _write = self.settings_write();
         let mut settings = self.settings()?;
         change(&mut settings);
-        self.save_settings(&settings)?;
+        self.write_settings(&settings)?;
         Ok(settings)
     }
 
@@ -1225,6 +1373,104 @@ mod tests {
     }
 
     #[test]
+    fn a_new_agent_never_gets_a_removed_agents_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let agent = || CustomProviderConfig {
+            id: String::new(),
+            label: "Mine".into(),
+            program: "mine".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            default_model: "default".into(),
+            enabled: true,
+            registry: None,
+        };
+        let secret = |value: &str| crate::EnvVar {
+            name: "KEY".into(),
+            value: value.into(),
+            sensitive: true,
+            ..crate::EnvVar::default()
+        };
+        let listed = |engine: &Engine, id: &str| {
+            engine
+                .custom_providers()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == id)
+        };
+        let rows = |engine: &Engine| engine.settings().unwrap().provider_env;
+        let first = engine.add_custom_provider(agent()).unwrap();
+
+        // The secret store refuses: the agent and its rows stay.
+        engine
+            .set_provider_env(&first, vec![secret(crate::secrets::FAIL_DELETE)])
+            .unwrap();
+        assert!(engine.remove_custom_provider(&first).is_err());
+        assert!(listed(&engine, &first));
+        assert!(rows(&engine).contains_key(&first));
+
+        // So does a failed settings write.
+        engine
+            .set_provider_env(&first, vec![secret("sk-first")])
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings
+            .custom_models
+            .insert("codex".into(), vec![FAIL_SETTINGS_WRITE.into()]);
+        engine
+            .inner
+            .store
+            .set_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+        assert!(engine.remove_custom_provider(&first).is_err());
+        assert!(listed(&engine, &first));
+        assert!(rows(&engine).contains_key(&first));
+        settings.custom_models.clear();
+        engine
+            .inner
+            .store
+            .set_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+
+        // Quitting between the two steps leaves a listed agent with nothing.
+        engine.forget_provider_instance(&first).unwrap();
+        assert!(listed(&engine, &first));
+        assert!(!rows(&engine).contains_key(&first));
+        assert_ne!(engine.add_custom_provider(agent()).unwrap(), first);
+        engine.remove_custom_provider(&first).unwrap();
+
+        // Rows left without an agent keep their id taken.
+        for id in engine.custom_providers().unwrap() {
+            engine.remove_custom_provider(&id.id).unwrap();
+        }
+        engine
+            .set_provider_env(&first, vec![secret("sk-old")])
+            .unwrap();
+        let second = engine.add_custom_provider(agent()).unwrap();
+        assert_ne!(second, first);
+        assert!(!rows(&engine).contains_key(&second));
+
+        // A removed id comes back clean, and its new variables stay.
+        engine.remove_custom_provider(&first).unwrap();
+        engine.remove_custom_provider(&second).unwrap();
+        let third = engine.add_custom_provider(agent()).unwrap();
+        assert_eq!(third, first);
+        assert!(!rows(&engine).contains_key(&third));
+        engine
+            .set_provider_env(&third, vec![secret("sk-new")])
+            .unwrap();
+        let saved = rows(&engine)[&third].clone();
+        assert_eq!(
+            engine
+                .load_vars(&format!("env/{third}"), &saved)
+                .map(|vars| vars.len())
+                .ok(),
+            Some(1)
+        );
+    }
+
+    #[test]
     fn settings_and_custom_providers_persist() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
@@ -1324,6 +1570,8 @@ mod tests {
         assert_eq!(s.favorite_models, vec!["a/b"]);
         assert_eq!(s.font_size, 16);
         assert_eq!(s.mono_font_size, 13);
+        assert!(s.word_wrap);
+        assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && !s.confirm_archive);
@@ -1334,6 +1582,18 @@ mod tests {
         let d = AppSettings::default();
         assert_eq!(d.theme_preset, "tempa");
         assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn only_new_installs_follow_the_system_appearance() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert!(engine.settings().unwrap().follow_system_appearance);
+        // Saved before the choice existed: the chosen mode stays.
+        let old = r#"{"theme_preset":"tempa","dark_mode":false}"#;
+        engine.inner.store.set_setting(SETTINGS_KEY, old).unwrap();
+        let read = engine.settings().unwrap();
+        assert!(!read.follow_system_appearance && !read.dark_mode);
     }
 
     #[test]
@@ -1454,6 +1714,7 @@ mod tests {
                 &crate::SavedComposerDraft {
                     text: "Not history".into(),
                     reply: None,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1487,6 +1748,11 @@ mod tests {
             mono_font_size: 13,
             chat_width: 900,
             default_diff_layout: DiffLayout::Split,
+            diff_view: DiffView {
+                scope: DiffViewScope::LatestTurn,
+                file_tree: true,
+                hide_tests: true,
+            },
             send_shortcut: SendShortcut::CmdEnter,
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,
@@ -1516,8 +1782,14 @@ mod tests {
                 name: "Files".into(),
                 command: "mcp-fs".into(),
                 args: vec!["--ro".into()],
-                env: vec![("TOKEN_FILE".into(), "/run/tok".into())],
+                env: vec![crate::EnvVar {
+                    name: "TOKEN_FILE".into(),
+                    value: "/run/tok".into(),
+                    sensitive: false,
+                    ..Default::default()
+                }],
                 enabled: true,
+                ..McpServerConfig::default()
             }],
             workflows: vec![WorkflowConfig {
                 id: "w".into(),
@@ -1542,6 +1814,13 @@ mod tests {
         let mcp: McpServerConfig =
             serde_json::from_str(r#"{"id":"a","name":"A","command":"c"}"#).unwrap();
         assert!(mcp.enabled && mcp.args.is_empty());
+        let old: McpServerConfig =
+            serde_json::from_str(r#"{"id":"a","name":"A","command":"c","env":[["K","v"]]}"#)
+                .unwrap();
+        assert_eq!(
+            (old.env[0].value.as_str(), old.env[0].sensitive),
+            ("v", false)
+        );
 
         // Workflows saved before schedules existed still load.
         let wf: WorkflowConfig =
@@ -1585,8 +1864,14 @@ mod tests {
             name: id.into(),
             command: format!("mcp-{id}"),
             args: vec!["--x".into()],
-            env: vec![("K".into(), format!("v-{id}"))],
+            env: vec![crate::EnvVar {
+                name: "K".into(),
+                value: format!("v-{id}"),
+                sensitive: false,
+                ..Default::default()
+            }],
             enabled,
+            ..McpServerConfig::default()
         };
         let mut s = engine.settings().unwrap();
         s.mcp_servers = vec![mcp("a", true), mcp("b", false)];
@@ -1604,6 +1889,7 @@ mod tests {
             command: "/Applications/Tempa.app/Contents/MacOS/tempa".into(),
             args: vec!["mcp-server".into()],
             env: Vec::new(),
+            ..Default::default()
         }));
         // Off by default: an agent only gets it once the user opts in.
         assert_eq!(engine.enabled_mcp_specs().len(), 1);

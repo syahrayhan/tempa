@@ -22,10 +22,15 @@ impl Workspace {
             return;
         }
         let thread_id = open.thread.id.clone();
+        let workdir = open.workdir.clone();
         if self.thread_busy(&thread_id) {
             self.notice = Some("Wait for the agent to finish before updating the branch.".into());
             return;
         }
+        if !self.claim_folder(&workdir, cx) {
+            return;
+        }
+        let busy = self.git_busy.clone();
         self.notice = Some("Merging the base branch\u{2026}".into());
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -33,6 +38,8 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move { engine.update_from_base(&id) })
                 .await;
+            // Freed before the conflicts go to the agent, and even when this window is gone.
+            release_git(&busy, &workdir, cx);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.apply_base_update(&thread_id, result, window, cx);
                 cx.notify();

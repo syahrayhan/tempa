@@ -70,6 +70,38 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
     }
 }
 
+/// `text` nobody typed never starts like a command: agents read a leading `/`
+/// or `$` as one.
+pub(super) fn as_plain_message(typed: bool, text: String) -> String {
+    // Blank and invisible characters in front don't hide a command. Hangul
+    // fillers count as letters but show nothing.
+    let seen = text.trim_start_matches(|c: char| {
+        !(c.is_ascii_graphic() || c.is_alphanumeric())
+            || matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    });
+    if !typed && seen.starts_with(['/', '$']) {
+        format!("Message from another agent:\n{text}")
+    } else {
+        text
+    }
+}
+
+fn is_plan_mode(mode: &tempa_acp::ModeOption) -> bool {
+    mode.id.to_lowercase().contains("plan") || mode.name.to_lowercase().contains("plan")
+}
+
+/// Whether the agent has a plan mode of its own.
+pub(super) fn has_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(is_plan_mode)
+}
+
+/// Whether the session says it is in its plan mode now.
+pub(super) fn in_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(|mode| {
+        is_plan_mode(mode) && config.current_mode_id.as_deref() == Some(mode.id.as_str())
+    })
+}
+
 /// The option id to pick for a permission request the runtime mode answers on
 /// its own, or `None` when the user must decide.
 ///
@@ -572,6 +604,18 @@ pub(super) fn local_offset_ms() -> i64 {
     LOCAL_OFFSET.get().copied().unwrap_or_default()
 }
 
+/// The local time of day of `at` (milliseconds since 1970) as `3:07 PM`.
+pub(crate) fn local_clock(at: i64) -> String {
+    clock_label(at, local_offset_ms())
+}
+
+fn clock_label(at: i64, offset_ms: i64) -> String {
+    let minutes = (at + offset_ms).div_euclid(60_000).rem_euclid(24 * 60);
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+}
+
 /// Asks the system for the UTC offset once. Starts a process, so call it off
 /// the UI thread.
 pub(super) fn read_local_offset() {
@@ -924,6 +968,15 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_follows_the_machine_offset() {
+        let hour = 3_600_000;
+        assert_eq!(clock_label(0, 0), "12:00 AM");
+        assert_eq!(clock_label(8 * hour + 7 * 60_000, 7 * hour), "3:07 PM");
+        assert_eq!(clock_label(0, -hour), "11:00 PM");
+        assert_eq!(clock_label(12 * hour, 0), "12:00 PM");
+    }
+
+    #[test]
     fn compare_picks_start_with_the_current_agent_and_skip_repeats() {
         let agents = vec![
             agent("claude", "claude", true),
@@ -1188,6 +1241,28 @@ mod tests {
             "fix it"
         );
         assert_eq!(title_from(&once), "fix it");
+    }
+
+    #[test]
+    fn hidden_characters_do_not_hide_a_command_from_others() {
+        for lead in [
+            "",
+            " \n",
+            "\u{feff}",
+            "\u{200b}\u{2060}",
+            " \u{ad}\u{202e}",
+            "\u{3164}",
+        ] {
+            for command in ["/deploy", "$deploy"] {
+                let text = format!("{lead}{command}");
+                let sent = as_plain_message(false, text.clone());
+                assert!(sent.starts_with("Message from another agent:"), "{text:?}");
+                assert_eq!(as_plain_message(true, text.clone()), text);
+            }
+        }
+        for text in ["run /deploy", "\u{200b}hello"] {
+            assert_eq!(as_plain_message(false, text.into()), text);
+        }
     }
 
     #[test]

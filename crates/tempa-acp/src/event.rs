@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// An MCP server handed to the agent in `session/new`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerSpec {
     /// Display name of the server.
     pub name: String,
@@ -15,6 +15,21 @@ pub struct McpServerSpec {
     pub args: Vec<String>,
     /// Environment variables as `(name, value)` pairs.
     pub env: Vec<(String, String)>,
+    /// Address of a remote server; empty for a stdio one.
+    pub url: String,
+    /// The URL speaks SSE rather than streamable HTTP.
+    pub sse: bool,
+    /// HTTP headers for `url`.
+    pub headers: Vec<(String, String)>,
+}
+
+/// Values and arguments can hold secrets, so only names are shown.
+impl std::fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerSpec")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One content block of a prompt sent with `session/prompt`.
@@ -275,6 +290,14 @@ pub struct UsageCost {
     pub currency: String,
 }
 
+/// One command an agent offers, named without its leading `/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Events arrive in the order the agent produced them. The last event is
 /// always [`AgentEvent::Exited`]; the channel closes right after it.
 #[derive(Debug, Clone, PartialEq)]
@@ -321,6 +344,14 @@ pub enum AgentEvent {
         session_id: String,
         /// Id of the new mode.
         mode_id: String,
+    },
+    /// The slash commands the agent offers in this session, replacing any
+    /// earlier list.
+    CommandsUpdated {
+        /// Session the commands belong to.
+        session_id: String,
+        /// The full list.
+        commands: Vec<AgentCommand>,
     },
     /// A chunk of the agent's reply text.
     MessageChunk {

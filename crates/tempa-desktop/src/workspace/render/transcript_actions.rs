@@ -109,9 +109,7 @@ impl TraceLine {
             .child(
                 div()
                     .flex_none()
-                    .when(self.failed, |verb| {
-                        verb.text_color(theme::palette(cx).removed)
-                    })
+                    .when(self.failed, |verb| verb.text_color(cx.theme().danger))
                     .child(self.verb),
             )
             .when_some(self.subject, |el, subject| {

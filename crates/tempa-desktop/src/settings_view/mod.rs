@@ -7,12 +7,15 @@
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
+mod appearance;
 mod browser;
 mod devices;
 mod diagnostics;
 mod keyboard;
+mod mcp;
 mod navigation;
 mod portable;
+mod provider_instance;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -111,9 +114,7 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Composer, agent defaults, and notifications. Changes save as you go.",
-            Self::Appearance => {
-                "Preview themes and sizing immediately. Use Apply to save custom colors."
-            }
+            Self::Appearance => "Themes and sizing apply immediately.",
             Self::Providers => {
                 "Connect an agent, manage accounts, or find a provider in the ACP Registry."
             }
@@ -380,32 +381,6 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// `#RRGGBB` text for a valid hex field: blank stays blank, invalid is `None`.
-fn normalize_hex(input: &str) -> Option<String> {
-    let text = input.trim();
-    if text.is_empty() {
-        return Some(String::new());
-    }
-    theme::parse_hex_color(text)?;
-    Some(format!(
-        "#{}",
-        text.strip_prefix('#').unwrap_or(text).to_ascii_uppercase()
-    ))
-}
-
-/// `KEY=VALUE` pairs from comma- or whitespace-separated text. Tokens without
-/// `=` or with an empty key are dropped; only the first `=` splits, so values
-/// may contain `=`.
-fn parse_env_pairs(raw: &str) -> Vec<(String, String)> {
-    raw.split(|c: char| c == ',' || c.is_whitespace())
-        .filter_map(|token| {
-            let (key, value) = token.split_once('=')?;
-            let key = key.trim();
-            (!key.is_empty()).then(|| (key.to_owned(), value.trim().to_owned()))
-        })
-        .collect()
-}
-
 /// What the last status probe of a built-in provider found.
 struct AuthProbe {
     /// The vendor CLI, `None` when it is not installed.
@@ -446,6 +421,8 @@ pub struct SettingsView {
     /// view changed from those another part of the app saved meanwhile.
     saved_settings: AppSettings,
     custom_providers: Vec<CustomProviderConfig>,
+    /// Providers being removed, so their buttons can't start it twice.
+    removing: HashSet<String>,
     agents: Vec<AgentChoice>,
     clis: Vec<(&'static str, bool)>,
     // Providers
@@ -453,11 +430,12 @@ pub struct SettingsView {
     release_checks: provider_updates::ReleaseChecks,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
-    new_args: Entity<InputState>,
+    new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
     override_provider: Option<String>,
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
+    instance: provider_instance::ProviderInstancePanel,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -484,11 +462,7 @@ pub struct SettingsView {
     registry_search: Entity<InputState>,
     _registry_search_changed: Subscription,
     // Appearance
-    color_background: Entity<InputState>,
-    color_sidebar: Entity<InputState>,
-    color_surface: Entity<InputState>,
-    color_accent: Entity<InputState>,
-    color_text: Entity<InputState>,
+    appearance: appearance::AppearancePanel,
     // Threads
     title_instructions: Entity<InputState>,
     /// "Terminal shell", saved as it is typed.
@@ -501,10 +475,7 @@ pub struct SettingsView {
     browser_size: crate::browser_view::size_fields::SizeFields,
     permission_rules: Entity<TextareaState>,
     // Integrations
-    mcp_name: Entity<InputState>,
-    mcp_command: Entity<InputState>,
-    mcp_args: Entity<InputState>,
-    new_mcp_env: Entity<InputState>,
+    mcp: mcp::McpPanel,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
     wf_schedule: Entity<InputState>,
@@ -535,7 +506,6 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_custom_colors: bool,
     show_title_instructions: bool,
     show_permission_rules: bool,
     show_registry: bool,
@@ -586,7 +556,10 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = engine.settings().unwrap_or_default();
+        let mut settings = engine.settings().unwrap_or_default();
+        let saved_settings = settings.clone();
+        // Not in `saved_settings`: what the launch could not save goes out with the next save.
+        theme::update_older_settings(&engine, &mut settings);
         let search = new_input(window, cx, "Find a setting…", "");
         let search_changed = cx.subscribe_in(
             &search,
@@ -605,7 +578,11 @@ impl SettingsView {
         let custom_providers = engine.custom_providers().unwrap_or_default();
         let new_label = new_input(window, cx, "Display name (e.g. My Agent)", "");
         let new_program = new_input(window, cx, "Binary or path (e.g. my-acp)", "");
-        let new_args = new_input(window, cx, "Args (e.g. --acp)", "");
+        let new_args = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("One argument per line, e.g.\n--profile\nacp")
+        });
         let new_model = new_input(window, cx, "Default model (default)", "");
         let override_path = new_input(window, cx, "Binary path (blank = default)", "");
         let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
@@ -675,16 +652,7 @@ impl SettingsView {
                 state.set_value(settings.permission_rules.clone(), window, cx)
             });
         }
-        let colors = settings.custom_theme_colors.clone();
-        let color_background = new_input(window, cx, "#121418", &colors.background);
-        let color_sidebar = new_input(window, cx, "#0D0F12", &colors.sidebar);
-        let color_surface = new_input(window, cx, "#181B22", &colors.surface);
-        let color_accent = new_input(window, cx, "#F0883E", &colors.accent);
-        let color_text = new_input(window, cx, "#F3F5F8", &colors.foreground);
-        let mcp_name = new_input(window, cx, "Name", "");
-        let mcp_command = new_input(window, cx, "Command (e.g. npx)", "");
-        let mcp_args = new_input(window, cx, "Args", "");
-        let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
+        let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -722,9 +690,10 @@ impl SettingsView {
             focused_group: None,
             portable: portable::PortablePanel::new(window, cx),
             devices: devices::DevicePage::new(window, cx),
-            saved_settings: settings.clone(),
+            saved_settings,
             settings,
             custom_providers,
+            removing: HashSet::new(),
             agents: Vec::new(),
             clis: Vec::new(),
             new_label,
@@ -734,6 +703,7 @@ impl SettingsView {
             override_provider: None,
             override_path,
             override_args,
+            instance: provider_instance::ProviderInstancePanel::new(window, cx),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -750,11 +720,7 @@ impl SettingsView {
             registry: registry::RegistryState::default(),
             registry_search,
             _registry_search_changed: registry_search_changed,
-            color_background,
-            color_sidebar,
-            color_surface,
-            color_accent,
-            color_text,
+            appearance,
             title_instructions,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -768,10 +734,7 @@ impl SettingsView {
                 },
             ),
             permission_rules,
-            mcp_name,
-            mcp_command,
-            mcp_args,
-            new_mcp_env,
+            mcp: mcp::McpPanel::new(window, cx),
             wf_name,
             wf_trigger,
             wf_schedule,
@@ -791,7 +754,6 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_custom_colors: false,
             show_title_instructions: false,
             show_permission_rules: false,
             show_registry: false,
@@ -845,11 +807,11 @@ impl SettingsView {
         self.select_tab(group.tab(), window, cx);
         self.focused_group = Some(group);
         match group {
-            Group::Colors => self.show_custom_colors = true,
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
             Group::Overrides => self.show_overrides = true,
+            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
             _ => {}
         }
@@ -881,6 +843,9 @@ impl SettingsView {
         if tab == SettingsTab::Devices {
             self.check_devices(cx);
         }
+        if tab == SettingsTab::Appearance {
+            self.restore_theme_editor(window, cx);
+        }
         if tab == SettingsTab::About {
             self.refresh_stats(cx);
             self.diagnostic_request(tempa_engine::diagnostics::DiagnosticControl::Preview, cx);
@@ -896,13 +861,14 @@ impl SettingsView {
     fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
-        if let Ok(current) = self.engine.settings() {
-            self.settings =
-                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &current);
-        }
-        let saved = match self.engine.save_settings(&self.settings) {
-            Ok(()) => {
-                self.saved_settings = self.settings.clone();
+        let (base, ours) = (&self.saved_settings, &self.settings);
+        let saved = self.engine.update_settings(|current| {
+            *current = tempa_engine::merge_settings(base, ours, current);
+        });
+        let saved = match saved {
+            Ok(settings) => {
+                self.settings = settings.clone();
+                self.saved_settings = settings;
                 self.notice = None;
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
@@ -990,9 +956,9 @@ impl SettingsView {
         let theme = cx.theme();
         let (text_color, border_color, bg) = if is_error {
             (
-                palette.removed,
-                palette.removed.opacity(0.4),
-                palette.removed.opacity(0.08),
+                theme.danger,
+                theme.danger.opacity(0.4),
+                theme.danger.opacity(0.08),
             )
         } else {
             (theme.muted_foreground, theme.border, palette.surface)
@@ -1329,6 +1295,31 @@ mod changed_settings_ui_tests {
     use gpui_kit::{base::Root, test::TestWindowExt as _};
 
     #[gpui_kit::test]
+    fn settings_that_cannot_be_read_are_not_saved_over(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(gpui_kit::size(px(900.), px(740.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        engine
+            .store()
+            .set_setting("app_settings", "{broken")
+            .unwrap();
+        view.unwrap().update(cx, |view, cx| {
+            assert!(!view.try_save_settings(cx));
+            let notice = view.notice.clone().unwrap();
+            assert!(notice.contains("Couldn't save settings"), "{notice}");
+        });
+        let stored = engine.store().get_setting("app_settings").unwrap();
+        assert_eq!(stored.as_deref(), Some("{broken"));
+    }
+
+    #[gpui_kit::test]
     fn changed_filter_opens_the_relevant_section_without_mutating_settings(
         cx: &mut gpui_kit::TestAppContext,
     ) {
@@ -1398,33 +1389,8 @@ mod tests {
     }
 
     #[test]
-    fn hex_fields_normalize_or_reject() {
-        assert_eq!(normalize_hex(""), Some(String::new()));
-        assert_eq!(normalize_hex(" f0883e "), Some("#F0883E".to_owned()));
-        assert_eq!(normalize_hex("#0d0f12"), Some("#0D0F12".to_owned()));
-        assert_eq!(normalize_hex("#xyz"), None);
-    }
-
-    #[test]
     fn slugify_collapses_symbols() {
         assert_eq!(slugify("My  Agent!"), "my-agent");
         assert_eq!(slugify("!!!"), "custom-acp");
-    }
-
-    #[test]
-    fn parse_env_pairs_handles_commas_and_spaces() {
-        assert_eq!(
-            parse_env_pairs("A=1, B=two  C=x=y,,"),
-            vec![
-                ("A".to_owned(), "1".to_owned()),
-                ("B".to_owned(), "two".to_owned()),
-                ("C".to_owned(), "x=y".to_owned()),
-            ]
-        );
-        assert_eq!(
-            parse_env_pairs("NOEQUALS =v EMPTY="),
-            vec![("EMPTY".to_owned(), String::new())]
-        );
-        assert!(parse_env_pairs("   ").is_empty());
     }
 }

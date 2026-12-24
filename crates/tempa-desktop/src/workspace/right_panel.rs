@@ -540,7 +540,7 @@ impl Workspace {
         match self.surface() {
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
-            None => window.remove_window(),
+            None => self.close_window(window, cx),
         }
     }
 

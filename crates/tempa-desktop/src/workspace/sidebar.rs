@@ -837,7 +837,7 @@ impl Workspace {
             return status("Limited".into(), IconName::CircleAlert, palette.warning);
         }
         if thread.status == ThreadStatus::Failed {
-            return status("Failed".into(), IconName::CircleAlert, palette.removed);
+            return status("Failed".into(), IconName::CircleAlert, cx.theme().danger);
         }
         match self
             .needs_you_reason(thread)

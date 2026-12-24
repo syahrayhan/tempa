@@ -10,9 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::event::{
-    AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption, ModelOption,
-    PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig, TerminalAuth, ToolDiff,
-    ToolKind, ToolStatus, UsageCost,
+    AgentCommand, AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption,
+    ModelOption, PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig,
+    TerminalAuth, ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
 
 /// Protocol version this client speaks.
@@ -264,6 +264,21 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
             .get("content")
             .and_then(block_text)
             .map(|text| vec![AgentEvent::MessageChunk { session_id, text }]),
+        "available_commands_update" => update
+            .get("availableCommands")
+            .and_then(Value::as_array)
+            .map(|list| {
+                let commands = list
+                    .iter()
+                    .filter_map(|c| serde_json::from_value::<AgentCommand>(c.clone()).ok())
+                    // A name with a space could never be typed as one command.
+                    .filter(|c| !c.name.is_empty() && !c.name.contains(char::is_whitespace))
+                    .collect();
+                vec![AgentEvent::CommandsUpdated {
+                    session_id,
+                    commands,
+                }]
+            }),
         "agent_thought_chunk" => update
             .get("content")
             .and_then(block_text)
@@ -450,6 +465,8 @@ struct AgentCapabilities {
     prompt_capabilities: PromptCapabilities,
     #[serde(default)]
     session_capabilities: SessionCapabilities,
+    #[serde(default)]
+    mcp_capabilities: McpCapabilities,
     /// Auth capabilities such as `{"logout": {}}`; kept raw, not used yet.
     #[allow(dead_code)]
     #[serde(default)]
@@ -480,6 +497,15 @@ struct SessionCapabilities {
     resume: Option<Value>,
     #[serde(default)]
     list: Option<Value>,
+}
+
+/// Which remote MCP transports the agent can connect to.
+#[derive(Deserialize, Default)]
+struct McpCapabilities {
+    #[serde(default)]
+    http: bool,
+    #[serde(default)]
+    sse: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -513,6 +539,12 @@ impl InitializeResult {
     /// Whether the agent advertised `sessionCapabilities.list`.
     pub(crate) fn can_list_sessions(&self) -> bool {
         self.agent_capabilities.session_capabilities.list.is_some()
+    }
+
+    /// `(http, sse)` of `agentCapabilities.mcpCapabilities`.
+    pub(crate) fn mcp_transports(&self) -> (bool, bool) {
+        let mcp = &self.agent_capabilities.mcp_capabilities;
+        (mcp.http, mcp.sse)
     }
 
     pub(crate) fn supports_images(&self) -> bool {
@@ -838,5 +870,27 @@ mod tests {
         );
         assert!(events(json!({"sessionUpdate": "current_mode_update"})).is_empty());
         assert!(events(json!({"sessionUpdate": "config_option_update"})).is_empty());
+    }
+
+    #[test]
+    fn available_commands_are_read_from_session_updates() {
+        let events = session_update_events(&json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    { "name": "compact", "description": "Free up context", "input": null },
+                    { "name": "$deploy" },
+                    { "name": "two words" },
+                    { "description": "no name" },
+                ],
+            },
+        }));
+        let [AgentEvent::CommandsUpdated { commands, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["compact", "$deploy"]);
+        assert_eq!(commands[0].description, "Free up context");
     }
 }

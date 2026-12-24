@@ -513,7 +513,7 @@ impl DeviceView {
             (None, Some((text, error))) => (
                 Some(text.clone()),
                 if *error {
-                    palette.removed
+                    cx.theme().danger
                 } else {
                     palette.added
                 },

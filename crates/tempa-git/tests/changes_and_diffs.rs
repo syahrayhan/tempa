@@ -1,8 +1,9 @@
 mod common;
 
 use tempa_git::{
-    ChangeKind, DiffLineKind, Error, FileChange, commit_all, diff_all, diff_between, diff_file,
-    head_text, parse_patch, revert_hunk, status,
+    ChangeKind, DiffLineKind, DiffRange, Error, FileChange, branch_commits, commit_all,
+    commit_diff, diff_all, diff_between, diff_file, diff_range, head_text, parse_patch,
+    revert_hunk, status,
 };
 
 fn find<'a>(changes: &'a [FileChange], path: &str) -> &'a FileChange {
@@ -354,7 +355,7 @@ fn parse_patch_on_a_real_multi_hunk_diff() {
 #[test]
 fn revert_hunk_reverts_only_the_chosen_hunk() {
     let Some(t) = two_hunk_setup() else { return };
-    revert_hunk(&t.root, "big.txt", 0).unwrap();
+    revert_hunk(&t.root, "big.txt", 0, None).unwrap();
     let content = t.read("big.txt");
     assert!(
         content.contains("\nline 3\n"),
@@ -370,15 +371,93 @@ fn revert_hunk_reverts_only_the_chosen_hunk() {
     assert_eq!(remaining[0].hunks.len(), 1);
 
     assert!(matches!(
-        revert_hunk(&t.root, "big.txt", 1),
+        revert_hunk(&t.root, "big.txt", 1, None),
         Err(Error::HunkNotFound { index: 1, .. })
     ));
-    revert_hunk(&t.root, "big.txt", 0).unwrap();
+    revert_hunk(&t.root, "big.txt", 0, None).unwrap();
     assert_eq!(t.read("big.txt"), numbered("line ", 40));
     assert!(matches!(
-        revert_hunk(&t.root, "big.txt", 0),
+        revert_hunk(&t.root, "big.txt", 0, None),
         Err(Error::HunkNotFound { .. })
     ));
+}
+
+#[test]
+fn revert_hunk_leaves_a_hunk_that_was_not_seen_alone() {
+    let Some(t) = two_hunk_setup() else { return };
+    let hunks = |path: &str| {
+        parse_patch(&diff_file(&t.root, path).unwrap())[0]
+            .hunks
+            .clone()
+    };
+    let seen = hunks("big.txt");
+    revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])).unwrap();
+    // The second hunk is the first one now, so the number seen before no longer fits.
+    let before = t.read("big.txt");
+    assert!(matches!(
+        revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("big.txt"), before);
+    // A renamed file is one new file by its path: taking that back would delete it.
+    std::fs::rename(t.root.join("big.txt"), t.root.join("moved.txt")).unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "moved.txt", 0, Some(&seen[1])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("moved.txt"), before);
+    std::fs::rename(t.root.join("moved.txt"), t.root.join("big.txt")).unwrap();
+    // Other text on the same lines was never on screen.
+    let seen = hunks("big.txt");
+    let added = &seen[0].lines.iter().find(|l| l.kind == DiffLineKind::Add);
+    let retyped = before.replace(&added.unwrap().text, "typed since");
+    t.write("big.txt", &retyped);
+    assert_eq!(hunks("big.txt")[0].header, seen[0].header);
+    assert!(matches!(
+        revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("big.txt"), retyped);
+}
+
+#[test]
+fn revert_hunk_sees_the_last_line_break_and_bytes_that_are_not_utf_8() {
+    let Some(t) = two_hunk_setup() else { return };
+    // Only the last line break went after the diff was read.
+    t.write("end.txt", "one\ntwo\n");
+    commit_all(&t.root, "end").unwrap();
+    t.write("end.txt", "one\nchanged\n");
+    let seen = parse_patch(&diff_file(&t.root, "end.txt").unwrap())[0].hunks[0].clone();
+    t.write("end.txt", "one\nchanged");
+    assert!(matches!(
+        revert_hunk(&t.root, "end.txt", 0, Some(&seen)),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("end.txt"), "one\nchanged");
+    // A Latin-1 line comes back byte for byte.
+    let file = t.root.join("latin.txt");
+    std::fs::write(&file, b"caf\xe9\n").unwrap();
+    commit_all(&t.root, "latin").unwrap();
+    std::fs::write(&file, "tea\n").unwrap();
+    let seen = |path| parse_patch(&diff_file(&t.root, path).unwrap())[0].hunks[0].clone();
+    revert_hunk(&t.root, "latin.txt", 0, Some(&seen("latin.txt"))).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9\n");
+    // Two Latin-1 letters read alike, so an added one is never thrown away.
+    std::fs::write(&file, b"th\xe9\n").unwrap();
+    let before = seen("latin.txt");
+    std::fs::write(&file, b"th\xe8\n").unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "latin.txt", 0, Some(&before)),
+        Err(Error::HunkNotUtf8)
+    ));
+    assert_eq!(std::fs::read(&file).unwrap(), b"th\xe8\n");
+    // Nor the mark an editor saved in its place.
+    std::fs::write(&file, "th\u{FFFD}\n").unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "latin.txt", 0, Some(&before)),
+        Err(Error::HunkNotUtf8)
+    ));
+    assert_eq!(std::fs::read(&file).unwrap(), "th\u{FFFD}\n".as_bytes());
 }
 
 #[test]
@@ -386,7 +465,7 @@ fn revert_hunk_picks_the_second_hunk_and_leaves_the_index_alone() {
     let Some(t) = two_hunk_setup() else { return };
     t.git(&["add", "README.md"]);
     let before = std::fs::read(t.path(".git/index")).unwrap();
-    revert_hunk(&t.root, "big.txt", 1).unwrap();
+    revert_hunk(&t.root, "big.txt", 1, None).unwrap();
     let content = t.read("big.txt");
     assert!(content.contains("LINE THREE") && content.contains("\nline 35\n"));
     assert_eq!(std::fs::read(t.path(".git/index")).unwrap(), before);
@@ -398,7 +477,7 @@ fn revert_hunk_handles_missing_trailing_newline_and_special_names() {
     t.write("odd name é.txt", "a\nb");
     t.commit_all("no newline");
     t.write("odd name é.txt", "a\nc");
-    revert_hunk(&t.root, "odd name é.txt", 0).unwrap();
+    revert_hunk(&t.root, "odd name é.txt", 0, None).unwrap();
     assert_eq!(t.read("odd name é.txt"), "a\nb");
 }
 
@@ -408,11 +487,11 @@ fn revert_hunk_restores_deleted_and_removes_untracked_files() {
     t.write("keep.txt", "k1\nk2\n");
     t.commit_all("keep");
     std::fs::remove_file(t.path("keep.txt")).unwrap();
-    revert_hunk(&t.root, "keep.txt", 0).unwrap();
+    revert_hunk(&t.root, "keep.txt", 0, None).unwrap();
     assert_eq!(t.read("keep.txt"), "k1\nk2\n");
 
     t.write("scratch.txt", "s1\ns2\n");
-    revert_hunk(&t.root, "scratch.txt", 0).unwrap();
+    revert_hunk(&t.root, "scratch.txt", 0, None).unwrap();
     assert!(
         !t.exists("scratch.txt"),
         "reverting a whole new file removes it"
@@ -491,4 +570,54 @@ fn branch_diff_covers_commits_and_uncommitted_work_since_the_base() {
     assert!(tempa_git::diff_since_branch_base(&t.root, "-x").is_err());
     t.git(&["checkout", "-q", "--detach"]);
     assert_eq!(tempa_git::branch_base(&t.root).unwrap(), None);
+}
+
+#[test]
+fn lists_branch_commits_and_diffs_each_one() {
+    let t = repo!(committed);
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    t.write("a.txt", "one\n");
+    let first = t.commit_all("add a");
+    t.write("a.txt", "two\n");
+    let second = t.commit_all("change a");
+
+    let (commits, truncated) = branch_commits(&t.root).unwrap();
+    assert!(!truncated);
+    let ids: Vec<_> = commits.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, [second.as_str(), first.as_str()]);
+    assert_eq!(commits[0].subject, "change a");
+    assert!(commits[0].committed_at_ms > 0);
+
+    let patch = commit_diff(&t.root, &second).unwrap();
+    assert!(patch.contains("-one\n+two\n"), "{patch}");
+    assert!(
+        commit_diff(&t.root, &first)
+            .unwrap()
+            .contains("new file mode")
+    );
+
+    // The root commit is compared with an empty tree.
+    let root = t.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    assert!(commit_diff(&t.root, &root).unwrap().contains("+hello"));
+    assert!(matches!(
+        commit_diff(&t.root, "--output=x"),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn hiding_whitespace_leaves_out_indent_only_edits() {
+    let t = repo!(committed);
+    t.write("a.txt", "one\ntwo\n");
+    t.write("b.txt", "keep\n");
+    t.commit_all("base");
+    t.write("a.txt", "    one\ntwo\n");
+    t.write("b.txt", "kept\n");
+
+    let full = diff_range(&t.root, DiffRange::Uncommitted, false).unwrap();
+    assert!(full.contains("+    one"), "{full}");
+    let hidden = diff_range(&t.root, DiffRange::Uncommitted, true).unwrap();
+    assert!(!hidden.contains("+    one"), "{hidden}");
+    assert!(hidden.contains("+kept"), "{hidden}");
+    assert_eq!(diff_all(&t.root).unwrap(), full);
 }
