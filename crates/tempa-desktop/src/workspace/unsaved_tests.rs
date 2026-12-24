@@ -237,7 +237,7 @@ fn files_are_not_rewritten_while_git_works_in_the_folder(cx: &mut TestAppContext
     let busy = ws.read_with(cx, |ws, _| ws.git_busy.clone());
     cx.update_window(window, |_, window, app| {
         ws.update(app, |ws, cx| {
-            let mut refused = |ws: &mut Workspace, what: &str| {
+            let refused = |ws: &mut Workspace, what: &str| {
                 let notice = ws.notice.take().unwrap_or_default();
                 assert_eq!(notice, ANOTHER_GIT_STEP, "{what}");
             };
