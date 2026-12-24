@@ -2587,6 +2587,7 @@ mod tests {
             .add_provider_account("antigravity", "Existing")
             .unwrap();
         cx.update(gpui_kit::init);
+        let mut owner = None;
         let frame = cx.open_window(size(px(1180.), px(840.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine, None, window, cx);
@@ -2610,6 +2611,7 @@ mod tests {
                 );
                 view
             });
+            owner = Some(view.clone());
             Root::new(view, window, app)
         });
         cx.update_window(frame.into(), |_, window, app| {
@@ -2627,6 +2629,13 @@ mod tests {
                     .try_find(SharedString::from(format!("supported-signout-{agy_key}")))
                     .is_none()
             );
+            // Its own "Add account" is the only one on its page.
+            assert!(window.try_find("guided-add-account").is_none());
+            owner
+                .as_ref()
+                .unwrap()
+                .update(app, |view, cx| view.show_provider("add-provider", cx));
+            window.render_frame(app);
             window.click("guided-add-account", app);
             window.render_frame(app);
             assert!(window.try_find("guided-provider-antigravity").is_none());

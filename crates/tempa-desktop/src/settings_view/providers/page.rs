@@ -852,9 +852,15 @@ impl SettingsView {
             .label("Add account")
             .disabled(self.auth_running(cx))
             .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
+        // An agent with its own "Add account" button shows only that one.
+        let shown = self.shown_id();
+        let own_add = self
+            .agents
+            .iter()
+            .any(|a| a.id == shown && self.add_account_button(a, &self.agent_facts(a)).is_some());
         let actions = h_flex()
             .gap_1()
-            .child(add_account)
+            .children((!own_add).then_some(add_account))
             .child(self.auto_release_control(cx))
             .child(self.refresh_providers_button(cx))
             .into_any_element();
