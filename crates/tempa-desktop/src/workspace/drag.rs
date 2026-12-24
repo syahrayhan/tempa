@@ -1,0 +1,265 @@
+//! Dragging chats in the sidebar: reordering a section, and moving a chat
+//! between Pinned, Active and Settled.
+
+use super::sidebar::section_of;
+use super::*;
+use gpui_kit::{Div, Stateful};
+use tempa_engine::SidebarList;
+
+/// The chat under the pointer while it is dragged.
+#[derive(Clone)]
+pub(super) struct DraggedThread {
+    pub(super) id: ThreadId,
+    title: SharedString,
+}
+
+impl Render for DraggedThread {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(240.))
+            .px_2p5()
+            .py_1()
+            .truncate()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .child(self.title.clone())
+    }
+}
+
+/// `order` with `moved` at the place `target` holds: after it when moving down
+/// the list, before it when moving up or coming from another list.
+fn moved_to(mut order: Vec<String>, moved: &str, target: &str) -> Vec<String> {
+    let at = order.iter().position(|id| id == target);
+    order.retain(|id| id != moved);
+    let at = at.unwrap_or(order.len()).min(order.len());
+    order.insert(at, moved.to_owned());
+    order
+}
+
+impl Workspace {
+    /// A chat that goes to the Working section comes back to the top of Active.
+    pub(super) fn drop_working_order(&mut self) {
+        if !self.settings.working_section {
+            return;
+        }
+        let working: Vec<&str> = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .filter(|thread| thread.status == ThreadStatus::Running)
+            .map(|thread| thread.id.as_str())
+            .filter(|id| self.settings.thread_order.iter().any(|other| other == id))
+            .collect();
+        if working.is_empty() {
+            return;
+        }
+        match self.engine.forget_thread_order(&working) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => log::warn!("reordering working chats: {error}"),
+        }
+    }
+
+    /// Makes a sidebar row draggable, and a place to drop another one.
+    pub(super) fn draggable_row(
+        &self,
+        row: Stateful<Div>,
+        thread: &Thread,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let dragged = DraggedThread {
+            id: thread.id.clone(),
+            title: thread.title.clone().into(),
+        };
+        let target = thread.id.clone();
+        let line = cx.theme().primary;
+        let takes_drops = self.list_of(&thread.id).is_some();
+        row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .when(takes_drops, |row| {
+                row.drag_over::<DraggedThread>(move |style, _, _, _| {
+                    style.border_t_2().border_color(line)
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedThread, _, cx| {
+                        this.drop_on_thread(&dragged.id, &target, cx)
+                    },
+                ))
+            })
+    }
+
+    /// The list `thread_id` is in, when chats can be dropped there.
+    fn list_of(&self, thread_id: &ThreadId) -> Option<SidebarList> {
+        let thread = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .find(|thread| thread.id == *thread_id)?;
+        section_of(
+            thread.status,
+            self.thread_flags(thread),
+            self.settings.working_section && !self.settings.project_folders,
+        )
+        .list()
+    }
+
+    fn drop_on_thread(&mut self, moved: &ThreadId, target: &ThreadId, cx: &mut Context<Self>) {
+        let Some(list) = self.list_of(target) else {
+            return;
+        };
+        if moved == target {
+            return;
+        }
+        let order: Vec<String> = self
+            .visible_threads()
+            .iter()
+            .filter(|id| self.list_of(id) == Some(list))
+            .map(ToString::to_string)
+            .collect();
+        let order = moved_to(order, moved.as_str(), target.as_str());
+        self.move_thread(moved, list, &order, cx);
+    }
+
+    /// Puts `thread_id` in `list`, which then reads as `order`.
+    pub(super) fn move_thread(
+        &mut self,
+        thread_id: &ThreadId,
+        list: SidebarList,
+        order: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .find(|thread| thread.id == *thread_id);
+        let Some(thread) = thread else { return };
+        let busy = matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        );
+        let flags = self.thread_flags(thread);
+        // A snoozed or working chat has left the list it came from.
+        let stays = !flags.snoozed && self.list_of(thread_id) == Some(list);
+        if list == SidebarList::Settled && !stays && busy {
+            self.notice = Some("Stop the agent before settling this thread.".into());
+            cx.notify();
+            return;
+        }
+        let before = self.settings.placement(thread_id.as_str());
+        match self
+            .engine
+            .place_thread(thread_id.as_str(), list, !stays, order)
+        {
+            Ok(settings) => {
+                self.settings = settings;
+                let verb = match list {
+                    _ if stays => None,
+                    SidebarList::Settled => Some("Settled"),
+                    SidebarList::Pinned => Some("Pinned"),
+                    SidebarList::Active if flags.pinned => Some("Unpinned"),
+                    SidebarList::Active => None,
+                };
+                if let Some(verb) = verb {
+                    let revert = undo::Revert::Place(thread_id.clone(), before);
+                    self.offer_undo(verb, revert, cx);
+                }
+            }
+            Err(error) => self.fail("Couldn't move the thread", error),
+        }
+        cx.notify();
+    }
+
+    /// Where to drop a chat into a list that has no rows to drop onto. Shown
+    /// only while a chat is being dragged.
+    pub(super) fn drop_zone(
+        &self,
+        list: SidebarList,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let line = cx.theme().primary;
+        Some(
+            div()
+                .id(label)
+                .my_0p5()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_dashed()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label)
+                .drag_over::<DraggedThread>(move |style, _, _, _| style.border_color(line))
+                .on_drop(cx.listener(move |this, dragged: &DraggedThread, _, cx| {
+                    let order = [dragged.id.to_string()];
+                    this.move_thread(&dragged.id, list, &order, cx)
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[test]
+    fn a_drop_takes_the_target_s_place() {
+        let list = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let abc = list(&["a", "b", "c"]);
+        assert_eq!(moved_to(abc.clone(), "a", "c"), list(&["b", "c", "a"]));
+        assert_eq!(moved_to(abc.clone(), "c", "a"), list(&["c", "a", "b"]));
+        assert_eq!(moved_to(abc.clone(), "x", "b"), list(&["a", "x", "b", "c"]));
+        assert_eq!(moved_to(vec![], "x", "b"), list(&["x"]));
+    }
+
+    #[gpui_kit::test]
+    fn dropping_reorders_a_list_and_moves_between_lists(cx: &mut TestAppContext) {
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three"]);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                assert_eq!(view.visible_threads(), ids);
+                view.drop_on_thread(&ids[2], &ids[0], cx);
+                let order = [&ids[2], &ids[0], &ids[1]].map(Clone::clone);
+                assert_eq!(view.visible_threads(), order);
+                // Settle one, then drag it back above the first.
+                view.move_thread(&ids[0], SidebarList::Settled, &[], cx);
+                assert_eq!(view.list_of(&ids[0]), Some(SidebarList::Settled));
+                view.drop_on_thread(&ids[0], &ids[2], cx);
+                assert_eq!(view.visible_threads(), ids_in(&ids, [0, 2, 1]));
+                // Pin by dropping in the empty Pinned zone's list.
+                view.move_thread(&ids[1], SidebarList::Pinned, &[ids[1].to_string()], cx);
+                assert_eq!(view.visible_threads(), ids_in(&ids, [1, 0, 2]));
+                assert!(view.undo.pending());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_pointer_drag_reorders_rows(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three"]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let row = |ix: usize| SharedString::from(format!("thread-{}", ids[ix]));
+            window.drag_to(row(2), row(0), app);
+            window.render_frame(app);
+            let order = ids_in(&ids, [2, 0, 1]);
+            assert_eq!(owner.read(app).visible_threads(), order);
+        })
+        .unwrap();
+    }
+
+    fn ids_in(ids: &[ThreadId], order: [usize; 3]) -> Vec<ThreadId> {
+        order.map(|ix| ids[ix].clone()).to_vec()
+    }
+}

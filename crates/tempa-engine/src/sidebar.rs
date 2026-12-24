@@ -5,6 +5,26 @@ use crate::error::Result;
 use crate::settings::{AppSettings, SettleMark};
 use crate::snooze::SnoozeMark;
 
+/// A sidebar list that chats can be dragged into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarList {
+    Pinned,
+    Active,
+    Settled,
+}
+
+/// Replaces `list`'s ids of `order` with `order`, keeping the ids it does not
+/// name (filtered out of sight) where they were.
+fn reorder(list: &mut Vec<String>, order: &[String]) {
+    let at = list
+        .iter()
+        .position(|id| order.contains(id))
+        .unwrap_or(list.len());
+    list.retain(|id| !order.contains(id));
+    let at = at.min(list.len());
+    list.splice(at..at, order.iter().cloned());
+}
+
 /// One chat's saved place in the sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Placement {
@@ -13,6 +33,7 @@ pub struct Placement {
     snoozed: bool,
     snooze: Option<SnoozeMark>,
     settle: Option<SettleMark>,
+    order: Option<usize>,
 }
 
 impl AppSettings {
@@ -23,11 +44,50 @@ impl AppSettings {
             snoozed: self.snoozed_threads.iter().any(|other| other == id),
             snooze: self.snooze_marks.get(id).copied(),
             settle: self.settle_marks.get(id).copied(),
+            order: self.thread_order.iter().position(|other| other == id),
         }
     }
 }
 
 impl Engine {
+    /// Puts `id` in `list`, which then reads as `order`. `moved` says it came
+    /// from somewhere else, which pins, settles, wakes or brings it back.
+    pub fn place_thread(
+        &self,
+        id: &str,
+        list: SidebarList,
+        moved: bool,
+        order: &[String],
+    ) -> Result<AppSettings> {
+        let at = tempa_core::now_ms();
+        self.update_settings(|s| {
+            if moved {
+                s.pinned_threads.retain(|other| other != id);
+                s.snoozed_threads.retain(|other| other != id);
+                s.snooze_marks.remove(id);
+                s.thread_order.retain(|other| other != id);
+                if list != SidebarList::Pinned {
+                    let settled = list == SidebarList::Settled;
+                    s.settle_marks
+                        .insert(id.to_owned(), SettleMark { settled, at });
+                }
+            }
+            let target = match list {
+                SidebarList::Pinned => &mut s.pinned_threads,
+                SidebarList::Active | SidebarList::Settled => &mut s.thread_order,
+            };
+            reorder(target, order);
+        })
+    }
+
+    /// Forgets the dragged place of chats that started working, so they come
+    /// back to the top of Active.
+    pub fn forget_thread_order(&self, ids: &[&str]) -> Result<AppSettings> {
+        self.update_settings(|s| {
+            s.thread_order.retain(|id| !ids.contains(&id.as_str()));
+        })
+    }
+
     /// Puts `id` back where [`AppSettings::placement`] saw it.
     pub fn restore_placement(&self, id: &str, place: Placement) -> Result<AppSettings> {
         self.update_settings(|s| {
@@ -48,6 +108,11 @@ impl Engine {
                 Some(mark) => s.settle_marks.insert(id.to_owned(), mark),
                 None => s.settle_marks.remove(id),
             };
+            s.thread_order.retain(|other| other != id);
+            if let Some(ix) = place.order {
+                let ix = ix.min(s.thread_order.len());
+                s.thread_order.insert(ix, id.to_owned());
+            }
         })
     }
 }
@@ -55,6 +120,32 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_orders_a_list_and_moving_changes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        engine.toggle_pin_thread("p").unwrap();
+        engine.snooze_thread("a", None).unwrap();
+        let s = engine
+            .place_thread("a", SidebarList::Pinned, true, &ids(&["a", "p"]))
+            .unwrap();
+        assert_eq!(s.pinned_threads, ["a", "p"]);
+        assert!(s.snoozed_threads.is_empty());
+        let s = engine
+            .place_thread("a", SidebarList::Settled, true, &ids(&["a"]))
+            .unwrap();
+        assert!(s.settle_marks["a"].settled);
+        assert_eq!(
+            (s.pinned_threads, s.thread_order),
+            (ids(&["p"]), ids(&["a"]))
+        );
+        // Ids the list does not show keep their places.
+        let mut list = ids(&["x", "b", "hidden", "c"]);
+        reorder(&mut list, &ids(&["c", "b"]));
+        assert_eq!(list, ids(&["x", "c", "b", "hidden"]));
+    }
 
     #[test]
     fn a_settled_chat_returns_to_its_pin() {

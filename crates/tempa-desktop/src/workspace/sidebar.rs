@@ -3,6 +3,8 @@
 
 use std::cmp::Reverse;
 
+use tempa_engine::SidebarList;
+
 use super::header::icon_button;
 use super::render::context_menu;
 use super::*;
@@ -12,12 +14,24 @@ pub(super) const SETTLED_PAGE: usize = 10;
 
 /// Which part of the sidebar a chat is listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     Pinned,
     Active,
     Working,
     Snoozed,
     Settled,
+}
+
+impl Section {
+    /// The list chats can be dragged into, if this section is one.
+    pub(super) fn list(self) -> Option<SidebarList> {
+        match self {
+            Self::Pinned => Some(SidebarList::Pinned),
+            Self::Active => Some(SidebarList::Active),
+            Self::Settled => Some(SidebarList::Settled),
+            Self::Working | Self::Snoozed => None,
+        }
+    }
 }
 
 /// What decides a chat's [`Section`], besides its status.
@@ -32,7 +46,11 @@ pub(super) struct ThreadFlags {
 
 /// `collect_working` moves running chats out of the way of the ones that wait
 /// for the user. A chat that needs a decision always stays in sight.
-fn section_of(status: ThreadStatus, flags: ThreadFlags, collect_working: bool) -> Section {
+pub(super) fn section_of(
+    status: ThreadStatus,
+    flags: ThreadFlags,
+    collect_working: bool,
+) -> Section {
     if flags.snoozed && status != ThreadStatus::NeedsApproval {
         Section::Snoozed
     } else if flags.pinned {
@@ -95,6 +113,8 @@ enum Entry<'a> {
     /// A project's folder, and whether it is collapsed.
     Folder(&'a ProjectEntry, bool),
     Empty(&'static str),
+    /// Where to drop into an empty list.
+    Zone(SidebarList, &'static str),
     /// More settled chats to show.
     ShowMore,
     Archived(&'a Project, &'a Thread),
@@ -190,7 +210,19 @@ impl Workspace {
             listed.sort_by_key(|(thread, _)| Reverse(thread.updated_at));
         }
         let nothing_found = searching && sections.iter().all(Vec::is_empty);
-        let [mut pinned, active, working, snoozed, settled] = sections;
+        let [mut pinned, mut active, working, snoozed, mut settled] = sections;
+
+        // Chats that were never dragged stay first, newest first.
+        let dragged = |(thread, _): &Listed| {
+            self.settings
+                .thread_order
+                .iter()
+                .position(|id| id == thread.id.as_str())
+        };
+        if !folders {
+            active.sort_by_key(dragged);
+        }
+        settled.sort_by_key(dragged);
 
         // Pins keep the order they were made in.
         pinned.sort_by_key(|(thread, _)| {
@@ -203,6 +235,9 @@ impl Workspace {
             .into_iter()
             .map(|chat| Entry::Row(chat, PINNED_SECTION, RowKind::Card))
             .collect();
+        if list.is_empty() && !searching {
+            list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
+        }
         if nothing_found {
             list.push(Entry::Empty("No chats match."));
         }
@@ -211,6 +246,9 @@ impl Workspace {
         } else {
             if self.projects.is_empty() {
                 list.push(Entry::Empty("Add a project to start your first chat."));
+            }
+            if active.is_empty() && !searching {
+                list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
             }
             list.extend(rows(active, "thread", RowKind::Card));
         }
@@ -321,11 +359,32 @@ impl Workspace {
                     let hint = (self.keys.jump_hints && number <= 9).then_some(number);
                     self.render_thread_row(chat, section, kind, hint, cx)
                 }
+                Entry::Header(id @ "settled", label, count, open) => {
+                    let header = self.section_header(id, label, count, open, cx);
+                    let line = cx.theme().primary;
+                    div()
+                        .id("settled-drop")
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
+                        .rounded(cx.theme().radius)
+                        .child(header)
+                        .drag_over::<drag::DraggedThread>(move |style, _, _, _| {
+                            style.border_color(line)
+                        })
+                        .on_drop(cx.listener(|this, dragged: &drag::DraggedThread, _, cx| {
+                            this.move_thread(&dragged.id, SidebarList::Settled, &[], cx)
+                        }))
+                        .into_any_element()
+                }
                 Entry::Header(id, label, count, open) => {
                     self.section_header(id, label, count, open, cx)
                 }
                 Entry::Folder(entry, collapsed) => self.render_project_header(entry, collapsed, cx),
                 Entry::Empty(text) => self.empty_line(text, cx),
+                Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
+                    Some(zone) => zone,
+                    None => continue,
+                },
                 Entry::ShowMore => Button::new("settled-more")
                     .ghost()
                     .small()
@@ -803,9 +862,8 @@ impl Workspace {
         };
         let thread_id = thread.id.clone();
         let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
-        div()
-            .py(px(1.))
-            .child(
+        let row =
+            div().id(row_id("drag")).py(px(1.)).child(
                 ListItem::new(SharedString::from(format!("{section}-{}", thread.id)))
                     .py_2()
                     .px_2p5()
@@ -834,8 +892,8 @@ impl Workspace {
                     .context_menu(move |menu, window, cx| {
                         Self::thread_menu(menu, &menu_owner, &menu_id, flags, window, cx)
                     }),
-            )
-            .into_any_element()
+            );
+        self.draggable_row(row, thread, cx).into_any_element()
     }
 
     fn thread_provider_mark(&self, thread: &Thread, cx: &App) -> Option<AnyElement> {

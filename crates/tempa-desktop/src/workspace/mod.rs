@@ -563,6 +563,7 @@ mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod drafts;
+mod drag;
 mod git;
 mod header;
 mod identity;
@@ -1043,6 +1044,7 @@ impl Workspace {
         }
         self.thread_providers = providers;
         self.working_since = working;
+        self.drop_working_order();
     }
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
