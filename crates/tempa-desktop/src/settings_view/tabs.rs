@@ -3,30 +3,28 @@
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeMode,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
-    input::{Input, InputState, Textarea},
+    input::{Input, Textarea},
     switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
-    CustomThemeColors, DiffLayout, InteractionMode, PowerProfile, ProjectOrder, QuitShortcut,
-    RuleAction, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig,
-    WorkflowSchedule, parse_permission_rules,
+    InteractionMode, PowerProfile, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
+    SendShortcut, SidebarDensity, StreamingMode, WorkflowConfig, WorkflowSchedule,
+    parse_permission_rules,
 };
 
 use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, disclosure,
-    format_bytes, labeled_field, normalize_hex, read_text, section_with_action, setting_row,
-    slugify,
+    format_bytes, labeled_field, read_text, section_with_action, setting_row, slugify,
 };
-use crate::theme::{self, ThemePreset};
+use crate::theme::{self};
 
 pub(super) fn build_summary() -> String {
     format!(
@@ -37,85 +35,7 @@ pub(super) fn build_summary() -> String {
     )
 }
 
-const UI_FONT_SIZES: [(&str, u16); 7] = [
-    ("12", 12),
-    ("13", 13),
-    ("14", 14),
-    ("15", 15),
-    ("16", 16),
-    ("17", 17),
-    ("18", 18),
-];
-const CHAT_WIDTHS: [(&str, u16); 4] = [("640", 640), ("736", 736), ("920", 920), ("1200", 1200)];
-const MONO_FONT_SIZES: [(&str, u16); 6] = [
-    ("11", 11),
-    ("12", 12),
-    ("13", 13),
-    ("14", 14),
-    ("15", 15),
-    ("16", 16),
-];
-
 impl SettingsView {
-    // ----- Appearance --------------------------------------------------------
-
-    /// Validates the five hex fields, then applies and saves them. `reset`
-    /// clears every override instead.
-    pub(super) fn apply_colors(
-        &mut self,
-        reset: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let inputs = [
-            ("Background", self.color_background.clone()),
-            ("Sidebar", self.color_sidebar.clone()),
-            ("Surface", self.color_surface.clone()),
-            ("Accent", self.color_accent.clone()),
-            ("Text", self.color_text.clone()),
-        ];
-        let mut values = Vec::with_capacity(inputs.len());
-        for (name, input) in &inputs {
-            let value = if reset {
-                Some(String::new())
-            } else {
-                normalize_hex(&read_text(input, cx))
-            };
-            let Some(value) = value else {
-                self.notice = Some(format!("{name}: enter a hex colour like #121418.").into());
-                cx.notify();
-                return;
-            };
-            values.push(value);
-        }
-        for ((_, input), value) in inputs.iter().zip(&values) {
-            input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
-        }
-        let mut values = values.into_iter();
-        let mut next = || values.next().unwrap_or_default();
-        self.settings.custom_theme_colors = CustomThemeColors {
-            background: next(),
-            sidebar: next(),
-            surface: next(),
-            accent: next(),
-            foreground: next(),
-        };
-        let preset = ThemePreset::from_id(&self.settings.theme_preset);
-        let mode = if cx.theme().is_dark() {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        theme::apply_preset(preset, mode, Some(window), cx);
-        theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
-        self.status = Some(if reset {
-            "Custom colours reset.".into()
-        } else {
-            "Custom colours applied.".into()
-        });
-        self.save_settings(cx);
-    }
-
     // ----- Integrations ------------------------------------------------------
 
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -605,302 +525,6 @@ impl SettingsView {
             (Group::Composer, section_composer),
             (Group::Agents, section_agents),
             (Group::System, section_system),
-        ]
-    }
-
-    pub(super) fn render_appearance_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
-        let active_preset = ThemePreset::from_id(&self.settings.theme_preset);
-        let dark = cx.theme().is_dark();
-
-        // A fixed-mode preset cannot display the other palette. Name the fallback in
-        // the control itself before changing the user's preset.
-        let options = if active_preset.has_both_modes() {
-            [("Light", false), ("Dark", true)]
-        } else if active_preset.default_mode().is_dark() {
-            [("Light (Tempa)", false), ("Dark", true)]
-        } else {
-            [("Light", false), ("Dark (Tempa)", true)]
-        };
-        let mode_control = self.segmented(
-            "color-mode",
-            &options,
-            dark,
-            |this, is_dark, window, cx| {
-                this.settings.dark_mode = is_dark;
-                this.settings.follow_system_appearance = false;
-                let current = ThemePreset::from_id(&this.settings.theme_preset);
-                let preset =
-                    if !current.has_both_modes() && current.default_mode().is_dark() != is_dark {
-                        ThemePreset::default()
-                    } else {
-                        current
-                    };
-                this.settings.theme_preset = preset.id().to_owned();
-                let mode = if is_dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                };
-                theme::apply_preset(preset, mode, Some(window), cx);
-                theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
-                this.save_settings(cx);
-            },
-            cx,
-        );
-
-        let preset_grid = h_flex()
-            .p_4()
-            .gap_2p5()
-            .flex_wrap()
-            .children(ThemePreset::all().iter().map(|&preset| {
-                let selected = preset == active_preset;
-                let (bg_c, surf_c, acc_c) = preset.preview_swatches();
-                let border = if selected { look.accent } else { look.border };
-                let tile_bg = if selected { look.active } else { look.bg };
-                let fg = look.fg;
-                let muted = look.muted;
-                let accent = look.accent;
-                Button::new(SharedString::from(format!("preset-{}", preset.id())))
-                    .outline()
-                    .accessibility_label(preset.label())
-                    .toggled(selected)
-                    .h_auto()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .border_color(border)
-                    .bg(tile_bg)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings.theme_preset = preset.id().to_owned();
-                        let mode = preset.default_mode();
-                        this.settings.dark_mode = mode.is_dark();
-                        this.settings.follow_system_appearance = false;
-                        theme::apply_preset(preset, mode, Some(window), cx);
-                        theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
-                        this.save_settings(cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .items_center()
-                            .child(
-                                div()
-                                    .size(px(10.))
-                                    .rounded_full()
-                                    .bg(bg_c)
-                                    .border_1()
-                                    .border_color(look.border),
-                            )
-                            .child(
-                                div()
-                                    .size(px(10.))
-                                    .rounded_full()
-                                    .bg(surf_c)
-                                    .border_1()
-                                    .border_color(look.border),
-                            )
-                            .child(div().size(px(10.)).rounded_full().bg(acc_c)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .when(selected, |d| d.font_medium().text_color(fg))
-                            .when(!selected, |d| d.text_color(muted))
-                            .child(preset.label()),
-                    )
-                    .when(selected, |row| {
-                        row.child(Icon::new(IconName::Check).xsmall().text_color(accent))
-                    })
-            }))
-            .into_any_element();
-
-        let ui_size = self.segmented(
-            "ui-font",
-            &UI_FONT_SIZES,
-            self.settings.font_size,
-            |this, size, _, cx| {
-                this.settings.font_size = size;
-                theme::apply_typography(size, this.settings.mono_font_size, cx);
-                this.save_settings(cx);
-            },
-            cx,
-        );
-        let mono_size = self.segmented(
-            "mono-font",
-            &MONO_FONT_SIZES,
-            self.settings.mono_font_size,
-            |this, size, _, cx| {
-                this.settings.mono_font_size = size;
-                theme::apply_typography(this.settings.font_size, size, cx);
-                this.save_settings(cx);
-            },
-            cx,
-        );
-        let chat_width = self.segmented(
-            "chat-width",
-            &CHAT_WIDTHS,
-            self.settings.chat_width,
-            |this, w, _, cx| this.set(cx, |s| s.chat_width = w),
-            cx,
-        );
-        let diff = self.segmented(
-            "diff-layout",
-            &[
-                ("Unified", DiffLayout::Unified),
-                ("Split", DiffLayout::Split),
-            ],
-            self.settings.default_diff_layout,
-            |this, v, _, cx| this.set(cx, |s| s.default_diff_layout = v),
-            cx,
-        );
-
-        let c = &self.settings.custom_theme_colors;
-        let has_custom_colors = !c.background.is_empty()
-            || !c.sidebar.is_empty()
-            || !c.surface.is_empty()
-            || !c.accent.is_empty()
-            || !c.foreground.is_empty();
-
-        let color_field = |label: &'static str, input: &Entity<InputState>| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(div().text_xs().text_color(look.muted).child(label))
-                .child(
-                    Input::new(input)
-                        .aria_label(label)
-                        .px_3()
-                        .h(theme::layout::input_h()),
-                )
-        };
-        let custom_colors_disclosure = disclosure(
-            "toggle-custom-colors",
-            "Custom Color Overrides",
-            has_custom_colors.then(|| SharedString::from("Active")),
-            self.show_custom_colors,
-            |this, _| this.show_custom_colors = !this.show_custom_colors,
-            |cx| {
-                v_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child("Override preset colours with #RRGGBB hex values. Leave blank to keep preset defaults."),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2p5()
-                            .child(color_field("Background", &self.color_background))
-                            .child(color_field("Sidebar", &self.color_sidebar))
-                            .child(color_field("Surface", &self.color_surface)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2p5()
-                            .child(color_field("Accent", &self.color_accent))
-                            .child(color_field("Text", &self.color_text))
-                            .child(div().flex_1()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("colors-apply")
-                                    .primary()
-                                    .small()
-                                    .label("Apply colors")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.apply_colors(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("colors-reset")
-                                    .outline()
-                                    .small()
-                                    .label("Reset")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.apply_colors(true, window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
-
-        let section_theme = section_with_action(
-            &look,
-            Group::Theme.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(
-                        &look,
-                        "Color mode",
-                        Some(
-                            "Tempa Neutral supports both modes. Other presets use their own light or dark palette."
-                                .into(),
-                        ),
-                        mode_control,
-                    ),
-                    preset_grid,
-                ],
-            ),
-        );
-        let motion = self.segmented(
-            "motion-mode",
-            &[("Follow system", false), ("Always reduce", true)],
-            self.settings.always_reduce_motion,
-            |this, forced, _, cx| {
-                let old = this.settings.always_reduce_motion;
-                this.settings.always_reduce_motion = forced;
-                if this.try_save_settings(cx) {
-                    crate::motion_preference::choose(this.settings.always_reduce_motion, cx);
-                } else {
-                    this.settings.always_reduce_motion = old;
-                }
-            },
-            cx,
-        );
-        let section_motion = section_with_action(
-            &look,
-            Group::Motion.title(),
-            None,
-            card(
-                &look,
-                vec![setting_row(
-                    &look,
-                    "Reduced motion",
-                    Some("Use your system setting or reduce animations in Tempa only.".into()),
-                    motion,
-                )],
-            ),
-        );
-        let section_type = section_with_action(
-            &look,
-            Group::Type.title(),
-            None,
-            card(
-                &look,
-                vec![
-                    setting_row(&look, "Interface font size (px)", None, ui_size),
-                    setting_row(&look, "Monospace font size (px)", None, mono_size),
-                    setting_row(&look, "Chat column width (px)", None, chat_width),
-                    setting_row(&look, "Default diff layout", None, diff),
-                ],
-            ),
-        );
-        vec![
-            (Group::Theme, section_theme),
-            (Group::Motion, section_motion),
-            (Group::Type, section_type),
-            (Group::Colors, custom_colors_disclosure),
-            (Group::Portable, self.render_portable(cx)),
         ]
     }
 

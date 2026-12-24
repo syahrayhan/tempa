@@ -176,7 +176,7 @@ impl Workspace {
                 .items_start()
                 .gap_2()
                 .text_sm()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(Icon::new(IconName::CircleAlert).small().mt_0p5())
                 .child(div().min_w_0().child(item.text.clone()))
                 .into_any_element(),
@@ -965,6 +965,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_h_0()
+            .children(self.render_background())
             .child(if blank {
                 h_flex()
                     .flex_none()

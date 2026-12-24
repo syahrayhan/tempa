@@ -581,6 +581,7 @@ mod account_quota;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod background;
 mod board;
 mod browser;
 mod checks;
@@ -691,7 +692,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (settings, startup_notice) = match engine.settings() {
+        let (mut settings, startup_notice) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -700,6 +701,7 @@ impl Workspace {
                 ))),
             ),
         };
+        theme::update_older_settings(&engine, &mut settings);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
@@ -1009,6 +1011,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);

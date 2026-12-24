@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{Disableable as _, ThemeMode},
 };
 use serde::{Deserialize, Serialize};
-use tempa_engine::DiffLayout;
+use tempa_engine::{CustomTheme, DiffLayout};
 
 /// The shortcuts of the first version that could export a preset, with their keys then.
 const FIRST_KEYS: [(&str, &str); 9] = [
@@ -21,12 +21,19 @@ const FIRST_KEYS: [(&str, &str); 9] = [
     ("view.appearance", "mod-shift-l"),
 ];
 const PRESET_MAX_BYTES: usize = 8192;
+/// Stands for any theme of the user's own when comparing; never exported.
+const CUSTOM: &str = "custom";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PortablePreset {
     version: u8,
     theme_preset: String,
+    /// The theme each mode shows. Older versions wrote only `theme_preset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme_light: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme_dark: Option<String>,
     dark_mode: bool,
     font_size: u16,
     mono_font_size: u16,
@@ -37,18 +44,22 @@ struct PortablePreset {
 }
 
 impl PortablePreset {
-    fn from_settings(settings: &AppSettings, cx: &App) -> Self {
-        let theme_preset = theme::ThemePreset::from_id(&settings.theme_preset);
+    fn from_settings(settings: &AppSettings, custom: &[CustomTheme], cx: &App) -> Self {
+        let shown = |dark| {
+            let id = theme::theme_for(settings, custom, dark);
+            if id.starts_with(theme::CUSTOM_PREFIX) {
+                CUSTOM.to_owned()
+            } else {
+                theme::ThemePreset::from_id(id).id().to_owned()
+            }
+        };
         let keys = crate::keybindings::effective(&settings.keybindings, cx);
         Self {
             version: 1,
-            theme_preset: theme_preset.id().to_owned(),
-            // Most themes have one appearance.
-            dark_mode: if theme_preset.has_both_modes() {
-                settings.dark_mode
-            } else {
-                theme_preset.default_mode().is_dark()
-            },
+            theme_preset: shown(settings.dark_mode),
+            theme_light: Some(shown(false)),
+            theme_dark: Some(shown(true)),
+            dark_mode: settings.dark_mode,
             font_size: settings.font_size.clamp(11, 20),
             mono_font_size: settings.mono_font_size.clamp(10, 18),
             always_reduce_motion: settings.always_reduce_motion,
@@ -63,6 +74,18 @@ impl PortablePreset {
                 })
                 .collect(),
         }
+    }
+
+    /// What leaves the device: custom themes stay local, so the default theme
+    /// stands in for one.
+    fn shared(mut self) -> Self {
+        let halves = [&mut self.theme_light, &mut self.theme_dark];
+        for id in halves.into_iter().flatten().chain([&mut self.theme_preset]) {
+            if id == CUSTOM {
+                *id = theme::ThemePreset::default().id().to_owned();
+            }
+        }
+        self
     }
 
     fn decode(raw: &str, cx: &App) -> Result<Self, &'static str> {
@@ -88,6 +111,33 @@ impl PortablePreset {
         let theme = theme::ThemePreset::from_id(&preset.theme_preset);
         if !theme.has_both_modes() && preset.dark_mode != theme.default_mode().is_dark() {
             return Err("The preset's theme and color mode don't match.");
+        }
+        for (dark, half) in [
+            (false, &mut preset.theme_light),
+            (true, &mut preset.theme_dark),
+        ] {
+            let has = |id: &str| {
+                theme::ThemePreset::all()
+                    .iter()
+                    .any(|theme| theme.id() == id)
+                    && {
+                        let (light, night) = theme::theme_modes(id, &[]);
+                        if dark { night } else { light }
+                    }
+            };
+            match half {
+                Some(id) if !has(id) => return Err("The preset has an unsupported theme."),
+                Some(_) => {}
+                // An older preset: its theme where it has the mode.
+                None => {
+                    let id = if has(&preset.theme_preset) {
+                        preset.theme_preset.clone()
+                    } else {
+                        theme::ThemePreset::default().id().to_owned()
+                    };
+                    *half = Some(id);
+                }
+            }
         }
         if !(11..=20).contains(&preset.font_size)
             || !(10..=18).contains(&preset.mono_font_size)
@@ -131,10 +181,22 @@ impl PortablePreset {
     }
 
     fn apply(&self, settings: &mut AppSettings) {
-        settings.theme_preset.clone_from(&self.theme_preset);
+        // A single-mode theme is picked for its mode, never as the base theme.
+        let preset = theme::ThemePreset::from_id(&self.theme_preset);
+        settings.theme_preset = if preset.has_both_modes() {
+            preset
+        } else {
+            theme::ThemePreset::default()
+        }
+        .id()
+        .to_owned();
         settings.dark_mode = self.dark_mode;
         // The preset names its mode, so the system's must not replace it.
         settings.follow_system_appearance = false;
+        let base = settings.theme_preset.clone();
+        let own = |half: &Option<String>| half.clone().filter(|id| *id != base);
+        settings.theme_light = own(&self.theme_light);
+        settings.theme_dark = own(&self.theme_dark);
         settings.font_size = self.font_size;
         settings.mono_font_size = self.mono_font_size;
         settings.always_reduce_motion = self.always_reduce_motion;
@@ -163,9 +225,12 @@ impl PortablePreset {
                 }
             };
         }
-        summarize!(theme_preset, "Theme", |id: &String| {
-            theme::ThemePreset::from_id(id).label()
-        });
+        let name = |id: &Option<String>| match id.as_deref() {
+            Some(CUSTOM) | None => "Custom theme",
+            Some(id) => theme::ThemePreset::from_id(id).label(),
+        };
+        summarize!(theme_light, "Light theme", name);
+        summarize!(theme_dark, "Dark theme", name);
         summarize!(dark_mode, "Color mode", |mode: &bool| if *mode {
             "Dark"
         } else {
@@ -208,6 +273,8 @@ impl PortablePreset {
 struct Preview {
     target: PortablePreset,
     before: PortablePreset,
+    /// Whether the mode followed the system, which a preset does not say.
+    followed_system: bool,
     changes: Vec<String>,
 }
 
@@ -239,11 +306,19 @@ impl SettingsView {
                 .engine
                 .settings()
                 .map_err(|_| "Could not read local settings.")?;
-            let before = PortablePreset::from_settings(&latest, cx);
-            let changes = target.changes(&before, cx);
+            let custom = self.engine.custom_themes().unwrap_or_default();
+            let before = PortablePreset::from_settings(&latest, &custom, cx);
+            let mut changes = target.changes(&before, cx);
+            // The preset names a mode, which ends following the system.
+            if latest.follow_system_appearance {
+                changes.retain(|row| !row.starts_with("Color mode: "));
+                let mode = if target.dark_mode { "Dark" } else { "Light" };
+                changes.insert(0, format!("Color mode: System → {mode}"));
+            }
             Ok::<_, &'static str>(Preview {
                 target,
                 before,
+                followed_system: latest.follow_system_appearance,
                 changes,
             })
         })();
@@ -275,7 +350,10 @@ impl SettingsView {
                 .engine
                 .settings()
                 .map_err(|_| "Could not read local settings.")?;
-            if PortablePreset::from_settings(&latest, cx) != preview.before {
+            let custom = self.engine.custom_themes().unwrap_or_default();
+            if PortablePreset::from_settings(&latest, &custom, cx) != preview.before
+                || latest.follow_system_appearance != preview.followed_system
+            {
                 return Err(
                     "Settings changed since the preview. Paste the preset again to review changes.",
                 );
@@ -294,13 +372,7 @@ impl SettingsView {
             } else {
                 ThemeMode::Light
             };
-            theme::apply_preset(
-                theme::ThemePreset::from_id(&self.settings.theme_preset),
-                mode,
-                Some(window),
-                cx,
-            );
-            theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
+            theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
             theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
             cx.emit(SettingsEvent::KeybindingsChanged(
                 self.settings.keybindings.clone(),
@@ -324,9 +396,10 @@ impl SettingsView {
         let look = Look::new(cx);
         let preview = self.portable.preview.as_ref();
         let mut body = v_flex().p_4().gap_2()
-            .child(div().text_sm().child("Move appearance and workspace shortcuts between Tempa installs. Does not include account, project, permission, or provider data. Custom color overrides stay local."))
+            .child(div().text_sm().child("Move appearance and workspace shortcuts between Tempa installs. Does not include account, project, permission, or provider data. Custom themes stay local."))
             .child(h_flex().child(Button::new("copy-portable-preferences").outline().small().label("Copy preset JSON").on_click(cx.listener(|this, _, _, cx| {
-                let result = this.engine.settings().ok().and_then(|latest| serde_json::to_string_pretty(&PortablePreset::from_settings(&latest, cx)).ok());
+                let custom = this.engine.custom_themes().unwrap_or_default();
+                let result = this.engine.settings().ok().and_then(|latest| serde_json::to_string_pretty(&PortablePreset::from_settings(&latest, &custom, cx).shared()).ok());
                 match result {
                     Some(json) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(json));
@@ -416,7 +489,7 @@ mod tests {
                 Some("PRIVATE_UNSUPPORTED_CHORD".into()),
             );
             settings.keybindings.insert("chat.new".into(), None);
-            let preset = PortablePreset::from_settings(&settings, app);
+            let preset = PortablePreset::from_settings(&settings, &[], app);
             let json = serde_json::to_string(&preset).unwrap();
             assert!(!json.contains("PRIVATE"));
             assert_eq!(PortablePreset::decode(&json, app).unwrap(), preset);
@@ -453,6 +526,7 @@ mod tests {
             target.chat_width = 920;
             let mut expect = settings.clone();
             expect.chat_width = 920;
+            expect.follow_system_appearance = false;
             // Importing stops following the system's appearance.
             settings.follow_system_appearance = true;
             target.apply(&mut settings);
@@ -473,6 +547,7 @@ mod tests {
         engine.save_settings(&before).unwrap();
         cx.update(gpui_kit::init);
         let mut opened = None;
+        let mut preset = String::new();
         let handle = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
@@ -481,7 +556,7 @@ mod tests {
             });
             opened = Some(view.clone());
             let input = view.read(app).portable.input.clone();
-            let mut target = PortablePreset::from_settings(&before, app);
+            let mut target = PortablePreset::from_settings(&before, &[], app);
             target.always_reduce_motion = true;
             target.chat_width = 920;
             // The first version named the browser's shortcut to free `mod-shift-b`; it is
@@ -490,9 +565,8 @@ mod tests {
                 ("view.files".to_owned(), Some("mod-shift-b".to_owned())),
                 ("view.browser".to_owned(), Some("mod-shift-j".to_owned())),
             ]);
-            input.update(app, |input, cx| {
-                input.set_value(serde_json::to_string(&target).unwrap(), window, cx)
-            });
+            preset = serde_json::to_string(&target).unwrap();
+            input.update(app, |input, cx| input.set_value(preset.clone(), window, cx));
             Root::new(view, window, app)
         });
         let view = opened.unwrap();
@@ -512,6 +586,11 @@ mod tests {
             window.render_frame(app);
             window.click("preview-portable-preferences", app);
             let changes = &view.read(app).portable.preview.as_ref().unwrap().changes;
+            // The preset names a mode, so the system's no longer decides.
+            assert!(
+                changes[0].starts_with("Color mode: System → "),
+                "{changes:?}"
+            );
             // `mod-shift-b` is another action's today, which loses it.
             assert!(
                 changes.iter().any(|row| row.ends_with("→ Unassigned")),
@@ -519,17 +598,83 @@ mod tests {
             );
             assert_eq!(engine.settings().unwrap(), before);
             assert!(!app.reduce_motion());
+            // Applying ends "System", so a change of it since the preview is refused.
+            let mut fixed = before.clone();
+            fixed.follow_system_appearance = false;
+            engine.save_settings(&fixed).unwrap();
+            window.render_frame(app);
+            window.click("apply-portable-preferences", app);
+            assert_eq!(engine.settings().unwrap(), fixed);
+            engine.save_settings(&before).unwrap();
+            view.update(app, |view, cx| {
+                view.portable
+                    .input
+                    .update(cx, |input, cx| input.set_value(preset, window, cx));
+                view.preview_portable(window, cx);
+            });
             window.render_frame(app);
             window.click("apply-portable-preferences", app);
             assert!(app.reduce_motion());
             let mut after = before.clone();
             after.chat_width = 920;
             after.always_reduce_motion = true;
+            after.follow_system_appearance = false;
             after
                 .keybindings
                 .insert("view.files".into(), Some("mod-shift-b".into()));
             assert_eq!(engine.settings().unwrap(), after);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_preset_carries_the_theme_of_each_mode(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|app| {
+            let of = |settings: &AppSettings, app: &App| {
+                PortablePreset::from_settings(settings, &[], app)
+            };
+            let mut one_dark = AppSettings::default();
+            theme::pick_theme(&mut one_dark, &[], "one-dark", None);
+            let mine = of(&one_dark, app).shared();
+            assert_eq!(mine.theme_dark.as_deref(), Some("one-dark"));
+            assert_eq!(mine.theme_light.as_deref(), Some("tempa"));
+            let tempa = of(&AppSettings::default(), app);
+            assert_eq!(tempa.changes(&mine, app), ["Dark theme: One Dark → Tempa"]);
+            let mut applied = one_dark.clone();
+            PortablePreset::decode(&serde_json::to_string(&mine).unwrap(), app)
+                .unwrap()
+                .apply(&mut applied);
+            assert_eq!(applied.theme_preset, "tempa");
+            assert_eq!(applied.theme_dark.as_deref(), Some("one-dark"));
+
+            // A preset written before the themes were paired.
+            let old = r#"{"version":1,"theme_preset":"one-dark","dark_mode":true,
+                "font_size":16,"mono_font_size":13,"always_reduce_motion":false,
+                "chat_width":736,"default_diff_layout":"unified","keybindings":{}}"#
+                .replace(
+                    r#""unified""#,
+                    &serde_json::to_string(&DiffLayout::default()).unwrap(),
+                );
+            let old = PortablePreset::decode(&old, app).unwrap();
+            assert_eq!(old.theme_dark.as_deref(), Some("one-dark"));
+            assert_eq!(old.theme_light.as_deref(), Some("tempa"));
+
+            // A custom theme stays local and is still reported as replaced.
+            let custom = [CustomTheme {
+                id: "mine".into(),
+                name: "PRIVATE".into(),
+                dark: Some(tempa_engine::default_theme_colors(true)),
+                ..CustomTheme::default()
+            }];
+            let mut own = AppSettings::default();
+            theme::pick_theme(&mut own, &custom, "custom:mine", None);
+            let before = PortablePreset::from_settings(&own, &custom, app);
+            assert_eq!(
+                tempa.changes(&before, app),
+                ["Dark theme: Custom theme → Tempa"]
+            );
+            let exported = serde_json::to_string(&before.shared()).unwrap();
+            assert!(!exported.contains("custom") && !exported.contains("mine\""));
+        });
     }
 }
