@@ -1,12 +1,15 @@
 //! A font file's sample, drawn with the font itself.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, base::TestSupportExt as _, component::v_flex, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TextSystem, base::TestSupportExt as _, component::v_flex, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::Palette;
@@ -39,24 +42,66 @@ pub(super) fn load(file: impl Read) -> Result<Font, String> {
     })
 }
 
+/// The families Tempa added to the text system, each with a hash of its file's bytes.
+pub(super) type Added = Arc<Mutex<HashMap<String, u64>>>;
+
+#[derive(Default)]
+struct AddedFonts(Added);
+
+impl Global for AddedFonts {}
+
+pub(super) fn added(cx: &mut App) -> Added {
+    cx.default_global::<AddedFonts>().0.clone()
+}
+
 /// Makes the font usable, unless its name already means another font: a file that
 /// calls itself after an installed one must not change how the app's text looks.
+/// Listing the installed names is slow, so this runs off the UI thread.
 /// shortcut: added fonts stay until Tempa quits, and a second file of the same family
 /// shows the first; the text system has no way to remove one.
-pub(super) fn register(font: &mut Font, cx: &App) {
+pub(super) fn register(font: &mut Font, text: &TextSystem, added: &Added) {
+    register_with(
+        font,
+        added,
+        || text.all_font_names(),
+        |bytes| text.add_fonts(vec![Cow::Owned(bytes)]),
+    );
+}
+
+fn register_with(
+    font: &mut Font,
+    added: &Added,
+    installed: impl FnOnce() -> Vec<String>,
+    add: impl FnOnce(Vec<u8>) -> anyhow::Result<()>,
+) {
     let bytes = std::mem::take(&mut font.bytes);
     if bytes.is_empty() {
         return;
     }
-    let text = cx.text_system();
-    font.taken = text
-        .all_font_names()
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let hash = hasher.finish();
+    let family = font.family.to_lowercase();
+    // Held until the font is in, so that two views cannot add one name twice.
+    let mut added = added
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(held) = added.get(&family) {
+        // This very file is no news; another one of the name shows the first.
+        font.taken = *held != hash;
+        return;
+    }
+    font.taken = installed()
         .iter()
         .any(|name| name.eq_ignore_ascii_case(&font.family));
-    if !font.taken
-        && let Err(error) = text.add_fonts(vec![Cow::Owned(bytes)])
-    {
-        log::warn!("loading a previewed font: {error}");
+    if font.taken {
+        return;
+    }
+    match add(bytes) {
+        Ok(()) => {
+            added.insert(family, hash);
+        }
+        Err(error) => log::warn!("loading a previewed font: {error}"),
     }
 }
 
@@ -167,6 +212,31 @@ mod tests {
         }
         bytes.extend(text);
         bytes
+    }
+
+    #[test]
+    fn a_font_tempa_added_is_not_called_installed_when_reopened() {
+        let added = Added::default();
+        let installed = std::cell::RefCell::new(vec!["Helvetica".to_string()]);
+        let open = |name: &str, bytes: Vec<u8>| {
+            let mut font = load(&bytes[..]).unwrap();
+            register_with(
+                &mut font,
+                &added,
+                || installed.borrow().clone(),
+                |_| {
+                    installed.borrow_mut().push(name.to_string());
+                    Ok(())
+                },
+            );
+            font.taken
+        };
+        assert!(!open("Sample Sans", named("Sample Sans")));
+        assert!(!open("Sample Sans", named("Sample Sans")), "reopened");
+        let mut other = named("Sample Sans");
+        other.push(0);
+        assert!(open("Sample Sans", other), "another file of that name");
+        assert!(open("Helvetica", named("Helvetica")), "an installed one");
     }
 
     #[test]

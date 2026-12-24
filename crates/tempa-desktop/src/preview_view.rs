@@ -341,17 +341,22 @@ impl PreviewView {
         self.pdf_loading = false;
         self.revision += 1;
         let revision = self.revision;
+        let (text, added) = (cx.text_system().clone(), font::added(cx));
         self._load_task = cx.spawn(async move |this, cx| {
-            let (modified, (size, mut content)) = cx
-                .background_spawn(async move { (modified(&path), load(&path, kind)) })
+            let (modified, (size, content)) = cx
+                .background_spawn(async move {
+                    let modified = modified(&path);
+                    let (size, mut content) = load(&path, kind);
+                    if let Content::Font(font) = &mut content {
+                        font::register(font, &text, &added);
+                    }
+                    (modified, (size, content))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
                     this.modified = modified;
                     this.file_size = Some(size);
-                    if let Content::Font(font) = &mut content {
-                        font::register(font, cx);
-                    }
                     this.content = content;
                     cx.notify();
                 }
