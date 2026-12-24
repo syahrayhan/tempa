@@ -573,6 +573,7 @@ pub struct Workspace {
 mod account_quota;
 mod agent_images;
 mod agent_requests;
+mod background;
 mod board;
 mod browser;
 mod checks;
