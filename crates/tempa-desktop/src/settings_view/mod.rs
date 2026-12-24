@@ -456,6 +456,8 @@ pub struct SettingsView {
     override_path: Entity<InputState>,
     override_args: Entity<InputState>,
     instance: provider_instance::ProviderInstancePanel,
+    /// Which provider the Providers page shows.
+    page: providers::ProviderPage,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -534,15 +536,11 @@ pub struct SettingsView {
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
     show_title_instructions: bool,
     show_permission_rules: bool,
-    show_registry: bool,
     show_quick_auth: bool,
-    show_overrides: bool,
-    show_add_custom_provider: bool,
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
-    show_unavailable_agents: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -741,6 +739,7 @@ impl SettingsView {
             override_path,
             override_args,
             instance: provider_instance::ProviderInstancePanel::new(window, cx),
+            page: Default::default(),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -796,14 +795,10 @@ impl SettingsView {
             sign_in_only: false,
             show_title_instructions: false,
             show_permission_rules: false,
-            show_registry: false,
             show_quick_auth: false,
-            show_overrides: false,
-            show_add_custom_provider: false,
             adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
-            show_unavailable_agents: false,
         }
     }
 
@@ -861,11 +856,8 @@ impl SettingsView {
         match found.group {
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
-            Group::Registry => self.show_registry = true,
-            Group::Overrides => self.show_overrides = true,
-            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
-            _ => {}
+            _ => self.reveal_provider(found),
         }
         cx.notify();
     }
@@ -1410,6 +1402,9 @@ impl Render for SettingsView {
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
+        }
+        if self.tab == SettingsTab::Providers {
+            self.sync_provider_page(window, cx);
         }
         let look = self.look(cx);
         let body = self

@@ -22,8 +22,8 @@ impl SettingsView {
                 .sign_in
                 .values()
                 .any(|state| matches!(state, SignIn::Loading | SignIn::Waiting(_)));
-        // These two forms hold saved values: open is enough.
-        let open = self.override_provider.is_some() || self.instance.in_use(cx);
+        // These forms hold saved values: only a change counts.
+        let edited = self.override_typed(cx) || self.instance.typed(settings, cx);
         let typed = [
             &self.new_label,
             &self.new_program,
@@ -49,7 +49,7 @@ impl SettingsView {
         .any(|(input, saved)| read_text(input, cx) != saved.trim())
             || self.permission_rules.read(cx).value().trim() != settings.permission_rules.trim();
         running
-            || open
+            || edited
             || typed
             || changed
             || self.mcp.typed(cx)

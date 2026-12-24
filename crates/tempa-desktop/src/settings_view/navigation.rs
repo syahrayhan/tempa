@@ -19,11 +19,14 @@ pub(super) enum Group {
     PullRequests,
     Keybindings,
     Providers,
+    Accounts,
     UsageAccess,
     Custom,
     Registry,
     Overrides,
     Environment,
+    Models,
+    Runtime,
     Login,
     OwnTools,
     Mcp,
@@ -130,8 +133,13 @@ impl Group {
             ),
             Self::Providers => (
                 SettingsTab::Providers,
-                "Agents & Accounts",
+                "Providers",
                 "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+            ),
+            Self::Accounts => (
+                SettingsTab::Providers,
+                "Accounts",
+                "named profiles switch default rename remove",
             ),
             Self::UsageAccess => (
                 SettingsTab::Providers,
@@ -150,13 +158,23 @@ impl Group {
             ),
             Self::Overrides => (
                 SettingsTab::Providers,
-                "Binary Path Overrides",
-                "CLI executable program binary path extra arguments reset",
+                "Setup",
+                "binary path overrides CLI executable program extra launch arguments reset",
             ),
             Self::Environment => (
                 SettingsTab::Providers,
-                "Environment & models",
-                "environment variables API keys endpoint secret sensitive router custom model id per agent auto-compact window hidden skills",
+                "Environment",
+                "environment variables API keys endpoint secret sensitive router per agent",
+            ),
+            Self::Models => (
+                SettingsTab::Providers,
+                "Models",
+                "custom model id per agent",
+            ),
+            Self::Runtime => (
+                SettingsTab::Providers,
+                "Runtime",
+                "auto-compact window hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -325,6 +343,10 @@ impl Group {
                 "Default browser appearance",
                 "Search engine",
             ],
+            Self::Providers => &["Status"],
+            Self::Accounts => &["Terminal account"],
+            Self::Overrides => &["Binary path", "Launch arguments", "Command"],
+            Self::Runtime => &["Auto-compact window", "Hidden skills"],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -400,11 +422,14 @@ impl Group {
         Self::PullRequests,
         Self::Keybindings,
         Self::Providers,
-        Self::UsageAccess,
-        Self::Custom,
-        Self::Registry,
+        Self::Accounts,
         Self::Overrides,
         Self::Environment,
+        Self::Models,
+        Self::Runtime,
+        Self::Custom,
+        Self::Registry,
+        Self::UsageAccess,
         Self::Login,
         Self::OwnTools,
         Self::Mcp,
@@ -590,7 +615,7 @@ mod tests {
             "OpenAI login",
             "quota",
         ] {
-            assert_eq!(titles(query), ["Agents & Accounts"]);
+            assert_eq!(titles(query), ["Providers"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
         for (query, first) in [
@@ -602,7 +627,7 @@ mod tests {
                 "Continue threads after restarts",
             ),
             ("Settle quiet chats", "Auto-settle inactive threads"),
-            ("Hidden skills", "Environment & models"),
+            ("Hidden skills", "Runtime"),
             ("Copy build info", "App Information"),
         ] {
             assert!(titles(query).contains(&first), "{query}");

@@ -4,7 +4,10 @@
 //! Tempa can supply named profile directories to CLIs. A signed-in probe alone
 //! does not establish that a vendor isolates its credentials across profiles.
 
+mod page;
 mod supported_accounts;
+
+pub(super) use page::ProviderPage;
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
@@ -33,8 +36,8 @@ use tempa_engine::{
 };
 
 use super::{
-    AccountStatus, AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView,
-    card, clear_input, disclosure, labeled_field, read_text, section_with_action,
+    AccountStatus, AuthProbe, AuthTerminal, Group, Look, SettingsEvent, SettingsView, card,
+    clear_input, read_text, section_with_action,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -47,9 +50,10 @@ const QUICK_AUTH: [(&str, &str); 2] = [
 
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
 
-/// Keep ChatGPT sign-in discoverable even before Codex is on the GUI's PATH.
-fn collapse_provider(sign_in_only: bool, id: &str, offline: bool, unavailable: bool) -> bool {
-    !sign_in_only && (offline || (unavailable && id != "codex"))
+/// Whether the list puts the agent below the installed ones. Codex stays among
+/// them, so ChatGPT sign-in is found even before Codex is on the GUI's PATH.
+fn listed_last(id: &str, offline: bool, unavailable: bool) -> bool {
+    offline || (unavailable && id != "codex")
 }
 
 /// How long a status probe may run before it reports "unknown".
@@ -258,6 +262,33 @@ fn is_default_account_label(label: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// The facts one agent's controls are drawn from.
+struct AgentFacts {
+    /// Its terminal account.
+    target: AuthTarget,
+    key: String,
+    managed: bool,
+    unavailable: bool,
+    accounts: Vec<ProviderAccount>,
+    multi_account: bool,
+    is_probing: bool,
+    is_signing_out: bool,
+    status: Option<AuthStatus>,
+    cli: Option<PathBuf>,
+    login: Option<CliCommand>,
+    can_logout: bool,
+    /// Sign-out of the terminal account waits for confirmation.
+    confirming: bool,
+}
+
+fn display_name(agent: &AgentChoice) -> String {
+    if !agent.offline && agent.id == "codex" {
+        "Codex (ChatGPT)".to_owned()
+    } else {
+        agent.label.clone()
+    }
+}
+
 /// Extracts an OAuth device-flow code (e.g. `ABCD-1234` or `WXYZ-5678`) from
 /// CLI terminal output, if present.
 fn extract_device_code(text: &str) -> Option<String> {
@@ -336,7 +367,10 @@ impl SettingsView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.adding_provider = None;
                 match result {
-                    Ok(_) => this.custom_provider_added(window, cx),
+                    Ok(id) => {
+                        this.custom_provider_added(window, cx);
+                        this.page.pick(id);
+                    }
                     Err(error) => {
                         this.notice = Some(format!("Couldn't save provider: {error}").into());
                     }
@@ -360,7 +394,6 @@ impl SettingsView {
         self.new_args
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.notice = None;
-        self.show_add_custom_provider = false;
         cx.emit(SettingsEvent::ProvidersChanged);
     }
 
@@ -372,7 +405,6 @@ impl SettingsView {
             |this, _, cx| {
                 this.custom_providers = this.engine.custom_providers().unwrap_or_default();
                 this.refresh_agents();
-                this.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
             },
             cx,
@@ -1020,6 +1052,7 @@ impl SettingsView {
             cx.notify();
         });
         let observed = cx.observe(&view, |_, _, cx| cx.notify());
+        self.page.reveal_sign_in();
         self.auth_terminal_target = Some(target);
         self.auth_terminal = Some(AuthTerminal {
             label,
@@ -1047,6 +1080,7 @@ impl SettingsView {
             return;
         }
         emit_acted(None, cx);
+        self.page.reveal_sign_in();
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
@@ -1138,9 +1172,240 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// One agent card/row in the Agents section. Multi-account providers show
-    /// their connected accounts cleanly nested underneath; single-account
-    /// providers show status and sign-in right in the header.
+    /// What the page knows about one agent right now.
+    fn agent_facts(&self, agent: &AgentChoice) -> AgentFacts {
+        let managed = !agent.offline && is_managed_provider(&agent.id);
+        let probe = self.auth.get(&agent.id);
+        let unavailable =
+            !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
+        let target = self.default_target(&agent.id);
+        let key = target.key();
+        let is_signing_out = self.signing_out.contains(&key);
+        let status = probe.map(|p| p.status.clone());
+        let cli = probe.and_then(|p| p.cli.clone());
+        let login = cli
+            .as_deref()
+            .filter(|_| !managed && can_show_sign_in(&agent.id, status.as_ref(), is_signing_out))
+            .and_then(|cli| login_command(&agent.id, cli, &target.profile()));
+        let can_logout = !managed
+            && cli
+                .as_deref()
+                .is_some_and(|cli| logout_command(&agent.id, cli, &target.profile()).is_some());
+        AgentFacts {
+            is_probing: self.probing.contains(&key),
+            confirming: self.confirm_signout.as_deref() == Some(key.as_str()),
+            accounts: self.accounts.get(&agent.id).cloned().unwrap_or_default(),
+            multi_account: !agent.offline && supports_accounts(&agent.id),
+            target,
+            key,
+            managed,
+            unavailable,
+            is_signing_out,
+            status,
+            cli,
+            login,
+            can_logout,
+        }
+    }
+
+    /// The "Add account" button of an agent without the guided picker.
+    fn add_account_button(&self, agent: &AgentChoice, facts: &AgentFacts) -> Option<Button> {
+        let can_add = facts.multi_account
+            && can_show_add_account(facts.cli.is_some())
+            && !facts.confirming
+            && (self.sign_in_only || !supported_named_provider(&agent.id));
+        let id = agent.id.clone();
+        let is_primary = facts.managed && facts.accounts.is_empty();
+        can_add.then(|| {
+            Button::new(SharedString::from(format!("add-account-{id}")))
+                .small()
+                .icon(IconName::Plus)
+                .label("Add account")
+                .when(is_primary, |b| b.primary())
+                .when(!is_primary, |b| b.outline())
+        })
+    }
+
+    /// Sign in and out of the agent's terminal account.
+    fn terminal_login_buttons(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut buttons = Vec::new();
+        let status = facts.status.as_ref();
+        // Don't show both "+ Add account" and "Add login" on OpenCode when already signed in.
+        let adds_accounts = facts.multi_account && can_show_add_account(facts.cli.is_some());
+        let show_login = !(adds_accounts && is_signed_in(status));
+        if let Some(command) = facts
+            .login
+            .clone()
+            .filter(|_| show_login && !facts.confirming)
+        {
+            let target = facts.target.clone();
+            buttons.push(
+                Button::new(SharedString::from(format!("signin-{}", agent.id)))
+                    .outline()
+                    .small()
+                    .label(sign_in_button_label(&agent.id, status))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_cli_terminal(target.clone(), command.clone(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let idle = !facts.is_probing && !facts.is_signing_out;
+        if can_show_sign_out(
+            facts.can_logout,
+            status,
+            facts.is_probing,
+            facts.is_signing_out,
+        ) && !facts.confirming
+        {
+            let key = facts.key.clone();
+            buttons.push(
+                Button::new(SharedString::from(format!("signout-{}", agent.id)))
+                    .ghost()
+                    .small()
+                    .label("Sign out")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_signout = Some(key.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if facts.can_logout && facts.confirming && idle {
+            let target = facts.target.clone();
+            buttons.push(
+                Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
+                    .danger()
+                    .small()
+                    .label("Confirm")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.sign_out(target.clone(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+            buttons.push(
+                Button::new(SharedString::from(format!("signout-cancel-{}", agent.id)))
+                    .ghost()
+                    .small()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_signout = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons
+    }
+
+    fn check_status_button(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown =
+            !facts.is_probing && !facts.is_signing_out && !agent.offline && !facts.unavailable;
+        let id = agent.id.clone();
+        shown.then(|| {
+            Button::new(SharedString::from(format!("check-{}", agent.id)))
+                .ghost()
+                .small()
+                .icon(IconName::RefreshCw)
+                .accessibility_label("Check status")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.probe_provider(&id, cx);
+                    this.mark_asked(|key| key.split('/').next() == Some(&id));
+                }))
+                .into_any_element()
+        })
+    }
+
+    fn antigravity_notice(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        look: &Look,
+    ) -> Option<AnyElement> {
+        (facts.managed && agent.id == "antigravity" && !facts.unavailable).then(|| {
+            div().id("antigravity-profile-notice").test_support().text_xs().text_color(look.muted)
+                .child("Antigravity may share a login across profiles. Confirm the active Google account in the CLI before sending.")
+                .into_any_element()
+        })
+    }
+
+    fn codex_help(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        look: &Look,
+    ) -> Option<AnyElement> {
+        if agent.offline || agent.id != "codex" {
+            return None;
+        }
+        let hint = if facts.unavailable && facts.cli.is_some() {
+            "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
+        } else if facts.unavailable {
+            "Install the Codex CLI and Node.js (npx), then choose Refresh. You can add a separate ChatGPT login for each account."
+        } else {
+            "Choose Add account for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
+        };
+        Some(
+            v_flex()
+                .gap_1p5()
+                .child(div().text_xs().text_color(look.muted).child(hint))
+                .when(facts.unavailable, |help| {
+                    help.child(
+                        h_flex().child(
+                            Button::new("codex-setup-guide")
+                                .small()
+                                .outline()
+                                .label("Codex setup guide")
+                                .on_click(|_, _, cx| cx.open_url(CODEX_SETUP_URL)),
+                        ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Tempa's accounts of an agent, one row each.
+    fn account_rows(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !facts.multi_account {
+            return Vec::new();
+        }
+        let active_id = facts
+            .managed
+            .then(|| agent.account.as_ref().map(|a| a.id.clone()))
+            .flatten();
+        let cli = facts.cli.as_deref();
+        facts
+            .accounts
+            .iter()
+            .map(|account| {
+                let active = active_id.as_deref() == Some(account.id.as_str());
+                if supported_named_provider(&agent.id) {
+                    self.render_supported_account_row(account, cli, look, cx)
+                } else {
+                    self.render_account_row(account, facts.managed, active, cli, look, cx)
+                }
+            })
+            .collect()
+    }
+
+    /// One agent as a card of the onboarding's sign-in step: its status and
+    /// sign-in in the header, its accounts underneath.
     fn render_agent_row(
         &self,
         agent: &AgentChoice,
@@ -1148,17 +1413,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = look.muted;
-        let managed = !agent.offline && is_managed_provider(&agent.id);
-        let probe = self.auth.get(&agent.id);
-        let unavailable =
-            !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
-        let accounts = self.accounts.get(&agent.id).cloned().unwrap_or_default();
-        let target = self.default_target(&agent.id);
-        let key = target.key();
-        let is_probing = self.probing.contains(&key);
-        let is_signing_out = self.signing_out.contains(&key);
-        let status = probe.map(|p| &p.status);
-        let signed_in_accounts = accounts
+        let facts = self.agent_facts(agent);
+        let signed_in_accounts = facts
+            .accounts
             .iter()
             .filter(|a| {
                 is_signed_in(
@@ -1168,51 +1425,42 @@ impl SettingsView {
                 )
             })
             .count();
-
-        let codex = !agent.offline && agent.id == "codex";
         let installation = if agent.offline {
             "Demo"
-        } else if unavailable {
+        } else if facts.unavailable {
             "Setup needed"
         } else {
             "Installed"
         };
-        let installation_color = if !agent.offline && !unavailable {
+        let installation_color = if !agent.offline && !facts.unavailable {
             look.added
         } else {
             muted
         };
         let badge = if agent.offline {
             "Works offline".to_owned()
-        } else if managed {
-            match accounts.len() {
+        } else if facts.managed {
+            match facts.accounts.len() {
                 0 => "No Tempa accounts".to_owned(),
                 n => format!("{signed_in_accounts} of {n} signed in"),
             }
-        } else if is_signing_out {
+        } else if facts.is_signing_out {
             "Signing out…".to_owned()
-        } else if is_probing {
+        } else if facts.is_probing {
             "Checking account…".to_owned()
-        } else if let Some(probe) = probe.filter(|p| p.cli.is_some()) {
-            format!("Terminal account: {}", status_label(&probe.status))
-        } else if unavailable {
+        } else if let Some(status) = facts.status.as_ref().filter(|_| facts.cli.is_some()) {
+            format!("Terminal account: {}", status_label(status))
+        } else if facts.unavailable {
             "CLI or launch command not found".to_owned()
         } else {
             "Account status not reported".to_owned()
         };
 
-        let cli = probe.and_then(|p| p.cli.as_deref());
-        let login = cli
-            .filter(|_| !managed && can_show_sign_in(&agent.id, status, is_signing_out))
-            .and_then(|cli| login_command(&agent.id, cli, &target.profile()));
-        let can_logout = !managed
-            && cli.is_some_and(|cli| logout_command(&agent.id, cli, &target.profile()).is_some());
-        let confirming = self.confirm_signout.as_deref() == Some(key.as_str());
-        let multi_account = !agent.offline && supports_accounts(&agent.id);
-        let can_add_now = multi_account && can_show_add_account(cli.is_some());
-        // Don't show both "+ Add account" and "Add login" on OpenCode when already signed in.
-        let show_header_login = !(multi_account && can_add_now && is_signed_in(status));
-
+        let add = self.add_account_button(agent, &facts).map(|button| {
+            let id = agent.id.clone();
+            button
+                .on_click(cx.listener(move |this, _, window, cx| this.add_account(&id, window, cx)))
+        });
         let header = h_flex()
             .px_3p5()
             .py_3()
@@ -1229,11 +1477,7 @@ impl SettingsView {
                             .gap_2()
                             .flex_wrap()
                             .items_center()
-                            .child(div().text_sm().font_medium().child(if codex {
-                                "Codex (ChatGPT)".to_owned()
-                            } else {
-                                agent.label.clone()
-                            }))
+                            .child(div().text_sm().font_medium().child(display_name(agent)))
                             .child(
                                 div()
                                     .px_1p5()
@@ -1246,128 +1490,23 @@ impl SettingsView {
                             ),
                     )
                     .child(div().text_xs().text_color(muted).truncate().child(badge))
-                    .when(managed && agent.id == "antigravity" && !unavailable, |card| {
-                        card.child(div().id("antigravity-profile-notice").test_support().text_xs().text_color(muted)
-                            .child("Antigravity may share a login across profiles. Confirm the active Google account in the CLI before sending."))
-                    }),
+                    .children(self.antigravity_notice(agent, &facts, look)),
             )
-            .when(
-                can_add_now
-                    && !confirming
-                    && (self.sign_in_only || !supported_named_provider(&agent.id)),
-                |row| {
-                    let id = agent.id.clone();
-                    let is_primary = managed && accounts.is_empty();
-                    row.child(
-                        Button::new(SharedString::from(format!("add-account-{}", agent.id)))
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("Add account")
-                            .when(is_primary, |b| b.primary())
-                            .when(!is_primary, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add_account(&id, window, cx)
-                            })),
-                    )
-                },
-            )
-            .when_some(
-                login.filter(|_| show_header_login && !confirming),
-                |row, command| {
-                    let target = target.clone();
-                    let label = sign_in_button_label(&agent.id, status);
-                    row.child(
-                        Button::new(SharedString::from(format!("signin-{}", agent.id)))
-                            .outline()
-                            .small()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_cli_terminal(target.clone(), command.clone(), window, cx)
-                            })),
-                    )
-                },
-            )
-            .when(
-                can_show_sign_out(can_logout, status, is_probing, is_signing_out) && !confirming,
-                |row| {
-                    let key = key.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("signout-{}", agent.id)))
-                            .ghost()
-                            .small()
-                            .label("Sign out")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_signout = Some(key.clone());
-                                cx.notify();
-                            })),
-                    )
-                },
-            )
-            .when(can_logout && confirming && !is_probing && !is_signing_out, |row| {
-                let target = target.clone();
-                row.child(
-                    Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
-                        .danger()
-                        .small()
-                        .label("Confirm")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.sign_out(target.clone(), window, cx)
-                        })),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("signout-cancel-{}", agent.id)))
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_signout = None;
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(
-                !is_probing && !is_signing_out && !agent.offline && !unavailable,
-                |row| {
-                    let id = agent.id.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("check-{}", agent.id)))
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .accessibility_label("Check status")
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.probe_provider(&id, cx);
-                                    this.mark_asked(|key| key.split('/').next() == Some(&id));
-                                }),
-                            ),
-                    )
-                },
-            );
+            .children(add)
+            .children(self.terminal_login_buttons(agent, &facts, cx))
+            .children(self.check_status_button(agent, &facts, cx));
 
-        let header = v_flex().child(header)
+        let header = v_flex()
+            .child(header)
             .children(self.release_controls(&agent.id, look, cx))
-            .when(codex, |col| {
-            let hint = if unavailable && cli.is_some() {
-                "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
-            } else if unavailable {
-                "Install the Codex CLI and Node.js (npx), then choose Refresh. You can add a separate ChatGPT login for each account."
-            } else {
-                "Choose Add account for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
-            };
-            col.child(v_flex().px_3p5().pb_3().gap_1p5()
-                .child(div().text_xs().text_color(muted).child(hint))
-                .when(unavailable, |help| help.child(h_flex().child(
-                    Button::new("codex-setup-guide").small().outline().label("Codex setup guide")
-                        .on_click(|_, _, cx| cx.open_url(CODEX_SETUP_URL)),
-                ))))
-        });
-        if !multi_account || accounts.is_empty() {
+            .children(
+                self.codex_help(agent, &facts, look)
+                    .map(|help| div().px_3p5().pb_3().child(help)),
+            );
+        let accounts = self.account_rows(agent, &facts, look, cx);
+        if accounts.is_empty() {
             return header.into_any_element();
         }
-        let active_id = managed
-            .then(|| agent.account.as_ref().map(|a| a.id.clone()))
-            .flatten();
         let border = look.border;
         v_flex()
             .child(header)
@@ -1376,15 +1515,10 @@ impl SettingsView {
                     .bg(look.bg.opacity(0.45))
                     .border_t_1()
                     .border_color(border)
-                    .children(accounts.iter().enumerate().map(|(ix, account)| {
-                        let active = active_id.as_deref() == Some(account.id.as_str());
+                    .children(accounts.into_iter().enumerate().map(|(ix, row)| {
                         div()
                             .when(ix > 0, |d| d.border_t_1().border_color(border))
-                            .child(if supported_named_provider(&agent.id) {
-                                self.render_supported_account_row(account, cli, look, cx)
-                            } else {
-                                self.render_account_row(account, managed, active, cli, look, cx)
-                            })
+                            .child(row)
                     })),
             )
             .into_any_element()
@@ -1606,53 +1740,8 @@ impl SettingsView {
         v_flex().child(row).into_any_element()
     }
 
-    /// The "Agents" section: each installed provider in its own clean card,
-    /// with the active guided sign-in card right at the top and unavailable/demo
-    /// agents tucked into a collapsible disclosure in full Settings.
-    pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = self.look(cx);
-        let mut visible_cards = Vec::new();
-        let mut installed = 0usize;
-        let mut signed_in = 0usize;
-        let mut inactive_rows = Vec::new();
-        for agent in &self.agents {
-            let probe = self.auth.get(&agent.id);
-            let unavailable =
-                !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
-            let row = self.render_agent_row(agent, &look, cx);
-            if !agent.offline {
-                installed += usize::from(!unavailable);
-                if !is_managed_provider(&agent.id) && is_signed_in(probe.map(|p| &p.status)) {
-                    signed_in += 1;
-                }
-                signed_in += self
-                    .accounts
-                    .get(&agent.id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|account| {
-                        is_signed_in(
-                            self.auth
-                                .get(&auth_key(&agent.id, Some(&account.id)))
-                                .map(|p| &p.status),
-                        )
-                    })
-                    .count();
-            }
-            // Keep configured profiles discoverable even if an adapter disappears from PATH.
-            let has_profiles = self
-                .accounts
-                .get(&agent.id)
-                .is_some_and(|list| !list.is_empty());
-            if !has_profiles
-                && collapse_provider(self.sign_in_only, &agent.id, agent.offline, unavailable)
-            {
-                inactive_rows.push(row);
-            } else {
-                visible_cards.push(card(&look, vec![row]));
-            }
-        }
-        let refresh = Button::new("providers-refresh")
+    fn refresh_providers_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("providers-refresh")
             .ghost()
             .small()
             .icon(IconName::RefreshCw)
@@ -1665,68 +1754,23 @@ impl SettingsView {
                 this.mark_asked(|_| true);
                 cx.notify();
             }))
-            .into_any_element();
+    }
 
-        let inactive_count = inactive_rows.len();
-        let inactive_disclosure = (inactive_count > 0).then(|| {
-            disclosure(
-                "toggle-unavailable-agents",
-                "Not Installed & Demo",
-                Some(SharedString::from(format!("{inactive_count}"))),
-                self.show_unavailable_agents,
-                |this, _| this.show_unavailable_agents = !this.show_unavailable_agents,
-                |_cx| card(&look, inactive_rows),
-                &look,
-                cx,
-            )
-        });
-
-        let active_signin = (!self.sign_in_only)
-            .then(|| self.render_active_auth_terminal(&look, cx))
-            .flatten();
-
-        let no_installed_agents = !self.sign_in_only && installed == 0;
-        let body = v_flex()
-            .gap_3()
-            .when(!self.sign_in_only, |col| col.child(self.auto_release_control(&look, cx)))
-            .when(!self.sign_in_only && installed > 0, |col| col.child(
-                v_flex().px_0p5().gap_1()
-                    .child(div().text_sm().font_medium().child(format!(
-                        "{installed} installed · {signed_in} signed in"
-                    )))
-                    .child(div().text_xs().text_color(look.muted).child(
-                        "Choose Usage beside a signed-in account to check its limits. This won’t switch the account used for chats."
-                    ))
-            ))
-            .when(no_installed_agents, |col| {
-                let help = v_flex().gap_2().p_4().rounded(look.radius)
-                    .border_1().border_color(look.border).bg(look.surface)
-                    .child(div().text_sm().font_medium().child("No installed agents detected"))
-                    .child(div().text_xs().text_color(look.muted)
-                        .child("Browse available agents, or install a provider’s CLI and choose Refresh to detect it."))
-                    .child(h_flex().child(Button::new("browse-registry-empty").outline().small()
-                        .label("Browse the ACP Registry")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_group(Group::Registry, window, cx)))));
-                col.child(help)
-            })
-            .children(active_signin)
-            .children(visible_cards)
-            .children(inactive_disclosure)
-            .into_any_element();
-
-        let add = Button::new("guided-add-account")
-            .small()
-            .primary()
-            .icon(IconName::Plus)
-            .label("Add account")
-            .disabled(self.auth_running(cx))
-            .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
-        let actions = h_flex()
-            .gap_1()
-            .when(!self.sign_in_only, |row| row.child(add))
-            .child(refresh)
-            .into_any_element();
-        section_with_action(&look, Group::Providers.title(), Some(actions), body)
+    /// The onboarding's sign-in step: every agent's card.
+    pub(super) fn render_agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look(cx);
+        let cards: Vec<AnyElement> = self
+            .agents
+            .iter()
+            .map(|agent| card(&look, vec![self.render_agent_row(agent, &look, cx)]))
+            .collect();
+        let refresh = self.refresh_providers_button(cx).into_any_element();
+        section_with_action(
+            &look,
+            Group::Providers.title(),
+            Some(refresh),
+            v_flex().gap_3().children(cards).into_any_element(),
+        )
     }
 
     /// Guided UI card for an active sign-in flow: opens the browser link, shows
@@ -2009,296 +2053,6 @@ impl SettingsView {
                 .children(auth_panel)
                 .into_any_element(),
         )
-    }
-
-    pub(super) fn render_providers_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = self.look(cx);
-        let mono = look.mono.clone();
-        let muted = look.muted;
-
-        // Built-in providers are the non-offline agents that are not custom.
-        let builtin: Vec<&AgentChoice> = self
-            .agents
-            .iter()
-            .filter(|a| !a.offline && !self.custom_providers.iter().any(|c| c.id == a.id))
-            .collect();
-
-        let override_count = self.settings.provider_overrides.len();
-        let override_badge =
-            (override_count > 0).then(|| SharedString::from(format!("{override_count} active")));
-        let overrides_disclosure = disclosure(
-            "toggle-binary-overrides",
-            "Binary Path Overrides",
-            override_badge,
-            self.show_overrides,
-            |this, _| this.show_overrides = !this.show_overrides,
-            |cx| {
-                v_flex()
-                    .gap_3()
-                    .child(
-                        div().text_xs().text_color(muted).child(
-                            "Pick a provider to override its binary path or extra arguments.",
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .children(builtin.iter().map(|agent| {
-                                let id = agent.id.clone();
-                                let selected =
-                                    self.override_provider.as_deref() == Some(id.as_str());
-                                let has_override = self
-                                    .settings
-                                    .provider_overrides
-                                    .iter()
-                                    .any(|o| o.provider_id == id);
-                                let label = if has_override {
-                                    format!("{} •", agent.label)
-                                } else {
-                                    agent.label.clone()
-                                };
-                                Button::new(SharedString::from(format!("ovr-{id}")))
-                                    .small()
-                                    .label(label)
-                                    .when(selected, |b| b.primary())
-                                    .when(!selected, |b| b.outline())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_override_provider(&id, window, cx)
-                                    }))
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap_2p5()
-                            .child(labeled_field(&look, "Executable path", &self.override_path))
-                            .child(labeled_field(&look, "Extra arguments", &self.override_args)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("override-save")
-                                    .primary()
-                                    .small()
-                                    .label("Save override")
-                                    .disabled(self.override_provider.is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_override(false, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("override-reset")
-                                    .outline()
-                                    .small()
-                                    .label("Reset override")
-                                    .disabled(self.override_provider.is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_override(true, window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
-
-        // Registry agents are managed in the ACP Registry disclosure.
-        let custom_rows: Vec<AnyElement> = self
-            .custom_providers
-            .iter()
-            .filter(|provider| provider.registry.is_none())
-            .map(|provider| {
-                let id = provider.id.clone();
-                let cmd = format!("{} {}", provider.program, provider.args.join(" "));
-                h_flex()
-                    .px_3p5()
-                    .py_2p5()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().child(provider.label.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(mono.clone())
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(cmd),
-                            ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("rm-custom-{id}")))
-                            .accessibility_label(format!("Remove {}", provider.label))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .disabled(self.removing.contains(&id))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_custom_provider(&id, cx)
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
-        let registry_total = self.registry.entries.len();
-        let registry_added = self
-            .registry
-            .entries
-            .iter()
-            .filter(|e| e.installed_version.is_some())
-            .count();
-        let registry_badge: Option<SharedString> = if self.registry.loading {
-            Some("Loading…".into())
-        } else if registry_total > 0 {
-            Some(format!("{registry_total} available · {registry_added} added").into())
-        } else {
-            None
-        };
-        let registry_disclosure = disclosure(
-            "toggle-acp-registry",
-            "ACP Registry",
-            registry_badge,
-            self.show_registry,
-            |this, _| this.show_registry = !this.show_registry,
-            |cx| self.render_registry_section(&look, cx),
-            &look,
-            cx,
-        );
-
-        let quick_auth_disclosure = disclosure(
-            "toggle-quick-auth",
-            "CLI Sign-in Shortcuts",
-            None,
-            self.show_quick_auth,
-            |this, _| this.show_quick_auth = !this.show_quick_auth,
-            |cx| {
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .children(QUICK_AUTH.iter().map(|&(label, command)| {
-                        Button::new(SharedString::from(format!("quick-{label}")))
-                            .outline()
-                            .small()
-                            .icon(IconName::SquareTerminal)
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_shell_terminal(command.to_owned(), window, cx)
-                            }))
-                    }))
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
-
-        let add_custom_btn = Button::new("toggle-add-custom-provider")
-            .ghost()
-            .small()
-            .icon(if self.show_add_custom_provider {
-                IconName::Close
-            } else {
-                IconName::Plus
-            })
-            .label(if self.show_add_custom_provider {
-                "Cancel"
-            } else {
-                "Add provider"
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_add_custom_provider = !this.show_add_custom_provider;
-                cx.notify();
-            }))
-            .into_any_element();
-
-        let custom_section = section_with_action(
-            &look,
-            "Custom ACP Providers",
-            Some(add_custom_btn),
-            v_flex()
-                .gap_2()
-                .child(if custom_rows.is_empty() {
-                    div()
-                        .px_3p5()
-                        .py_3()
-                        .rounded(look.radius)
-                        .border_1()
-                        .border_color(look.border)
-                        .bg(look.surface)
-                        .text_xs()
-                        .text_color(muted)
-                        .child("No custom providers. Add one if your ACP agent runs from a local executable.")
-                        .into_any_element()
-                } else {
-                    card(&look, custom_rows)
-                })
-                .when(self.show_add_custom_provider, |this| {
-                    this.child(
-                        v_flex()
-                            .p_4()
-                            .gap_3()
-                            .rounded(look.radius)
-                            .border_1()
-                            .border_color(look.border)
-                            .bg(look.surface)
-                            .child(
-                                h_flex().flex_wrap().items_end()
-                                    .gap_2p5()
-                                    .child(
-                                        labeled_field(&look, "Provider name", &self.new_label),
-                                    )
-                                    .child(
-                                        labeled_field(&look, "Executable", &self.new_program),
-                                    ),
-                            )
-                            .child(
-                                h_flex().flex_wrap().items_end()
-                                    .gap_2p5()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w(px(140.))
-                                            .gap_1()
-                                            .child(div().text_xs().text_color(look.muted)
-                                                .child("Arguments, one per line (optional)"))
-                                            .child(Textarea::new(&self.new_args)
-                                                .aria_label("Arguments, one per line")),
-                                    )
-                                    .child(
-                                        labeled_field(&look, "Default model (optional)", &self.new_model),
-                                    )
-                                    .child(
-                                        Button::new("add-custom-provider")
-                                            .primary()
-                                            .small()
-                                            .label("Add")
-                                            .disabled(self.adding_provider.is_some())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.add_custom_provider(window, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                })
-                .into_any_element(),
-        );
-
-        vec![
-            (Group::Providers, self.render_agents_section(cx)),
-            (Group::UsageAccess, self.render_usage_access(cx)),
-            (Group::Custom, custom_section),
-            (Group::Registry, registry_disclosure),
-            (Group::Overrides, overrides_disclosure),
-            (Group::Environment, self.render_provider_instance(&look, cx)),
-            (Group::Login, quick_auth_disclosure),
-        ]
     }
 }
 
@@ -2659,12 +2413,43 @@ mod tests {
 
     #[test]
     fn chatgpt_setup_stays_visible_even_before_codex_is_detected() {
-        assert!(!collapse_provider(false, "codex", false, true));
-        assert!(!collapse_provider(false, "codex", false, false));
-        assert!(collapse_provider(false, "gemini", false, true));
-        assert!(collapse_provider(false, "tempa-demo", true, false));
-        assert!(!collapse_provider(false, "opencode", false, false));
-        assert!(!collapse_provider(true, "gemini", false, true));
+        assert!(!listed_last("codex", false, true));
+        assert!(!listed_last("codex", false, false));
+        assert!(listed_last("gemini", false, true));
+        assert!(listed_last("tempa-demo", true, false));
+        assert!(!listed_last("opencode", false, false));
+    }
+
+    #[gpui_kit::test]
+    fn the_onboarding_panel_shows_agents_that_are_not_installed(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1000.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.sign_in_only = true;
+                this.agents = this.engine.agents();
+                this.agents.retain(|agent| agent.id == "opencode");
+                this.agents[0].available = false;
+                this.auth.insert(
+                    "opencode".into(),
+                    AuthProbe {
+                        cli: Some(PathBuf::from("/mock/opencode")),
+                        status: AuthStatus::SignedOut,
+                    },
+                );
+                this
+            });
+            Root::new(entity, window, app)
+        });
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.find("signin-opencode").visible());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -6,16 +6,16 @@ use std::collections::HashSet;
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Input,
-    input::InputState, switch::Switch, v_flex,
+    Sizable as _, button::ButtonVariants as _, h_flex, input::Input, input::InputState,
+    switch::Switch, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{AppSettings, EnvVar};
 
-use super::{Look, SettingsEvent, SettingsView, disclosure, read_text};
+use super::{Look, SettingsEvent, SettingsView, read_text, setting_row};
 use crate::theme;
 
 /// One editable `name = value` row.
@@ -103,9 +103,8 @@ impl VarRows {
     }
 }
 
-/// State of the per-agent disclosure.
+/// The per-agent forms of the picked provider.
 pub(super) struct ProviderInstancePanel {
-    pub(super) open: bool,
     provider: Option<String>,
     pub(super) env: VarRows,
     model: Entity<InputState>,
@@ -115,7 +114,6 @@ pub(super) struct ProviderInstancePanel {
 impl ProviderInstancePanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
-            open: false,
             provider: None,
             env: VarRows::default(),
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
@@ -125,9 +123,26 @@ impl ProviderInstancePanel {
 }
 
 impl ProviderInstancePanel {
-    /// Whether an agent's values are on screen, or a model id was typed.
-    pub(super) fn in_use(&self, cx: &App) -> bool {
-        self.provider.is_some() || !read_text(&self.model, cx).is_empty()
+    /// Whether a form holds something that is not saved yet.
+    pub(super) fn typed(&self, settings: &AppSettings, cx: &App) -> bool {
+        if !read_text(&self.model, cx).is_empty() {
+            return true;
+        }
+        let Some(provider) = &self.provider else {
+            return false;
+        };
+        let parts = |vars: &[EnvVar]| -> Vec<(String, String, bool)> {
+            vars.iter()
+                .map(|v| (v.name.clone(), v.value.clone(), v.sensitive))
+                .collect()
+        };
+        let saved = settings.provider_env.get(provider);
+        let window = settings
+            .claude_auto_compact_window
+            .map(|w| w.to_string())
+            .unwrap_or_default();
+        parts(&self.env.read(cx)) != parts(saved.map_or(&[], Vec::as_slice))
+            || read_text(&self.compact, cx) != window
     }
 }
 
@@ -377,7 +392,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let models = self
             .instance
             .provider
@@ -472,168 +487,114 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    pub(super) fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let control = h_flex()
             .gap_2()
-            .child(div().text_sm().child("Auto-compact window"))
-            .child(div().text_xs().text_color(look.muted).child(
-                "Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.",
-            ))
+            .items_center()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.instance.compact)
-                                .aria_label("Auto-compact window in tokens")
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("compact-window-save")
-                            .outline()
-                            .small()
-                            .label("Save window")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.save_compact_window(cx)),
-                            ),
-                    ),
+                div().w(px(140.)).child(
+                    Input::new(&self.instance.compact)
+                        .aria_label("Auto-compact window in tokens")
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
             )
-            .into_any_element()
+            .child(
+                Button::new("compact-window-save")
+                    .outline()
+                    .small()
+                    .label("Save window")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_compact_window(cx))),
+            );
+        setting_row(
+            look,
+            "Auto-compact window",
+            Some("Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.".into()),
+            control,
+        )
     }
 
     /// Skills hidden from the composer's `$` picker, to bring back.
-    fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().child("Hidden skills"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Left out of Tempa's pickers. The agent still has them."),
-            )
-            .children(self.settings.hidden_skills.iter().map(|name| {
-                let shown = name.clone();
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_family(look.mono.clone())
-                            .child(name.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("skill-show-{name}")))
-                            .outline()
-                            .small()
-                            .label("Show")
-                            .accessibility_label(format!("Show the skill {name}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                match this.engine.set_skill_hidden(&shown, false) {
-                                    Ok(saved) => {
-                                        let hidden = saved.hidden_skills;
-                                        this.adopt_saved(
-                                            |s| s.hidden_skills.clone_from(&hidden),
-                                            cx,
-                                        );
-                                        this.notice = None;
+    pub(super) fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let skills =
+            v_flex()
+                .gap_2()
+                .min_w(px(200.))
+                .children(self.settings.hidden_skills.iter().map(|name| {
+                    let shown = name.clone();
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_family(look.mono.clone())
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("skill-show-{name}")))
+                                .outline()
+                                .small()
+                                .label("Show")
+                                .accessibility_label(format!("Show the skill {name}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match this.engine.set_skill_hidden(&shown, false) {
+                                        Ok(saved) => {
+                                            let hidden = saved.hidden_skills;
+                                            this.adopt_saved(
+                                                |s| s.hidden_skills.clone_from(&hidden),
+                                                cx,
+                                            );
+                                            this.notice = None;
+                                        }
+                                        Err(error) => {
+                                            this.notice = Some(
+                                                format!("Couldn't show the skill: {error}").into(),
+                                            )
+                                        }
                                     }
-                                    Err(error) => {
-                                        this.notice =
-                                            Some(format!("Couldn't show the skill: {error}").into())
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .into_any_element()
+                                    cx.notify();
+                                })),
+                        )
+                }));
+        setting_row(
+            look,
+            "Hidden skills",
+            Some("Left out of Tempa's pickers. The agent still has them.".into()),
+            skills,
+        )
     }
 
-    pub(super) fn render_provider_instance(
-        &self,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let changed: std::collections::BTreeSet<&String> = self
-            .settings
-            .provider_env
-            .keys()
-            .chain(self.settings.custom_models.keys())
-            .collect();
-        let badge =
-            (!changed.is_empty()).then(|| SharedString::from(format!("{} set", changed.len())));
-        disclosure(
-            "toggle-provider-environment",
-            "Environment & models",
-            badge,
-            self.instance.open,
-            |this, _| this.instance.open = !this.instance.open,
-            |cx| {
-                let selected = self.instance.provider.as_deref();
-                let chips: Vec<AnyElement> = self
-                    .agents
-                    .iter()
-                    .filter(|a| !a.offline)
-                    .map(|agent| {
-                        let id = agent.id.clone();
-                        let on = selected == Some(id.as_str());
-                        Button::new(SharedString::from(format!("instance-{id}")))
-                            .small()
-                            .label(agent.label.clone())
-                            .when(on, |b| b.primary())
-                            .when(!on, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_instance(&id, window, cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-                let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
-                v_flex()
-                    .gap_3()
-                    .child(div().text_xs().text_color(look.muted).child(hint))
-                    .child(h_flex().gap_1().flex_wrap().children(chips))
-                    .when(selected.is_some(), |body| {
-                        body.child(self.render_var_rows(
-                            RowSet::Provider,
-                            &self.instance.env,
-                            "Add variable",
-                            false,
-                            look,
-                            cx,
-                        ))
-                        .child(
-                            h_flex().child(
-                                Button::new("instance-env-save")
-                                    .primary()
-                                    .small()
-                                    .label("Save environment")
-                                    .disabled(selected.is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_instance_env(window, cx)
-                                    })),
-                            ),
-                        )
-                        .child(self.render_custom_models(look, cx))
-                    })
-                    .when(selected == Some("claude-code"), |body| {
-                        body.child(self.render_compact_window(look, cx))
-                    })
-                    .when(!self.settings.hidden_skills.is_empty(), |body| {
-                        body.child(self.render_hidden_skills(look, cx))
-                    })
-                    .into_any_element()
-            },
-            look,
-            cx,
-        )
+    pub(super) fn render_environment(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
+        v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(div().text_xs().text_color(look.muted).child(hint))
+            .child(self.render_var_rows(
+                RowSet::Provider,
+                &self.instance.env,
+                "Add variable",
+                false,
+                look,
+                cx,
+            ))
+            .child(
+                h_flex().child(
+                    Button::new("instance-env-save")
+                        .primary()
+                        .small()
+                        .label("Save environment")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.save_instance_env(window, cx)),
+                        ),
+                ),
+            )
+            .into_any_element()
     }
 }
 
