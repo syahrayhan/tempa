@@ -54,6 +54,8 @@ impl Engine {
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         let options = ClientOptions {
             allow_fs_write: false,
+            // Read-only, whatever mode the chat is in.
+            asks_first: choice.provider == "opencode",
             ..ClientOptions::default()
         };
         let env = self

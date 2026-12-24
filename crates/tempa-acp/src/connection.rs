@@ -21,7 +21,7 @@ use crate::error::{AcpError, Result};
 use crate::event::{AgentEvent, AuthMethod, McpServerSpec, PermissionDecision, PromptBlock};
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
-use crate::shell_env::{login_path, resolve_program};
+use crate::shell_env::{login_path, resolve_program, run_with_timeout};
 use crate::wire::{self, PROTOCOL_VERSION};
 
 /// How long [`AgentConnection::spawn`] waits for the `initialize` answer.
@@ -86,6 +86,9 @@ pub struct ClientOptions {
     pub extra_roots: Vec<PathBuf>,
     /// Permit bounded typed assistant images in the primary recorded chat.
     pub assistant_images: bool,
+    /// The agent is to be started with its own rules for asking first. The
+    /// engine adds them; the connection only remembers it.
+    pub asks_first: bool,
 }
 
 impl Default for ClientOptions {
@@ -98,6 +101,7 @@ impl Default for ClientOptions {
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             extra_roots: Vec::new(),
             assistant_images: false,
+            asks_first: false,
         }
     }
 }
@@ -972,7 +976,45 @@ impl std::fmt::Debug for AgentConnection {
     }
 }
 
+/// The agent's program with `args`, in the environment the agent gets.
+fn launch_command(launch: &AgentLaunch, args: &[String], cwd: &Path) -> Command {
+    let program = resolve_program(&launch.program)
+        .map_or_else(|| launch.program.clone().into(), PathBuf::into_os_string);
+    let mut command = Command::new(program);
+    command.args(args);
+    // A GUI app inherits a bare PATH; use the login shell's unless the
+    // launch sets its own.
+    if !launch.env.iter().any(|(k, _)| k == "PATH") {
+        command.env("PATH", login_path());
+    }
+    for key in &launch.env_remove {
+        command.env_remove(key);
+    }
+    command
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd);
+    command
+}
+
+/// Runs the agent's program with other arguments, as it would be started, and
+/// returns what it printed. Blocks up to `timeout`.
+pub fn launch_output(
+    launch: &AgentLaunch,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let mut command = launch_command(launch, args, cwd);
+    command.stdin(Stdio::null());
+    run_with_timeout(&mut command, timeout)
+}
+
 impl AgentConnection {
+    /// Whether it was started with [`ClientOptions::asks_first`].
+    pub fn asks_first(&self) -> bool {
+        self.core.options.asks_first
+    }
+
     /// Start the agent in `cwd`, run the `initialize` handshake and return the
     /// handle together with the event channel.
     ///
@@ -997,21 +1039,7 @@ impl AgentConnection {
             source,
         };
 
-        let program = resolve_program(&launch.program)
-            .map_or_else(|| launch.program.clone().into(), PathBuf::into_os_string);
-        let mut command = Command::new(program);
-        command.args(&launch.args);
-        // A GUI app inherits a bare PATH; use the login shell's unless the
-        // launch sets its own.
-        if !launch.env.iter().any(|(k, _)| k == "PATH") {
-            command.env("PATH", login_path());
-        }
-        for key in &launch.env_remove {
-            command.env_remove(key);
-        }
-        let mut child = command
-            .envs(launch.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&root)
+        let mut child = launch_command(&launch, &launch.args, &root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -48,7 +48,7 @@ pub use auth::{
     logout_command, named_account_denied, prepare_profile, status,
 };
 pub use connection::{
-    AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
+    AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess, launch_output,
 };
 pub use error::{AcpError, Result};
 pub use event::{

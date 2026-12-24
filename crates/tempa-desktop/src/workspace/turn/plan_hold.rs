@@ -107,9 +107,17 @@ impl ModeState {
     }
 }
 
+/// OpenCode reads its rules only as it starts: a process started for Full
+/// access cannot be made to ask afterwards.
+pub(super) fn acts_unasked(live: &Live, runtime: RuntimeMode) -> bool {
+    live.provider == "opencode"
+        && runtime != RuntimeMode::FullAccess
+        && !live.connection.asks_first()
+}
+
 /// Whether a prompt may go to the agent in the mode its session is in.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum PromptGate {
+pub(in crate::workspace) enum PromptGate {
     Send,
     /// Sent, with this said once: the agent's own mode decides.
     Tell(String),
@@ -125,6 +133,13 @@ pub(super) fn prompt_gate(
     interaction: InteractionMode,
     agent: &str,
 ) -> PromptGate {
+    if acts_unasked(live, runtime) {
+        return PromptGate::Refuse(format!(
+            "{NOT_SENT} {agent} was started with Full access and takes {} only when it starts \
+             again. Stop this reply, then send the message again.",
+            runtime.label()
+        ));
+    }
     let Some(config) = &live.session_config else {
         return PromptGate::Send;
     };
@@ -194,7 +209,7 @@ impl Workspace {
     }
 
     /// The gate for the prompt of the session under `key`.
-    pub(super) fn gate_of(&mut self, key: &str) -> PromptGate {
+    pub(in crate::workspace) fn gate_of(&mut self, key: &str) -> PromptGate {
         let interaction = self.interaction_mode;
         let agents = &self.agents;
         let Some(live) = self.live.get_mut(key) else {

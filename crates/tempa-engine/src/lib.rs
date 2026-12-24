@@ -54,6 +54,7 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod multitask;
+mod opencode_rules;
 mod permission_modes;
 mod permission_rules;
 mod pr_prefs;

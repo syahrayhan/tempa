@@ -380,6 +380,106 @@ fn always_allow_is_offered_only_for_tempas_tools_and_answers_before_the_card(
     .unwrap();
 }
 
+/// A live session of `provider` under `key`, whose process answers the
+/// handshake and then only listens.
+#[cfg(unix)]
+fn listening(
+    provider: &str,
+    thread: &ThreadId,
+    dir: &std::path::Path,
+    options: tempa_acp::ClientOptions,
+) -> Live {
+    let script = "IFS= read -r init; printf '%s\\n' \
+        '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}'; \
+        while IFS= read -r line; do :; done";
+    let (connection, _events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            name: "offline-test".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            ..Default::default()
+        },
+        dir.into(),
+        options,
+    )
+    .unwrap();
+    Live {
+        quota: None,
+        connection,
+        generation: 1,
+        thread_id: thread.clone(),
+        native: Some("offline-session".into()),
+        recorder: None,
+        stop_requested: false,
+        pending_prompt: None,
+        held_for_plan: false,
+        submitted_draft: None,
+        pending_images: vec![],
+        answered: Default::default(),
+        provider: provider.into(),
+        mcp: Default::default(),
+        tool_changes: Default::default(),
+        tool_subjects: Default::default(),
+        workdir: dir.into(),
+        session_config: None,
+        mode: Default::default(),
+        model: None,
+        options: vec![],
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_opencode_without_the_asking_rules_gets_no_prompt_below_full_access(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use tempa_engine::RuntimeMode::{ApprovalRequired, Auto, AutoAcceptEdits, FullAccess};
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "OpenCode", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, _, app| {
+        owner.update(app, |ws, _| {
+            let asking = tempa_acp::ClientOptions {
+                asks_first: true,
+                ..Default::default()
+            };
+            for (key, options) in [("full", Default::default()), ("asking", asking)] {
+                let live = listening("opencode", &t.id, dir.path(), options);
+                ws.live.insert(key.into(), live);
+            }
+            for mode in [ApprovalRequired, AutoAcceptEdits, Auto, FullAccess] {
+                engine.set_chat_runtime_mode(&t.id, mode).unwrap();
+                assert_eq!(ws.gate_of("asking"), turn::PromptGate::Send, "{mode:?}");
+                let full = ws.gate_of("full");
+                if mode == FullAccess {
+                    assert_eq!(full, turn::PromptGate::Send);
+                } else {
+                    assert!(matches!(full, turn::PromptGate::Refuse(_)), "{mode:?}");
+                }
+            }
+            for (_, live) in ws.live.drain() {
+                live.connection.shutdown();
+            }
+        });
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
     use serde_json::{Value, json};

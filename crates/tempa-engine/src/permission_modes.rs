@@ -164,7 +164,8 @@ pub fn mode_standing(
     config: &SessionConfig,
     current: Option<&str>,
 ) -> ModeStanding {
-    // OpenCode's modes are agents, not permission levels: it always asks.
+    // OpenCode's modes are agents, not permission levels: what it asks about
+    // is set as it starts, see `opencode_rules`.
     if config.available_modes.is_empty()
         || provider == "opencode"
         || runtime == RuntimeMode::FullAccess

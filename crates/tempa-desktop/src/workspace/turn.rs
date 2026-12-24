@@ -25,8 +25,8 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 }
 
 mod plan_hold;
-pub(super) use plan_hold::ModeState;
-use plan_hold::{PromptGate, mode_switch, request_mode};
+pub(super) use plan_hold::{ModeState, PromptGate};
+use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
 mod account_tests;
@@ -276,6 +276,16 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
+        // OpenCode takes a stricter mode only by starting again.
+        let chat_mode = self.engine.chat_runtime_mode(&thread_id);
+        if self
+            .live
+            .get(&key)
+            .is_some_and(|live| plan_hold::acts_unasked(live, chat_mode))
+            && let Some(live) = self.live.remove(&key)
+        {
+            live.connection.shutdown();
+        }
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
@@ -1709,6 +1719,13 @@ impl Workspace {
         let Some(live) = self.live.get_mut(&live_key(&open.thread.id, choice)) else {
             return;
         };
+        if live.recorder.is_some() && plan_hold::acts_unasked(live, self.runtime_mode) {
+            self.notice = Some(
+                "This reply keeps Full access until it ends or you stop it. The new mode applies \
+                 from the next message."
+                    .into(),
+            );
+        }
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
