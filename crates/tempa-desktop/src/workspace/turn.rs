@@ -1401,8 +1401,7 @@ impl Workspace {
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {
                     let id = open.thread.id.clone();
-                    self.sidebar_open = true;
-                    self.start_rename(id, window, cx);
+                    self.start_rename(id, true, window, cx);
                 }
             }
             SlashCommand::Export => self.export_thread(cx),
