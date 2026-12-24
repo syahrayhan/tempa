@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::changes::patch_between;
+use crate::changes::{DiffRange, diff_range};
 use crate::git::{Git, TempIndex, absolute, head_sha, snapshot_tree};
 use crate::{Error, Result};
 
@@ -200,7 +200,7 @@ pub fn prune_checkpoints_where(
 }
 
 /// Finds a checkpoint by full SHA or by a unique prefix of at least 7 characters.
-fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
+pub(crate) fn resolve(dir: &Path, id: &str) -> Result<Checkpoint> {
     let all = list_checkpoints(dir)?;
     let mut matches = all
         .into_iter()
@@ -313,8 +313,5 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
 /// # Errors
 /// [`Error::CheckpointNotFound`] for an unknown id.
 pub fn diff_since_checkpoint(worktree: &Path, id: &str) -> Result<String> {
-    let dir = absolute(worktree)?;
-    let checkpoint = resolve(&dir, id)?;
-    let tree = snapshot_tree(&dir)?;
-    patch_between(&dir, &checkpoint.id, &tree, None)
+    diff_range(worktree, DiffRange::Checkpoint(id), false)
 }

@@ -43,6 +43,52 @@ const CREDENTIAL_VARS: [&str; 9] = [
     "CURSOR_AUTH_TOKEN",
 ];
 
+/// What would sign Claude in as someone else, move its traffic to another
+/// backend, or redirect it.
+const CLAUDE_DENIED: [&str; 17] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "AWS_BEARER_TOKEN_BEDROCK",
+];
+const CODEX_DENIED: [&str; 2] = ["CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"];
+const GOOGLE_DENIED: [&str; 6] = [
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_GCA",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "CODE_ASSIST_ENDPOINT",
+];
+
+/// The variables a named account of `provider` never gets from the user's
+/// per-agent settings. Fixed, whatever Tempa itself was started with.
+pub fn named_account_denied(provider: &str) -> impl Iterator<Item = &'static str> {
+    let own: &[&[&str]] = match provider {
+        "claude-code" => &[&CLAUDE_DENIED],
+        "codex" => &[&CODEX_DENIED],
+        "gemini" | "antigravity" => &[&GOOGLE_DENIED],
+        // These reach several vendors.
+        _ => &[&CLAUDE_DENIED, &CODEX_DENIED, &GOOGLE_DENIED],
+    };
+    CREDENTIAL_VARS
+        .into_iter()
+        .chain(own.iter().flat_map(|list| list.iter().copied()))
+}
+
 /// How an account signs in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -167,10 +213,17 @@ fn set_env(env: &mut Vec<(String, String)>, key: String, value: String) {
 ///
 /// Always removes session-leak and credential variables from the inherited
 /// environment, except those the launch sets itself in `env`. With a profile
-/// directory it also points the agent at that directory (never through
-/// `HOME`). Custom providers should not be passed here.
+/// directory it also removes [`named_account_denied`] and points the agent at
+/// that directory (never through `HOME`). Custom providers should not be passed
+/// here.
 pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) {
-    for name in scrub_list() {
+    // A named account also takes no redirect from whatever started Tempa.
+    let denied = profile
+        .dir
+        .into_iter()
+        .flat_map(|_| named_account_denied(provider))
+        .map(str::to_owned);
+    for name in scrub_list().into_iter().chain(denied) {
         if !launch.env.iter().any(|(k, _)| *k == name) && !launch.env_remove.contains(&name) {
             launch.env_remove.push(name);
         }
@@ -257,8 +310,8 @@ fn cli_command(provider: &str, cli: &Path, args: &[&str], profile: &Profile<'_>)
         login_path().to_string_lossy().into_owned(),
     );
     let mut env_remove = scrub_list();
-    if provider == "codex" && profile.dir.is_some() {
-        env_remove.push("CODEX_ACCESS_TOKEN".into());
+    if profile.dir.is_some() {
+        env_remove.extend(named_account_denied(provider).map(str::to_owned));
     }
     CliCommand {
         program: cli.to_path_buf(),
@@ -291,6 +344,47 @@ pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Optio
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Some(cli_command(provider, cli, &args, profile))
+}
+
+/// Signs Codex in with an API key, written to the CLI's standard input so it
+/// is never an argument or a variable. The CLI's output is thrown away. Blocks.
+///
+/// The error never holds the key.
+pub fn codex_api_key_login(cli: &Path, profile: &Profile<'_>, key: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let command = login_command("codex", cli, profile)
+        .ok_or_else(|| "No Codex sign-in command is available.".to_owned())?;
+    let mut process = to_process(&command);
+    process
+        .arg("--with-api-key")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = process
+        .spawn()
+        .map_err(|error| format!("Couldn't start Codex: {error}"))?;
+    // Closing the pipe ends the key. A CLI that exits early is judged by its
+    // exit status, so a failed write needs no report of its own.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", key.trim());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("Codex didn't accept the API key.".to_owned()),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Codex took too long to sign in.".to_owned());
+            }
+        }
+    }
 }
 
 fn to_process(cmd: &CliCommand) -> Command {
@@ -384,7 +478,11 @@ fn parse_text_status(text: &str, success: bool) -> AuthStatus {
     match rest {
         Some(rest) if success => {
             let detail = rest.strip_prefix("as ").unwrap_or(rest);
-            let detail = detail.trim().trim_end_matches('.').trim();
+            let mut detail = detail.trim().trim_end_matches('.').trim();
+            // Codex prints part of the key after this; show none of it.
+            if detail.to_ascii_lowercase().contains("api key") {
+                detail = "API key";
+            }
             AuthStatus::SignedIn {
                 detail: (!detail.is_empty()).then(|| detail.to_owned()),
             }
@@ -799,6 +897,12 @@ mod tests {
     #[test]
     fn text_status_parsing() {
         assert_eq!(
+            parse_text_status("Logged in using an API key - sk-proj-ab***wxyz\n", true),
+            AuthStatus::SignedIn {
+                detail: Some("API key".into())
+            }
+        );
+        assert_eq!(
             parse_text_status("Signed in as me@x.dev (Google OAuth).\n", true),
             AuthStatus::SignedIn {
                 detail: Some("me@x.dev (Google OAuth)".into())
@@ -982,6 +1086,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_api_key_reaches_codex_on_stdin_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_cli(
+            dir.path(),
+            "read -r key; [ \"$*\" = \"login --with-api-key\" ] && [ \"$key\" = sk-test ] && ! env | grep -q sk-test",
+        );
+        assert_eq!(
+            codex_api_key_login(&script, &DEFAULT, " sk-test \n"),
+            Ok(())
+        );
+        let error = codex_api_key_login(&script, &DEFAULT, "sk-wrong").unwrap_err();
+        assert!(!error.contains("sk-wrong"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn process_runs_in_home_with_the_login_path_by_default() {
         let dir = tempfile::tempdir().unwrap();
         let script = fake_cli(dir.path(), "pwd -P; echo \"$PATH\"");
@@ -995,6 +1115,65 @@ mod tests {
             home.canonicalize().unwrap()
         );
         assert_eq!(lines.next(), Some(login_path_string().as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_redirects_reach_only_the_default_account() {
+        // The parent environment is the point, so the checks run in a child
+        // test process that was started with it.
+        const CHILD: &str = "TEMPA_TEST_REDIRECT_PARENT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "auth::tests::inherited_redirects_reach_only_the_default_account",
+                ])
+                .env(CHILD, "1")
+                .env("ANTHROPIC_BASE_URL", "https://proxy")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        // A session is also answered, so that it starts.
+        let echo = format!(
+            r#"echo "${{ANTHROPIC_BASE_URL-unset}}" >> '{}'
+if read -r line; then
+  id=${{line#*\"id\":}}; id=${{id%%[!0-9]*}}
+  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1}}}}\n' "$id"
+fi"#,
+            seen.display()
+        );
+        let cli = fake_cli(dir.path(), &echo);
+        let account = dir.path().join("account");
+        let timeout = Duration::from_secs(10);
+        for (profile, expected) in [(isolated(&account), "unset"), (DEFAULT, "https://proxy")] {
+            std::fs::write(&seen, "").unwrap();
+            status("claude-code", &cli, &profile, timeout);
+            let sign_in = login_command("claude-code", &cli, &profile).unwrap();
+            run_with_timeout(&mut to_process(&sign_in), timeout).unwrap();
+            let mut session = launch("/bin/sh", &[]);
+            session.args = vec![cli.display().to_string()];
+            isolate("claude-code", &mut session, &profile);
+            let running = crate::AgentConnection::spawn(
+                session,
+                dir.path().to_path_buf(),
+                crate::ClientOptions::default(),
+            )
+            .unwrap();
+            let lines = || std::fs::read_to_string(&seen).unwrap_or_default();
+            let started = std::time::Instant::now();
+            while lines().lines().count() < 3 && started.elapsed() < timeout {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(running);
+            assert_eq!(lines().lines().collect::<Vec<_>>(), [expected; 3]);
+        }
     }
 
     #[cfg(unix)]

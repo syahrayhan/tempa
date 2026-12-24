@@ -183,7 +183,7 @@ impl Workspace {
             return;
         }
         if let Some(draft) = self.drafts.remove(&from) {
-            self.persist_composer_draft(&from, String::new(), None);
+            self.persist_composer_draft(&from, &drafts::ComposerDraft::default());
             self.recover_draft(&to, draft, window, cx);
         }
         self.composer

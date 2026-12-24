@@ -7996,6 +7996,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "roxmltree",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -8020,6 +8021,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "rustix",
+ "security-framework",
  "serde",
  "serde_json",
  "tempa-acp",
@@ -8030,6 +8032,7 @@ dependencies = [
  "tempa-store",
  "tempfile",
  "thiserror 2.0.21",
+ "toml 0.8.23",
  "uuid",
 ]
 

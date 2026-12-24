@@ -205,7 +205,7 @@ impl Driver {
         let pair = self.engine.connect(choice, workdir).expect("connect");
         let restored = self
             .engine
-            .restore_native_session(&thread.id, choice, &pair.0, workdir);
+            .restore_native_session(&thread.id, choice, &pair.0, workdir, &mut None);
         self.last_restore = restored;
         self.conns.insert(choice.provider.clone(), pair);
         restored.is_some()

@@ -36,6 +36,13 @@ pub enum Error {
     #[error("nothing to commit")]
     NothingToCommit,
 
+    /// A stopped commit left `HEAD` on a commit that cannot be told to be ours.
+    #[error("Stopped. A new commit is on this branch: {commit}. Check whether it is yours.")]
+    UnprovenCommit {
+        /// The short id and subject of the commit.
+        commit: String,
+    },
+
     /// The host has no pull request with this number, or this account cannot see it.
     #[error("pull request #{0} not found")]
     PrNotFound(u64),
@@ -52,6 +59,12 @@ pub enum Error {
         /// The requested zero-based hunk index.
         index: usize,
     },
+
+    /// The hunk adds bytes that are not UTF-8, so what the user saw cannot be compared.
+    #[error(
+        "This hunk adds text that is not UTF-8, so Tempa cannot tell whether it changed since. Undo it in an editor."
+    )]
+    HunkNotUtf8,
 
     /// No default branch could be determined.
     #[error("could not determine the default branch")]

@@ -39,6 +39,7 @@ pub(super) fn column_header(
         .child(
             TitleBar::new()
                 .window_controls(rightmost)
+                .on_close_window(|_, window, cx| super::close_guard::request_close(window, cx))
                 .h(px(theme::layout::TOPBAR_H_PX))
                 .pl(px(if lights { TRAFFIC_LIGHTS_W } else { 12. }))
                 .bg(gpui_kit::transparent_black())
