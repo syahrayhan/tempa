@@ -164,6 +164,19 @@ impl Engine {
         } else {
             None
         };
+        // The terminal login runs with what the user set for the agent, as its
+        // chats do: a `CODEX_HOME` there is another account.
+        let env = match dir {
+            Some(_) => Vec::new(),
+            None => match self.provider_env(provider) {
+                Ok(env) => env,
+                Err(_) => {
+                    return ProviderUsage::Unavailable {
+                        reason: "The variables set for this agent in Settings can't be read.",
+                    };
+                }
+            },
+        };
         #[cfg(unix)]
         let guard = match dir.as_ref() {
             Some(dir) => match ProfileGuard::open(dir) {
@@ -174,11 +187,13 @@ impl Engine {
         };
         let result = match (usage, dir.as_deref()) {
             (UsageProvider::Codex, dir) => {
-                let mut cmd = agent_command(provider, dir, cli);
+                let mut cmd = agent_command(provider, dir, cli, env);
                 cmd.args(["app-server", "--listen", "stdio://"]);
                 codex_probe(cmd, TIMEOUT)
             }
-            (UsageProvider::Claude, dir) => claude_probe(claude_command(dir, cli), SLOW_TIMEOUT),
+            (UsageProvider::Claude, dir) => {
+                claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT)
+            }
             (UsageProvider::Antigravity, Some(dir)) => {
                 limits::antigravity(&self.inner.agy, dir, cli, SLOW_TIMEOUT)
             }
@@ -186,7 +201,7 @@ impl Engine {
             (UsageProvider::OpenCode, dir) => {
                 let curl = if cfg!(unix) { "/usr/bin/curl" } else { "curl" };
                 limits::opencode(
-                    &limits::OpenCodeAuth::of(dir),
+                    &limits::OpenCodeAuth::of(dir, &env),
                     Path::new(curl),
                     Duration::from_secs(5),
                 )
@@ -200,8 +215,14 @@ impl Engine {
     }
 }
 
-/// The agent's command, isolated to the account in `dir`.
-fn agent_command(provider: &str, dir: Option<&Path>, cli: &Path) -> Command {
+/// The agent's command, isolated to the account in `dir`. `env` is what the
+/// user set for the agent.
+fn agent_command(
+    provider: &str,
+    dir: Option<&Path>,
+    cli: &Path,
+    env: Vec<(String, String)>,
+) -> Command {
     let profile = Profile {
         dir,
         mode: AuthMode::OfficialCli,
@@ -212,7 +233,9 @@ fn agent_command(provider: &str, dir: Option<&Path>, cli: &Path) -> Command {
     for k in &launch.env_remove {
         cmd.env_remove(k);
     }
-    cmd.envs(launch.env).env("PATH", tempa_acp::login_path());
+    cmd.envs(launch.env)
+        .env("PATH", tempa_acp::login_path())
+        .envs(env);
     // Do not discover configuration from the open repository.
     if let Some(root) = cli.ancestors().last().filter(|p| p.is_absolute()) {
         cmd.current_dir(root);
@@ -222,8 +245,8 @@ fn agent_command(provider: &str, dir: Option<&Path>, cli: &Path) -> Command {
 
 /// Claude Code as T3's probe runs it: none of the user's hooks, MCP servers or
 /// IDE connections, and no saved session.
-fn claude_command(dir: Option<&Path>, cli: &Path) -> Command {
-    let mut cmd = agent_command("claude-code", dir, cli);
+fn claude_command(dir: Option<&Path>, cli: &Path, env: Vec<(String, String)>) -> Command {
+    let mut cmd = agent_command("claude-code", dir, cli, env);
     cmd.args([
         "-p",
         "--input-format",

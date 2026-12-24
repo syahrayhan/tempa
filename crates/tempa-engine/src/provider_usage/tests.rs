@@ -193,6 +193,38 @@ fn allow(engine: &Engine, provider: crate::UsageProvider) {
 
 #[cfg(unix)]
 #[test]
+fn the_terminal_login_reads_limits_with_the_variables_set_in_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let account = engine.add_provider_account("claude-code", "Work").unwrap();
+    allow(&engine, crate::UsageProvider::Claude);
+    let row = crate::EnvVar {
+        name: "CLAUDE_CONFIG_DIR".into(),
+        value: "/set/in/settings".into(),
+        sensitive: false,
+    };
+    engine.set_provider_env("claude-code", vec![row]).unwrap();
+    let seen = temp.path().join("seen");
+    let cli = fixture(
+        temp.path(),
+        &format!("echo \"$CLAUDE_CONFIG_DIR\" >> '{}'", seen.display()),
+    );
+    engine.provider_usage("claude-code", None, &cli);
+    engine.provider_usage("claude-code", Some(&account.id), &cli);
+    let seen = std::fs::read_to_string(seen).unwrap();
+    let folders: Vec<&str> = seen.lines().collect();
+    assert_eq!(folders[0], "/set/in/settings");
+    assert!(folders[1].contains("/accounts/claude-code/"), "{seen}");
+    // OpenCode is asked without its command.
+    let set = [("OPENCODE_API_KEY".to_owned(), "work".to_owned())];
+    let auth = limits::OpenCodeAuth::of(None, &set);
+    assert_eq!(auth.api_key.as_deref(), Some("work"));
+    let account = limits::OpenCodeAuth::of(Some(temp.path()), &set);
+    assert_eq!(account.api_key, None);
+}
+
+#[cfg(unix)]
+#[test]
 fn claude_limits_need_access_and_use_no_model_turn() {
     let temp = tempfile::tempdir().unwrap();
     let engine = Engine::open(temp.path()).unwrap();

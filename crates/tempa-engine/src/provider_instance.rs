@@ -60,6 +60,16 @@ impl Engine {
     /// Adds the user's variables for this agent to a launch that is about to
     /// start. A Tempa account keeps the variables that point at its own folder,
     /// and never gets the ones that would change who or where it talks to.
+    /// The variables set in Settings for `provider`, which its chats on the
+    /// terminal login get. Fails when a value kept in the Keychain can't be read.
+    pub(crate) fn provider_env(&self, provider: &str) -> Result<Vec<(String, String)>> {
+        let _secrets = self.secrets_write();
+        match self.settings()?.provider_env.get(provider) {
+            Some(vars) => self.load_vars(&scope(provider), vars),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub(crate) fn apply_provider_env(
         &self,
         choice: &AgentChoice,

@@ -23,8 +23,8 @@ pub use report::{
 };
 pub use scan::{SourceState, UsageSource};
 
-use crate::Engine;
 use crate::error::Result;
+use crate::{AppSettings, Engine};
 
 /// The agents whose histories can be read.
 #[derive(
@@ -277,17 +277,28 @@ impl Engine {
     /// Reads what changed in the histories of the allowed agents. Blocking:
     /// call it off the UI thread.
     pub fn scan_usage(&self) -> Result<UsageScan> {
-        let settings = self.settings()?.usage;
+        let AppSettings {
+            usage: settings,
+            provider_env,
+            ..
+        } = self.settings()?;
         // Asked again during the scan: the user may refuse an agent meanwhile.
         let allowed = || self.allowed_usage();
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let env = |key: &str| std::env::var(key).ok();
         let sources: Vec<_> = UsageProvider::ALL
             .into_iter()
             .filter(|p| settings.allowed(*p))
             .map(|provider| {
+                // A folder set for the agent in Settings is where its chats write.
+                let env = |key: &str| {
+                    provider_env
+                        .get(provider.id())
+                        .and_then(|vars| vars.iter().find(|v| v.name == key && !v.sensitive))
+                        .map(|var| var.value.clone())
+                        .or_else(|| std::env::var(key).ok())
+                };
                 scan::sources(
                     provider,
                     &home,
@@ -426,6 +437,28 @@ mod tests {
             .unwrap();
         engine.purge_usage().unwrap();
         assert!(!keeps(&engine));
+    }
+
+    #[test]
+    fn the_folder_set_for_an_agent_in_settings_is_the_one_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine_with_history(dir.path());
+        std::fs::remove_file(engine.data_dir().join(HISTORY_FILE)).unwrap();
+        let row = crate::EnvVar {
+            name: "CLAUDE_CONFIG_DIR".into(),
+            value: dir.path().join("claude").display().to_string(),
+            sensitive: false,
+        };
+        engine
+            .update_settings(|settings| {
+                settings
+                    .provider_env
+                    .insert("claude-code".into(), vec![row]);
+                settings.usage.access.insert("claude-code".into(), true);
+                settings.usage.retention_days = 0;
+            })
+            .unwrap();
+        assert_eq!(engine.scan_usage().unwrap().records.len(), 1);
     }
 
     #[test]

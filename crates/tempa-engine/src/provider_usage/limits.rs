@@ -493,9 +493,15 @@ pub(super) struct OpenCodeAuth {
 }
 
 impl OpenCodeAuth {
-    /// `account` is Tempa's own OpenCode account folder, `None` the terminal.
-    pub(super) fn of(account: Option<&Path>) -> Self {
-        let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    /// `account` is Tempa's own OpenCode account folder, `None` the terminal
+    /// with the variables `set` for OpenCode in Settings.
+    pub(super) fn of(account: Option<&Path>, set: &[(String, String)]) -> Self {
+        let env = |key: &str| {
+            let own = set.iter().find(|(name, _)| name == key);
+            own.map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(key).ok())
+                .filter(|v| !v.trim().is_empty())
+        };
         if let Some(account) = account {
             return Self {
                 data: account.join("data/opencode"),

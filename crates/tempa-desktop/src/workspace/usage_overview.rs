@@ -564,21 +564,7 @@ impl Workspace {
                         .insert(key.clone(), status.clone())
                         .is_some_and(|before| before != *status);
                 if changed || *asked && extract_email(status).is_none() {
-                    let shown: Vec<LimitsKey> = self
-                        .usage_overview
-                        .readings
-                        .keys()
-                        .filter(|(shown, _)| shown == provider)
-                        .cloned()
-                        .collect();
-                    if provider == "codex" {
-                        let held = self.usage_overview.codex.keys().cloned();
-                        self.usage_overview.wanted.extend(held);
-                    }
-                    self.forget_limits(Some(provider));
-                    for key in shown {
-                        self.read_again(key, cx);
-                    }
+                    self.replace_limits(provider, cx);
                 }
                 if provider == "codex" {
                     self.read_wanted_codex(cx);
@@ -588,6 +574,38 @@ impl Workspace {
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         cx.notify();
         cx.refresh_windows();
+    }
+
+    /// Drops the limits of `provider` and reads those that were shown again.
+    fn replace_limits(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let shown: Vec<LimitsKey> = self
+            .usage_overview
+            .readings
+            .keys()
+            .filter(|(shown, _)| shown == provider)
+            .cloned()
+            .collect();
+        if provider == "codex" {
+            let held = self.usage_overview.codex.keys().cloned();
+            self.usage_overview.wanted.extend(held);
+        }
+        self.forget_limits(Some(provider));
+        for key in shown {
+            self.read_again(key, cx);
+        }
+    }
+
+    /// The variables set for an agent can name another sign-in: the limits
+    /// shown may not be of the one its chats use now.
+    pub(super) fn provider_env_changed(&mut self, before: &AppSettings, cx: &mut Context<Self>) {
+        for provider in UsageProvider::ALL.map(UsageProvider::id) {
+            if before.provider_env.get(provider) != self.settings.provider_env.get(provider) {
+                self.replace_limits(provider, cx);
+                if provider == "codex" {
+                    self.read_wanted_codex(cx);
+                }
+            }
+        }
     }
 
     /// Reads a dropped login's limits again, if it is still there and allowed.
@@ -1079,6 +1097,31 @@ mod tests {
                 assert!(this.usage_overview.readings.contains_key(&key));
                 // Another login: only that agent's limits go and are read again.
                 this.account_status_changed(&account("b@x.dev", false), cx);
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 5);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                // Another folder for the agent is another sign-in; other
+                // settings are not.
+                let mut settings = this.settings.clone();
+                settings.wrap_code = !settings.wrap_code;
+                this.apply_settings(settings.clone(), cx);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                let folder = tempa_engine::EnvVar {
+                    name: "CLAUDE_CONFIG_DIR".into(),
+                    value: "/work".into(),
+                    sensitive: false,
+                };
+                settings
+                    .provider_env
+                    .insert("claude-code".into(), vec![folder]);
+                this.apply_settings(settings, cx);
                 assert!(!this.usage_overview.readings.contains_key(&key));
                 assert!(this.usage_overview.readings.contains_key(&other));
             });
