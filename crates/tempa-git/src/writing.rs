@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::git::{Git, TempIndex, absolute, diff_base};
 use crate::{Error, Repo, Result};
@@ -15,6 +16,13 @@ const LIST_BYTES: u64 = 64 * 1024 * 1024;
 const PATCH_FILES: usize = 400;
 /// Tracked secret files that a changed file is compared with.
 const SECRET_FILES: usize = 2000;
+/// Commits that are searched for what secret files held before.
+const PAST_COMMITS: &str = "5000";
+/// The ids of an empty file, which tells nothing about a secret.
+const EMPTY_FILES: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
 
 /// The changes a model is asked to describe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,14 +69,18 @@ pub fn is_secret_path(path: &str) -> bool {
 }
 
 /// The paths of a `--name-status -z` list whose content may be sent. A secret
-/// file that was renamed or copied takes its other name with it.
-fn sendable(listed: &str) -> Vec<&str> {
+/// file that was renamed or copied takes its other name with it, and so does a
+/// file that `holds_secret`.
+fn sendable(listed: &str, holds_secret: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
     let (mut paths, mut secret) = (Vec::new(), HashSet::new());
     while let Some(status) = fields.next() {
         let count = if status.starts_with(['R', 'C']) { 2 } else { 1 };
         let names: Vec<&str> = fields.by_ref().take(count).collect();
-        if names.iter().any(|name| is_secret_path(name)) {
+        if names
+            .iter()
+            .any(|name| is_secret_path(name) || holds_secret(name))
+        {
             secret.extend(names);
         } else {
             paths.extend(names);
@@ -98,10 +110,10 @@ fn contents(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// The ids of every content a secret file had in the commits of `base..HEAD`,
-/// or has at `base`: the branch may have moved it to another name since.
-/// `None` when there are too many to read.
-fn past_secret_ids(dir: &Path, base: &str) -> Result<Option<HashSet<String>>> {
+/// The ids of every content that a secret file had in the history of `HEAD`,
+/// or of a merge under way: it may have moved to another name, or changed since
+/// it was copied. `None` when git cannot say in time.
+fn past_secret_ids(dir: &Path) -> Option<HashSet<String>> {
     let raw = Git::new(
         dir,
         [
@@ -113,23 +125,25 @@ fn past_secret_ids(dir: &Path, base: &str) -> Result<Option<HashSet<String>>> {
             "--no-abbrev",
             "--no-show-signature",
             "--format=",
-            &format!("{base}..HEAD"),
+            "--ignore-missing",
+            "-n",
+            PAST_COMMITS,
+            "HEAD",
+            "MERGE_HEAD",
             "--",
         ],
-    );
-    let tip = Git::new(dir, ["ls-tree", "-r", "-z", base]);
-    let read = |command: Git| Ok::<_, Error>(command.limit(LIST_BYTES).run()?.raw_text());
-    let (raw, tip) = (read(raw)?, read(tip)?);
-    if [&raw, &tip]
-        .iter()
-        .any(|list| list.len() as u64 > LIST_BYTES)
-    {
-        return Ok(None);
+    )
+    // `-m` alone leaves it to the user's settings which parents are compared.
+    .config("log.diffMerges=separate")
+    .timeout(Duration::from_secs(15))
+    .limit(LIST_BYTES)
+    .run()
+    .ok()?
+    .raw_text();
+    if raw.len() as u64 > LIST_BYTES {
+        return None;
     }
-    let mut ids: HashSet<String> = contents(&tip)
-        .filter(|(path, _)| is_secret_path(path))
-        .map(|(_, id)| id.to_owned())
-        .collect();
+    let mut ids = HashSet::new();
     // `:<mode> <mode> <old id> <new id> <status>`, then the path.
     let mut fields = raw.split('\0');
     while let Some(field) = fields.next() {
@@ -141,18 +155,17 @@ fn past_secret_ids(dir: &Path, base: &str) -> Result<Option<HashSet<String>>> {
             ids.extend(both.map(str::to_owned));
         }
     }
-    Ok(Some(ids))
+    Some(ids)
 }
 
 /// The patch of `args` (a diff selection) over the files that are not secret.
 /// `before` and `after` are git commands that list the files of either side,
-/// `past` the contents of secret files that neither side has.
+/// `known` one that lists files whose secrets count as well.
 fn patch(
     dir: &Path,
     index: Option<&TempIndex>,
     args: &[&str],
-    [before, after]: [&[&str]; 2],
-    past: &HashSet<String>,
+    [before, after, known]: [&[&str]; 3],
 ) -> Result<String> {
     let git = |args: Vec<&str>| match index {
         Some(index) => index.git(dir, args),
@@ -177,12 +190,16 @@ fn patch(
     let read = |command: Git| Ok::<_, Error>(command.limit(LIST_BYTES).run()?.raw_text());
     let listed = read(diff(&names, &[]))?;
     let (before, after) = (read(git(before.to_vec()))?, read(git(after.to_vec()))?);
+    let known = read(git(known.to_vec()))?;
+    let Some(past) = past_secret_ids(dir) else {
+        return Ok(String::new());
+    };
     let secrets: Vec<&str> = contents(&after)
         .map(|(path, _)| path)
         .filter(|path| is_secret_path(path))
         .collect();
     // A cut list could hide a secret below a listed folder.
-    if [&listed, &before, &after]
+    if [&listed, &before, &after, &known]
         .iter()
         .any(|list| list.len() as u64 > LIST_BYTES)
         || secrets.len() > SECRET_FILES
@@ -192,6 +209,7 @@ fn patch(
     // Git calls a secret written over another file a change of that file.
     let secret_ids: HashSet<&str> = contents(&before)
         .chain(contents(&after))
+        .chain(contents(&known))
         .filter_map(|(path, id)| is_secret_path(path).then_some(id))
         .chain(past.iter().map(String::as_str))
         .collect();
@@ -199,23 +217,23 @@ fn patch(
     let sides: [HashMap<&str, &str>; 2] = [&before, &after].map(|side| contents(side).collect());
     let holds_secret = |path: &str| {
         let mut ids = sides.iter().filter_map(|side| side.get(path));
-        ids.any(|id| secret_ids.contains(id))
+        ids.any(|id| secret_ids.contains(id) && !EMPTY_FILES.contains(id))
     };
-    let mut files = sendable(&listed);
-    files.retain(|path| !holds_secret(path));
+    let mut files = sendable(&listed, holds_secret);
     files.truncate(PATCH_FILES);
     // Git finds the copy of a file that did not change only when it is asked
     // to look at that file too.
-    // shortcut: a copy of a secret that git does not track, and an edited one
-    // written over another file, are not recognised; compare the lines with
-    // those of every secret file in the folder when that matters.
+    // shortcut: a copy of a secret that git does not track, an edited one that
+    // was written over another file or committed before, and one whose secret
+    // is more than `PAST_COMMITS` back are not recognised; compare the lines
+    // with those of every secret file when that matters.
     let again;
     if !files.is_empty() && !secrets.is_empty() {
         let mut names = names.to_vec();
         names.push("--find-copies-harder");
         files.extend(&secrets);
         again = read(diff(&names, &files))?;
-        files = sendable(&again);
+        files = sendable(&again, holds_secret);
     }
     // No path at all would mean every path.
     if files.is_empty() {
@@ -262,8 +280,8 @@ pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<Chang
             [
                 &["ls-tree", "-r", "-z", &base],
                 &["ls-files", "--stage", "-z"],
+                &["ls-files", "--stage", "-z"],
             ],
-            &HashSet::new(),
         )?,
     }))
 }
@@ -298,19 +316,16 @@ pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext
         .text();
     // What `base...HEAD` compares with; `base` itself may have moved on.
     let fork = Git::new(&dir, ["merge-base", base, "HEAD"]).run()?.text();
-    let patch = match past_secret_ids(&dir, base)? {
-        Some(past) => patch(
-            &dir,
-            None,
-            &[&range],
-            [
-                &["ls-tree", "-r", "-z", &fork],
-                &["ls-tree", "-r", "-z", "HEAD"],
-            ],
-            &past,
-        )?,
-        None => String::new(),
-    };
+    let patch = patch(
+        &dir,
+        None,
+        &[&range],
+        [
+            &["ls-tree", "-r", "-z", &fork],
+            &["ls-tree", "-r", "-z", "HEAD"],
+            &["ls-tree", "-r", "-z", base],
+        ],
+    )?;
     Ok(Some(ChangeContext {
         commits,
         summary,
@@ -626,6 +641,105 @@ mod tests {
             assert!(all.patch.contains("+two"));
             assert!(!all.patch.contains("hunter"), "{}", all.patch);
         }
+    }
+
+    /// Writes `files` (an empty text removes one) and commits them.
+    fn commit(path: &Path, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let file = path.join(name);
+            if text.is_empty() {
+                std::fs::remove_file(file).unwrap();
+            } else {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+        }
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "step"]);
+    }
+
+    #[test]
+    fn a_copy_below_a_folder_that_changed_places_with_a_file_is_left_out() {
+        let dir = repo();
+        let path = dir.path();
+        let token = "A=1\nTOKEN=hunter2\n";
+        commit(path, &[(".env", token), ("conf/x.txt", token)]);
+        std::fs::remove_dir_all(path.join("conf")).unwrap();
+        std::fs::write(path.join("conf"), "size=1\n").unwrap();
+        std::fs::write(path.join("a.txt"), "two\n").unwrap();
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("+two"));
+        assert!(!all.patch.contains("hunter"), "{}", all.patch);
+    }
+
+    #[test]
+    fn what_a_secret_held_in_an_earlier_commit_is_left_out() {
+        let token = "A=1\nTOKEN=hunter2\n";
+        // The secret moved to another name, or was changed after a copy.
+        let moved: &[(&str, &str)] = &[("config.txt", token), (".env", "")];
+        let rotated: &[(&str, &str)] = &[(".env", "TOKEN=new\n")];
+        for (start, then) in [
+            (&[(".env", token)][..], moved),
+            (&[(".env", token), ("config.txt", token)][..], rotated),
+        ] {
+            let dir = repo();
+            let path = dir.path();
+            commit(path, start);
+            commit(path, then);
+            git(path, &["checkout", "-qb", "work"]);
+            std::fs::remove_file(path.join("config.txt")).unwrap();
+            std::fs::write(path.join("a.txt"), "two\n").unwrap();
+            let all = commit_context(path, false).unwrap().unwrap();
+            assert!(all.patch.contains("+two"));
+            assert!(!all.patch.contains("hunter"), "{}", all.patch);
+            commit(path, &[]);
+            let range = range_context(path, "main").unwrap().unwrap();
+            assert!(range.patch.contains("+two"));
+            assert!(!range.patch.contains("hunter"), "{}", range.patch);
+        }
+    }
+
+    #[test]
+    fn a_merge_that_changed_the_secret_does_not_hide_its_copy() {
+        for setting in ["combined", "off", "remerge"] {
+            let dir = repo();
+            let path = dir.path();
+            git(path, &["config", "log.diffMerges", setting]);
+            git(path, &["checkout", "-qb", "work"]);
+            commit(path, &[("b.txt", "b\n")]);
+            let token = "A=1\nTOKEN=hunter2\n";
+            // Only the two merge commits change the secret.
+            for (theirs, secret) in [("c.txt", token), ("e.txt", "TOKEN=new\n")] {
+                git(path, &["checkout", "-q", "main"]);
+                commit(path, &[(theirs, "new\n")]);
+                git(path, &["checkout", "-q", "work"]);
+                git(path, &["merge", "-q", "--no-commit", "main"]);
+                commit(path, &[(".env", secret)]);
+                if secret == token {
+                    commit(path, &[("d.txt", token)]);
+                }
+            }
+            let range = range_context(path, "main").unwrap().unwrap();
+            assert!(range.patch.contains("b.txt"));
+            assert!(
+                !range.patch.contains("hunter"),
+                "{setting}: {}",
+                range.patch
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_secret_file_hides_no_other_file() {
+        let dir = repo();
+        let path = dir.path();
+        std::fs::write(path.join(".env.example"), "").unwrap();
+        std::fs::write(path.join("init.py"), "").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "empty"]);
+        std::fs::write(path.join("init.py"), "import os\n").unwrap();
+        let all = commit_context(path, false).unwrap().unwrap();
+        assert!(all.patch.contains("+import os"), "{}", all.patch);
     }
 
     #[test]
