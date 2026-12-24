@@ -11,9 +11,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::{Git, absolute, diff_base, head_sha, snapshot_tree};
+use crate::git::{Git, absolute, diff_base, empty_tree, head_sha, snapshot_tree};
 use crate::repo::Repo;
-use crate::{Error, Result};
+use crate::{Error, Result, checkpoint};
 
 /// What happened to a file relative to `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +144,11 @@ pub fn status(worktree: &Path) -> Result<Vec<FileChange>> {
 /// the diff is limited to this single path, a rename shows up as an addition or a deletion
 /// here; use [`diff_all`] to see renames. Returns an empty string when the path is unchanged.
 pub fn diff_file(worktree: &Path, path: &str) -> Result<String> {
+    Ok(String::from_utf8_lossy(&diff_file_bytes(worktree, path)?).into_owned())
+}
+
+/// [`diff_file`] as git wrote it, with bytes that are not UTF-8 untouched.
+pub(crate) fn diff_file_bytes(worktree: &Path, path: &str) -> Result<Vec<u8>> {
     if path.is_empty() {
         return Err(Error::InvalidInput("empty path".to_string()));
     }
@@ -155,7 +160,9 @@ pub fn diff_file(worktree: &Path, path: &str) -> Result<String> {
         .unwrap_or(path);
     let base = diff_base(&root)?;
     let tree = snapshot_tree(&root)?;
-    patch_between(&root, &base, &tree, Some(rel))
+    Ok(diff_command(&root, &base, &tree, Some(rel), false)
+        .run()?
+        .stdout)
 }
 
 /// The text `path` has at `HEAD`, or `None` when `HEAD` has no file there (a new file, or a
@@ -197,12 +204,71 @@ pub fn head_text(worktree: &Path, path: &str) -> Result<Option<String>> {
     ))
 }
 
+/// Which change [`diff_range`] describes.
+#[derive(Debug, Clone, Copy)]
+pub enum DiffRange<'a> {
+    /// The work tree against `HEAD`.
+    Uncommitted,
+    /// The work tree against the checkpoint with this id.
+    Checkpoint(&'a str),
+    /// What changed from the first checkpoint to the second.
+    Checkpoints(&'a str, &'a str),
+    /// Everything since `HEAD` left this base: commits plus uncommitted and untracked work.
+    BranchBase(&'a str),
+    /// What this commit changed against its first parent (everything, for a root commit).
+    Commit(&'a str),
+}
+
+/// Unified patch of `range`, with rename detection. `ignore_whitespace` hides edits that only
+/// change whitespace (`git diff -w`); such a patch is for reading, not for applying.
+///
+/// # Errors
+/// [`Error::InvalidInput`] for an empty or option-like base, or a commit id that is not
+/// hexadecimal.
+pub fn diff_range(
+    worktree: &Path,
+    range: DiffRange<'_>,
+    ignore_whitespace: bool,
+) -> Result<String> {
+    let dir = absolute(worktree)?;
+    let (from, to) = match range {
+        DiffRange::Uncommitted => (diff_base(&dir)?, snapshot_tree(&dir)?),
+        DiffRange::Checkpoint(id) => (checkpoint::resolve(&dir, id)?.id, snapshot_tree(&dir)?),
+        DiffRange::Checkpoints(from, to) => (
+            checkpoint::resolve(&dir, from)?.id,
+            checkpoint::resolve(&dir, to)?.id,
+        ),
+        DiffRange::BranchBase(base) => {
+            if base.is_empty() || base.starts_with('-') {
+                return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));
+            }
+            let merge_base = Git::new(&dir, ["merge-base", "HEAD", base]).run()?.text();
+            (merge_base, snapshot_tree(&dir)?)
+        }
+        DiffRange::Commit(id) => {
+            if id.len() < 4 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(Error::InvalidInput(format!("invalid commit: {id:?}")));
+            }
+            let parent = Git::new(&dir, ["rev-parse", "--verify", "--quiet"])
+                .arg(format!("{id}^1"))
+                .allow_exit(1)
+                .run()?;
+            let parent = if parent.code == 0 {
+                parent.text()
+            } else {
+                empty_tree(&dir)?
+            };
+            (parent, id.to_string())
+        }
+    };
+    Ok(diff_command(&dir, &from, &to, None, ignore_whitespace)
+        .run()?
+        .raw_text())
+}
+
 /// Unified patch for every change of the work tree against `HEAD`, with rename detection.
 pub fn diff_all(worktree: &Path) -> Result<String> {
-    let dir = absolute(worktree)?;
-    let base = diff_base(&dir)?;
-    let tree = snapshot_tree(&dir)?;
-    patch_between(&dir, &base, &tree, None)
+    diff_range(worktree, DiffRange::Uncommitted, false)
 }
 
 /// Unified patch between two refs (`git diff from_ref to_ref`), with rename detection.
@@ -216,11 +282,21 @@ pub fn diff_between(worktree: &Path, from_ref: &str, to_ref: &str) -> Result<Str
         }
     }
     let dir = absolute(worktree)?;
-    patch_between(&dir, from_ref, to_ref, None)
+    patch_between(&dir, from_ref, to_ref)
 }
 
-/// Runs a deterministic `git diff <a> <b> [-- path]` between two tree-ish values.
-pub(crate) fn patch_between(dir: &Path, a: &str, b: &str, path: Option<&str>) -> Result<String> {
+/// Runs a deterministic `git diff <a> <b>` between two tree-ish values.
+pub(crate) fn patch_between(dir: &Path, a: &str, b: &str) -> Result<String> {
+    Ok(diff_command(dir, a, b, None, false).run()?.raw_text())
+}
+
+fn diff_command<'a>(
+    dir: &'a Path,
+    a: &str,
+    b: &str,
+    path: Option<&str>,
+    ignore_whitespace: bool,
+) -> Git<'a> {
     let mut git = Git::new(
         dir,
         [
@@ -233,15 +309,16 @@ pub(crate) fn patch_between(dir: &Path, a: &str, b: &str, path: Option<&str>) ->
             "--inter-hunk-context=0",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            a,
-            b,
-            "--",
         ],
     );
+    if ignore_whitespace {
+        git = git.arg("--ignore-all-space");
+    }
+    git = git.arg(a).arg(b).arg("--");
     if let Some(p) = path {
         git = git.arg(p);
     }
-    Ok(git.run()?.raw_text())
+    git
 }
 
 struct NameStatus {
@@ -358,13 +435,7 @@ pub fn branch_base(worktree: &Path) -> Result<Option<String>> {
 /// [`Error::InvalidInput`] when `base` is empty or starts with `-`; a git error when the two
 /// have no common history.
 pub fn diff_since_branch_base(worktree: &Path, base: &str) -> Result<String> {
-    if base.is_empty() || base.starts_with('-') {
-        return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));
-    }
-    let dir = absolute(worktree)?;
-    let merge_base = Git::new(&dir, ["merge-base", "HEAD", base]).run()?.text();
-    let tree = snapshot_tree(&dir)?;
-    patch_between(&dir, &merge_base, &tree, None)
+    diff_range(worktree, DiffRange::BranchBase(base), false)
 }
 
 #[cfg(test)]

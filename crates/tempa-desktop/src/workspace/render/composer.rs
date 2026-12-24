@@ -7,12 +7,14 @@ use gpui_kit::component::spinner::Spinner;
 impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let controls = Controls::new(
+        let mut controls = Controls::new(
             self.preparing_open(),
             open.running.is_some(),
             self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
+        // Comments alone are a message.
+        controls.has_draft |= !self.review_comments.read(cx).is_empty();
         let busy = controls.primary != Primary::Send;
         let hint = controls.hint(
             !self.attached_files.is_empty(),
@@ -109,6 +111,10 @@ impl Workspace {
             .children(
                 self.render_reply_draft(cx)
                     .map(|reply| div().px_3().pt_3().child(reply)),
+            )
+            .children(
+                self.render_comment_chips(cx)
+                    .map(|chips| div().px_3().pt_3().child(chips)),
             )
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(div().px_3().pt_3().child(panel))

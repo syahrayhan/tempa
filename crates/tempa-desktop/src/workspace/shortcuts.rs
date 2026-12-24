@@ -326,6 +326,7 @@ impl Workspace {
         self.settings.follow_system_appearance = mode.is_none();
         let dark = mode.unwrap_or_else(|| system_is_dark(window));
         self.show_mode(dark, window, cx);
+        self.save_appearance(cx);
     }
 
     pub(super) fn set_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,20 +341,23 @@ impl Workspace {
     /// Writes only the appearance, over the settings as they are on disk, and
     /// tells an open Settings page.
     pub(super) fn save_appearance(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.store_appearance(cx) {
+            self.fail("Couldn't save the appearance", error);
+        }
+    }
+
+    fn store_appearance(&self, cx: &mut Context<Self>) -> tempa_engine::Result<AppSettings> {
         if let Some((view, _)) = &self.settings_view {
             let settings = self.settings.clone();
             view.update(cx, |view, cx| view.sync_appearance(&settings, cx));
         }
-        let saved = self.engine.update_settings(|settings| {
+        self.engine.update_settings(|settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
             settings.theme_light = self.settings.theme_light.clone();
             settings.theme_dark = self.settings.theme_dark.clone();
             settings.dark_mode = self.settings.dark_mode;
             settings.follow_system_appearance = self.settings.follow_system_appearance;
-        });
-        if let Err(error) = saved {
-            self.fail("Couldn't save the appearance", error);
-        }
+        })
     }
 
     pub(super) fn cycle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,12 +374,12 @@ impl Workspace {
             .into(),
         );
         self.show_mode(dark, window, cx);
+        self.save_appearance(cx);
     }
 
     fn show_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.dark_mode = dark;
         theme::set_mode(mode_of(dark), Some(window), cx);
-        self.save_appearance(cx);
         cx.notify();
     }
 
@@ -385,6 +389,11 @@ impl Workspace {
         // Not the mode on screen: a theme preview can show the other one.
         if self.settings.follow_system_appearance && dark != self.settings.dark_mode {
             self.show_mode(dark, window, cx);
+            // The system changed it, not the user: a failure must not replace
+            // a notice such as the one about unreadable settings.
+            if let Err(error) = self.store_appearance(cx) {
+                log::warn!("saving the appearance: {error}");
+            }
         }
     }
 

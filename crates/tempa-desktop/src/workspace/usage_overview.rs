@@ -1110,7 +1110,7 @@ mod tests {
                 // Another folder for the agent is another sign-in; other
                 // settings are not.
                 let mut settings = this.settings.clone();
-                settings.wrap_code = !settings.wrap_code;
+                settings.word_wrap = !settings.word_wrap;
                 this.apply_settings(settings.clone(), cx);
                 assert!(this.usage_overview.readings.contains_key(&key));
                 let folder = tempa_engine::EnvVar {
@@ -1131,7 +1131,7 @@ mod tests {
         // A sign-in from onboarding reaches the limits too.
         cx.update_window(window.into(), |_, w, app| {
             workspace.update(app, |this, cx| {
-                assert_eq!(this.usage_overview.reads, 5);
+                assert_eq!(this.usage_overview.reads, 6);
                 assert!(this.usage_overview.readings.contains_key(&key));
                 this.open_onboarding(w, cx);
                 let onboarding = this.onboarding.as_ref().unwrap().0.clone();

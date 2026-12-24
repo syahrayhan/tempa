@@ -21,7 +21,7 @@ use gpui_kit::{
     Window, WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
-    AppSettings, CustomTheme, DiffLayout, Engine, ThemeColors, default_theme_colors,
+    AppSettings, CustomTheme, DiffColors, DiffLayout, Engine, ThemeColors, default_theme_colors,
     normalize_color, parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name,
     update_theme_color, vivid_theme_colors,
 };
@@ -1542,12 +1542,63 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.default_diff_layout = v),
             cx,
         );
+        let diff_colors = self.segmented(
+            "diff-colors",
+            &[
+                ("Red & green", DiffColors::RedGreen),
+                ("Blue & orange", DiffColors::BlueOrange),
+            ],
+            self.settings.diff_colors,
+            |this, v, _, cx| {
+                this.set(cx, |s| s.diff_colors = v);
+                theme::apply_diff_colors(v, cx);
+            },
+            cx,
+        );
+        let hide_whitespace = self.toggle(
+            "diff-whitespace",
+            "Hide whitespace changes",
+            self.settings.diff_ignore_whitespace,
+            |s, v| s.diff_ignore_whitespace = v,
+            cx,
+        );
+        let file_state = self.segmented(
+            "diff-file-state",
+            &[("Collapsed", true), ("Expanded", false)],
+            self.settings.diff_files_collapsed,
+            |this, v, _, cx| this.set(cx, |s| s.diff_files_collapsed = v),
+            cx,
+        );
+        let git_actions = self.toggle(
+            "show-git-actions",
+            "Git actions",
+            self.settings.show_git_actions,
+            |s, v| s.show_git_actions = v,
+            cx,
+        );
+        let open_changes = self.toggle(
+            "open-changes-proactively",
+            "Open the changes panel proactively",
+            self.settings.open_changes_proactively,
+            |s, v| s.open_changes_proactively = v,
+            cx,
+        );
         let mut type_rows = self.render_font_rows(&look, cx);
         type_rows.extend([
             setting_row(&look, "Interface font size (px)", None, ui_size),
             setting_row(&look, "Monospace font size (px)", None, mono_size),
             setting_row(&look, "Chat column width (px)", None, chat_width),
             setting_row(&look, "Default diff layout", None, diff),
+            setting_row(&look, "Diff colors", None, diff_colors),
+            setting_row(&look, "Hide whitespace changes", None, hide_whitespace),
+            setting_row(&look, "Default diff file state", None, file_state),
+            setting_row(&look, "Git actions", None, git_actions),
+            setting_row(
+                &look,
+                "Open the changes panel proactively",
+                None,
+                open_changes,
+            ),
         ]);
         let section_type =
             section_with_action(&look, Group::Type.title(), None, card(&look, type_rows));

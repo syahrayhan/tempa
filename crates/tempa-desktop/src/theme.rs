@@ -521,6 +521,37 @@ pub fn parse_hex_color(input: &str) -> Option<Rgba> {
     u32::from_str_radix(hex, 16).ok().map(rgb)
 }
 
+/// Additions blue and deletions orange instead of green and red.
+static BLUE_ORANGE: AtomicBool = AtomicBool::new(false);
+
+/// Tailwind blue and orange, 600 on light and 400 on dark, as `(added, removed)`.
+fn blue_orange(dark: bool) -> (u32, u32) {
+    if dark {
+        (0x51a2ff, 0xff8904)
+    } else {
+        (0x155dfc, 0xf54900)
+    }
+}
+
+/// Switches the colours of additions and deletions, in diffs and change counts.
+pub fn apply_diff_colors(colors: tempa_engine::DiffColors, cx: &mut App) {
+    store_diff_colors(colors);
+    // `set_mode` restores the theme's own green and red before they are replaced or kept.
+    let mode = if cx.theme().is_dark() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    set_mode(mode, None, cx);
+}
+
+fn store_diff_colors(colors: tempa_engine::DiffColors) {
+    BLUE_ORANGE.store(
+        colors == tempa_engine::DiffColors::BlueOrange,
+        Ordering::Relaxed,
+    );
+}
+
 /// The Tempa logo, decoded once.
 pub fn logo_image() -> Arc<Image> {
     static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
@@ -1135,6 +1166,7 @@ pub fn apply_settings(
     };
     set_looks([of(false), of(true)]);
     apply_fonts(settings, cx);
+    store_diff_colors(settings.diff_colors);
     set_mode(mode, window, cx);
 }
 
@@ -1197,6 +1229,12 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.primary_hover = solid(s.primary_hover);
     colors.primary_foreground = solid(s.primary_foreground);
     colors.danger = solid(s.error_text);
+    if BLUE_ORANGE.load(Ordering::Relaxed) {
+        // The diff viewer and editor read these two for added and removed lines.
+        let (added, removed) = blue_orange(s.dark);
+        colors.success = solid(added);
+        colors.danger = solid(removed);
+    }
     theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.radius = px(8.);
@@ -1260,7 +1298,15 @@ pub fn swatches(preset: ThemePreset) -> [Hsla; 3] {
 /// The palette for the theme in use in the app's current mode.
 pub fn palette(cx: &App) -> Palette {
     let dark = cx.theme().is_dark();
-    palette_of(&current_look(dark).scheme)
+    let mut palette = palette_of(&current_look(dark).scheme);
+    if BLUE_ORANGE.load(Ordering::Relaxed) {
+        let (added, removed) = blue_orange(dark);
+        let alpha = if dark { 0x21 } else { 0x1a };
+        palette.added = solid(added);
+        palette.added_surface = hsla(rgba((added << 8) | alpha));
+        palette.removed = solid(removed);
+    }
+    palette
 }
 
 #[cfg(test)]
