@@ -23,6 +23,18 @@ impl FileTab {
     }
 }
 
+/// Renames `path` when it is `from` or lies below it.
+pub(super) fn moved(path: &mut PathBuf, from: &str, to: &str) {
+    let Ok(rest) = path.strip_prefix(from) else {
+        return;
+    };
+    *path = if rest.as_os_str().is_empty() {
+        PathBuf::from(to)
+    } else {
+        std::path::Path::new(to).join(rest)
+    };
+}
+
 impl Tabs {
     /// The tab that shows `path` from now on: its own, the preview tab, or a new one.
     /// `unsaved` says a file has text that is not on disk; its tab is never replaced.
@@ -331,5 +343,72 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.read(composer).contains(" too"), "{}", cx.read(composer));
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "old");
+    }
+
+    #[gpui_kit::test]
+    fn a_rename_moves_the_tab_and_a_new_file_gets_its_own(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "old").unwrap();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let tabs = |app: &App| {
+            let tabs = owner.read(app).shown_tabs().unwrap();
+            let mut files: Vec<_> = tabs.files.values().map(FileTab::rel).collect();
+            files.sort();
+            files
+        };
+        let explorer = |app: &App| owner.read(app).file_explorer.as_ref().unwrap().0.clone();
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+        });
+        step(&|window, app| window.click("file-row-a.txt", app));
+        step(&|_, _| {});
+        step(&|window, app| {
+            explorer(app).update(app, |files, cx| {
+                files.rename_as_typed("a.txt", "b.txt", window, cx)
+            });
+        });
+        step(&|_, _| {});
+        step(&|window, app| {
+            assert_eq!(tabs(app), ["b.txt"]);
+            let tab = owner.read(app).surface().unwrap();
+            window.click(format!("panel-tab-{}", tab.id()), app);
+        });
+        step(&|_, _| {});
+        step(&|window, app| window.input("typed ", app));
+        step(&|window, app| {
+            assert!(window.try_find("panel-tab-unsaved").is_some());
+            assert!(!owner.read(app).shown_tabs().unwrap().files[&0].preview);
+            explorer(app).update(app, |files, cx| {
+                files.new_file_as_typed("new.txt", window, cx)
+            });
+        });
+        step(&|_, _| {});
+        step(&|_, app| {
+            assert_eq!(tabs(app), ["b.txt", "new.txt"]);
+            let view = owner.read(app);
+            let Some(Surface::File(id)) = view.surface() else {
+                panic!("the new file's tab is on show");
+            };
+            assert_eq!(view.file_tab(id).unwrap().rel(), "new.txt");
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "typed old"
+        );
     }
 }

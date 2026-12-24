@@ -51,6 +51,12 @@ pub enum FileExplorerEvent {
     Open { rel: String, kept: bool },
     /// The text of this file was edited or saved.
     Edited(String),
+    /// A file or folder of this root got another name.
+    Renamed {
+        root: PathBuf,
+        from: String,
+        to: String,
+    },
     /// Open this file in the preview browser.
     OpenInBrowser(PathBuf),
     /// The user changed how files are shown.
@@ -780,6 +786,7 @@ impl FileExplorerView {
             return;
         }
         let input = self.new_file_input.read(cx).value().to_string();
+        let mut renamed = None;
         let result = match self.input_mode.clone() {
             InputMode::Create(kind) => {
                 create_entry(&self.root, kind, &input).map(|rel| (rel, kind == CreateKind::Folder))
@@ -787,9 +794,11 @@ impl FileExplorerView {
             InputMode::Rename(from) if self.protected_edit(&from, cx) => {
                 Err("Save or discard your edits before renaming.".into())
             }
-            InputMode::Rename(from) => {
-                rename_entry(&self.root, &from, &input).map(|rel| (rel, false))
-            }
+            InputMode::Rename(from) => rename_entry(&self.root, &from, &input).map(|rel| {
+                let is_dir = self.root.join(&rel).is_dir();
+                renamed = Some(from);
+                (rel, is_dir)
+            }),
         };
         match result {
             Ok((rel, is_dir)) => {
@@ -809,14 +818,73 @@ impl FileExplorerView {
                     dir = join_rel(&dir, part);
                     self.expanded.insert(dir.clone());
                 }
-                self.reload(cx);
-                if !is_dir {
-                    self.select_file(&rel, window, cx);
+                match renamed {
+                    Some(from) => self.follow_rename(from, rel, window, cx),
+                    // Its own tab: the one on show belongs to another file.
+                    None if !is_dir => self.pick_file(&rel, true, window, cx),
+                    None => {}
                 }
+                self.reload(cx);
             }
             Err(error) => self.new_file_error = Some(error),
         }
         cx.notify();
+    }
+
+    /// Takes the open folders and the file on show to their new name, and has the owner
+    /// move the tabs.
+    fn follow_rename(
+        &mut self,
+        from: String,
+        to: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = |path: &str| {
+            let rest = path.strip_prefix(&from)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+        };
+        let open: Vec<String> = self.expanded.iter().filter_map(|dir| moved(dir)).collect();
+        self.expanded.retain(|dir| moved(dir).is_none());
+        self.expanded.extend(open);
+        if let Some(path) = self.selected.as_deref().and_then(moved) {
+            self.select_file(&path, window, cx);
+        }
+        cx.emit(FileExplorerEvent::Renamed {
+            root: self.root.clone(),
+            from,
+            to,
+        });
+    }
+
+    /// Renames as the box under the subheader does.
+    #[cfg(test)]
+    pub(crate) fn rename_as_typed(
+        &mut self,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_input(InputMode::Rename(from.into()), window, cx);
+        self.new_file_input
+            .update(cx, |state, cx| state.set_value(to.to_string(), window, cx));
+        self.submit_input(window, cx);
+    }
+
+    /// Creates a file as the box under the subheader does.
+    #[cfg(test)]
+    pub(crate) fn new_file_as_typed(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_input(InputMode::Create(CreateKind::File), window, cx);
+        self.new_file_input.update(cx, |state, cx| {
+            state.set_value(path.to_string(), window, cx)
+        });
+        self.submit_input(window, cx);
     }
 
     /// Asks before deleting a file.

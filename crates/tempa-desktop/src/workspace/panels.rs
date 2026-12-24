@@ -451,6 +451,9 @@ impl Workspace {
                         this.open_file_tab(std::path::Path::new(rel), *kept, window, cx)
                     }
                     FileExplorerEvent::Edited(rel) => this.keep_edited_tab(rel),
+                    FileExplorerEvent::Renamed { root, from, to } => {
+                        this.rename_file_tabs(root, from, to, window, cx)
+                    }
                     FileExplorerEvent::MentionFile(path) => {
                         this.mention_file(path, window, cx);
                         this.uncover_chat(window, cx);

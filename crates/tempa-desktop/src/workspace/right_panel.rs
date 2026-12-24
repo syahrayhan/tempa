@@ -353,6 +353,47 @@ impl Workspace {
         }
     }
 
+    /// Moves the file tabs of `from`, or of files below it, to `to`: in every chat that
+    /// works in `root`, and among the closed tabs.
+    pub(super) fn rename_file_tabs(
+        &mut self,
+        root: &std::path::Path,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (open, engine) = (&self.open, &self.engine);
+        let in_root = |thread: &ThreadId| match open {
+            Some(open) if open.thread.id == *thread => open.workdir == root,
+            _ => engine.workdir_of(thread).is_ok_and(|dir| dir == root),
+        };
+        let chats: Vec<ThreadId> = self
+            .right
+            .tabs
+            .keys()
+            .chain(self.keys.closed.iter().map(|(thread, ..)| thread))
+            .filter(|thread| in_root(thread))
+            .cloned()
+            .collect();
+        for thread in &chats {
+            if let Some(tabs) = self.right.tabs.get_mut(thread) {
+                for tab in tabs.files.values_mut() {
+                    file_tabs::moved(&mut tab.path, from, to);
+                }
+            }
+        }
+        for (thread, _, file) in &mut self.keys.closed {
+            if let Some(file) = file
+                && chats.contains(thread)
+            {
+                file_tabs::moved(file, from, to);
+            }
+        }
+        self.ensure_surface(window, cx);
+        cx.notify();
+    }
+
     /// Makes the view behind the surface on screen, if it isn't there yet.
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
