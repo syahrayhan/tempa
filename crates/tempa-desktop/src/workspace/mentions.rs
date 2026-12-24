@@ -100,6 +100,8 @@ pub(super) fn list_project_files(workdir: &std::path::Path) -> Vec<String> {
                 .map(|(slash, _)| file[..=slash].into())
         })
         .collect();
+    // Git lists a checkout nested in this one as a folder already.
+    files.retain(|file| !folders.contains(file));
     files.extend(folders);
     files
 }
@@ -255,6 +257,12 @@ mod tests {
             list_project_files(root),
             [".gitignore", "src/ui/lib.rs", "src/", "src/ui/"]
         );
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("a.txt"), "x").unwrap();
+        git(&["init", "-q", "nested"]);
+        let listed = list_project_files(root);
+        assert_eq!(listed.iter().filter(|path| *path == "nested/").count(), 1);
         assert!(list_project_files(&root.join("missing")).is_empty());
     }
 
