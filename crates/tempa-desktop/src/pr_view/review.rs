@@ -1,9 +1,14 @@
 //! The review that goes with the line comments, and replies to conversations.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex,
-    input::Textarea, tab::TabBar, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    h_flex,
+    input::Textarea,
+    tab::TabBar,
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
@@ -116,7 +121,6 @@ impl PrView {
         let checking = check == Some(Check::Running);
         let submitting = state.sending == Some(Sending::Review);
         let interrupted = state.interrupted();
-        let save_error = state.save_error.clone();
         let enough = can_submit(verdict, &input.read(cx).value(), comments);
         let busy = self.busy(cx);
         let muted = cx.theme().muted_foreground;
@@ -188,11 +192,24 @@ impl PrView {
                 this.child(note("Summarize your review or add line comments.".into()))
             })
             .children(self.interrupted_note(number, "pr-sent-form", cx))
-            .when_some(save_error, |this, error| {
-                this.child(div().text_xs().text_color(cx.theme().danger).child(error))
-            })
+            .children(self.save_note(number, "review", cx))
             .child(h_flex().justify_end().child(submit))
             .into_any_element()
+    }
+
+    /// Why what is typed on pull request `number` is not being saved, shown beside each box.
+    pub(super) fn save_note(&self, number: u64, at: &str, cx: &App) -> Option<AnyElement> {
+        let (shared, _) = self.shared.get(&number)?;
+        let error = shared.read(cx).save_error.clone()?;
+        Some(
+            div()
+                .id(SharedString::from(format!("pr-save-error-{at}")))
+                .test_support()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error)
+                .into_any_element(),
+        )
     }
 
     /// The line comments that stay behind, with what can still be done with each.
@@ -347,20 +364,67 @@ impl PrView {
                 .accessibility_label("Discard pending line comments")
                 .tooltip("Discard pending line comments")
                 .disabled(state.sending.is_some())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.reading.settling {
-                        return;
-                    }
-                    if let Some((shared, _)) = this.shared.get(&number) {
-                        shared.update(cx, |shared, cx| {
-                            let ids: Vec<u64> =
-                                shared.drafts.comments.iter().map(|c| c.id).collect();
-                            shared.remove_comments(&ids, cx);
-                        });
-                    }
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.ask_to_discard(number, false, window, cx)
                 }))
                 .into_any_element(),
         )
+    }
+
+    /// Asks before every pending line comment goes, and with a review that was cut off
+    /// (`sent_off`) its summary too.
+    fn ask_to_discard(
+        &mut self,
+        number: u64,
+        sent_off: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading.settling {
+            return;
+        }
+        let Some((shared, _)) = self.shared.get(&number) else {
+            return;
+        };
+        // The drafts are this pull request's own, whatever is shown when "Discard" is pressed.
+        let shared = shared.downgrade();
+        let count = self.shared[&number].0.read(cx).drafts.comments.len();
+        let comments = match count {
+            1 => "1 line comment".to_string(),
+            n => format!("{n} line comments"),
+        };
+        let (title, description) = if sent_off {
+            (
+                "Discard this review?",
+                format!("Its summary and {comments} are deleted. This cannot be undone."),
+            )
+        } else {
+            (
+                "Discard pending line comments?",
+                format!("{comments} will be deleted. This cannot be undone."),
+            )
+        };
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let shared = shared.clone();
+            alert
+                .title(title)
+                .description(description.clone())
+                .confirm()
+                .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = shared.update(cx, |shared, cx| {
+                        if sent_off {
+                            shared.decide_interrupted(true, cx);
+                        } else if shared.sending != Some(Sending::Review) {
+                            shared.drafts.comments.clear();
+                            shared.save(cx);
+                            cx.notify();
+                        }
+                    });
+                    true
+                })
+        });
     }
 
     /// A press of "Submit review" or Cmd/Ctrl+Enter. Approving takes a second one.
@@ -472,18 +536,32 @@ impl PrView {
                     cx.notify();
                     return;
                 }
-                this.status = Some(match review_failure(&result, count) {
-                    Some(text) => (Some(number), true, text.into()),
-                    None => {
-                        this.reading.composer_open = false;
-                        (Some(number), false, SharedString::from("Review submitted"))
-                    }
-                });
-                this.sent(number, cx);
+                this.review_done(number, &result, count, cx);
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Says how the review of pull request `number` with `count` line comments ended. Another
+    /// one may be on screen by now, and its composer stays as it is.
+    pub(super) fn review_done(
+        &mut self,
+        number: u64,
+        result: &ReviewResult,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = Some(match review_failure(result, count) {
+            Some(text) => (Some(number), true, text.into()),
+            None => {
+                if self.shown_number() == Some(number) {
+                    self.reading.composer_open = false;
+                }
+                (Some(number), false, SharedString::from("Review submitted"))
+            }
+        });
+        self.sent(number, cx);
     }
 
     /// Asks what to do with a review that may have been submitted already.
@@ -521,23 +599,26 @@ impl PrView {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(decide(false, "Send again").on_click(cx.listener(
-                            move |this, _, _, cx| this.decide_interrupted(number, false, cx),
-                        )))
+                        .child(decide(false, "Send again").on_click(
+                            cx.listener(move |this, _, _, cx| this.send_again(number, cx)),
+                        ))
                         .child(decide(true, "Discard").on_click(cx.listener(
-                            move |this, _, _, cx| this.decide_interrupted(number, true, cx),
+                            move |this, _, window, cx| {
+                                this.ask_to_discard(number, true, window, cx)
+                            },
                         ))),
                 )
                 .into_any_element(),
         )
     }
 
-    fn decide_interrupted(&mut self, number: u64, discard: bool, cx: &mut Context<Self>) {
+    /// Lets the cut-off review be submitted again.
+    fn send_again(&mut self, number: u64, cx: &mut Context<Self>) {
         if self.reading.settling {
             return;
         }
         if let Some((shared, _)) = self.shared.get(&number) {
-            shared.update(cx, |shared, cx| shared.decide_interrupted(discard, cx));
+            shared.update(cx, |shared, cx| shared.decide_interrupted(false, cx));
         }
         cx.notify();
     }
@@ -661,6 +742,7 @@ impl PrView {
         let empty = input.read(cx).value().trim().is_empty();
         let busy = self.busy(cx);
         let (cancel, send) = (id.clone(), id.clone());
+        let unsaved = self.save_note(number, thread, cx);
         Some(
             v_flex()
                 .gap_1p5()
@@ -672,6 +754,7 @@ impl PrView {
                 .when_some(error, |this, error| {
                     this.child(div().text_xs().text_color(cx.theme().danger).child(error))
                 })
+                .children(unsaved)
                 .child(
                     h_flex()
                         .gap_2()

@@ -269,6 +269,7 @@ impl PrView {
             }
             _ => None,
         };
+        let unsaved = self.save_note(number, "comment", cx);
         v_flex()
             .gap_2()
             // Locked while posting because success clears the draft.
@@ -276,6 +277,7 @@ impl PrView {
             .when_some(error, |this, error| {
                 this.child(div().text_xs().text_color(cx.theme().danger).child(error))
             })
+            .children(unsaved)
             .child(
                 h_flex()
                     .gap_2()

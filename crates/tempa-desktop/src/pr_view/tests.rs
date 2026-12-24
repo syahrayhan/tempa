@@ -902,7 +902,8 @@ fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
         window.render_frame(app);
         assert!(window.try_find("pr-finish-review").is_some());
         assert!(window.try_find("pr-approve").is_none());
-        assert!(view.read(app).has_typed_text(app));
+        // Not on disk yet.
+        assert!(view.read(app).has_unsaved_text(app));
 
         let other = detail(NUMBER + 1, "c");
         deliver(&view, loaded(Load::Ready(other), None), app);
@@ -1243,7 +1244,13 @@ fn a_review_cut_off_by_a_quit_waits_for_a_decision(cx: &mut TestAppContext) {
         }
         window.render_frame(app);
         window.click("pr-sent-true", app);
-        assert!(!shared.read(app).has_text());
+        // Dropping it asks first.
+        assert!(shared.read(app).has_text());
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("ok", app);
     });
     cx.run_until_parked();
     assert_eq!(engine.pr_drafts(&key).unwrap(), PrDrafts::default());
@@ -1275,5 +1282,107 @@ fn a_toggle_pressed_while_the_diff_loads_is_kept(cx: &mut TestAppContext) {
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         assert_eq!(view.code.diff.read(cx).files().len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn discarding_every_line_comment_asks_first(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.add_comment(line_comment(1), "a", cx).unwrap();
+        });
+        view.update(app, |view, cx| {
+            view.reading.composer_open = true;
+            view.reading.review_mode = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+        window.click("pr-review-discard", app);
+        assert_eq!(shared_of(&view, app).read(app).drafts.comments.len(), 1);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("ok", app);
+    });
+    cx.run_until_parked();
+    cx.update(|app| assert!(shared_of(&view, app).read(app).drafts.comments.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_review_that_ends_late_leaves_the_next_composer_open(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER + 1, "c")), None),
+            app,
+        );
+        view.update(app, |view, cx| {
+            view.reading.composer_open = true;
+            view.review_done(NUMBER, &tempa_git::ReviewResult::default(), 0, cx);
+            assert!(view.reading.composer_open);
+        });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.reading.composer_open = true;
+            view.review_done(NUMBER, &tempa_git::ReviewResult::default(), 0, cx);
+            assert!(!view.reading.composer_open);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn closing_only_warns_about_text_that_is_not_saved(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.drafts.comment = "Looks good".to_string();
+            shared.save(cx);
+        });
+        // Not on disk yet.
+        assert!(view.read(app).has_unsaved_text(app));
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        assert!(!view.read(app).has_unsaved_text(app));
+        // A line comment box is not saved before it is added.
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
+        });
+        assert!(view.read(app).has_unsaved_text(app));
+    });
+}
+
+#[gpui_kit::test]
+fn every_box_says_when_its_text_is_not_saved(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.save_error = Some("This draft could not be saved.".into());
+            cx.notify();
+        });
+        composer_input(&view, false, "", window, app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-save-error-comment").is_some());
+        view.update(app, |view, cx| {
+            view.reading.composer_open = false;
+            show_diff(view, false, cx);
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 1);
+            view.open_line_box(range, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("pr-save-error-line").is_some());
     });
 }

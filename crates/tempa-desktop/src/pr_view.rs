@@ -500,15 +500,18 @@ impl PrView {
             || !self.body_input.read(cx).value().is_empty()
     }
 
-    /// Whether something the user typed has not reached the host.
-    pub(crate) fn has_typed_text(&self, cx: &App) -> bool {
+    /// Whether something the user typed would be lost with the window. Saved drafts stay.
+    pub(crate) fn has_unsaved_text(&self, cx: &App) -> bool {
         let typed = |input: &Entity<TextareaState>| !input.read(cx).value().trim().is_empty();
-        self.composers.values().any(typed)
+        // A comment box of a pull request that was read is one of its saved drafts.
+        self.composers
+            .iter()
+            .any(|(number, input)| !self.shared.contains_key(number) && typed(input))
             || self.line_boxes.values().any(|open| typed(&open.input))
             || self
                 .shared
                 .values()
-                .any(|(shared, _)| shared.read(cx).has_text())
+                .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
             || !self.title_input.read(cx).value().trim().is_empty()
             || self

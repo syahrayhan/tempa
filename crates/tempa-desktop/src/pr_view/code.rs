@@ -598,6 +598,7 @@ impl PrView {
             .font_family(cx.theme().font_family.clone())
             .child(div().text_xs().text_color(muted).child(note))
             .child(Textarea::new(&input).aria_label("Comment on these lines"))
+            .children(self.save_note(number, "line", cx))
             .child(
                 h_flex()
                     .gap_2()

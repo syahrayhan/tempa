@@ -63,6 +63,8 @@ pub(super) struct Shared {
     /// Files marked viewed, with how their diff read then.
     pub viewed: HashMap<String, u64>,
     save: Task<()>,
+    /// Writes asked for that have not landed.
+    writing: usize,
 }
 
 impl EventEmitter<Submit> for Shared {}
@@ -117,6 +119,7 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
         owner: None,
         viewed: HashMap::new(),
         save: Task::ready(()),
+        writing: 0,
     });
     cx.default_global::<Registry>()
         .0
@@ -203,6 +206,12 @@ impl Shared {
             || self.drafts.replies.values().any(typed)
     }
 
+    /// Whether something typed here would be gone after a quit.
+    pub(super) fn has_unsaved_text(&self) -> bool {
+        let lost = self.unreadable || self.save_error.is_some() || self.writing > 0;
+        lost && self.has_text()
+    }
+
     /// What is typed in the box for `field`.
     pub(super) fn typed(&self, field: &Field) -> String {
         self.text(field).trim().to_string()
@@ -229,12 +238,14 @@ impl Shared {
         }
         let (engine, key, drafts) = (self.engine.clone(), self.key.clone(), self.drafts.clone());
         let before = std::mem::replace(&mut self.save, Task::ready(()));
+        self.writing += 1;
         self.save = cx.spawn(async move |this, cx| {
             before.await;
             let written = cx
                 .background_spawn(async move { engine.save_pr_drafts(&key, &drafts) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.writing -= 1;
                 let error = written.err().map(|error| {
                     log::warn!("could not keep the draft: {error}");
                     SharedString::from("This draft could not be saved.")

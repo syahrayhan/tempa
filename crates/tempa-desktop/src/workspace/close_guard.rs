@@ -48,7 +48,7 @@ impl Workspace {
         let pr_text = self
             .pull_requests
             .iter()
-            .any(|(_, view)| view.read(cx).has_typed_text(cx));
+            .any(|(_, view)| view.read(cx).has_unsaved_text(cx));
         // Elsewhere than macOS, closing the last window quits (see `main.rs`).
         let quits = !cfg!(target_os = "macos");
         let Some(why) = close_warning(running, typed, pr_text, quits) else {
