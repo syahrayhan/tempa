@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
 - The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.

@@ -320,13 +320,17 @@ impl Workspace {
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
-            .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                if typing(this, cx) && this.move_suggestion(true, cx) {
+            .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
+                if typing(this, cx)
+                    && (this.move_suggestion(true, cx) || this.recall_prompt(true, window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                if typing(this, cx) && this.move_suggestion(false, cx) {
+            .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                if typing(this, cx)
+                    && (this.move_suggestion(false, cx) || this.recall_prompt(false, window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))

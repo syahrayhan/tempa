@@ -508,6 +508,8 @@ pub struct Workspace {
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
+    /// The sent message the up arrow brought back into the composer.
+    recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
     /// Chats whose last turn Tempa's closing cut off, until it is continued
@@ -601,6 +603,7 @@ mod open_in;
 mod panels;
 mod plan;
 mod project_defaults;
+mod prompt_history;
 mod queue;
 mod references;
 mod render;
@@ -947,6 +950,7 @@ impl Workspace {
             mention_files: None,
             mention_loading: None,
             suggestion_menu: Default::default(),
+            recalled_prompt: None,
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
