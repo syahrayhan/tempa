@@ -106,7 +106,7 @@ mod tests {
                 .filter(|entry| entry.meta.archived)
                 .map(|entry| entry.project.id.clone())
                 .collect();
-            assert_eq!(archived, [first.clone()]);
+            assert_eq!(archived, std::slice::from_ref(&first));
             assert_ne!(first, second);
         });
     }

@@ -64,7 +64,7 @@ fn split_scp(url: &str) -> Option<(&str, &str)> {
         return None;
     }
     // Brackets hold an IPv6 host, whose colons are not the separator.
-    let from = url.find(']').map_or(0, |ix| ix);
+    let from = url.find(']').unwrap_or(0);
     let colon = from + url[from..].find(':')?;
     let (host, path) = (&url[..colon], &url[colon + 1..]);
     (!host.is_empty() && !host.contains('/') && !path.is_empty()).then_some((host, path))
