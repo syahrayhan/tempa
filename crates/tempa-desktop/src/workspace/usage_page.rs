@@ -738,6 +738,18 @@ impl Workspace {
             .into_iter()
             .map(|label| format!("Some {label} history could not be read."))
             .collect();
+        warnings.extend(
+            data.sources
+                .iter()
+                .filter(|s| s.state == SourceState::Hidden)
+                .map(|s| {
+                    format!(
+                        "{} history on the terminal login is not counted: a sensitive variable \
+                         sets its folder.",
+                        s.provider.label()
+                    )
+                }),
+        );
         if malformed > 0 {
             warnings.push(format!(
                 "{malformed} malformed or inconsistent usage record(s) were skipped; usage may be \

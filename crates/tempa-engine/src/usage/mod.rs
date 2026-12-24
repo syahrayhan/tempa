@@ -293,23 +293,25 @@ impl Engine {
                 continue;
             }
             // A folder set for the agent in Settings is where its chats write.
-            // One marked sensitive is read from the Keychain, and only that row.
-            let mut folders = provider_env.get(provider.id()).cloned().unwrap_or_default();
-            folders.retain(|var| scan::FOLDER_VARS.contains(&var.name.as_str()));
-            let folders = self.load_provider_vars(provider.id(), &folders)?;
+            let rows = provider_env.get(provider.id()).map_or(&[][..], |v| v);
             let env = |key: &str| {
-                folders
-                    .iter()
-                    .find(|(name, _)| name == key)
-                    .map(|(_, value)| value.clone())
+                rows.iter()
+                    .find(|row| row.name == key && !row.sensitive)
+                    .map(|row| row.value.clone())
                     .or_else(|| std::env::var(key).ok())
             };
-            sources.push(scan::sources(
-                provider,
-                &home,
-                &env,
-                &self.data_dir().join("accounts").join(provider.id()),
-            ));
+            let folders = scan::folder_vars(provider);
+            sources.push(scan::Sources {
+                hidden: rows
+                    .iter()
+                    .any(|row| row.sensitive && folders.contains(&row.name.as_str())),
+                ..scan::sources(
+                    provider,
+                    &home,
+                    &env,
+                    &self.data_dir().join("accounts").join(provider.id()),
+                )
+            });
         }
         let cutoff = match settings.retention_days {
             0 => i64::MIN,
@@ -413,6 +415,7 @@ mod tests {
             provider: UsageProvider::Claude,
             roots: vec![dir.join("claude")],
             accounts: dir.join("accounts"),
+            hidden: false,
         }];
         scan::scan(
             &engine.data_dir().join(HISTORY_FILE),
@@ -477,6 +480,47 @@ mod tests {
         assert_eq!(records("other"), 0);
         // Nor is a login in a folder inside another's part of that one.
         assert_eq!(records(""), 0);
+    }
+
+    #[test]
+    fn a_folder_in_a_sensitive_variable_is_neither_read_nor_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        // Holds a file of the folder whose variable is sensitive from now on.
+        let engine = engine_with_history(dir.path());
+        assert!(keeps(&engine));
+        let account = engine.add_provider_account("claude-code", "Work").unwrap();
+        let project = engine
+            .provider_account_dir(&account)
+            .unwrap()
+            .join("projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("b.jsonl"),
+            r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","message":{"id":"account-id","model":"m","usage":{"output_tokens":1}}}"#,
+        )
+        .unwrap();
+        // No such entry exists: reading the value would fail the scan.
+        let row = crate::EnvVar {
+            name: "CLAUDE_CONFIG_DIR".into(),
+            sensitive: true,
+            ..Default::default()
+        };
+        engine
+            .update_settings(|settings| {
+                settings
+                    .provider_env
+                    .insert("claude-code".into(), vec![row]);
+                settings.usage.access.insert("claude-code".into(), true);
+                settings.usage.retention_days = 0;
+            })
+            .unwrap();
+        let scan = engine.scan_usage().unwrap();
+        assert_eq!(scan.records.len(), 1, "the account's own");
+        assert_eq!(scan.sources[0].state, SourceState::Hidden);
+        let history = std::fs::read_to_string(engine.data_dir().join(HISTORY_FILE)).unwrap();
+        assert!(history.contains("account-id"));
+        let folder = dir.path().join("claude");
+        assert!(!history.contains(folder.to_str().unwrap()));
     }
 
     #[test]

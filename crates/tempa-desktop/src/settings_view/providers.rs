@@ -2357,6 +2357,7 @@ mod tests {
         use gpui_kit::{base::Root, size};
         use std::{cell::Cell, rc::Rc};
 
+        cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let engine = tempa_engine::Engine::open(data.path()).unwrap();
         let account = engine.add_provider_account("antigravity", "Work").unwrap();

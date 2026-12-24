@@ -23,14 +23,15 @@ const GUARD: u64 = 64;
 /// Folders under one root, so a link into a huge tree cannot run away.
 const MAX_DIRS: usize = 100_000;
 
-/// The variables that say where an agent keeps its history.
-pub(super) const FOLDER_VARS: [&str; 5] = [
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "OPENCODE_DATA_DIR",
-    "XDG_DATA_HOME",
-    "ANTIGRAVITY_DATA_DIR",
-];
+/// The variables that say where `provider` keeps its history.
+pub(super) fn folder_vars(provider: UsageProvider) -> &'static [&'static str] {
+    match provider {
+        UsageProvider::Claude => &["CLAUDE_CONFIG_DIR"],
+        UsageProvider::Codex => &["CODEX_HOME"],
+        UsageProvider::OpenCode => &["OPENCODE_DATA_DIR", "XDG_DATA_HOME"],
+        UsageProvider::Antigravity => &["ANTIGRAVITY_DATA_DIR"],
+    }
+}
 
 /// Where one agent's histories may be.
 pub(super) struct Sources {
@@ -38,9 +39,18 @@ pub(super) struct Sources {
     pub roots: Vec<PathBuf>,
     /// Tempa's account folders. What a removed account's files held counts on.
     pub accounts: PathBuf,
+    /// The terminal login's folder is set by a sensitive variable. The history
+    /// is stored by path, so that folder is neither read nor kept, and `roots`
+    /// says where the login would be without the variable.
+    pub hidden: bool,
 }
 
 impl Sources {
+    /// Whether what is under `path` is read and counted.
+    fn counts(&self, path: &Path) -> bool {
+        !self.hidden || path.starts_with(&self.accounts)
+    }
+
     /// Whether the history file `path`, there or deleted, is of these logins.
     fn hold(&self, path: &Path) -> bool {
         path.starts_with(&self.accounts)
@@ -51,11 +61,7 @@ impl Sources {
                     UsageProvider::Claude => under("projects"),
                     UsageProvider::Codex => under("sessions") || under("archived_sessions"),
                     UsageProvider::OpenCode => directly || under("storage/message"),
-                    UsageProvider::Antigravity => {
-                        directly
-                            || under("conversations")
-                            || !root.join("conversations").is_dir() && path.starts_with(root)
-                    }
+                    UsageProvider::Antigravity => directly || under("conversations"),
                 }
             })
     }
@@ -133,6 +139,7 @@ pub(super) fn sources(
         provider,
         roots,
         accounts: accounts.into(),
+        hidden: false,
     }
 }
 
@@ -141,6 +148,8 @@ pub enum SourceState {
     Ok,
     /// Some of it could not be read.
     Partial,
+    /// Not read: a sensitive variable sets the folder. `path` is empty.
+    Hidden,
 }
 
 /// One folder that holds history.
@@ -359,6 +368,17 @@ fn read_transcript(
     Ok(entry)
 }
 
+/// The databases right in `dir`, by name without `.db`.
+fn databases(dir: &Path, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_str().and_then(|name| name.strip_suffix(".db"));
+        if name.is_some_and(wanted) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            out.push(entry.path());
+        }
+    }
+}
+
 /// The history files of one root, and how to read them.
 fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, Vec<PathBuf>) {
     let jsonl = |name: &str| name.ends_with(".jsonl") || name.ends_with(".jsonl.zst");
@@ -377,16 +397,11 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
             dirs.iter().any(|d| d.is_dir())
         }
         UsageProvider::OpenCode => {
-            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                let database = name.to_str().is_some_and(|name| {
-                    name.strip_suffix(".db")
-                        .is_some_and(|n| n == "opencode" || n.starts_with("opencode-"))
-                });
-                if database && entry.file_type().is_ok_and(|t| t.is_file()) {
-                    files.push(entry.path());
-                }
-            }
+            databases(
+                root,
+                &|name| name == "opencode" || name.starts_with("opencode-"),
+                &mut files,
+            );
             // `opencode.db` first: it wins over copies in the others.
             files.sort_by_key(|p| (!p.ends_with("opencode.db"), p.clone()));
             walk(
@@ -399,9 +414,12 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
         }
         UsageProvider::Antigravity => {
             let nested = root.join("conversations");
-            let dir = if nested.is_dir() { nested } else { root.into() };
-            walk(&dir, &|name| name.ends_with(".db"), &mut files, unread);
-            dir.is_dir()
+            if nested.is_dir() {
+                walk(&nested, &|name| name.ends_with(".db"), &mut files, unread);
+            } else {
+                databases(root, &|_| true, &mut files);
+            }
+            root.is_dir()
         }
     };
     (exists, files)
@@ -635,14 +653,22 @@ pub(super) fn scan(
     let mut applied = None;
     let mut seen = HashSet::new();
     let mut report = Vec::new();
-    for Sources {
-        provider, roots, ..
-    } in sources
-    {
+    for source in sources {
+        let provider = &source.provider;
         if !before.contains(provider) {
             continue;
         }
-        'roots: for root in roots {
+        if source.hidden {
+            report.push(UsageSource {
+                provider: *provider,
+                path: PathBuf::new(),
+                state: SourceState::Hidden,
+                files: 0,
+                skipped: 0,
+                malformed: 0,
+            });
+        }
+        'roots: for root in source.roots.iter().filter(|root| source.counts(root)) {
             if !drop_refused(history, &mut cache, allowed, &mut applied)?.contains(provider) {
                 break;
             }
@@ -683,7 +709,12 @@ pub(super) fn scan(
     let now = allowed()?;
     report.retain(|source| now.contains(&source.provider));
     cache.files.retain(|path, file| {
-        if !now.contains(&file.provider) {
+        // shortcut: a path read before its variable was marked sensitive goes with
+        // the next scan, do it on that save if the wait matters.
+        let secret = |source: &Sources| {
+            source.hidden && source.provider == file.provider && !source.hold(path)
+        };
+        if !now.contains(&file.provider) || sources.iter().any(secret) {
             return false;
         }
         file.records.retain(|r| r.time >= cutoff);
@@ -699,9 +730,9 @@ pub(super) fn scan(
         present || !file.records.is_empty() || !file.tail.is_empty() || !file.broken.is_empty()
     });
     let counted = cache.files.iter().filter(|(path, file)| {
-        sources
-            .iter()
-            .any(|source| source.provider == file.provider && source.hold(path))
+        sources.iter().any(|source| {
+            source.provider == file.provider && source.counts(path) && source.hold(path)
+        })
     });
     let records = dedupe(counted.map(|(_, file)| file), cutoff);
     write(history, &cache)?;
@@ -723,6 +754,7 @@ mod tests {
             provider,
             roots: vec![root.into()],
             accounts: "/no/accounts".into(),
+            hidden: false,
         }]
     }
 
@@ -1011,5 +1043,53 @@ mod tests {
             ]
         );
         assert_eq!(roots(UsageProvider::Antigravity).len(), 6);
+    }
+
+    #[test]
+    fn a_login_holds_only_the_files_its_agent_writes() {
+        let holds = |provider, file: &str| {
+            only(provider, Path::new("/root"))[0].hold(&Path::new("/root").join(file))
+        };
+        for (provider, held, other) in [
+            (UsageProvider::Claude, "projects/p/a.jsonl", "a.jsonl"),
+            (
+                UsageProvider::Codex,
+                "sessions/2026/a.jsonl",
+                "work/sessions/a.jsonl",
+            ),
+            (UsageProvider::Codex, "archived_sessions/a.jsonl", "a.jsonl"),
+            (
+                UsageProvider::OpenCode,
+                "opencode.db",
+                "work/opencode/opencode.db",
+            ),
+            (
+                UsageProvider::OpenCode,
+                "storage/message/s/m.json",
+                "storage/part/m.json",
+            ),
+            (
+                UsageProvider::Antigravity,
+                "conversations/2026/a.db",
+                "work/conversations/a.db",
+            ),
+            (UsageProvider::Antigravity, "a.db", "work/a.db"),
+        ] {
+            assert!(holds(provider, held), "{held}");
+            assert!(!holds(provider, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn antigravity_databases_below_a_folder_of_another_login_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("other/conversations")).unwrap();
+        for file in ["a.db", "other/b.db", "other/conversations/c.db"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let found = |root: &Path| discover(UsageProvider::Antigravity, root, &mut 0).1;
+        assert_eq!(found(dir.path()), [dir.path().join("a.db")]);
+        let other = dir.path().join("other");
+        assert_eq!(found(&other), [other.join("conversations/c.db")]);
     }
 }
