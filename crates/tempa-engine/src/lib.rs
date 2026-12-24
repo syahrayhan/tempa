@@ -55,6 +55,7 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod multitask;
+pub mod palette_search;
 mod permission_rules;
 mod pr_prefs;
 mod pr_prompts;
