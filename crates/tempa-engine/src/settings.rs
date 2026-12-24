@@ -957,8 +957,11 @@ impl Engine {
     /// Adds `provider` under an id no other has, and returns that id.
     pub fn add_custom_provider(&self, mut provider: CustomProviderConfig) -> Result<String> {
         let _secrets = self.secrets_write();
-        // An id that still has variables stays taken, so no new agent gets them.
-        let used: Vec<String> = self.settings()?.provider_env.into_keys().collect();
+        // An id with something left under it stays taken, so no new agent gets
+        // that.
+        let settings = self.settings()?;
+        let env = settings.provider_env.into_keys();
+        let used: Vec<String> = env.chain(settings.custom_models.into_keys()).collect();
         self.update_custom_providers(|list| {
             let taken: Vec<&str> = list
                 .iter()
@@ -1515,6 +1518,15 @@ mod tests {
         let second = engine.add_custom_provider(agent()).unwrap();
         assert_ne!(second, first);
         assert!(!rows(&engine).contains_key(&second));
+        let left = |s: &mut AppSettings| {
+            s.custom_models
+                .insert("custom-mine-3".into(), vec!["old".into()]);
+        };
+        assert_eq!(second, "custom-mine-2");
+        engine.update_settings(left).unwrap();
+        let other = engine.add_custom_provider(agent()).unwrap();
+        assert_eq!(other, "custom-mine-4");
+        engine.remove_custom_provider(&other).unwrap();
 
         // A removed id comes back clean, and its new variables stay.
         engine.remove_custom_provider(&first).unwrap();

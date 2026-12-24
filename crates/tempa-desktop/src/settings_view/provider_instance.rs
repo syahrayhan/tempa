@@ -494,6 +494,8 @@ impl SettingsView {
                     Err(error) => {
                         this.status = None;
                         this.notice = Some(error.to_string().into());
+                        // It can be refused because the provider is gone.
+                        this.refresh_agents();
                     }
                 }
                 cx.notify();
@@ -537,7 +539,10 @@ impl SettingsView {
                 self.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
-            Err(error) => self.notice = Some(format!("Couldn't save the model: {error}").into()),
+            Err(error) => {
+                self.notice = Some(format!("Couldn't save the model: {error}").into());
+                self.refresh_agents();
+            }
         }
         cx.notify();
     }
