@@ -4,6 +4,7 @@ use gpui_kit::gpui::{App, SystemNotification};
 
 mod attachment_preview;
 pub mod browser_view;
+mod change_tree;
 pub mod command_palette;
 pub mod device_view;
 pub mod file_explorer;

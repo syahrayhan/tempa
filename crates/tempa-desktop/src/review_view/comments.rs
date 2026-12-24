@@ -80,9 +80,12 @@ impl ReviewView {
         {
             return found;
         }
-        let found = tempa_git::parse_patch(&self.patch)
-            .into_iter()
-            .any(|file| file.path == anchor.path && anchor.matches_diff(&file.hunks));
+        // A hidden test file is not on screen either.
+        let hidden = self.hide_tests && is_test_path(&anchor.path);
+        let found = !hidden
+            && tempa_git::parse_patch(&self.patch)
+                .into_iter()
+                .any(|file| file.path == anchor.path && anchor.matches_diff(&file.hunks));
         self.box_checked.set(Some((anchor.id, found)));
         found
     }
@@ -152,16 +155,13 @@ impl ReviewView {
 
     /// Which diff a comment was made on: its id and its name.
     fn section(&self) -> (String, String) {
-        let id = match &self.scope {
-            DiffScope::WorkingTree => "uncommitted".to_string(),
-            DiffScope::Branch(_) => "branch".to_string(),
-            DiffScope::Checkpoint(id) => format!("checkpoint:{id}"),
-            DiffScope::Commit { id, .. } => format!("commit:{id}"),
+        let id = match (&self.shown.scope, self.shown.turn) {
+            (DiffScope::Commit { id, .. }, _) => format!("commit:{id}"),
+            (_, Some(turn)) => format!("turn:{turn}"),
+            (DiffScope::Uncommitted, _) => "uncommitted".to_string(),
+            _ => "branch".to_string(),
         };
-        let title = match &self.scope {
-            DiffScope::WorkingTree => "Uncommitted".to_string(),
-            scope => scope_label(scope),
-        };
+        let title = self.shown.scope.label();
         match self.repository_name() {
             Some(name) => (format!("{name}:{id}"), format!("{title} ({name})")),
             None => (id, title),

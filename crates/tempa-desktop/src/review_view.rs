@@ -1,7 +1,5 @@
-//! Review of an agent's working-tree changes: a changed-files list, the diffs of every
-//! file stacked under collapsible headers, and revert, stage and unstage actions per hunk
-//! and per file of the selected one. The diff can
-//! compare against `HEAD` (the working tree) or against a checkpoint.
+//! The diff panel: the files a scope changed, stacked under foldable headers with a tree of
+//! them beside it, and a menu per file to edit, stage or revert it.
 //!
 //! All git work runs on the background executor. Every request carries a revision number
 //! so a slow answer can never overwrite a newer selection or a newer refresh.
@@ -10,40 +8,47 @@ use crate::motion::Button;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
     diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState},
     h_flex,
     input::{Input, InputEvent, InputState},
-    list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
-    scroll::Scrollbar,
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     uniform_list,
 };
 use tempa_core::{ThreadId, ThreadStatus};
+use tempa_engine::DiffView;
 use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
+use crate::change_tree::diff_stat;
 use crate::review_comment::{CommentBox, PendingComments};
-use crate::theme::{self, Palette};
+use crate::theme;
 use crate::working_copy::save_pending;
 
 mod comments;
 mod edit;
+mod files;
 mod find;
+mod panel;
+mod scope;
+
+use scope::{DiffScope, RepoFacts, ScopeChanges, Shown};
 
 /// The folders with a git step running, shared by every place that can start one.
 pub(crate) type GitBusy = Entity<HashSet<PathBuf>>;
@@ -80,12 +85,13 @@ pub(crate) fn init(cx: &mut App) {
 /// Events a [`ReviewView`] emits for its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewEvent {
-    /// The user asked to leave the review and go back to the chat.
-    Closed,
     /// A hunk or a whole file was reverted on disk, or an edited file was saved.
     ChangesReverted,
-    /// The user asked to go to the composer and send the pending comments.
-    SendReviewComments,
+    /// The user changed the scope, the layout or what the panel shows, which other chats
+    /// open with.
+    ViewChanged,
+    /// The user asked to see this file.
+    OpenFile(PathBuf),
     /// The user showed or hid the Git actions row.
     ShowGitActions(bool),
     /// The user asked to review another candidate of the comparison.
@@ -117,20 +123,6 @@ pub struct CompareStrip {
     pub current: ThreadId,
     pub winner: Option<ThreadId>,
     pub entries: Vec<CompareEntry>,
-}
-
-/// What the file list and the diffs compare the working tree against.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum DiffScope {
-    /// Changes against `HEAD`; the only scope that allows stage and revert.
-    WorkingTree,
-    /// Everything changed since the checkpoint with this full id. Read-only.
-    Checkpoint(String),
-    /// Everything the branch changed since it left this base (commits and
-    /// uncommitted work). Read-only.
-    Branch(String),
-    /// What one local commit changed. Read-only.
-    Commit { id: String, subject: String },
 }
 
 /// The git action behind the commit bar.
@@ -203,13 +195,6 @@ struct FileDiff {
     hunks: HashMap<String, Arc<Vec<HunkSummary>>>,
 }
 
-/// One read of a scope: its files and their diffs.
-struct ScopeChanges {
-    changes: Vec<FileChange>,
-    patch: String,
-    diff: Result<FileDiff, String>,
-}
-
 /// A view that lets the user inspect and revert the changes an agent made in a worktree.
 pub struct ReviewView {
     worktree: PathBuf,
@@ -220,12 +205,18 @@ pub struct ReviewView {
     changes: Arc<Vec<FileChange>>,
     /// Path of the selected file, relative to the repository root.
     selected: Option<String>,
+    /// The file to go to once the next read is in.
+    reveal: Option<String>,
     /// The patch currently installed in `diff`, so a refresh keeps the scroll position.
     patch: String,
     /// Why the diffs could not be read; the file list still works.
     diff_error: Option<SharedString>,
     hunks: Arc<HashMap<String, Arc<Vec<HunkSummary>>>>,
+    /// Every parsed file; `diff` leaves the hidden tests out.
+    files: Vec<DiffFile>,
     diff: Entity<DiffState>,
+    /// Long lines wrap instead of scrolling sideways.
+    wrap: bool,
     /// Leave whitespace-only edits out of the diffs.
     ignore_whitespace: bool,
     /// Files start collapsed to their headers.
@@ -259,27 +250,30 @@ pub struct ReviewView {
     box_observer: Subscription,
     /// Whether the diff has the open box's lines, by the box's id.
     box_checked: Cell<Option<(u64, bool)>>,
-    /// Filter box above the changed-files list.
+    /// Whether the file tree shows beside the diffs.
+    file_tree: bool,
+    closed_folders: HashSet<String>,
+    /// Filter box above the file tree.
     filter_input: Entity<InputState>,
     /// Lower-cased, trimmed text of `filter_input`.
     filter_query: String,
-    /// Hide test and spec files from the changed-files list.
+    /// Leave test and spec files out.
     hide_tests: bool,
     /// Files marked viewed, with how they looked then.
     viewed: HashMap<String, ViewedMark>,
     action_error: Option<SharedString>,
     /// The comparison the reviewed thread belongs to, if any.
     compare: Option<CompareStrip>,
-    /// Checkpoints of the worktree, oldest first; reloaded with the change list.
-    checkpoints: Vec<tempa_git::Checkpoint>,
-    /// What the worktree's branch is measured against, when it is not the
-    /// default branch itself; reloaded with the change list.
-    branch_base: Option<String>,
-    /// The branch's local commits, newest first; reloaded with the change list.
-    commits: Arc<Vec<tempa_git::CommitInfo>>,
-    /// Older commits were left out of `commits`.
-    commits_truncated: bool,
+    /// The chat whose turns the scope menu lists.
+    thread: Option<String>,
+    /// What the header's menus list; reloaded with the change list.
+    facts: RepoFacts,
+    base_picker: panel::BasePicker,
+    header_w: Rc<Cell<Pixels>>,
+    /// The scope asked for.
     scope: DiffScope,
+    /// What the changes on screen compare.
+    shown: Shown,
     /// Bumped by every change-list request; older answers are dropped.
     revision: u64,
     files_focus: FocusHandle,
@@ -292,7 +286,7 @@ pub struct ReviewView {
     edit_loading: bool,
     _edit_task: Task<()>,
     _changes_task: Task<()>,
-    _checkpoints_task: Task<()>,
+    _facts_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,7 +303,7 @@ impl ReviewView {
         let comment_input = comment_box.read(cx).input.clone();
         let box_observer = cx.observe(&comment_box, |_, _, cx| cx.notify());
         let filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter files\u{2026}"));
         let git_busy = git_busy(cx);
         let _git_busy_observer = cx.observe(&git_busy, |_, _, cx| cx.notify());
         let files_focus = cx.focus_handle().tab_stop(true);
@@ -347,10 +341,13 @@ impl ReviewView {
             phase: Phase::Loading,
             changes: Arc::default(),
             selected: None,
+            reveal: None,
             patch: String::new(),
             diff_error: None,
             hunks: Arc::default(),
+            files: Vec::new(),
             diff,
+            wrap: true,
             ignore_whitespace: true,
             files_collapsed: true,
             toggled: HashSet::new(),
@@ -372,17 +369,20 @@ impl ReviewView {
             comment_input,
             box_observer,
             box_checked: Cell::default(),
+            file_tree: false,
+            closed_folders: HashSet::new(),
             filter_input,
             filter_query: String::new(),
             hide_tests: false,
             viewed,
             action_error: None,
             compare: None,
-            checkpoints: Vec::new(),
-            branch_base: None,
-            commits: Arc::default(),
-            commits_truncated: false,
-            scope: DiffScope::WorkingTree,
+            thread: None,
+            facts: RepoFacts::default(),
+            base_picker: panel::BasePicker::new(window, cx),
+            header_w: Rc::default(),
+            shown: Shown::nothing(DiffScope::Branch(None)),
+            scope: DiffScope::Branch(None),
             revision: 0,
             files_focus,
             files_scroll: UniformListScrollHandle::new(),
@@ -391,7 +391,7 @@ impl ReviewView {
             edit_loading: false,
             _edit_task: Task::ready(()),
             _changes_task: Task::ready(()),
-            _checkpoints_task: Task::ready(()),
+            _facts_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.load_changes(cx);
@@ -403,13 +403,14 @@ impl ReviewView {
         self.worktree = worktree;
         self.phase = Phase::Loading;
         self.changes = Arc::default();
-        self.checkpoints.clear();
-        self.branch_base = None;
-        self.commits = Arc::default();
-        self.commits_truncated = false;
-        self.scope = DiffScope::WorkingTree;
+        self.facts = RepoFacts::default();
+        // A base, a turn or a commit belongs to the repository just left.
+        self.scope = DiffScope::remembered(self.scope.to_remember().unwrap_or_default());
+        self.shown = Shown::nothing(self.scope.clone());
         self.selected = None;
+        self.reveal = None;
         self.toggled.clear();
+        self.closed_folders.clear();
         self.clear_diff(cx);
         self.committing = false;
         self.commit_status = None;
@@ -552,21 +553,6 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Compares against `HEAD` or against a checkpoint and reads the file list again.
-    fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
-        if self.scope == scope || self.unsaved_edit_blocks("changing the diff scope", cx) {
-            return;
-        }
-        self.scope = scope;
-        self.reset_editor();
-        self.phase = Phase::Loading;
-        self.changes = Arc::default();
-        self.selected = None;
-        self.toggled.clear();
-        self.clear_diff(cx);
-        self.load_changes(cx);
-    }
-
     /// Selects the changed file at `path` (repository-relative), unfolds its diff and scrolls
     /// to it. Unknown paths are ignored.
     pub fn select_path(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -576,11 +562,45 @@ impl ReviewView {
         self.selected = Some(path.to_string());
         self.action_error = None;
         self.note_fold(path, false);
+        self.reveal_in_tree(path);
         self.diff.update(cx, |state, cx| {
             state.set_file_collapsed(path, false, cx);
             state.scroll_to_file(path, cx);
         });
         cx.notify();
+    }
+
+    /// Goes to the uncommitted change of `path` once the changes are read.
+    pub(crate) fn show_change(&mut self, path: &str, cx: &mut Context<Self>) {
+        // One turn or commit may not have it; the whole branch does.
+        if !matches!(self.scope, DiffScope::Branch(_)) {
+            self.set_scope(DiffScope::Uncommitted, cx);
+        }
+        self.reveal = Some(path.to_string());
+        if !self.refreshing {
+            self.load_changes(cx);
+        }
+    }
+
+    /// Opens with what the user last picked here or in another chat.
+    pub(crate) fn set_view(&mut self, view: DiffView, cx: &mut Context<Self>) {
+        self.file_tree = view.file_tree;
+        self.hide_tests = view.hide_tests;
+        self.scope = DiffScope::remembered(view.scope);
+        self.load_changes(cx);
+    }
+
+    /// What other chats should open with, given what they open with now.
+    pub(crate) fn view(&self, before: DiffView) -> DiffView {
+        DiffView {
+            scope: self.scope.to_remember().unwrap_or(before.scope),
+            file_tree: self.file_tree,
+            hide_tests: self.hide_tests,
+        }
+    }
+
+    pub(crate) fn diff_mode(&self, cx: &App) -> DiffMode {
+        self.diff.read(cx).mode()
     }
 
     /// Shows (or hides, with `None`) the strip comparing the candidates of a best-of-N run.
@@ -602,32 +622,27 @@ impl ReviewView {
         self.refreshing = true;
         self.action_error = None;
         let worktree = self.worktree.clone();
-        let checkpoint_worktree = worktree.clone();
-        let scope = self.scope.clone();
+        let facts_worktree = worktree.clone();
+        let (scope, thread) = (self.scope.clone(), self.thread.clone());
+        let facts_thread = thread.clone();
         let ignore_whitespace = self.ignore_whitespace;
         self._changes_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { read_scope(&worktree, &scope, ignore_whitespace) })
+                .background_spawn(async move {
+                    scope::read_scope(&worktree, thread.as_deref(), &scope, ignore_whitespace)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| this.install_changes(revision, result, cx));
         });
-        self._checkpoints_task = cx.spawn(async move |this, cx| {
-            // A failed listing just hides the menu; the change list reports real git problems.
-            let (checkpoints, branch_base, (commits, truncated)) = cx
+        self._facts_task = cx.spawn(async move |this, cx| {
+            let facts = cx
                 .background_spawn(async move {
-                    (
-                        tempa_git::list_checkpoints(&checkpoint_worktree).unwrap_or_default(),
-                        tempa_git::branch_base(&checkpoint_worktree).ok().flatten(),
-                        tempa_git::branch_commits(&checkpoint_worktree).unwrap_or_default(),
-                    )
+                    scope::read_facts(&facts_worktree, facts_thread.as_deref())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
-                    this.checkpoints = checkpoints;
-                    this.branch_base = branch_base;
-                    this.commits = Arc::new(commits);
-                    this.commits_truncated = truncated;
+                    this.facts = facts;
                     cx.notify();
                 }
             });
@@ -662,6 +677,7 @@ impl ReviewView {
                     });
                 }
                 self.changes = Arc::new(changes);
+                self.shown = read.shown;
                 self.phase = Phase::Ready;
                 match read.diff {
                     Ok(diff) => {
@@ -670,11 +686,8 @@ impl ReviewView {
                         // Installing resets the viewport, so an unchanged patch stays put.
                         if self.patch != read.patch {
                             self.patch = read.patch;
-                            self.box_checked.set(None);
-                            self.diff
-                                .update(cx, |state, cx| state.set_files(diff.files, cx));
-                            self.apply_folds(cx);
-                            self.search(cx);
+                            self.files = diff.files;
+                            self.install_files(cx);
                         }
                     }
                     Err(error) => {
@@ -682,15 +695,10 @@ impl ReviewView {
                         self.diff_error = Some(error.into());
                     }
                 }
-                let keep = self
-                    .selected
-                    .take()
-                    .filter(|path| self.changes.iter().any(|change| &change.path == path));
-                self.selected = keep.or_else(|| {
-                    self.visible_indices()
-                        .first()
-                        .map(|&ix| self.changes[ix].path.clone())
-                });
+                self.keep_selection();
+                if let Some(path) = self.reveal.take() {
+                    self.select_path(&path, cx);
+                }
             }
             Err(error) => match self.phase {
                 // Keep showing what we have; report the failed refresh next to it.
@@ -701,7 +709,31 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Puts the parsed files on screen, without the tests when they are hidden.
+    fn install_files(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<DiffFile> = self
+            .files
+            .iter()
+            .filter(|file| !(self.hide_tests && is_test_path(file.path())))
+            .cloned()
+            .collect();
+        self.box_checked.set(None);
+        self.diff.update(cx, |state, cx| state.set_files(files, cx));
+        self.apply_folds(cx);
+        self.search(cx);
+    }
+
+    /// Keeps the picked file while it is listed, else picks the first one.
+    fn keep_selection(&mut self) {
+        let visible = self.visible_indices();
+        let listed = |path: &String| visible.iter().any(|&ix| &self.changes[ix].path == path);
+        if !self.selected.as_ref().is_some_and(listed) {
+            self.selected = visible.first().map(|&ix| self.changes[ix].path.clone());
+        }
+    }
+
     fn clear_diff(&mut self, cx: &mut Context<Self>) {
+        self.files.clear();
         self.diff.update(cx, |state, cx| state.set_files([], cx));
         self.hunks = Arc::default();
         self.patch.clear();
@@ -726,13 +758,10 @@ impl ReviewView {
         let ix = current
             .saturating_add_signed(direction)
             .min(visible.len() - 1);
-        self.files_scroll
-            .scroll_to_item(ix, ScrollStrategy::Nearest);
         let path = self.changes[visible[ix]].path.clone();
         self.select_path(&path, cx);
     }
 
-    /// Indices into `changes` of the files that pass the path filter and the test toggle.
     /// Marks the file at `path` viewed, or clears its mark. Marking it
     /// moves on to the next file not yet viewed.
     fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -773,6 +802,7 @@ impl ReviewView {
         (viewed, self.changes.len())
     }
 
+    /// Indices into `changes` of the files that pass the path filter and the test toggle.
     fn visible_indices(&self) -> Vec<usize> {
         self.changes
             .iter()
@@ -920,8 +950,6 @@ impl ReviewView {
         });
     }
 
-    /// Commits everything or only the staged changes, or pushes the current branch, off the UI
-    /// thread. Both commits refuse to run on a protected branch.
     /// Shows or hides the commit and push row.
     pub(crate) fn set_git_actions(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.git_actions = shown;
@@ -942,6 +970,8 @@ impl ReviewView {
         !self.commit_message.read(cx).value().trim().is_empty()
     }
 
+    /// Commits everything or only the staged changes, or pushes the current branch, off the UI
+    /// thread. Both commits refuse to run on a protected branch.
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.committing {
             return;
@@ -1136,8 +1166,7 @@ impl ReviewView {
 
     fn render_commit_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let busy =
-            self.committing || self.reverting || self.git_busy.read(cx).contains(&self.worktree);
+        let busy = self.is_busy(cx);
         h_flex()
             .flex_none()
             .items_center()
@@ -1236,290 +1265,6 @@ impl ReviewView {
                         })),
                 )
             })
-            .into_any_element()
-    }
-
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
-        let (additions, deletions) = self.changes.iter().fold((0, 0), |(a, d), change| {
-            (a + change.additions, d + change.deletions)
-        });
-        let count = self.changes.len();
-        let mode = self.diff.read(cx).mode();
-        let checkpoints = self.checkpoints.clone();
-        let scope_checkpoints = self.checkpoints.clone();
-        let scope_base = self.branch_base.clone();
-        let commits = self.commits.clone();
-        let commits_truncated = self.commits_truncated;
-        let last_turn = last_turn(&self.checkpoints);
-        let owner = cx.entity().downgrade();
-        let scope_owner = owner.clone();
-        let scope_name = scope_label(&self.scope);
-        let busy =
-            self.reverting || self.committing || self.git_busy.read(cx).contains(&self.worktree);
-        theme::layout::panel_header(cx)
-            .child(
-                Button::new("review-back")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back to chat")
-                    .tooltip("Back to chat")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Closed))),
-            )
-            .child(div().text_sm().font_medium().child("Review"))
-            .when(self.repositories.len() > 1, |this| {
-                let current = self
-                    .repositories
-                    .iter()
-                    .find(|(_, path)| *path == self.worktree)
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_else(|| "Repository".into());
-                let repositories = self.repositories.clone();
-                let repo_owner = owner.clone();
-                this.child(
-                    Button::new("review-repository")
-                        .ghost()
-                        .small()
-                        .label(current)
-                        .dropdown_caret(true)
-                        .disabled(busy)
-                        .tooltip("Choose which repository of the project to review")
-                        .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.accessibility_label("Repository");
-                            for (name, path) in repositories.iter() {
-                                let owner = repo_owner.clone();
-                                let path = path.clone();
-                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                    move |_, _, cx| {
-                                        let path = path.clone();
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.switch_repository(path, cx)
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                )
-            })
-            .when(matches!(self.phase, Phase::Ready) && count > 0, |this| {
-                this.child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "{count} {},",
-                            if count == 1 { "file" } else { "files" }
-                        ))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(
-                                    div()
-                                        .text_color(if additions > 0 {
-                                            palette.added
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .child(format!("+{additions}")),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(if deletions > 0 {
-                                            palette.removed
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .child(format!("\u{2212}{deletions}")),
-                                ),
-                        ),
-                )
-            })
-            .child(div().flex_1())
-            .when(!self.comments.read(cx).is_empty(), |this| {
-                let n = self.comments.read(cx).len();
-                this.child(
-                    Button::new("review-send-comments")
-                        .primary()
-                        .small()
-                        .label(format!(
-                            "Send {n} {} to agent",
-                            if n == 1 { "comment" } else { "comments" }
-                        ))
-                        .tooltip("Go to the message box, where the comments wait")
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::SendReviewComments)),
-                        ),
-                )
-            })
-            .child(
-                Button::new("review-scope")
-                    .ghost()
-                    .small()
-                    .label(scope_name)
-                    .dropdown_caret(true)
-                    .disabled(busy)
-                    .tooltip("Choose what the diff compares against")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                        let now = tempa_core::now_ms().max(0) as u64;
-                        let mut menu = menu.min_w(px(300.)).accessibility_label("Diff scope");
-                        let owner = scope_owner.clone();
-                        menu = menu.item(PopupMenuItem::new("Working tree").on_click(
-                            move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.set_scope(DiffScope::WorkingTree, cx)
-                                });
-                            },
-                        ));
-                        if let Some(base) = scope_base.clone() {
-                            let owner = scope_owner.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("Whole branch (since {base})"))
-                                    .on_click(move |_, _, cx| {
-                                        let base = base.clone();
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.set_scope(DiffScope::Branch(base), cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        if let Some(id) = last_turn.clone() {
-                            let owner = scope_owner.clone();
-                            menu = menu.item(PopupMenuItem::new("Last turn").on_click(
-                                move |_, _, cx| {
-                                    let id = id.clone();
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.set_scope(DiffScope::Checkpoint(id), cx)
-                                    });
-                                },
-                            ));
-                        }
-                        let owner = scope_owner.clone();
-                        let commits = commits.clone();
-                        menu = menu.submenu("Commits", window, cx, move |menu, _, _| {
-                            commit_menu(menu, &commits, commits_truncated, &owner)
-                        });
-                        menu = menu.separator();
-                        for checkpoint in scope_checkpoints.iter() {
-                            let owner = scope_owner.clone();
-                            let id = checkpoint.id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!(
-                                    "Since {}",
-                                    checkpoint_label(checkpoint, now)
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    let id = id.clone();
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.set_scope(DiffScope::Checkpoint(id), cx)
-                                    });
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .when(!checkpoints.is_empty(), |this| {
-                this.child(
-                    Button::new("review-checkpoints")
-                        .ghost()
-                        .small()
-                        .label("Checkpoints")
-                        .dropdown_caret(true)
-                        .disabled(busy)
-                        .tooltip("Restore the working tree to a checkpoint")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let now = tempa_core::now_ms().max(0) as u64;
-                            let mut menu = menu.min_w(px(300.)).accessibility_label("Checkpoints");
-                            for checkpoint in checkpoints.iter() {
-                                let owner = owner.clone();
-                                let target = checkpoint.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(checkpoint_label(checkpoint, now)).on_click(
-                                        move |_, window, cx| {
-                                            let target = target.clone();
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.confirm_restore_checkpoint(target, window, cx)
-                                            });
-                                        },
-                                    ),
-                                );
-                            }
-                            menu
-                        }),
-                )
-            })
-            .child({
-                let collapsed = self.all_collapsed(cx);
-                let label = if collapsed {
-                    "Expand all files"
-                } else {
-                    "Collapse all files"
-                };
-                Button::new("review-fold-all")
-                    .ghost()
-                    .small()
-                    .icon(if collapsed {
-                        gpui_kit::assets::IconName::ChevronsUpDown
-                    } else {
-                        gpui_kit::assets::IconName::ChevronsDownUp
-                    })
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx)))
-            })
-            .child({
-                let hiding = self.ignore_whitespace;
-                let label = if hiding {
-                    "Show whitespace changes"
-                } else {
-                    "Hide whitespace changes"
-                };
-                Button::new("review-whitespace")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::Pilcrow)
-                    .selected(hiding)
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_ignore_whitespace(!this.ignore_whitespace, cx)
-                    }))
-            })
-            .child(
-                Button::new("review-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .loading(self.refreshing)
-                    .accessibility_label("Refresh changes")
-                    .tooltip("Refresh changes")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                ButtonGroup::new("review-mode").small().outline().children(
-                    [
-                        ("review-mode-unified", "Unified", DiffMode::Unified),
-                        ("review-mode-split", "Split", DiffMode::Split),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, choice)| {
-                        let selected = mode == choice;
-                        // The group still supplies joined edges and pressed semantics.
-                        // Each button owns its callback for both pointer and key activation.
-                        gpui_kit::component::button::Button::new(id)
-                            .accessibility_label(label)
-                            .selected(selected)
-                            .child(crate::motion::ChangeFade::new(id, selected, label))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.set_diff_mode(choice, cx)),
-                            )
-                    }),
-                ),
-            )
             .into_any_element()
     }
 
@@ -1671,588 +1416,6 @@ impl ReviewView {
                 .into_any_element(),
         )
     }
-
-    fn render_centered(&self, cx: &mut Context<Self>, content: impl IntoElement) -> AnyElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .text_color(cx.theme().foreground)
-            .child(content)
-            .into_any_element()
-    }
-
-    fn render_loading(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        self.render_centered(
-            cx,
-            v_flex().items_center().gap_3().child(Spinner::new()).child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            ),
-        )
-    }
-
-    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_centered(
-            cx,
-            v_flex()
-                .items_center()
-                .gap_1()
-                .child(div().text_sm().font_medium().child("No changes yet"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Files the agent edits will appear here."),
-                ),
-        )
-    }
-
-    fn render_failure(
-        &self,
-        title: &'static str,
-        message: SharedString,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.render_centered(
-            cx,
-            v_flex()
-                .items_center()
-                .gap_3()
-                .max_w(px(420.))
-                .px_6()
-                .child(div().text_sm().font_medium().child(title))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_center()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message),
-                )
-                .child(
-                    Button::new("review-retry")
-                        .small()
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                ),
-        )
-    }
-
-    /// Filter box and "Hide tests" toggle above the changed-files list.
-    fn render_file_filter(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .flex_none()
-            .min_h(theme::layout::subbar_h())
-            .px_3()
-            .py_2p5()
-            .gap_2()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.filter_input).px_3()),
-            )
-            .when_some(
-                Some(self.viewed_progress()).filter(|(_, total)| *total > 0),
-                |this, (viewed, total)| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{viewed}/{total} viewed")),
-                    )
-                },
-            )
-            .child(
-                Button::new("review-hide-tests")
-                    .outline()
-                    .small()
-                    .label("Hide tests")
-                    .selected(self.hide_tests)
-                    .tooltip("Hide test and spec files from the list")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.hide_tests = !this.hide_tests;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
-    fn render_files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
-        let changes = self.changes.clone();
-        let visible = Arc::new(self.visible_indices());
-        let selected = self.selected.clone();
-        let owner = cx.entity().downgrade();
-        let focused = self.files_focus.is_focused(window) && window.last_input_was_keyboard();
-        let muted = cx.theme().muted_foreground;
-        let rows = visible.len();
-        let viewed = Arc::new(self.viewed.clone());
-        let list = div()
-            .id("review-files")
-            .relative()
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .track_focus(&self.files_focus)
-            .role(gpui_kit::Role::List)
-            .aria_label("Changed files")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.files_focus.focus(window, cx)),
-            )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "down" => this.move_selection(1, cx),
-                    "up" => this.move_selection(-1, cx),
-                    "v" => {
-                        if let Some(path) = this.selected.clone() {
-                            this.toggle_viewed(&path, cx);
-                        }
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .when(rows == 0, |this| {
-                this.child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .text_sm()
-                        .text_center()
-                        .text_color(muted)
-                        .child("No files match the filter."),
-                )
-            })
-            .when(rows > 0, |this| {
-                this.child(
-                    uniform_list("review-file-rows", rows, move |range, _, cx| {
-                        range
-                            .map(|ix| {
-                                let change = &changes[visible[ix]];
-                                let is_selected = selected.as_deref() == Some(change.path.as_str());
-                                file_row(
-                                    change,
-                                    is_viewed(&viewed, change),
-                                    is_selected,
-                                    focused && is_selected,
-                                    &owner,
-                                    &palette,
-                                    cx,
-                                )
-                            })
-                            .collect()
-                    })
-                    .size_full()
-                    .track_scroll(&self.files_scroll),
-                )
-                .child(Scrollbar::vertical(&self.files_scroll))
-            });
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .bg(cx.theme().sidebar)
-            .child(self.render_file_filter(cx))
-            .child(list)
-            .into_any_element()
-    }
-
-    /// Notes for the selected file plus the box to add one, under the diff.
-    fn render_path_bar(&self, change: &FileChange, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
-        let hunks = self.hunks.get(&change.path).cloned().unwrap_or_default();
-        let owner = cx.entity().downgrade();
-        let busy = self.reverting || self.git_busy.read(cx).contains(&self.worktree);
-        // A checkpoint diff is a read-only view: its hunks do not match the working tree.
-        let read_only = !matches!(self.scope, DiffScope::WorkingTree);
-        // A tracked binary file has no hunks, so there is nothing to restore it from here.
-        let revertable = !(change.binary && !deletes_on_revert(change.kind));
-        let deletes = deletes_on_revert(change.kind);
-        let editing = self.editing_path(&change.path);
-        let editable = self.can_edit(change);
-        let unsaved = self.has_unsaved_edits(&change.path, cx);
-        h_flex()
-            .h(theme::layout::subbar_h())
-            .flex_none()
-            .px_4()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_color(palette.text_secondary)
-                            .child(change.path.clone()),
-                    )
-                    .when_some(change.old_path.clone(), |this, old| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("renamed from {old}")),
-                        )
-                    }),
-            )
-            .when_some(self.action_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(palette.removed)
-                        .child(error),
-                )
-            })
-            .when(editing, |this| this.child(self.render_edit_actions(cx)))
-            .when(!editing && editable, |this| {
-                this.child(
-                    Button::new("review-edit")
-                        .ghost()
-                        .small()
-                        .icon(gpui_kit::assets::IconName::Pencil)
-                        .label(if unsaved { "Edit (unsaved)" } else { "Edit" })
-                        .disabled(self.reverting)
-                        .tooltip("Edit this file here, with its changes marked")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
-                )
-            })
-            .when(!editing && hunks.len() > 1, |this| {
-                this.child(
-                    Button::new("review-revert-hunk")
-                        .ghost()
-                        .small()
-                        .label("Revert hunk")
-                        .dropdown_caret(true)
-                        .disabled(busy || read_only)
-                        .tooltip("Revert a single hunk of this file")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let mut menu = menu.min_w(px(280.)).accessibility_label("Revert hunk");
-                            for (index, hunk) in hunks.iter().enumerate() {
-                                let owner = owner.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(format!(
-                                        "{}  +{} \u{2212}{}",
-                                        hunk.header, hunk.additions, hunk.deletions
-                                    ))
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            let _ = owner
-                                                .update(cx, |this, cx| this.revert_hunk(index, cx));
-                                        },
-                                    ),
-                                );
-                            }
-                            menu
-                        }),
-                )
-            })
-            .when(!editing, |this| {
-                this.child(
-                    Button::new("review-stage")
-                        .outline()
-                        .small()
-                        .label("Stage")
-                        .disabled(busy || read_only)
-                        .tooltip("Add this file to the index")
-                        .on_click(cx.listener(|this, _, _, cx| this.stage_selected(true, cx))),
-                )
-                .child(
-                    Button::new("review-unstage")
-                        .outline()
-                        .small()
-                        .label("Unstage")
-                        .disabled(busy || read_only)
-                        .tooltip("Remove this file from the index; the file itself is kept")
-                        .on_click(cx.listener(|this, _, _, cx| this.stage_selected(false, cx))),
-                )
-                .child(
-                    Button::new("review-revert-file")
-                        .outline()
-                        .danger()
-                        .small()
-                        .icon(IconName::Undo2)
-                        .label("Revert file")
-                        .loading(busy)
-                        .disabled(busy || read_only || !revertable)
-                        .tooltip(if deletes {
-                            "Delete this new file from the working tree"
-                        } else {
-                            "Restore this file to the last commit"
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.confirm_revert_file(window, cx)),
-                        ),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_diff_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(change) = self.selected_change().cloned() else {
-            return self.render_empty(cx);
-        };
-        let body = if self.editing_path(&change.path) {
-            self.render_editor(cx)
-        } else if let Some(message) = self.diff_error.clone() {
-            self.render_failure("Couldn't read this diff", message, cx)
-        } else if self.diff.read(cx).files().is_empty() {
-            self.render_centered(
-                cx,
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if self.ignore_whitespace {
-                        "Only whitespace changed."
-                    } else {
-                        "No changes to show."
-                    }),
-            )
-        } else {
-            let diff = Diff::new(&self.diff)
-                .line_number(true)
-                .span_highlights(self.find_highlights(cx));
-            self.with_comment_boxes(diff, cx).into_any_element()
-        };
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .child(self.render_path_bar(&change, cx))
-            .children(self.render_find_bar(cx))
-            .child(div().flex_1().min_h_0().min_w_0().child(body))
-            .into_any_element()
-    }
-}
-
-impl Render for ReviewView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.phase {
-            Phase::Loading => self.render_loading("Reading changes\u{2026}", cx),
-            Phase::Failed(message) => {
-                self.render_failure("Couldn't read the changes", message.clone(), cx)
-            }
-            Phase::Ready if self.changes.is_empty() => self.render_empty(cx),
-            Phase::Ready => h_resizable("review-panes")
-                .child(
-                    resizable_panel()
-                        .size(theme::layout::inspector_list_w())
-                        .size_range(px(200.)..px(420.))
-                        .child(self.render_files(window, cx)),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(320.)..px(4000.))
-                        .child(self.render_diff_pane(cx)),
-                )
-                .into_any_element(),
-        };
-        v_flex()
-            .id("review")
-            .key_context("TempaReview")
-            .on_action(cx.listener(Self::open_find))
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child({
-                let owner = cx.entity().downgrade();
-                let shown = self.git_actions;
-                div()
-                    .id("review-header")
-                    .test_support()
-                    .flex_none()
-                    .child(self.render_header(cx))
-                    .context_menu(move |menu, _, _| {
-                        let owner = owner.clone();
-                        menu.item(PopupMenuItem::new("Git actions").checked(shown).on_click(
-                            move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.set_git_actions(!shown, cx);
-                                    cx.emit(ReviewEvent::ShowGitActions(!shown));
-                                });
-                            },
-                        ))
-                    })
-            })
-            .when_some(self.render_compare_strip(cx), |this, strip| {
-                this.child(strip)
-            })
-            .children(self.render_detached_box(cx))
-            .child(div().flex_1().min_h_0().child(body))
-            .when(
-                // A running step keeps its Cancel button on screen and a finished one
-                // its result, even once nothing is left to commit.
-                self.git_actions || self.committing || self.commit_status.is_some(),
-                |this| this.child(self.render_commit_bar(cx)),
-            )
-    }
-}
-
-/// One row of the changed-files list.
-fn file_row(
-    change: &FileChange,
-    viewed: bool,
-    selected: bool,
-    focused: bool,
-    owner: &WeakEntity<ReviewView>,
-    palette: &Palette,
-    cx: &mut App,
-) -> AnyElement {
-    let path = change.path.clone();
-    let (directory, name) = split_path(&path);
-    let (letter, letter_color) = match change.kind {
-        ChangeKind::Added => ("A", palette.added),
-        ChangeKind::Modified => ("M", palette.warning),
-        ChangeKind::Deleted => ("D", palette.removed),
-        ChangeKind::Renamed => ("R", palette.text_secondary),
-        ChangeKind::Untracked => ("U", palette.added),
-    };
-    let view_owner = owner.clone();
-    let view_path = path.clone();
-    let owner = owner.clone();
-    let click_path = path.clone();
-    let mono = cx.theme().mono_font_family.clone();
-    let muted = cx.theme().muted_foreground;
-    ListItem::new(SharedString::from(format!("review-file:{path}")))
-        .selected(selected)
-        .secondary_selected(focused)
-        .h(px(48.))
-        .px_3p5()
-        .w_full()
-        .min_w_0()
-        .accessibility_label(format!(
-            "{path}, {}, +{} \u{2212}{}",
-            kind_name(change.kind),
-            change.additions,
-            change.deletions
-        ))
-        .child(
-            h_flex()
-                .items_center()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .when(viewed, |this| this.opacity(0.55))
-                .child(
-                    Button::new(SharedString::from(format!("review-viewed:{path}")))
-                        .ghost()
-                        .xsmall()
-                        .flex_none()
-                        .icon(if viewed {
-                            IconName::CircleCheck
-                        } else {
-                            IconName::FileText
-                        })
-                        .accessibility_label(if viewed {
-                            "Mark as not viewed"
-                        } else {
-                            "Mark as viewed"
-                        })
-                        .tooltip(if viewed {
-                            "Viewed. Click to mark as not viewed"
-                        } else {
-                            "Mark as viewed (V)"
-                        })
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let _ = view_owner
-                                .update(cx, |this, cx| this.toggle_viewed(&view_path, cx));
-                        }),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().truncate().child(name.to_string()))
-                        .when(!directory.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(directory.to_string()),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .w(px(14.))
-                        .flex_none()
-                        .text_xs()
-                        .font_family(mono.clone())
-                        .text_color(letter_color)
-                        .child(letter),
-                )
-                .child(if change.binary {
-                    div()
-                        .w(px(60.))
-                        .flex_none()
-                        .text_right()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("binary")
-                        .into_any_element()
-                } else {
-                    h_flex()
-                        .w(px(60.))
-                        .flex_none()
-                        .justify_end()
-                        .gap_1()
-                        .text_xs()
-                        .font_family(mono)
-                        .child(
-                            div()
-                                .text_color(if change.additions > 0 {
-                                    palette.added
-                                } else {
-                                    muted
-                                })
-                                .child(format!("+{}", change.additions)),
-                        )
-                        .child(
-                            div()
-                                .text_color(if change.deletions > 0 {
-                                    palette.removed
-                                } else {
-                                    muted
-                                })
-                                .child(format!("\u{2212}{}", change.deletions)),
-                        )
-                        .into_any_element()
-                }),
-        )
-        .on_click(move |_, window, cx| {
-            let _ = owner.update(cx, |this, cx| {
-                this.files_focus.focus(window, cx);
-                this.select_path(&click_path, cx);
-            });
-        })
-        .into_any_element()
 }
 
 /// What a file's change looked like when it was marked viewed; a mark
@@ -2284,7 +1447,6 @@ fn is_viewed(marks: &HashMap<String, ViewedMark>, change: &FileChange) -> bool {
     marks.get(&change.path) == Some(&ViewedMark::of(change))
 }
 
-/// The first seven characters of a commit id.
 /// Whether a candidate is still at work.
 fn candidate_busy(status: ThreadStatus) -> bool {
     matches!(status, ThreadStatus::Running | ThreadStatus::NeedsApproval)
@@ -2301,15 +1463,7 @@ fn candidate_state(status: ThreadStatus) -> &'static str {
     }
 }
 
-/// The newest turn's checkpoint, whatever thread took it.
-fn last_turn(checkpoints: &[tempa_git::Checkpoint]) -> Option<String> {
-    checkpoints
-        .iter()
-        .rev()
-        .find(|checkpoint| checkpoint.label.starts_with("run-"))
-        .map(|checkpoint| checkpoint.id.clone())
-}
-
+/// The first seven characters of a commit id.
 fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
@@ -2370,7 +1524,6 @@ fn is_test_path(path: &str) -> bool {
         || stem.ends_with("Tests")
 }
 
-/// Formats review notes as the Markdown message sent to the agent.
 fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -2388,60 +1541,6 @@ fn kind_name(kind: ChangeKind) -> &'static str {
 /// New files have no committed version to restore, so reverting them deletes them.
 fn deletes_on_revert(kind: ChangeKind) -> bool {
     matches!(kind, ChangeKind::Added | ChangeKind::Untracked)
-}
-
-/// Header text for the scope selector.
-fn scope_label(scope: &DiffScope) -> String {
-    match scope {
-        DiffScope::WorkingTree => "Working tree".to_string(),
-        DiffScope::Checkpoint(id) => format!("Since checkpoint {}", short_id(id)),
-        DiffScope::Branch(base) => format!("Whole branch (since {base})"),
-        DiffScope::Commit { subject, .. } => subject.clone(),
-    }
-}
-
-/// The "Commits" submenu: one commit at a time, newest first.
-fn commit_menu(
-    menu: PopupMenu,
-    commits: &[tempa_git::CommitInfo],
-    truncated: bool,
-    owner: &WeakEntity<ReviewView>,
-) -> PopupMenu {
-    let now = tempa_core::now_ms().max(0) as u64;
-    let mut menu = menu
-        .min_w(px(320.))
-        .max_w(px(480.))
-        .max_h(px(420.))
-        .scrollable(true)
-        .accessibility_label("Commits");
-    if commits.is_empty() {
-        return menu.item(PopupMenuItem::new("No commits on this branch.").disabled(true));
-    }
-    for commit in commits {
-        let owner = owner.clone();
-        let scope = DiffScope::Commit {
-            id: commit.id.clone(),
-            subject: commit.subject.clone(),
-        };
-        menu = menu.item(
-            PopupMenuItem::new(format!(
-                "{}  {}  {}",
-                commit.subject,
-                relative_age(now, commit.committed_at_ms),
-                short_id(&commit.id)
-            ))
-            .on_click(move |_, _, cx| {
-                let scope = scope.clone();
-                let _ = owner.update(cx, |this, cx| this.set_scope(scope, cx));
-            }),
-        );
-    }
-    if truncated {
-        menu = menu.item(
-            PopupMenuItem::new(format!("Showing latest {} commits", commits.len())).disabled(true),
-        );
-    }
-    menu
 }
 
 /// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
@@ -2493,50 +1592,7 @@ fn changes_from_patch(patch: &str) -> Vec<FileChange> {
             binary,
         });
     }
-    changes.sort_by(|a, b| a.path.cmp(&b.path));
     changes
-}
-
-/// Reads the files and diffs of `scope`. Runs on the background executor.
-fn read_scope(
-    worktree: &Path,
-    scope: &DiffScope,
-    ignore_whitespace: bool,
-) -> Result<ScopeChanges, String> {
-    let range = match scope {
-        DiffScope::WorkingTree => DiffRange::Uncommitted,
-        DiffScope::Checkpoint(id) => DiffRange::Checkpoint(id),
-        DiffScope::Branch(base) => DiffRange::BranchBase(base),
-        DiffScope::Commit { id, .. } => DiffRange::Commit(id),
-    };
-    let diff =
-        |ignore| tempa_git::diff_range(worktree, range, ignore).map_err(|error| error.to_string());
-    // The working tree's list comes from git's status, which tells new from untracked.
-    let status = match scope {
-        DiffScope::WorkingTree => {
-            Some(tempa_git::status(worktree).map_err(|error| error.to_string())?)
-        }
-        _ => None,
-    };
-    let full = diff(false)?;
-    let changes = status.unwrap_or_else(|| changes_from_patch(&full));
-    let patch = if ignore_whitespace {
-        diff(true)?
-    } else {
-        full.clone()
-    };
-    let parsed = file_diff_from_patch(&patch).map(|mut parsed| {
-        // Reverting numbers the hunks of the full patch, whatever is on screen.
-        if ignore_whitespace {
-            parsed.hunks = hunk_summaries(&full);
-        }
-        parsed
-    });
-    Ok(ScopeChanges {
-        changes,
-        patch,
-        diff: parsed,
-    })
 }
 
 /// Parses a patch into diff lines and hunk summaries.

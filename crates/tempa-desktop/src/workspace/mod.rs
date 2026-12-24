@@ -73,6 +73,7 @@ pub(crate) use shortcuts::{
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
     PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
+pub(crate) use util::local_clock;
 
 gpui_kit::actions!(
     tempa,

@@ -1,4 +1,4 @@
-//! Editing a changed file right in the review. "Edit" on the path bar swaps the diff for an
+//! Editing a changed file right in the review. "Edit" in its menu swaps the diff for an
 //! editor on the working copy, with the lines that differ from `HEAD` marked as you type; in
 //! the split layout the `HEAD` version sits read-only beside it. Save writes the file and
 //! reads the diff again.
@@ -79,9 +79,7 @@ impl LineDecorationProvider for ChangedRows {
 impl ReviewView {
     /// Whether the selected file can be opened in the editor.
     pub(super) fn can_edit(&self, change: &FileChange) -> bool {
-        matches!(self.scope, DiffScope::WorkingTree)
-            && !change.binary
-            && change.kind != ChangeKind::Deleted
+        self.shown.scope.ends_at_work_tree() && !change.binary && change.kind != ChangeKind::Deleted
     }
 
     /// Whether the editor, not the diff, shows for `path`.

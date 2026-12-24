@@ -27,6 +27,7 @@ impl Workspace {
                 let view = cx.new(|cx| ReviewView::new(workdir.clone(), window, cx));
                 let mode = diff_mode_for(self.settings.default_diff_layout);
                 view.update(cx, |review, cx| {
+                    review.set_view(self.settings.diff_view, cx);
                     review.set_diff_mode(mode, cx);
                     review.set_diff_options(
                         self.settings.diff_ignore_whitespace,
@@ -40,6 +41,7 @@ impl Workspace {
         };
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
+            review.set_thread(open.thread.id.as_str(), cx);
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
@@ -47,9 +49,24 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &review,
             window,
-            |this, _, event: &ReviewEvent, window, cx| {
+            |this, review, event: &ReviewEvent, window, cx| {
                 match event {
-                    ReviewEvent::Closed => this.close_surface(Surface::Diff, window, cx),
+                    ReviewEvent::OpenFile(path) => this.open_file(path, window, cx),
+                    ReviewEvent::ViewChanged => {
+                        let review = review.read(cx);
+                        let view = review.view(this.settings.diff_view);
+                        let layout = match review.diff_mode(cx) {
+                            DiffMode::Split => DiffLayout::Split,
+                            _ => DiffLayout::Unified,
+                        };
+                        this.edit_settings(
+                            |settings| {
+                                settings.diff_view = view;
+                                settings.default_diff_layout = layout;
+                            },
+                            cx,
+                        );
+                    }
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);
@@ -63,11 +80,6 @@ impl Workspace {
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
                         this.edit_settings(|settings| settings.show_git_actions = shown, cx);
-                    }
-                    ReviewEvent::SendReviewComments => {
-                        this.uncover_chat(window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
                     }
                 }
                 cx.notify();
@@ -499,6 +511,23 @@ impl Workspace {
             },
         );
         self.file_explorer = Some((view, subscription));
+    }
+
+    /// Shows the file in the Files tab, or its preview when it is outside the chat's folder.
+    fn open_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self
+            .open
+            .as_ref()
+            .and_then(|open| path.strip_prefix(&open.workdir).ok())
+            .and_then(|rel| rel.to_str())
+            .map(str::to_string);
+        let Some(rel) = inside else {
+            return self.open_preview(Some(path.to_path_buf()), window, cx);
+        };
+        self.open_surface(Surface::Files, window, cx);
+        if let Some((explorer, _)) = &self.file_explorer {
+            explorer.update(cx, |view, cx| view.show(&rel, window, cx));
+        }
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

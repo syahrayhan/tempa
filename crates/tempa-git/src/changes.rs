@@ -204,6 +204,8 @@ pub enum DiffRange<'a> {
     Uncommitted,
     /// The work tree against the checkpoint with this id.
     Checkpoint(&'a str),
+    /// What changed from the first checkpoint to the second.
+    Checkpoints(&'a str, &'a str),
     /// Everything since `HEAD` left this base: commits plus uncommitted and untracked work.
     BranchBase(&'a str),
     /// What this commit changed against its first parent (everything, for a root commit).
@@ -225,6 +227,10 @@ pub fn diff_range(
     let (from, to) = match range {
         DiffRange::Uncommitted => (diff_base(&dir)?, snapshot_tree(&dir)?),
         DiffRange::Checkpoint(id) => (checkpoint::resolve(&dir, id)?.id, snapshot_tree(&dir)?),
+        DiffRange::Checkpoints(from, to) => (
+            checkpoint::resolve(&dir, from)?.id,
+            checkpoint::resolve(&dir, to)?.id,
+        ),
         DiffRange::BranchBase(base) => {
             if base.is_empty() || base.starts_with('-') {
                 return Err(Error::InvalidInput(format!("invalid ref: {base:?}")));

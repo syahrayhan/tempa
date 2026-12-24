@@ -1,0 +1,339 @@
+//! What the diff compares: the choices of its scope menu, and reading one from Git.
+
+use tempa_engine::DiffViewScope;
+
+use super::*;
+use crate::change_tree::tree_order;
+
+/// What the file list and the diffs compare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DiffScope {
+    /// Everything the branch changed since it left this base, uncommitted work included.
+    /// `None` looks the base up; a branch without one is compared with `HEAD`.
+    Branch(Option<String>),
+    /// The work tree against `HEAD`.
+    Uncommitted,
+    /// Everything since the chat's newest turn started. The branch, before the first turn.
+    LatestTurn,
+    /// What one turn of the chat changed.
+    Turn(u32),
+    /// What one local commit changed.
+    Commit { id: String, subject: String },
+}
+
+impl DiffScope {
+    pub(super) fn remembered(scope: DiffViewScope) -> Self {
+        match scope {
+            DiffViewScope::Branch => Self::Branch(None),
+            DiffViewScope::Uncommitted => Self::Uncommitted,
+            DiffViewScope::LatestTurn => Self::LatestTurn,
+        }
+    }
+
+    /// The choice other chats open with; one turn or commit is no use to them.
+    pub(super) fn to_remember(&self) -> Option<DiffViewScope> {
+        match self {
+            Self::Branch(_) => Some(DiffViewScope::Branch),
+            Self::Uncommitted => Some(DiffViewScope::Uncommitted),
+            Self::LatestTurn => Some(DiffViewScope::LatestTurn),
+            Self::Turn(_) | Self::Commit { .. } => None,
+        }
+    }
+
+    pub(super) fn of_a_turn(&self) -> bool {
+        matches!(self, Self::LatestTurn | Self::Turn(_))
+    }
+
+    /// Whether the new side is the work tree, so its files can be edited.
+    pub(super) fn ends_at_work_tree(&self) -> bool {
+        matches!(self, Self::Branch(_) | Self::Uncommitted | Self::LatestTurn)
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Turn(number) => format!("Turn {number}"),
+            Self::Commit { subject, .. } => subject.clone(),
+            other => other.to_remember().unwrap_or_default().label().to_string(),
+        }
+    }
+}
+
+/// One turn of the chat, by the checkpoint taken when it started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Turn {
+    pub(super) number: u32,
+    from: String,
+    /// The start of the turn after it. `None` for the newest one, which ends at the work tree.
+    // shortcut: edits made by hand between two turns count for the earlier one; take a second
+    // checkpoint when a turn ends if that matters.
+    to: Option<String>,
+    pub(super) started_at: u64,
+}
+
+/// The turns of `thread` among a repository's checkpoints (oldest first). The checkpoints are
+/// shared by every work tree and every chat of the repository.
+pub(super) fn turns(checkpoints: &[tempa_git::Checkpoint], thread: &str) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    for checkpoint in checkpoints {
+        let Some(number) = checkpoint
+            .label
+            .strip_prefix("run-")
+            .and_then(|label| label.split_once(' '))
+            .filter(|(_, owner)| *owner == thread)
+            .and_then(|(number, _)| number.parse().ok())
+        else {
+            continue;
+        };
+        // After a rewind the turns start over from the one rewound to.
+        turns.retain(|turn| turn.number < number);
+        if let Some(last) = turns.last_mut() {
+            last.to.get_or_insert_with(|| checkpoint.id.clone());
+        }
+        turns.push(Turn {
+            number,
+            from: checkpoint.id.clone(),
+            to: None,
+            started_at: checkpoint.created_at_ms,
+        });
+    }
+    turns
+}
+
+/// One read of a scope: its files and their diffs.
+pub(super) struct ScopeChanges {
+    pub(super) shown: Shown,
+    pub(super) changes: Vec<FileChange>,
+    pub(super) patch: String,
+    pub(super) diff: Result<FileDiff, String>,
+}
+
+/// What a read compared, once the turn and the base were looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub(super) scope: DiffScope,
+    /// What the branch is measured against; `None` is `HEAD`.
+    pub(super) base: Option<String>,
+    pub(super) turn: Option<u32>,
+}
+
+impl Shown {
+    /// Before the first read.
+    pub(super) fn nothing(scope: DiffScope) -> Self {
+        Self {
+            scope,
+            base: None,
+            turn: None,
+        }
+    }
+
+    /// Whether the diff is the work tree against `HEAD`: only then do its hunks fit staging
+    /// and reverting.
+    pub(super) fn against_head(&self) -> bool {
+        match self.scope {
+            DiffScope::Uncommitted => true,
+            DiffScope::Branch(_) => self.base.is_none(),
+            _ => false,
+        }
+    }
+}
+
+/// Reads the files and diffs of `scope`. Runs on the background executor.
+pub(super) fn read_scope(
+    worktree: &Path,
+    thread: Option<&str>,
+    scope: &DiffScope,
+    ignore_whitespace: bool,
+) -> Result<ScopeChanges, String> {
+    let turn = match (scope, thread) {
+        (DiffScope::LatestTurn | DiffScope::Turn(_), Some(thread)) => {
+            let checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
+            let mut turns = turns(&checkpoints, thread);
+            match scope {
+                DiffScope::Turn(number) => turns.into_iter().find(|turn| turn.number == *number),
+                _ => turns.pop(),
+            }
+        }
+        _ => None,
+    };
+    let scope = if scope.of_a_turn() && turn.is_none() {
+        DiffScope::Branch(None)
+    } else {
+        scope.clone()
+    };
+    let base = match &scope {
+        DiffScope::Branch(Some(base)) => Some(base.clone()),
+        DiffScope::Branch(None) => tempa_git::branch_base(worktree).ok().flatten(),
+        _ => None,
+    };
+    let range = match (&scope, &turn, &base) {
+        (DiffScope::Commit { id, .. }, ..) => DiffRange::Commit(id),
+        (_, Some(turn), _) => match &turn.to {
+            Some(to) => DiffRange::Checkpoints(&turn.from, to),
+            None => DiffRange::Checkpoint(&turn.from),
+        },
+        (_, _, Some(base)) => DiffRange::BranchBase(base),
+        _ => DiffRange::Uncommitted,
+    };
+    let diff =
+        |ignore| tempa_git::diff_range(worktree, range, ignore).map_err(|error| error.to_string());
+    // Against `HEAD` the list comes from git's status, which tells new from untracked.
+    let status = match range {
+        DiffRange::Uncommitted => {
+            Some(tempa_git::status(worktree).map_err(|error| error.to_string())?)
+        }
+        _ => None,
+    };
+    let full = diff(false)?;
+    let mut changes = status.unwrap_or_else(|| changes_from_patch(&full));
+    changes.sort_by(|a, b| tree_order(&a.path, &b.path));
+    let patch = if ignore_whitespace {
+        diff(true)?
+    } else {
+        full.clone()
+    };
+    let parsed = file_diff_from_patch(&patch).map(|mut parsed| {
+        // Reverting numbers the hunks of the full patch, whatever is on screen.
+        if ignore_whitespace {
+            parsed.hunks = hunk_summaries(&full);
+        }
+        parsed
+            .files
+            .sort_by(|a, b| tree_order(a.path().as_ref(), b.path().as_ref()));
+        parsed
+    });
+    Ok(ScopeChanges {
+        shown: Shown {
+            turn: turn.map(|turn| turn.number),
+            scope,
+            base,
+        },
+        changes,
+        patch,
+        diff: parsed,
+    })
+}
+
+/// What the header's menus list. A failed read just leaves a menu short; the change list
+/// reports real git problems.
+#[derive(Default)]
+pub(super) struct RepoFacts {
+    pub(super) checkpoints: Vec<tempa_git::Checkpoint>,
+    pub(super) turns: Vec<Turn>,
+    /// The branch checked out, unless `HEAD` is detached.
+    pub(super) branch: Option<String>,
+    /// What the branch can be compared with.
+    pub(super) refs: Vec<String>,
+    /// The branch's own commits, newest first.
+    pub(super) commits: Vec<tempa_git::CommitInfo>,
+    /// Older commits were left out of `commits`.
+    pub(super) commits_truncated: bool,
+}
+
+pub(super) fn read_facts(worktree: &Path, thread: Option<&str>) -> RepoFacts {
+    let checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
+    let (commits, commits_truncated) = tempa_git::branch_commits(worktree).unwrap_or_default();
+    let branch = tempa_git::Repo::discover(worktree)
+        .and_then(|repo| repo.current_branch())
+        .ok()
+        .flatten();
+    let mut refs = tempa_git::comparison_refs(worktree).unwrap_or_default();
+    refs.retain(|name| Some(name) != branch.as_ref());
+    RepoFacts {
+        turns: thread.map_or_else(Vec::new, |thread| turns(&checkpoints, thread)),
+        checkpoints,
+        branch,
+        refs,
+        commits,
+        commits_truncated,
+    }
+}
+
+impl ReviewView {
+    /// The chat the review belongs to, whose turns its scope menu lists.
+    pub(crate) fn set_thread(&mut self, thread: &str, cx: &mut Context<Self>) {
+        if self.thread.as_deref() == Some(thread) {
+            return;
+        }
+        self.thread = Some(thread.to_string());
+        if matches!(self.scope, DiffScope::Turn(_)) {
+            self.scope = DiffScope::Branch(None);
+        }
+        self.load_changes(cx);
+    }
+
+    /// Compares something else and reads the file list again.
+    pub(super) fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        if self.scope == scope || self.unsaved_edit_blocks("changing the diff scope", cx) {
+            return;
+        }
+        self.scope = scope;
+        self.reset_editor();
+        self.phase = Phase::Loading;
+        self.changes = Arc::default();
+        self.selected = None;
+        self.toggled.clear();
+        self.clear_diff(cx);
+        self.load_changes(cx);
+        cx.emit(ReviewEvent::ViewChanged);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(id: &str, label: &str) -> tempa_git::Checkpoint {
+        tempa_git::Checkpoint {
+            id: id.into(),
+            reference: String::new(),
+            label: label.into(),
+            created_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn turns_belong_to_their_chat_and_end_where_the_next_begins() {
+        let checkpoints = [
+            checkpoint("a1", "run-1 a"),
+            checkpoint("b1", "run-1 b"),
+            checkpoint("manual", "before refactor"),
+            checkpoint("a2", "run-2 a"),
+            checkpoint("a3", "run-3 a"),
+        ];
+        let ends = |checkpoints: &[tempa_git::Checkpoint]| -> Vec<(u32, String, Option<String>)> {
+            turns(checkpoints, "a")
+                .into_iter()
+                .map(|turn| (turn.number, turn.from, turn.to))
+                .collect()
+        };
+        let turn = |number, from: &str, to: Option<&str>| {
+            (number, from.to_string(), to.map(str::to_string))
+        };
+        assert_eq!(
+            ends(&checkpoints),
+            [
+                turn(1, "a1", Some("a2")),
+                turn(2, "a2", Some("a3")),
+                turn(3, "a3", None),
+            ]
+        );
+        // Rewound to turn 2 and sent again.
+        let mut rewound = checkpoints.to_vec();
+        rewound.push(checkpoint("again", "run-2 a"));
+        assert_eq!(
+            ends(&rewound),
+            [turn(1, "a1", Some("a2")), turn(2, "again", None)]
+        );
+    }
+
+    #[test]
+    fn scopes_read_like_their_menu_items() {
+        assert_eq!(DiffScope::Branch(Some("main".into())).label(), "Changes");
+        assert_eq!(DiffScope::Uncommitted.label(), "Uncommitted");
+        assert_eq!(DiffScope::LatestTurn.label(), "Latest turn");
+        assert_eq!(DiffScope::Turn(4).label(), "Turn 4");
+        for scope in DiffViewScope::ALL {
+            assert_eq!(DiffScope::remembered(*scope).to_remember(), Some(*scope));
+        }
+    }
+}

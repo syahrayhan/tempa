@@ -588,7 +588,7 @@ impl Workspace {
         });
         row("details-changes", IconName::FileDiff, "Changes", cx)
             .w_full()
-            .child(timeline::diff_stat(additions, deletions, cx))
+            .child(crate::change_tree::diff_stat(additions, deletions, cx))
             .tooltip("Review what this chat changed since the last commit")
             .on_click(cx.listener(|this, _, window, cx| this.open_review(window, cx)))
             .into_any_element()

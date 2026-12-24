@@ -338,6 +338,17 @@ impl FileExplorerView {
         }
     }
 
+    /// Picks `rel`, with the folders above it open.
+    pub(crate) fn show(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for (end, _) in rel.match_indices('/') {
+            if !self.expanded.contains(&rel[..end]) {
+                self.toggle_dir(&rel[..end]);
+            }
+        }
+        self.select_file(rel, window, cx);
+        cx.notify();
+    }
+
     fn select_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(rel) {
             return;
