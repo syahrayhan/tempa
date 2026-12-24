@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Writes the licence list the app shows, from the crates in Cargo.lock.
+"""Writes the licence list the app shows, from THIRD_PARTY_NOTICES.md and the
+crates in Cargo.lock.
 
-Run it after changing dependencies:  python3 scripts/generate-licenses.py
+Run it after changing dependencies or the notices:  python3 scripts/generate-licenses.py
 It reads the sources cargo already downloaded (`cargo fetch` if any is
 missing) and uses no network itself.
 """
@@ -80,7 +81,22 @@ def number(text):
     return numbers[text]
 
 
+# What Tempa took from others besides crates, first, under its own heading:
+# MIT asks for the notice to travel with the app. They have no version.
+notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
 listed = []
+for section in notices.replace("\r\n", "\n").split("\n## ")[1:]:
+    heading, body = section.split("\n", 1)
+    body = "\n".join(l for l in body.splitlines() if not l.startswith("```"))
+    listed.append(
+        {
+            "name": heading.strip(),
+            "version": "",
+            "license": "MIT" if "MIT License" in body else "",
+            "texts": [number(body.strip())],
+        }
+    )
+
 for package in third_party:
     licence = package["license"] or "See licence file"
     used_texts = [number(read(path)) for path in files[package["id"]]]

@@ -98,7 +98,9 @@ impl SettingsView {
         for &ix in found.iter().take(panel.shown) {
             let notice = &notices.packages[ix];
             let open = panel.expanded == Some(ix);
-            let title = format!("{} {}", notice.name, notice.version);
+            let title = format!("{} {}", notice.name, notice.version)
+                .trim_end()
+                .to_string();
             let header = h_flex()
                 .id(("license", ix))
                 .focusable()
