@@ -282,6 +282,28 @@ fn typed_text_keeps_the_view_and_stays_with_its_pull_request(cx: &mut TestAppCon
     });
 }
 
+#[gpui_kit::test]
+fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
+    let (view, _window, _data) = open(cx);
+    let busy = cx.update(git_busy);
+    let path = view.read_with(cx, |view, _| view.worktree.clone());
+    busy.update(cx, |busy, _| busy.insert(path.clone()));
+    view.update(cx, |view, cx| view.checkout(7, cx));
+    view.read_with(cx, |view, _| {
+        let refused = (Some(7), true, ANOTHER_GIT_STEP.into());
+        assert_eq!(view.status, Some(refused));
+        assert_eq!(view.checking_out, None);
+    });
+    busy.update(cx, |busy, _| {
+        assert!(busy.contains(&path), "the other step keeps it");
+        busy.clear();
+    });
+    view.update(cx, |view, cx| view.checkout(7, cx));
+    busy.read_with(cx, |busy, _| assert!(busy.contains(&path)));
+    cx.run_until_parked();
+    busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+}
+
 #[test]
 fn a_refusal_reads_as_the_sentence_it_is() {
     let error = tempa_git::Error::InvalidInput("The branch moved.".into());

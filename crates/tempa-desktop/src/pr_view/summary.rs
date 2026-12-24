@@ -96,14 +96,16 @@ impl PrView {
         let muted = cx.theme().muted_foreground;
         let decision = match detail.decision {
             Some(ReviewDecision::Approved) => Some(("Approved", palette.added)),
-            Some(ReviewDecision::ChangesRequested) => Some(("Changes requested", palette.removed)),
+            Some(ReviewDecision::ChangesRequested) => {
+                Some(("Changes requested", cx.theme().danger))
+            }
             Some(ReviewDecision::ReviewRequired) => Some(("Awaiting review", muted)),
             None => None,
         };
         let faces = detail.reviewers.iter().enumerate().map(|(ix, reviewer)| {
             let ring = match reviewer.outcome {
                 Some(ReviewOutcome::Approved) if !reviewer.stale => Some(palette.added),
-                Some(ReviewOutcome::ChangesRequested) => Some(palette.removed),
+                Some(ReviewOutcome::ChangesRequested) => Some(cx.theme().danger),
                 _ => Some(cx.theme().border),
             };
             let tip: SharedString = format!("{}: {}", reviewer.login, verdict(reviewer)).into();

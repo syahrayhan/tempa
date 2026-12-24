@@ -47,6 +47,8 @@ mod fork;
 mod import;
 mod interrupted;
 mod limits;
+mod mcp_config;
+mod mcp_import;
 mod mcp_server;
 mod memory;
 mod merged;
@@ -56,6 +58,7 @@ mod pr_prefs;
 mod pr_prompts;
 mod preview;
 mod project_defaults;
+mod provider_instance;
 mod provider_usage;
 mod recorder;
 mod references;
@@ -65,26 +68,37 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod schedule;
+mod secrets;
 mod settings;
 mod sha256;
 mod ship;
 mod side_chat;
 mod sidebar;
+mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod theme_color;
+mod theme_file;
+mod theme_palettes;
+mod theme_vscode;
 mod threads;
 mod tour;
 mod turn;
 mod worktree_setup;
 
+pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_import::FoundMcpServer;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
     PrRef, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt, fix_check_prompt,
     fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
     resolve_conflicts_prompt,
 };
+pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secrets::EnvVar;
+pub use skills::Skill;
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,
@@ -139,10 +153,10 @@ pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, SidebarDensity,
-    StreamingMode, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
-    normalize_trigger, workflows_matching,
+    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, InteractionMode,
+    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
+    SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
+    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
@@ -154,6 +168,19 @@ pub use spec::{
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use theme_color::{
+    ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
+    vivid_theme_colors,
+};
+pub use theme_file::{
+    BACKGROUND_MAX_BYTES, CustomTheme, ImportedTheme, SyntaxStyle, TEMPA_THEME_ROLES,
+    THEME_FILE_MAX_BYTES, ThemeSyntax, parse_theme_import, read_theme_file, theme_id_from_name,
+    unique_theme_name,
+};
+pub use theme_palettes::{
+    EMBER_DARK, EMBER_LIGHT, GROVE_DARK, GROVE_LIGHT, IRIS_DARK, IRIS_LIGHT, OCEAN_DARK,
+    OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
+};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};

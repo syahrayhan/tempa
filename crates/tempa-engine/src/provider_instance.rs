@@ -1,0 +1,424 @@
+//! What the user sets per agent: environment variables applied when the agent
+//! starts, and model ids it does not list itself.
+
+use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
+
+use crate::engine::{AgentChoice, Engine};
+use crate::error::{Error, Result};
+use crate::secrets::{EnvVar, VarKind};
+use crate::settings::AppSettings;
+
+/// The window sizes Claude Code takes.
+const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
+const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/// Claude Code compacts this far below its window.
+const COMPACT_RESERVE: u32 = 33_000;
+
+fn scope(provider: &str) -> String {
+    format!("env/{provider}")
+}
+
+/// One literal argument per line; nothing is split on spaces or expanded.
+pub fn literal_args(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Engine {
+    /// Replaces the environment variables of `provider`. Sensitive values go
+    /// to the secret store; an empty sensitive value keeps the saved one.
+    pub fn set_provider_env(&self, provider: &str, vars: Vec<EnvVar>) -> Result<AppSettings> {
+        // The Keychain work comes first: it may wait on a prompt, and settings
+        // changed meanwhile must not be overwritten.
+        let _secrets = self.secrets_write();
+        let old = self
+            .settings()?
+            .provider_env
+            .remove(provider)
+            .unwrap_or_default();
+        let new = self.store_vars(&scope(provider), VarKind::Env, &old, vars)?;
+        let saved = self.update_settings(|s| {
+            s.provider_env.remove(provider);
+            if !new.is_empty() {
+                s.provider_env.insert(provider.to_owned(), new.clone());
+            }
+        });
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.drop_secrets(&scope(provider), &new, &old);
+                return Err(error);
+            }
+        };
+        self.drop_secrets(&scope(provider), &old, &new);
+        self.forget_old_plain_text(&new);
+        Ok(saved)
+    }
+
+    /// Adds the user's variables for this agent to a launch that is about to
+    /// start. A Tempa account keeps the variables that point at its own folder,
+    /// and never gets the ones that would change who or where it talks to.
+    pub(crate) fn apply_provider_env(
+        &self,
+        choice: &AgentChoice,
+        launch: &mut AgentLaunch,
+    ) -> Result<()> {
+        // So a save can't replace the entries between reading rows and values.
+        let _secrets = self.secrets_write();
+        let settings = self.settings().unwrap_or_default();
+        // What a named account relies on, before anything else is added: what
+        // points at its folder, and the fixed deny list.
+        let account_vars: Vec<String> = if choice.account.is_some() {
+            launch
+                .env
+                .iter()
+                .map(|(name, _)| name.clone())
+                .chain(named_account_denied(&choice.provider).map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A variable of the same name set for this agent wins, below.
+        if choice.provider == "claude-code"
+            && let Some(window) = settings.claude_auto_compact_window
+        {
+            launch.env.retain(|(key, _)| key != COMPACT_WINDOW_VAR);
+            launch
+                .env
+                .push((COMPACT_WINDOW_VAR.to_owned(), window.to_string()));
+        }
+        let Some(vars) = settings.provider_env.get(&choice.provider) else {
+            return Ok(());
+        };
+        for (name, value) in self.load_vars(&scope(&choice.provider), vars)? {
+            if account_vars.contains(&name) {
+                continue;
+            }
+            launch.env.retain(|(key, _)| *key != name);
+            launch.env.push((name, value));
+        }
+        Ok(())
+    }
+
+    /// Sets when Claude compacts by itself, or `None` for its own default.
+    pub fn set_claude_auto_compact_window(&self, window: Option<u32>) -> Result<AppSettings> {
+        if window.is_some_and(|w| !COMPACT_WINDOW.contains(&w)) {
+            return Err(Error::Invalid(
+                "Enter a window from 100,000 to 1,000,000 tokens, or leave it empty.".into(),
+            ));
+        }
+        self.update_settings(|s| s.claude_auto_compact_window = window)
+    }
+
+    /// The token count at which `provider` compacts by itself, when set.
+    pub(crate) fn auto_compact_threshold(&self, provider: &str) -> Option<u32> {
+        let window = self.settings().ok()?.claude_auto_compact_window?;
+        (provider == "claude-code").then(|| window.saturating_sub(COMPACT_RESERVE))
+    }
+
+    /// Replaces the model ids the user added for `provider`.
+    pub fn set_custom_models(&self, provider: &str, models: Vec<String>) -> Result<AppSettings> {
+        let mut unique: Vec<String> = Vec::new();
+        for model in models {
+            let model = model.trim();
+            if !model.is_empty() && !unique.iter().any(|known| known == model) {
+                unique.push(model.to_owned());
+            }
+        }
+        self.update_settings(|s| {
+            if unique.is_empty() {
+                s.custom_models.remove(provider);
+            } else {
+                s.custom_models.insert(provider.to_owned(), unique);
+            }
+        })
+    }
+
+    /// Lists the user's own model ids after each agent's.
+    pub(crate) fn add_custom_models(&self, choices: &mut [AgentChoice]) {
+        let settings = self.settings().unwrap_or_default();
+        for choice in choices {
+            let Some(models) = settings.custom_models.get(&choice.provider) else {
+                continue;
+            };
+            for id in models {
+                if !choice.models.iter().any(|m| &m.id == id) {
+                    choice.models.push(PresetModel {
+                        id: id.clone(),
+                        label: id.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Deletes the saved secrets of `provider` but keeps their rows, so it
+    /// won't start until each value is entered again. The caller holds
+    /// [`Engine::secrets_write`].
+    pub(crate) fn forget_provider_secrets(&self, provider: &str) -> Result<()> {
+        if let Some(rows) = self.settings()?.provider_env.get(provider) {
+            self.delete_secrets(&scope(provider), rows)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets everything set for a provider that is being removed. Secrets go
+    /// first, so a failure keeps the rows that name them. The caller holds
+    /// [`Engine::secrets_write`].
+    pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<()> {
+        if let Some(rows) = self.settings()?.provider_env.get(provider) {
+            self.delete_secrets(&scope(provider), rows)?;
+        }
+        self.update_settings(|s| {
+            s.provider_env.remove(provider);
+            s.custom_models.remove(provider);
+        })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        (dir, engine)
+    }
+
+    fn var(name: &str, value: &str, sensitive: bool) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            value: value.into(),
+            sensitive,
+            ..EnvVar::default()
+        }
+    }
+
+    fn codex(engine: &Engine) -> AgentChoice {
+        engine
+            .agents()
+            .into_iter()
+            .find(|a| a.id == "codex")
+            .expect("codex preset")
+    }
+
+    fn custom(label: &str) -> crate::settings::CustomProviderConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "", "label": label, "program": "agent"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn agents_with_unreadable_names_get_their_own_ids_and_secrets_stay_with_a_program() {
+        let (_dir, engine) = engine();
+        let first = engine
+            .add_custom_provider(custom("\u{65e5}\u{672c}"))
+            .unwrap();
+        let second = engine
+            .add_custom_provider(custom("\u{4e2d}\u{6587}"))
+            .unwrap();
+        assert_eq!(
+            [first.as_str(), second.as_str()],
+            ["custom-acp", "custom-acp-2"]
+        );
+        assert_eq!(engine.custom_providers().unwrap().len(), 2);
+
+        engine
+            .set_provider_env(&first, vec![var("KEY", "sk-first", true)])
+            .unwrap();
+        let mut changed = engine.custom_providers().unwrap().remove(0);
+        engine.upsert_custom_provider(changed.clone()).unwrap();
+        assert_eq!(engine.fake_secret_count(), 1);
+
+        changed.program = "another-program".into();
+        engine.upsert_custom_provider(changed.clone()).unwrap();
+        assert_eq!(engine.fake_secret_count(), 0);
+        let rows = engine.settings().unwrap().provider_env[&first].clone();
+        let error = engine.load_vars(&scope(&first), &rows).unwrap_err();
+        assert!(error.to_string().contains("Enter it again"), "{error}");
+
+        // A secret that can't be deleted keeps the program it was given to.
+        engine
+            .set_provider_env(&first, vec![var("KEY", crate::secrets::FAIL_DELETE, true)])
+            .unwrap();
+        changed.program = "a-third-program".into();
+        assert!(engine.upsert_custom_provider(changed).is_err());
+        assert!(
+            engine
+                .custom_providers()
+                .unwrap()
+                .iter()
+                .all(|p| p.program != "a-third-program")
+        );
+    }
+
+    #[test]
+    fn literal_args_keep_spaces_quotes_and_variables() {
+        assert_eq!(
+            literal_args("--profile\r\n\nmy work\n\"$HOME\"\n  \n"),
+            ["--profile", "my work", "\"$HOME\""]
+        );
+    }
+
+    #[test]
+    fn sensitive_values_reach_the_launch_but_never_the_settings() {
+        let (_dir, engine) = engine();
+        engine
+            .set_provider_env(
+                "codex",
+                vec![
+                    var("API_KEY", "sk-very-secret", true),
+                    var("BASE_URL", "http://localhost", false),
+                ],
+            )
+            .unwrap();
+
+        let saved = engine.store().get_setting("app_settings").unwrap().unwrap();
+        assert!(!saved.contains("sk-very-secret"), "{saved}");
+        assert!(saved.contains("API_KEY") && saved.contains("http://localhost"));
+
+        let choice = codex(&engine);
+        assert!(!format!("{choice:?}").contains("sk-very-secret"));
+        let mut launch = choice.launch.clone();
+        engine.apply_provider_env(&choice, &mut launch).unwrap();
+        assert!(
+            launch
+                .env
+                .contains(&("API_KEY".into(), "sk-very-secret".into()))
+        );
+        assert!(!launch.args.iter().any(|a| a.contains("sk-very-secret")));
+
+        // Saving again with the value left blank keeps it; removing drops it.
+        let mut rows = engine.settings().unwrap().provider_env["codex"].clone();
+        assert!(engine.set_provider_env("codex", rows.clone()).is_err());
+        rows[0].keep_saved = true;
+        engine.set_provider_env("codex", rows.clone()).unwrap();
+        assert_eq!(
+            engine.load_vars("env/codex", &rows).unwrap()[0].1,
+            "sk-very-secret"
+        );
+        engine.set_provider_env("codex", Vec::new()).unwrap();
+        assert!(engine.load_vars("env/codex", &rows).is_err());
+    }
+
+    #[test]
+    fn bad_rows_are_refused_without_saving_anything() {
+        let (_dir, engine) = engine();
+        for rows in [
+            vec![var("A=B", "1", false)],
+            vec![var("A", "1", false), var("A", "2", false)],
+            vec![var("A", "secret-one", true), var("B", "", true)],
+            vec![var("A", "x\0y", true)],
+        ] {
+            let error = engine.set_provider_env("codex", rows).unwrap_err();
+            assert!(!error.to_string().contains("secret-one"), "{error}");
+        }
+        assert!(engine.settings().unwrap().provider_env.is_empty());
+        assert!(
+            engine
+                .load_vars("env/codex", &[var("A", "", true)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_saved_secret_is_not_turned_into_plain_text_silently() {
+        let (_dir, engine) = engine();
+        engine
+            .set_provider_env("codex", vec![var("K", "v", true)])
+            .unwrap();
+        assert!(
+            engine
+                .set_provider_env("codex", vec![var("K", "", false)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn custom_models_are_listed_after_the_agents_own_and_removed_with_it() {
+        let (_dir, engine) = engine();
+        engine
+            .set_custom_models("codex", vec![" my-model ".into(), "my-model".into()])
+            .unwrap();
+        let choice = codex(&engine);
+        assert_eq!(choice.models.last().unwrap().id, "my-model");
+        assert_eq!(
+            choice.models.iter().filter(|m| m.id == "my-model").count(),
+            1
+        );
+        engine.forget_provider_instance("codex").unwrap();
+        assert!(engine.settings().unwrap().custom_models.is_empty());
+    }
+
+    #[test]
+    fn a_named_account_keeps_its_isolation_and_the_users_window_still_wins() {
+        let (_dir, engine) = engine();
+        engine
+            .set_claude_auto_compact_window(Some(200_000))
+            .unwrap();
+        engine
+            .set_provider_env(
+                "claude-code",
+                vec![
+                    var("ANTHROPIC_API_KEY", "sk-user", true),
+                    var("CLAUDE_CONFIG_DIR", "/elsewhere", false),
+                    var("ANTHROPIC_BASE_URL", "https://proxy.test", false),
+                    var("CLAUDE_CODE_OAUTH_TOKEN", "sk-other", true),
+                    var("CLAUDE_CODE_USE_BEDROCK", "1", false),
+                    var(COMPACT_WINDOW_VAR, "150000", false),
+                ],
+            )
+            .unwrap();
+        let mut choice = codex(&engine);
+        choice.provider = "claude-code".into();
+        choice.account = Some(crate::ProviderAccount {
+            id: "work".into(),
+            provider_id: "claude-code".into(),
+            label: "Work".into(),
+        });
+        let mut launch = choice.launch.clone();
+        launch.env = vec![("CLAUDE_CONFIG_DIR".into(), "/account".into())];
+        // As when Tempa was started from a shell that had the window set: that
+        // must not decide what the account may get, either way.
+        launch.env_remove = vec![COMPACT_WINDOW_VAR.into()];
+        engine.apply_provider_env(&choice, &mut launch).unwrap();
+        assert_eq!(
+            launch.env,
+            [
+                ("CLAUDE_CONFIG_DIR".to_owned(), "/account".to_owned()),
+                (COMPACT_WINDOW_VAR.to_owned(), "150000".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_compact_window_reaches_claude_only_and_is_range_checked() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        assert!(engine.set_claude_auto_compact_window(Some(99_999)).is_err());
+        engine
+            .set_claude_auto_compact_window(Some(200_000))
+            .unwrap();
+        assert_eq!(engine.auto_compact_threshold("claude-code"), Some(167_000));
+        assert_eq!(engine.auto_compact_threshold("codex"), None);
+
+        let mut choice = engine.agents().remove(0);
+        for (provider, expected) in [("claude-code", Some("200000")), ("codex", None)] {
+            choice.provider = provider.into();
+            let mut launch = choice.launch.clone();
+            launch.env.clear();
+            engine.apply_provider_env(&choice, &mut launch).unwrap();
+            let got = launch
+                .env
+                .iter()
+                .find(|(key, _)| key == COMPACT_WINDOW_VAR)
+                .map(|(_, value)| value.as_str());
+            assert_eq!(got, expected, "{provider}");
+        }
+    }
+}

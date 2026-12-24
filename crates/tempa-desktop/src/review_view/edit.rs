@@ -1,10 +1,10 @@
-//! Editing a changed file right in the review. "Edit" on the path bar swaps the diff for an
+//! Editing a changed file right in the review. "Edit" in its menu swaps the diff for an
 //! editor on the working copy, with the lines that differ from `HEAD` marked as you type; in
 //! the split layout the `HEAD` version sits read-only beside it. Save writes the file and
 //! reads the diff again.
 //!
-//! The edits stay in memory while another file is selected, so switching away and back keeps
-//! them; they are dropped with "Discard edits" or when the review moves to another worktree.
+//! Edits save themselves shortly after typing stops (see `working_copy`). One that cannot be
+//! saved stays in memory while another file is selected.
 
 use crate::working_copy::{Document, EditEvent, FileKey, WorkingCopy, editor_state};
 use std::ops::Range;
@@ -79,9 +79,7 @@ impl LineDecorationProvider for ChangedRows {
 impl ReviewView {
     /// Whether the selected file can be opened in the editor.
     pub(super) fn can_edit(&self, change: &FileChange) -> bool {
-        matches!(self.scope, DiffScope::WorkingTree)
-            && !change.binary
-            && change.kind != ChangeKind::Deleted
+        self.shown.scope.ends_at_work_tree() && !change.binary && change.kind != ChangeKind::Deleted
     }
 
     /// Whether the editor, not the diff, shows for `path`.
@@ -251,7 +249,9 @@ impl ReviewView {
 
     /// Throws the edits away and goes back to the diff.
     pub(super) fn discard_edits(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
+        if let Some(edit) = self.editing.take() {
+            edit.working.update(cx, |copy, _| copy.discard());
+        }
         self.edit_open = false;
         self.edit_loading = false;
         cx.notify();
@@ -267,10 +267,11 @@ impl ReviewView {
 
     /// The buttons the path bar shows while the editor is open.
     pub(super) fn render_edit_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
         let edit = self.editing.as_ref().map(|edit| edit.working.read(cx));
         let dirty = edit.is_some_and(|edit| edit.dirty);
         let saving = edit.is_some_and(|edit| edit.saving);
+        let failed = edit.is_some_and(|edit| edit.error.is_some());
+        let conflict = edit.is_some_and(|edit| edit.conflict);
         h_flex()
             .gap_2()
             .when_some(edit.and_then(|edit| edit.error.clone()), |this, error| {
@@ -279,7 +280,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })
@@ -292,7 +293,7 @@ impl ReviewView {
                         .child("Unsaved"),
                 )
             })
-            .when(dirty, |this| {
+            .when(dirty && failed, |this| {
                 this.child(
                     Button::new("review-edit-discard")
                         .ghost()
@@ -317,7 +318,7 @@ impl ReviewView {
                     .small()
                     .label("Save")
                     .loading(saving)
-                    .disabled(!dirty || saving)
+                    .disabled(!dirty || saving || conflict)
                     .tooltip("Write this file to disk (\u{2318}S)")
                     .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
             )

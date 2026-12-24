@@ -31,8 +31,8 @@ fn status_look(status: CheckStatus, cx: &App) -> (IconName, Hsla, &'static str) 
         CheckStatus::Pending => (IconName::CircleDashed, palette.warning, "Running"),
         CheckStatus::ActionRequired => (IconName::CircleDot, palette.warning, "Awaiting action"),
         CheckStatus::Success => (IconName::CircleCheck, palette.added, "Passed"),
-        CheckStatus::Failure => (IconName::CircleX, palette.removed, "Failed"),
-        CheckStatus::Cancelled => (IconName::OctagonX, palette.removed, "Cancelled"),
+        CheckStatus::Failure => (IconName::CircleX, cx.theme().danger, "Failed"),
+        CheckStatus::Cancelled => (IconName::OctagonX, cx.theme().danger, "Cancelled"),
         CheckStatus::Skipped => (IconName::CircleSlash, muted, "Skipped"),
         CheckStatus::Neutral => (IconName::CircleDot, muted, "Neutral"),
     }
@@ -120,7 +120,7 @@ impl PrView {
         let summary = check_summary(&detail.checks, detail.checks_truncated);
         let palette = theme::palette(cx);
         let (icon, color) = match checks_state(&detail.checks) {
-            Some(ChecksState::Failing) => (IconName::CircleX, palette.removed),
+            Some(ChecksState::Failing) => (IconName::CircleX, cx.theme().danger),
             Some(ChecksState::Pending) => (IconName::CircleDashed, palette.warning),
             Some(ChecksState::Passing) if !detail.checks_truncated => {
                 (IconName::CircleCheck, palette.added)

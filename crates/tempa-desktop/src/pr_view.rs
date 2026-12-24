@@ -44,6 +44,7 @@ use tempa_git::{
 };
 use time::OffsetDateTime;
 
+use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
 use confirm::{ARMED_FOR, Confirm, ConfirmKey};
 
@@ -806,15 +807,27 @@ impl PrView {
         if self.busy() {
             return;
         }
+        let busy = git_busy(cx);
+        let worktree = self.worktree.clone();
+        let claimed = worktree.clone();
+        if !busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(claimed.clone())
+        }) {
+            self.status = Some((Some(number), true, ANOTHER_GIT_STEP.into()));
+            cx.notify();
+            return;
+        }
         self.checking_out = Some(number);
         self.status = None;
-        let worktree = self.worktree.clone();
-        self._action_task = cx.spawn(async move |this, cx| {
+        // Detached: the folder is freed even when this view is gone.
+        cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     tempa_git::checkout_pr(&worktree, number).map_err(error_text)
                 })
                 .await;
+            release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
                 this.checking_out = None;
                 match result {
@@ -831,7 +844,8 @@ impl PrView {
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -872,7 +886,7 @@ impl PrView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(palette.removed)
+                                    .text_color(cx.theme().danger)
                                     .child(error),
                             )
                             .child(
@@ -922,7 +936,7 @@ impl PrView {
             notes.push(
                 line()
                     .text_color(if is_error {
-                        palette.removed
+                        cx.theme().danger
                     } else {
                         palette.added
                     })

@@ -44,21 +44,21 @@ mod shell_env;
 mod wire;
 
 pub use auth::{
-    AuthMode, AuthStatus, CliCommand, Profile, isolate, login_command, logout, logout_command,
-    prepare_profile, status,
+    AuthMode, AuthStatus, CliCommand, Profile, codex_api_key_login, isolate, login_command, logout,
+    logout_command, named_account_denied, prepare_profile, status,
 };
 pub use connection::{
     AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
 };
 pub use error::{AcpError, Result};
 pub use event::{
-    AgentEvent, AgentSessionInfo, AuthMethod, ConfigOption, ConfigSelectOption, McpServerSpec,
-    ModeOption, ModelOption, PermissionDecision, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, PromptBlock, SessionConfig, TerminalAuth, ToolDiff, ToolKind, ToolStatus,
-    UsageCost,
+    AgentCommand, AgentEvent, AgentSessionInfo, AuthMethod, ConfigOption, ConfigSelectOption,
+    McpServerSpec, ModeOption, ModelOption, PermissionDecision, PermissionKind, PermissionOption,
+    PlanEntry, PlanStatus, PromptBlock, SessionConfig, TerminalAuth, ToolDiff, ToolKind,
+    ToolStatus, UsageCost,
 };
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
     mock_launch, presets,
 };
-pub use shell_env::{login_path, resolve_program, resolve_program_nowait};
+pub use shell_env::{login_path, login_vars, resolve_program, resolve_program_nowait};

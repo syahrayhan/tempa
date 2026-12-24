@@ -17,7 +17,6 @@ use tempa_git::{PrAction, PrDetail, PrState};
 
 use super::{Load, PrView};
 use crate::motion::Button;
-use crate::theme;
 
 impl PrView {
     /// The comment box of pull request `number`. Each has its own, so that typed text can never
@@ -136,7 +135,7 @@ impl PrView {
                 let button = Button::new("pr-comment-close")
                     .outline()
                     .xsmall()
-                    .text_color(theme::palette(cx).removed)
+                    .text_color(cx.theme().danger)
                     .label(if armed {
                         "Confirm close?"
                     } else {
@@ -189,12 +188,7 @@ impl PrView {
             )
             .child(Textarea::new(&input))
             .when_some(error, |this, error| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::palette(cx).removed)
-                        .child(error),
-                )
+                this.child(div().text_xs().text_color(cx.theme().danger).child(error))
             })
             .child(
                 h_flex()

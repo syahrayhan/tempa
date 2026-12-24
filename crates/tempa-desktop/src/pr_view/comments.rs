@@ -457,7 +457,7 @@ impl PrView {
             Conversation::Review(review) => match review.outcome {
                 Some(ReviewOutcome::Approved) => Some(("Approved", palette.added)),
                 Some(ReviewOutcome::ChangesRequested) => {
-                    Some(("Changes requested", palette.removed))
+                    Some(("Changes requested", cx.theme().danger))
                 }
                 Some(ReviewOutcome::Dismissed) => Some(("Review dismissed", muted)),
                 _ => None,

@@ -14,6 +14,7 @@ use tempa_core::ThreadId;
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
+use crate::mcp_config::McpLaunch;
 
 /// How long one restore attempt may take. `session/load` replays the whole
 /// conversation before it answers, so this is generous.
@@ -42,6 +43,7 @@ impl Engine {
 
     /// On a freshly started `connection`, brings back the native session
     /// stored for `choice` in `thread_id`, handing it the enabled MCP servers.
+    /// They are read into `mcp` when needed, for the caller to reuse.
     ///
     /// Returns how it came back, or `None` when there was nothing to restore,
     /// the agent supports neither method, or the agent refused (the reason is
@@ -58,6 +60,7 @@ impl Engine {
         choice: &AgentChoice,
         connection: &AgentConnection,
         workdir: &Path,
+        mcp: &mut Option<McpLaunch>,
     ) -> Option<SessionRestore> {
         if !connection.can_resume_session() && !connection.can_load_session() {
             return None;
@@ -73,7 +76,7 @@ impl Engine {
         match connection.restore_session(
             &native,
             workdir.to_path_buf(),
-            &self.enabled_mcp_specs(),
+            &mcp.get_or_insert_with(|| self.mcp_launch()).servers,
             RESTORE_TIMEOUT,
         ) {
             Ok(how) => {

@@ -34,7 +34,7 @@ pub(super) fn state_look(state: PrState, cx: &App) -> (IconName, Hsla, &'static 
             cx.theme().muted_foreground,
             "Draft",
         ),
-        PrState::Closed => (IconName::GitPullRequestClosed, palette.removed, "Closed"),
+        PrState::Closed => (IconName::GitPullRequestClosed, cx.theme().danger, "Closed"),
         PrState::Merged => (IconName::GitMerge, cx.theme().magenta, "Merged"),
     }
 }
@@ -542,7 +542,7 @@ impl PrView {
         let palette = theme::palette(cx);
         let base = detail.info.base_branch.clone();
         let (color, message): (Hsla, String) = if conflicting {
-            (palette.removed, format!("Conflicts with {base}"))
+            (cx.theme().danger, format!("Conflicts with {base}"))
         } else {
             (
                 palette.warning,

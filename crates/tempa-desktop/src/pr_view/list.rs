@@ -272,7 +272,6 @@ impl PrView {
         hint: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = theme::palette(cx);
         let muted = cx.theme().muted_foreground;
         let content = if loading {
             v_flex()
@@ -285,7 +284,7 @@ impl PrView {
             div()
                 .text_sm()
                 .text_center()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else {

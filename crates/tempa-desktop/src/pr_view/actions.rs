@@ -100,7 +100,7 @@ impl Row {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let color = if self.danger {
-            theme::palette(cx).removed
+            cx.theme().danger
         } else {
             cx.theme().foreground
         };
@@ -425,7 +425,7 @@ impl PrView {
         Button::new("pr-resolve-conflicts")
             .outline()
             .xsmall()
-            .text_color(theme::palette(cx).removed)
+            .text_color(cx.theme().danger)
             .icon(IconName::TriangleAlert)
             .accessibility_label("Resolve conflicts")
             .tooltip("Resolve conflicts")

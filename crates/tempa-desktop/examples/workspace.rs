@@ -299,24 +299,23 @@ fn main() {
     }
     let mut settings = engine.settings().unwrap_or_default();
     settings.onboarding_completed = true;
-    engine.save_settings(&settings).expect("save settings");
-    eprintln!("data folder: {}", data_dir.display());
-
     let mode = match std::env::var("TEMPA_THEME").as_deref() {
         Ok("light") => ThemeMode::Light,
         _ => ThemeMode::Dark,
     };
+    // A screenshot's mode must not follow the machine's.
+    settings.follow_system_appearance = false;
+    settings.dark_mode = mode == ThemeMode::Dark;
+    engine.save_settings(&settings).expect("save settings");
+    eprintln!("data folder: {}", data_dir.display());
+    let themes = engine.custom_themes().unwrap_or_default();
+
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
         motion_preference::install(true, cx);
         workspace::init_with_settings(&settings, cx);
-        theme::apply_preset(
-            theme::ThemePreset::from_id(&settings.theme_preset),
-            mode,
-            None,
-            cx,
-        );
+        theme::apply_settings(&settings, &themes, mode, None, cx);
         theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
