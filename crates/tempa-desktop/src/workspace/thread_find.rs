@@ -337,8 +337,13 @@ mod tests {
                     ItemKind::AssistantMessage,
                     format!("{}Late NÉEDLE", "Long body. ".repeat(100)),
                 ),
+                // One reply per prompt, so no turn has work to fold away.
                 _ => (
-                    ItemKind::AssistantMessage,
+                    if i % 2 == 0 {
+                        ItemKind::UserMessage
+                    } else {
+                        ItemKind::AssistantMessage
+                    },
                     format!("Ordinary long message {i}.").repeat(12),
                 ),
             };

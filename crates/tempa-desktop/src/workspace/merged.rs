@@ -1,9 +1,10 @@
 //! Tidying a worktree chat away once its pull request has merged: by hand
-//! from the chat header, or by itself when "Archive chats when their PR
+//! from the details card, or by itself when "Archive chats when their PR
 //! merges" is on. Uncommitted work keeps the chat and its worktree.
 
 use tempa_engine::MergedCleanup;
 
+use super::render::details_card::row as details_row;
 use super::*;
 
 /// What to tell the user after trying to archive the chat `title` whose PR
@@ -24,7 +25,7 @@ pub(super) fn merged_notice(number: u64, title: &str, verdict: &MergedCleanup) -
     }
 }
 
-/// The chat-header button that archives a chat whose PR merged, or `None`
+/// The details card row that archives a chat whose PR merged, or `None`
 /// while the PR is open or the chat has no worktree.
 pub(super) fn merged_archive_button(
     open: &OpenThread,
@@ -48,11 +49,8 @@ pub(super) fn merged_archive_button(
     let owner = cx.entity().downgrade();
     let thread_id = open.thread.id.clone();
     Some(
-        Button::new("archive-merged")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Archive)
-            .label(label)
+        details_row("archive-merged", IconName::Archive, label, cx)
+            .w_full()
             .disabled(!ready)
             .tooltip(tooltip)
             .on_click(move |_, _, cx| {

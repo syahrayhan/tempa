@@ -438,13 +438,17 @@ impl Workspace {
         } else {
             (&mut after, &mut before)
         };
-        // Skip chats that were archived or deleted since.
-        let exists = |id: &ThreadId| {
-            self.projects
-                .iter()
-                .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
+        // Skip chats that were archived or deleted since, and the one on screen:
+        // deleting a chat can open the one visited before it.
+        let current = self.open.as_ref().map(|open| &open.thread.id);
+        let visitable = |id: &ThreadId| {
+            Some(id) != current
+                && self
+                    .projects
+                    .iter()
+                    .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
         };
-        while from.last().is_some_and(|id| !exists(id)) {
+        while from.last().is_some_and(|id| !visitable(id)) {
             from.pop();
         }
         if let Some(target) = from.pop() {
@@ -459,6 +463,7 @@ impl Workspace {
     pub(super) fn start_rename(
         &mut self,
         thread_id: ThreadId,
+        in_header: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -470,7 +475,7 @@ impl Workspace {
             .map(|thread| thread.title.clone())
             .unwrap_or_default();
         self.renaming_thread = Some(thread_id);
-        self.renaming_in_header = false;
+        self.renaming_in_header = in_header;
         self.rename_input
             .update(cx, |state, cx| state.set_value(title, window, cx));
         self.rename_input
@@ -608,6 +613,9 @@ impl Workspace {
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
+        if self.project_scope.as_ref() == Some(&project_id) {
+            self.project_scope = None;
+        }
         self.reload_projects();
         if self
             .open

@@ -260,6 +260,7 @@ impl Workspace {
         self.scroll_anim = None; // dropping the old task cancels it before the next frame
         self.transcript_scroll
             .set_follow_mode(gpui_kit::FollowMode::Normal);
+        self.unfold_destination(&target);
         let padding = (PAD_TOP + PAD_BOTTOM).to_pixels(window.rem_size());
         if cx.reduce_motion() {
             self.scroll_frame(&target, 1., padding);
@@ -300,6 +301,18 @@ impl Workspace {
             }
         });
         self.scroll_anim = Some((target, task));
+    }
+
+    /// Opens the fold that hides where the reader wants to go.
+    fn unfold_destination(&mut self, target: &Destination) {
+        let Some(open) = &mut self.open else { return };
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+        if let Some(item) = target.item(open, &rows)
+            && let Some(reply) = rows.folded_under(item)
+        {
+            open.expanded_runs.insert(open.items[reply].id.clone());
+            open.transcript.changed(item);
+        }
     }
 
     fn scroll_frame(&self, target: &Destination, part: f32, padding: Pixels) -> bool {

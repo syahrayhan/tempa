@@ -140,8 +140,6 @@ impl Workspace {
                 .open
                 .as_ref()
                 .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
-        let has_run = self.has_run_script();
-        let run_running = has_run && self.run_script_running(cx);
         let content = h_flex()
             .when(!self.sidebar_open, |this| {
                 this.child(self.sidebar_toggle(cx))
@@ -160,26 +158,14 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.merge_back(window, cx))),
                 )
             })
-            .when(has_run, |this| {
+            .when(self.panel == Panel::Chat && self.open.is_some(), |this| {
                 this.child(
-                    Button::new("run-script")
-                        .ghost()
-                        .small()
-                        .h(px(28.))
-                        .icon(if run_running {
-                            IconName::CircleStop
-                        } else {
-                            IconName::Play
-                        })
-                        .label(if run_running { "Stop" } else { "Run" })
-                        .tooltip(if run_running {
-                            "Stop the run script"
-                        } else {
-                            "Start the project's run script (tempa.json)"
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_run_script(window, cx)),
-                        ),
+                    icon_button("toggle-details", IconName::SquareMenu)
+                        .toggled(self.details_shown())
+                        .selected(self.details_shown())
+                        .accessibility_label("Thread details")
+                        .tooltip("Thread details: folder, branch, changes and use")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                 )
             })
             .child(
@@ -233,10 +219,25 @@ impl Workspace {
                 .into_any_element();
         };
         if self.renaming_thread.as_ref() == Some(&open.thread.id) && self.renaming_in_header {
-            return div()
+            return h_flex()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&self.rename_input).small().px_2())
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    icon_button("header-rename-cancel", IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
                 .into_any_element();
         }
         let owner = cx.entity().downgrade();
@@ -290,8 +291,7 @@ impl Workspace {
                     .on_click(
                         cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                             if event.click_count() == 2 {
-                                this.start_rename(rename_id.clone(), window, cx);
-                                this.renaming_in_header = true;
+                                this.start_rename(rename_id.clone(), true, window, cx);
                             }
                         }),
                     )
@@ -307,8 +307,15 @@ impl Workspace {
                             .dropdown_menu(move |menu, window, cx| {
                                 let menu =
                                     Self::open_chat_menu(menu, &owner, changes, compare_open);
-                                let menu = menu.separator();
-                                Self::thread_menu(menu, &owner, &menu_thread, flags, window, cx)
+                                Self::thread_menu(
+                                    menu.separator(),
+                                    &owner,
+                                    &menu_thread,
+                                    flags,
+                                    true,
+                                    window,
+                                    cx,
+                                )
                             }),
                     ),
             )

@@ -21,23 +21,48 @@ pub(super) fn disclosure(
 }
 
 /// Keep the full row clickable, but left-align its content. The kit button
-/// centers its own inner row: growing the caption slot leaves the chevron
+/// centers its own inner row: growing the caption slot leaves the icon
 /// and caption at the leading edge instead of centering them as a pair.
 pub(super) fn activity_disclosure(
     id: SharedString,
     name: impl Into<SharedString>,
+    icon: IconName,
     expanded: bool,
     caption: impl IntoElement,
+    cx: &App,
 ) -> Button {
-    disclosure(id, name, expanded).w_full().child(
-        h_flex().flex_1().min_w_0().justify_start().child(
-            div()
-                .id("trace-caption")
-                .test_support()
+    Button::new(id)
+        .custom(timeline::quiet(cx))
+        .small()
+        .w_full()
+        .min_w_0()
+        .px_1()
+        .justify_start()
+        .accessibility_label(name)
+        .aria_expanded(expanded)
+        .child(
+            h_flex()
+                .flex_1()
                 .min_w_0()
-                .child(caption),
-        ),
-    )
+                .gap_2()
+                .child(Icon::new(icon).size(px(16.)).flex_none())
+                .child(
+                    div()
+                        .id("trace-caption")
+                        .test_support()
+                        .min_w_0()
+                        .child(caption),
+                )
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(12.))
+                    .flex_none(),
+                ),
+        )
 }
 
 /// Preparing a turn and working on it occupy the same leading-edge lane.
@@ -57,15 +82,26 @@ pub(super) fn pending_status(label: impl Into<SharedString>, cx: &App) -> AnyEle
 
 /// Non-expandable tool summaries stay plain text, not focusable fake buttons.
 pub(super) struct TraceLine {
+    pub(super) icon: IconName,
     pub(super) verb: &'static str,
     pub(super) subject: Option<SharedString>,
     pub(super) failed: bool,
 }
 
 impl TraceLine {
-    pub(super) fn caption(self, cx: &App) -> AnyElement {
-        let palette = theme::palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
+    /// A step without details to open.
+    pub(super) fn plain(self, cx: &App) -> AnyElement {
+        h_flex()
+            .min_h(px(24.))
+            .px_1()
+            .gap_2()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(self.icon).size(px(16.)).flex_none())
+            .child(self.caption(cx))
+            .into_any_element()
+    }
+
+    fn caption(self, cx: &App) -> AnyElement {
         h_flex()
             .text_sm()
             .min_w_0()
@@ -73,21 +109,19 @@ impl TraceLine {
             .child(
                 div()
                     .flex_none()
-                    .text_color(if self.failed {
-                        palette.removed
-                    } else {
-                        palette.text_secondary
+                    .when(self.failed, |verb| {
+                        verb.text_color(theme::palette(cx).removed)
                     })
                     .child(self.verb),
             )
-            .when_some(self.subject, |el, s| {
+            .when_some(self.subject, |el, subject| {
                 el.child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_xs()
-                        .font_family(mono.clone())
-                        .child(s),
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(subject),
                 )
             })
             .into_any_element()
@@ -104,7 +138,8 @@ impl TraceLine {
             Some(s) => format!("{} {s}", self.verb),
             None => self.verb.to_owned(),
         };
-        let head = activity_disclosure(id, name, body.is_some(), self.caption(cx)).on_click(toggle);
+        let head = activity_disclosure(id, name, self.icon, body.is_some(), self.caption(cx), cx)
+            .on_click(toggle);
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
         v_flex()
@@ -114,6 +149,7 @@ impl TraceLine {
             .when_some(body, |el, text| {
                 el.child(
                     div()
+                        .ml(px(28.))
                         .px_3()
                         .py_2()
                         .rounded(cx.theme().radius)
@@ -249,6 +285,7 @@ mod tests {
             make(ItemKind::Reasoning, "Done", done),
             make(ItemKind::AssistantMessage, "Second reply", done),
             command,
+            make(ItemKind::AssistantMessage, "Third reply", done),
         ];
         cx.update(gpui_kit::init);
         let mut ws = None;
@@ -353,6 +390,10 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(app);
+            let fold = SharedString::from(format!("turn-fold-{}", reply.id));
+            assert!(window.try_find(thought_id.clone()).is_none());
+            window.click(fold.clone(), app);
+            assert_eq!(window.find(fold).expanded(), Some(true));
             assert_eq!(window.find(thought_id.clone()).expanded(), Some(false));
             window.drag_to(thought_id.clone(), "attach", app);
             assert!(

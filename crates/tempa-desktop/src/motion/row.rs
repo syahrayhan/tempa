@@ -24,7 +24,6 @@ pub(crate) struct Row {
     inner: Stateful<Div>,
     rest: Hsla,
     hover: Hsla,
-    disabled: bool,
 }
 
 impl Row {
@@ -35,13 +34,7 @@ impl Row {
             id,
             rest,
             hover,
-            disabled: false,
         }
-    }
-
-    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
     }
 }
 
@@ -67,9 +60,6 @@ impl StatefulInteractiveElement for Row {}
 
 impl RenderOnce for Row {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.disabled {
-            return self.inner.bg(self.rest).test_support();
-        }
         let state = window.use_keyed_state(self.id, cx, |_, _| Highlight::default());
         let highlight = state.read(cx);
         let target = if highlight.hovered {

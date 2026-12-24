@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use tempa_core::{
-    HandoffRecord, Item, ItemId, Project, ProjectId, ProviderSession, RunStatus, Thread, ThreadId,
-    ThreadStatus, now_ms,
+    HandoffRecord, Item, ItemId, Project, ProjectId, ProviderSession, Run, RunStatus, Thread,
+    ThreadId, ThreadStatus, now_ms,
 };
 
 use crate::engine::{Engine, is_git_repo};
@@ -32,6 +32,8 @@ pub struct ThreadView {
     /// All items in chronological order, handoff markers included and the
     /// items of rewound (rolled-back) runs left out.
     pub items: Vec<Item>,
+    /// Every turn of the thread in order, for how long each took.
+    pub runs: Vec<Run>,
     /// Every provider session of the thread, oldest first.
     pub sessions: Vec<ProviderSession>,
     /// Every recorded handoff, oldest first.
@@ -355,6 +357,7 @@ impl Engine {
                 .into_iter()
                 .filter(|item| item.run_status != Some(RunStatus::RolledBack))
                 .collect(),
+            runs: store.list_runs(thread_id)?,
             handoffs: store.list_handoffs(thread_id)?,
             bookmarked_items: store.list_bookmarked_items_for_thread(thread_id)?,
             thread,

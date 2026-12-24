@@ -184,6 +184,52 @@ impl Workspace {
         .detach();
     }
 
+    /// Commits what is there under the chat's title, pushes the branch and
+    /// opens a pull request unless it has one.
+    pub(super) fn commit_push_pr(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        let title = open.thread.title.clone();
+        let dirty = !open.changes.is_empty();
+        let has_pr = open.current_pr.is_some();
+        let revision = self.revision;
+        self.notice = Some(if dirty { "Committing…" } else { "Pushing…" }.into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if dirty {
+                        engine.commit_all(&thread_id, &title)?;
+                    }
+                    engine.push_branch(&thread_id)?;
+                    if has_pr {
+                        return Ok(None);
+                    }
+                    engine.create_pr(&thread_id, &title, "", false).map(Some)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(url)) => {
+                        this.notice = Some(format!("Pull request created: {url}").into());
+                        if this.settings.open_pr_in_browser {
+                            cx.open_url(&url);
+                        }
+                    }
+                    Ok(None) => this.notice = Some("Pushed.".into()),
+                    Err(error) => this.fail("Couldn't finish the git step", error),
+                }
+                // An earlier step may have worked even if a later one failed.
+                if this.revision == revision {
+                    this.refresh_side_data(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Pushes the branch, then opens a pull request for it.
     pub(super) fn create_pr(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
