@@ -1,0 +1,862 @@
+//! The file tree: folders are listed off the UI thread, chains of single folders share a
+//! row, and only the rows on screen are drawn.
+
+use super::*;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::{MouseButton, Role, WeakEntity, uniform_list};
+use std::ops::Range;
+use std::rc::Rc;
+
+/// Folders the walk of a search and "Expand all" never go into.
+const HEAVY: &[&str] = &["target", "node_modules", ".next", "dist"];
+/// Entries that are never listed.
+const HIDDEN: &[&str] = &[".git", ".DS_Store"];
+/// Most folders that open together with a parent that holds nothing else.
+const CHAIN_MAX: usize = 16;
+/// Most entries one folder lists.
+const DIR_CAP: usize = 5_000;
+/// Most folders "Expand all" lists.
+const EXPAND_CAP: usize = 2_000;
+/// Most entries a search walks.
+const WALK_CAP: usize = 100_000;
+/// Most matches a search shows.
+pub(super) const SEARCH_CAP: usize = 200;
+
+pub(super) const ROW_H: f32 = 24.;
+
+/// One entry of a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub name: String,
+    /// Path relative to the root, `/`-separated.
+    pub rel: String,
+    pub is_dir: bool,
+    /// Git ignores it, so it is dimmed and "Expand all" leaves it shut.
+    pub ignored: bool,
+}
+
+/// What is known about one folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Listing {
+    Loading,
+    Ready(Vec<Entry>),
+    Failed(String),
+}
+
+pub(super) type Listings = HashMap<String, Listing>;
+
+/// One row on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Row {
+    /// The deepest folder of a chain, or the file.
+    pub entry: Entry,
+    /// `a/b/c` for a chain, else the name.
+    pub label: String,
+    pub depth: usize,
+    pub open: bool,
+    pub loading: bool,
+    /// Every folder the row stands for.
+    pub chain: Vec<String>,
+}
+
+pub(super) fn join_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// Directories first, then files, each group alphabetical ignoring case.
+fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+/// The children of `rel` under `root`, without the ignore marks git gives.
+pub(super) fn read_dir(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
+    let read = std::fs::read_dir(root.join(rel)).map_err(|error| error.to_string())?;
+    let mut entries: Vec<Entry> = read
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if HIDDEN.contains(&name.as_str()) {
+                return None;
+            }
+            // `file_type` does not follow symlinks, so a link loop can't recurse.
+            let is_dir = e.file_type().ok()?.is_dir();
+            Some(Entry {
+                rel: join_rel(rel, &name),
+                ignored: is_dir && HEAVY.contains(&name.as_str()),
+                name,
+                is_dir,
+            })
+        })
+        .take(DIR_CAP)
+        .collect();
+    sort_entries(&mut entries);
+    Ok(entries)
+}
+
+/// Marks what git ignores, with one call for all of `listed`.
+fn mark_ignored(root: &Path, listed: &mut [(String, Result<Vec<Entry>, String>)]) {
+    let paths: Vec<String> = listed
+        .iter()
+        .filter_map(|(_, entries)| entries.as_ref().ok())
+        .flatten()
+        .map(|entry| entry.rel.clone())
+        .collect();
+    let ignored = tempa_git::ignored_paths(root, &paths);
+    for (_, entries) in listed {
+        for entry in entries.iter_mut().flatten() {
+            entry.ignored |= ignored.contains(&entry.rel);
+        }
+    }
+}
+
+/// Lists `rels`, and every chain of lone folders below them: a chain shows as one row, so its
+/// name needs those listings too.
+pub(super) fn list(root: &Path, rels: Vec<String>) -> Vec<(String, Result<Vec<Entry>, String>)> {
+    let mut listed = Vec::new();
+    for rel in rels {
+        let entries = read_dir(root, &rel);
+        let heads: Vec<String> = entries
+            .iter()
+            .flatten()
+            .filter(|entry| entry.is_dir && lone_folder(root, &entry.rel))
+            .map(|entry| entry.rel.clone())
+            .collect();
+        listed.push((rel, entries));
+        for mut dir in heads {
+            for _ in 0..CHAIN_MAX {
+                let entries = read_dir(root, &dir);
+                let next = match entries.as_deref() {
+                    Ok([only]) if only.is_dir => Some(only.rel.clone()),
+                    _ => None,
+                };
+                listed.push((dir, entries));
+                match next {
+                    Some(next) => dir = next,
+                    None => break,
+                }
+            }
+        }
+    }
+    mark_ignored(root, &mut listed);
+    listed
+}
+
+/// Whether `rel` holds one folder and nothing else; reads at most a few names.
+fn lone_folder(root: &Path, rel: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join(rel)) else {
+        return false;
+    };
+    let mut shown = entries
+        .flatten()
+        .filter(|entry| !HIDDEN.iter().any(|name| entry.file_name() == *name));
+    let first = shown.next();
+    first.is_some_and(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        && shown.next().is_none()
+}
+
+/// Lists every folder that is not ignored, up to [`EXPAND_CAP`].
+pub(super) fn list_all(root: &Path) -> Vec<(String, Result<Vec<Entry>, String>)> {
+    let mut listed = Vec::new();
+    let mut level = vec![String::new()];
+    // Level by level, so git is asked once per level and ignored folders stay shut.
+    while !level.is_empty() && listed.len() < EXPAND_CAP {
+        level.truncate(EXPAND_CAP - listed.len());
+        let mut here: Vec<_> = level
+            .drain(..)
+            .map(|dir| {
+                let entries = read_dir(root, &dir);
+                (dir, entries)
+            })
+            .collect();
+        mark_ignored(root, &mut here);
+        level = here
+            .iter()
+            .filter_map(|(_, entries)| entries.as_ref().ok())
+            .flatten()
+            .filter(|entry| entry.is_dir && !entry.ignored)
+            .map(|entry| entry.rel.clone())
+            .collect();
+        listed.extend(here);
+    }
+    listed
+}
+
+/// Every file or directory under `root` whose relative path contains `query`
+/// (case-insensitive), in tree order, at most `cap` of them. Ignored folders are
+/// not searched.
+pub(super) fn search(root: &Path, query: &str, cap: usize) -> Vec<Entry> {
+    let needle = query.to_lowercase();
+    let mut out = Vec::new();
+    let mut walked = 0;
+    let mut stack = vec![String::new()];
+    // Depth-first in listing order: push children reversed so they pop in order. Git is
+    // asked once, about the matches, so it is given more than `cap` to drop from.
+    while let Some(dir) = stack.pop() {
+        if out.len() >= cap.saturating_mul(4) || walked >= WALK_CAP {
+            break;
+        }
+        let children: Vec<Entry> = read_dir(root, &dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| !entry.ignored)
+            .collect();
+        walked += children.len();
+        for entry in children.iter().rev().filter(|e| e.is_dir) {
+            stack.push(entry.rel.clone());
+        }
+        out.extend(
+            children
+                .into_iter()
+                .filter(|entry| entry.rel.to_lowercase().contains(&needle)),
+        );
+    }
+    let paths: Vec<String> = out.iter().map(|entry| entry.rel.clone()).collect();
+    let ignored = tempa_git::ignored_paths(root, &paths);
+    out.retain(|entry| !ignored.contains(&entry.rel));
+    out.truncate(cap);
+    out
+}
+
+/// The tree of the matches of a search: each with the folders above it, all open.
+pub(super) fn match_tree(matches: &[Entry]) -> (Listings, HashSet<String>) {
+    let mut folders: HashMap<String, Vec<Entry>> = HashMap::new();
+    let mut open = HashSet::new();
+    let mut seen = HashSet::new();
+    for found in matches {
+        let mut dir = String::new();
+        let mut parts = found.rel.split('/').peekable();
+        while let Some(name) = parts.next() {
+            let rel = join_rel(&dir, name);
+            let last = parts.peek().is_none();
+            if !last {
+                open.insert(rel.clone());
+            }
+            if seen.insert(rel.clone()) {
+                folders.entry(dir.clone()).or_default().push(Entry {
+                    name: name.to_string(),
+                    rel: rel.clone(),
+                    is_dir: !last || found.is_dir,
+                    ignored: false,
+                });
+            }
+            dir = rel;
+        }
+    }
+    let listings = folders
+        .into_iter()
+        .map(|(dir, mut entries)| {
+            sort_entries(&mut entries);
+            (dir, Listing::Ready(entries))
+        })
+        .collect();
+    (listings, open)
+}
+
+/// The rows of the open tree.
+pub(super) fn flatten(listings: &Listings, expanded: &HashSet<String>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    push_rows(listings, expanded, "", 0, &mut rows);
+    rows
+}
+
+fn push_rows(
+    listings: &Listings,
+    expanded: &HashSet<String>,
+    dir: &str,
+    depth: usize,
+    rows: &mut Vec<Row>,
+) {
+    let Some(Listing::Ready(entries)) = listings.get(dir) else {
+        return;
+    };
+    for entry in entries {
+        let mut entry = entry.clone();
+        let mut label = entry.name.clone();
+        let mut chain = Vec::new();
+        if entry.is_dir {
+            chain.push(entry.rel.clone());
+            // A folder that holds one folder and nothing else shares its row.
+            while !entry.ignored
+                && let Some(Listing::Ready(children)) = listings.get(&entry.rel)
+                && let [only] = children.as_slice()
+                && only.is_dir
+                && chain.len() < CHAIN_MAX
+            {
+                label = format!("{label}/{}", only.name);
+                chain.push(only.rel.clone());
+                entry = only.clone();
+            }
+        }
+        let open = entry.is_dir && expanded.contains(&entry.rel);
+        let rel = entry.rel.clone();
+        let loading = open && matches!(listings.get(&rel), Some(Listing::Loading) | None);
+        rows.push(Row {
+            entry,
+            label,
+            depth,
+            open,
+            loading,
+            chain,
+        });
+        if open {
+            push_rows(listings, expanded, &rel, depth + 1, rows);
+        }
+    }
+}
+
+/// The icon of a file, by its extension.
+pub(crate) fn file_icon(name: &str) -> IconName {
+    let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    match extension.to_ascii_lowercase().as_str() {
+        "rs" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "c" | "h" | "cpp" | "java" | "kt"
+        | "swift" | "rb" | "php" | "sh" | "html" | "css" | "dart" | "sql" => IconName::FileCode,
+        "json" | "toml" | "yaml" | "yml" => IconName::FileBraces,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" => IconName::FileImage,
+        "zip" | "gz" | "tar" | "7z" => IconName::FileArchive,
+        "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" => IconName::FileMusic,
+        "mp4" | "mov" | "webm" | "mkv" | "avi" => IconName::FileVideoCamera,
+        "csv" | "tsv" => IconName::FileSpreadsheet,
+        "ttf" | "otf" => IconName::FileType,
+        "md" | "markdown" | "mdx" | "txt" | "pdf" => IconName::FileText,
+        _ => IconName::File,
+    }
+}
+
+impl FileExplorerView {
+    /// Lists `rels` in the background. What a folder held stays on screen until the new
+    /// answer is in, and an answer for another root is dropped.
+    pub(super) fn load_dirs(&mut self, rels: Vec<String>, cx: &mut Context<Self>) {
+        for rel in &rels {
+            self.listings.entry(rel.clone()).or_insert(Listing::Loading);
+        }
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let request = root.clone();
+            let listed = cx
+                .background_spawn(async move { list(&request, rels) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.apply_listed(&root, listed, cx));
+        })
+        .detach();
+    }
+
+    fn apply_listed(
+        &mut self,
+        root: &Path,
+        listed: Vec<(String, Result<Vec<Entry>, String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.root != root {
+            return;
+        }
+        for (rel, entries) in listed {
+            let listing = match entries {
+                Ok(entries) => Listing::Ready(entries),
+                Err(error) => Listing::Failed(error),
+            };
+            self.listings.insert(rel, listing);
+        }
+        cx.notify();
+    }
+
+    /// Reads the root and every open folder again, and drops what is shut.
+    pub(super) fn reload_tree(&mut self, cx: &mut Context<Self>) {
+        let mut open: Vec<String> = self.expanded.iter().cloned().collect();
+        open.sort();
+        open.insert(0, String::new());
+        self.listings
+            .retain(|rel, _| rel.is_empty() || self.expanded.contains(rel));
+        self.load_dirs(open, cx);
+    }
+
+    pub(super) fn toggle_folder(&mut self, chain: &[String], cx: &mut Context<Self>) {
+        let Some(deepest) = chain.last() else {
+            return;
+        };
+        if self.expanded.contains(deepest) {
+            for rel in chain {
+                self.expanded.remove(rel);
+            }
+        } else {
+            self.expanded.extend(chain.iter().cloned());
+            self.load_dirs(vec![deepest.clone()], cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the folders above `rel`, so its row is on screen.
+    pub(super) fn open_ancestors(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let missing: Vec<String> = rel
+            .match_indices('/')
+            .map(|(end, _)| rel[..end].to_string())
+            .filter(|dir| self.expanded.insert(dir.clone()) || !self.listings.contains_key(dir))
+            .collect();
+        if !missing.is_empty() {
+            self.load_dirs(missing, cx);
+        }
+    }
+
+    fn all_expanded(&self) -> bool {
+        let mut any = false;
+        let all = flatten(&self.listings, &self.expanded)
+            .iter()
+            .filter(|row| row.entry.is_dir && !row.entry.ignored)
+            .inspect(|_| any = true)
+            .all(|row| row.open);
+        any && all
+    }
+
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        if self.all_expanded() {
+            self.expanded.clear();
+            cx.notify();
+            return;
+        }
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let request = root.clone();
+            let listed = cx.background_spawn(async move { list_all(&request) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.root == root {
+                    this.expanded.extend(
+                        listed
+                            .iter()
+                            .map(|(rel, _)| rel.clone())
+                            .filter(|rel| !rel.is_empty()),
+                    );
+                }
+                this.apply_listed(&root, listed, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The rows to draw: the matches of the search, or the open tree.
+    pub(super) fn rows(&self) -> Vec<Row> {
+        if self.query.trim().is_empty() {
+            return flatten(&self.listings, &self.expanded);
+        }
+        let (listings, open) = match_tree(&self.matches);
+        flatten(&listings, &open)
+    }
+
+    fn render_row(&self, row: &Row, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let entry = &row.entry;
+        let rel = entry.rel.clone();
+        let selected = self.selected.as_deref() == Some(rel.as_str());
+        let badge = self.changes.get(&rel).map(|kind| badge(*kind, palette));
+        let is_dir = entry.is_dir;
+        let icon = if !is_dir {
+            file_icon(&entry.name)
+        } else if row.open {
+            IconName::FolderOpen
+        } else {
+            IconName::Folder
+        };
+        let chain = row.chain.clone();
+        let menu = self.row_menu(entry, cx.entity().downgrade());
+        let foreground = cx.theme().foreground;
+        h_flex()
+            .id(SharedString::from(format!("file-row-{rel}")))
+            .test_support()
+            .role(Role::TreeItem)
+            .aria_label(row.label.clone())
+            .aria_selected(selected)
+            .h(px(ROW_H))
+            .w_full()
+            .gap_1p5()
+            .items_center()
+            .pl(px(4. + 12. * row.depth as f32))
+            .pr_2()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(selected, |this| this.bg(foreground.opacity(0.12)))
+            .when(!selected, |this| {
+                this.hover(move |style| style.bg(foreground.opacity(0.07)))
+            })
+            .when(entry.ignored, |this| this.text_color(palette.text_faint))
+            .child(div().w(px(14.)).flex_none().when(is_dir, |this| {
+                this.child(
+                    Icon::new(if row.open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(14.))
+                    .text_color(palette.text_faint),
+                )
+            }))
+            .child(
+                Icon::new(icon)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(if entry.ignored {
+                        palette.text_faint
+                    } else {
+                        palette.file
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .truncate()
+                    .child(row.label.clone()),
+            )
+            .when(row.loading, |this| {
+                this.child(
+                    Icon::new(IconName::LoaderCircle)
+                        .size(px(12.))
+                        .text_color(palette.text_faint),
+                )
+            })
+            .when_some(badge, |this, (letter, color)| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(color)
+                        .child(letter),
+                )
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if is_dir {
+                    this.toggle_folder(&chain, cx);
+                } else {
+                    this.pick_file(&rel, event.click_count() > 1, window, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .context_menu(move |menu_, window, cx| menu(menu_, window, cx))
+            .into_any_element()
+    }
+
+    /// The menu of a row: what T3 Code offers, then what only Tempa has.
+    fn row_menu(
+        &self,
+        entry: &Entry,
+        owner: WeakEntity<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let root = self.root.clone();
+        let rel = entry.rel.clone();
+        let is_dir = entry.is_dir;
+        move |menu, _, _| {
+            let item =
+                |label: &'static str, run: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+                    let (owner, root, rel) = (owner.clone(), root.clone(), rel.clone());
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            // A menu left open over another folder acts on nothing.
+                            if this.root == root {
+                                run(this, &rel, window, cx);
+                            }
+                        });
+                    })
+                };
+            let manager = if cfg!(target_os = "macos") {
+                "Reveal in Finder"
+            } else if cfg!(windows) {
+                "Reveal in Explorer"
+            } else {
+                "Open containing folder"
+            };
+            let menu = if is_dir {
+                menu
+            } else {
+                let menu = menu.item(item("Open in new tab", |this, rel, window, cx| {
+                    this.pick_file(rel, true, window, cx)
+                }));
+                menu.item(item("Download", |this, rel, _, cx| this.save_copy(rel, cx)))
+            };
+            let mut menu = menu
+                .item(item(manager, |this, rel, _, cx| this.reveal_path(rel, cx)))
+                .item(item("Copy path", |this, rel, _, cx| {
+                    let path = this.root.join(rel);
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                }))
+                .item(item("Copy mention", |_, rel, _, cx| {
+                    cx.emit(FileExplorerEvent::CopyMention(rel.to_string()))
+                }))
+                .item(item("Add to chat", |_, rel, _, cx| {
+                    cx.emit(FileExplorerEvent::MentionFile(rel.to_string()))
+                }))
+                .separator()
+                .item(item("New file", |this, rel, window, cx| {
+                    this.create_beside(CreateKind::File, rel, window, cx)
+                }))
+                .item(item("New folder", |this, rel, window, cx| {
+                    this.create_beside(CreateKind::Folder, rel, window, cx)
+                }))
+                .item(item("Rename", |this, rel, window, cx| {
+                    this.open_input(InputMode::Rename(rel.to_string()), window, cx)
+                }));
+            if !is_dir {
+                menu = menu.item(item("Delete", |this, rel, window, cx| {
+                    this.confirm_delete(rel.to_string(), window, cx)
+                }));
+            }
+            menu
+        }
+    }
+
+    /// The subheader with the search, then the rows or what stands in their place.
+    pub(super) fn render_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let filtering = !self.query.trim().is_empty();
+        let rows = Rc::new(self.rows());
+        if let Some(rel) = self.reveal.as_ref()
+            && let Some(ix) = rows.iter().position(|row| &row.entry.rel == rel)
+        {
+            self.tree_scroll
+                .scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            self.reveal = None;
+        }
+        let root_listing = self.listings.get("");
+        let loading =
+            matches!(root_listing, Some(Listing::Loading) | None) || (filtering && self.searching);
+        let error = match root_listing {
+            Some(Listing::Failed(error)) if !filtering => Some(error.clone()),
+            _ => None,
+        };
+        let no_match = filtering && !self.searching && rows.is_empty();
+        let collapses = self.all_expanded();
+        let toggle_label = if collapses {
+            "Collapse all folders"
+        } else {
+            "Expand all folders"
+        };
+        let project = self
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let small = |id: &'static str, icon: IconName, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .flex_none()
+                .icon(Icon::new(icon).size(px(14.)))
+                .accessibility_label(label)
+                .tooltip(label)
+        };
+        let note = |text: String| {
+            div()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(palette.text_faint)
+                .child(text)
+        };
+        let count = rows.len();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .h(px(36.))
+                    .mb_1()
+                    .px_2()
+                    .child(
+                        small("files-refresh", IconName::RefreshCw, "Refresh files")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.filter)
+                                .xsmall()
+                                .appearance(false)
+                                .aria_label(format!("Search {project} files")),
+                        ),
+                    )
+                    .child(small("files-new", IconName::FilePlus, "New file").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_input(InputMode::Create(CreateKind::File), window, cx)
+                        }),
+                    ))
+                    .child(
+                        small("files-new-folder", IconName::FolderPlus, "New folder").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_input(InputMode::Create(CreateKind::Folder), window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        small(
+                            "files-expand-all",
+                            if collapses {
+                                IconName::ChevronsDownUp
+                            } else {
+                                IconName::ChevronsUpDown
+                            },
+                            toggle_label,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
+                    ),
+            )
+            .children(self.render_new_entry(cx))
+            .when_some(error, |this, error| {
+                this.child(
+                    div()
+                        .id("files-error")
+                        .test_support()
+                        .p_4()
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(cx.theme().danger)
+                        .child(format!("{error} Click to retry."))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+            })
+            .when(
+                filtering && !self.searching && self.matches.len() >= SEARCH_CAP,
+                |this| {
+                    this.child(note(
+                        "More matches available. Refine your search.".to_string(),
+                    ))
+                },
+            )
+            .when(loading, |this| {
+                this.child(note("Loading files\u{2026}".to_string()))
+            })
+            .when(no_match, |this| {
+                this.child(note("No matching files.".to_string()))
+            })
+            .child(
+                div().flex_1().min_h_0().px_1().child(
+                    uniform_list(
+                        "file-tree",
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            range
+                                .map(|ix| this.render_row(&rows[ix], palette, cx))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.tree_scroll)
+                    .size_full(),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        dir
+    }
+
+    fn listings(root: &Path, rels: &[&str]) -> Listings {
+        list(root, rels.iter().map(|rel| rel.to_string()).collect())
+            .into_iter()
+            .map(|(rel, entries)| (rel, Listing::Ready(entries.unwrap())))
+            .collect()
+    }
+
+    fn labels(rows: &[Row]) -> Vec<(&str, usize)> {
+        rows.iter()
+            .map(|row| (row.label.as_str(), row.depth))
+            .collect()
+    }
+
+    #[test]
+    fn single_folders_share_a_row_and_open_together() {
+        let dir = folder(&["a/b/c/one.rs", "a/b/c/two.rs", "x/y.rs", "z.txt"]);
+        let shut = listings(dir.path(), &[""]);
+        let mut open = HashSet::new();
+        assert_eq!(
+            labels(&flatten(&shut, &open)),
+            [("a/b/c", 0), ("x", 0), ("z.txt", 0)]
+        );
+        let row = &flatten(&shut, &open)[0];
+        assert_eq!(row.chain, ["a", "a/b", "a/b/c"]);
+        open.extend(row.chain.iter().cloned());
+        assert_eq!(
+            labels(&flatten(&shut, &open)),
+            [
+                ("a/b/c", 0),
+                ("one.rs", 1),
+                ("two.rs", 1),
+                ("x", 0),
+                ("z.txt", 0)
+            ]
+        );
+        open.insert("x".into());
+        let rows = flatten(&shut, &open);
+        assert!(rows[3].open && rows[3].loading, "x is not listed yet");
+    }
+
+    #[test]
+    fn a_search_shows_its_matches_under_their_folders() {
+        let found = [
+            Entry {
+                name: "Button.rs".into(),
+                rel: "src/ui/Button.rs".into(),
+                is_dir: false,
+                ignored: false,
+            },
+            Entry {
+                name: "Bar.rs".into(),
+                rel: "src/Bar.rs".into(),
+                is_dir: false,
+                ignored: false,
+            },
+        ];
+        let (listings, open) = match_tree(&found);
+        assert_eq!(
+            labels(&flatten(&listings, &open)),
+            [("src", 0), ("ui", 1), ("Button.rs", 2), ("Bar.rs", 1)]
+        );
+    }
+
+    #[test]
+    fn ignored_folders_are_dimmed_and_stay_shut() {
+        let dir = folder(&["node_modules/x/y.js", "build/out", "src/a.rs", ".gitignore"]);
+        std::fs::write(dir.path().join(".gitignore"), "build\n").unwrap();
+        tempa_git::init_repository(dir.path()).unwrap();
+        let rows = flatten(&listings(dir.path(), &[""]), &HashSet::new());
+        let dimmed: Vec<_> = rows
+            .iter()
+            .filter(|row| row.entry.ignored)
+            .map(|row| row.entry.name.as_str())
+            .collect();
+        assert_eq!(dimmed, ["build", "node_modules"]);
+        let all: Vec<String> = list_all(dir.path())
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
+        assert_eq!(all, ["", "src"]);
+    }
+
+    #[test]
+    fn an_unreadable_folder_says_why() {
+        let dir = folder(&["a.txt"]);
+        let [(_, entries)] = list(&dir.path().join("a.txt"), vec![String::new()])
+            .try_into()
+            .unwrap();
+        assert!(entries.is_err());
+    }
+}

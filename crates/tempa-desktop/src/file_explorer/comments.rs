@@ -4,7 +4,6 @@
 use super::*;
 use crate::review_comment::{CommentBox, PendingComments, ReviewComment, new_box, saved_box};
 use gpui_kit::App;
-use gpui_kit::base::TestSupportExt as _;
 
 impl FileExplorerView {
     /// Shares the owner's list of unsent comments and the box one is typed in.

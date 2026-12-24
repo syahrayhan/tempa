@@ -9,6 +9,7 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{ButtonVariant, ButtonVariants as _},
@@ -19,8 +20,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_git::{ChangeKind, FileChange};
 
@@ -28,43 +29,26 @@ use crate::theme::{self, Palette};
 use crate::working_copy::{EditEvent, FileKey, WorkingCopy};
 
 mod comments;
+mod tree;
 
-/// Directories and files the tree never shows.
-const IGNORED: &[&str] = &[
-    ".git",
-    "target",
-    "node_modules",
-    ".next",
-    "dist",
-    ".DS_Store",
-];
+use tree::{Listings, SEARCH_CAP, join_rel, search};
 /// The preview stops at this many bytes...
 const PREVIEW_BYTES: u64 = 64 * 1024;
 /// ...or this many lines, whichever comes first.
 const PREVIEW_LINES: usize = 400;
-/// Most rows a filter walk returns; keeps a huge repo responsive.
-const SEARCH_CAP: usize = 500;
-
 /// Events a [`FileExplorerView`] emits for its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileExplorerEvent {
     /// Insert `@path` (relative to the root) into the composer.
     MentionFile(String),
+    /// Put `@path` of this file on the clipboard.
+    CopyMention(String),
     /// Open this absolute path in the rich preview panel.
     OpenPreview(PathBuf),
     /// A working copy in this root was saved.
     FileSaved(PathBuf),
     #[allow(dead_code)]
     Close,
-}
-
-/// One row of the tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    name: String,
-    /// Path relative to the root, `/`-separated.
-    rel: String,
-    is_dir: bool,
 }
 
 /// What the inline input row creates.
@@ -95,12 +79,17 @@ pub struct FileExplorerView {
     root: PathBuf,
     changes: HashMap<String, ChangeKind>,
     expanded: HashSet<String>,
+    /// The open folders of the roots that were on screen before.
+    remembered: HashMap<PathBuf, HashSet<String>>,
     /// Listing per directory (`""` is the root), filled on first expand.
-    listings: HashMap<String, Vec<Entry>>,
+    listings: Listings,
+    tree_scroll: UniformListScrollHandle,
+    /// The row to scroll to once its folder is listed.
+    reveal: Option<String>,
     filter: Entity<InputState>,
     query: String,
     /// Filter matches, recomputed in the background when the query or root changes.
-    matches: Vec<Entry>,
+    matches: Vec<tree::Entry>,
     /// A filter walk is running.
     searching: bool,
     selected: Option<String>,
@@ -146,7 +135,7 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search files"));
         let new_file_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("path/to/new_file.rs"));
         let comments: PendingComments = cx.new(|_| Vec::new());
@@ -179,7 +168,10 @@ impl FileExplorerView {
             root,
             changes: HashMap::new(),
             expanded: HashSet::new(),
+            remembered: HashMap::new(),
             listings: HashMap::new(),
+            tree_scroll: UniformListScrollHandle::new(),
+            reveal: None,
             filter,
             query: String::new(),
             matches: Vec::new(),
@@ -208,8 +200,7 @@ impl FileExplorerView {
             _subscriptions: subscriptions,
         };
         this.changes = change_map(&changes);
-        this.listings
-            .insert(String::new(), list_dir(&this.root, ""));
+        this.load_dirs(vec![String::new()], cx);
         this
     }
 
@@ -219,9 +210,15 @@ impl FileExplorerView {
         self.show_new_file = false;
         self.input_mode = InputMode::Create(CreateKind::File);
         self.new_file_error = None;
-        self.root = root;
+        if self.root != root {
+            let open = std::mem::take(&mut self.expanded);
+            self.remembered
+                .insert(std::mem::replace(&mut self.root, root), open);
+            self.expanded = self.remembered.remove(&self.root).unwrap_or_default();
+            self.listings.clear();
+        }
         self.changes = change_map(&changes);
-        self.expanded.clear();
+        self.reveal = None;
         self.matches.clear();
         self.selected = None;
         self.preview = None;
@@ -274,14 +271,7 @@ impl FileExplorerView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.listings.clear();
-        self.listings
-            .insert(String::new(), list_dir(&self.root, ""));
-        let open: Vec<String> = self.expanded.iter().cloned().collect();
-        for rel in open {
-            self.listings
-                .insert(rel.clone(), list_dir(&self.root, &rel));
-        }
+        self.reload_tree(cx);
         self.refresh_matches(cx);
     }
 
@@ -331,23 +321,16 @@ impl FileExplorerView {
         });
     }
 
-    fn toggle_dir(&mut self, rel: &str) {
-        if !self.expanded.remove(rel) {
-            self.expanded.insert(rel.to_string());
-            if !self.listings.contains_key(rel) {
-                self.listings
-                    .insert(rel.to_string(), list_dir(&self.root, rel));
-            }
-        }
-    }
-
     /// Picks `rel`, with the folders above it open.
     pub(crate) fn show(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
-        for (end, _) in rel.match_indices('/') {
-            if !self.expanded.contains(&rel[..end]) {
-                self.toggle_dir(&rel[..end]);
-            }
-        }
+        self.open_ancestors(rel, cx);
+        self.reveal = Some(rel.to_string());
+        self.select_file(rel, window, cx);
+        cx.notify();
+    }
+
+    /// A click on a file of the tree; `kept` asks for a tab of its own.
+    fn pick_file(&mut self, rel: &str, _kept: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.select_file(rel, window, cx);
         cx.notify();
     }
@@ -599,6 +582,57 @@ impl FileExplorerView {
         })
     }
 
+    /// A new file or folder next to `rel`, or inside it when it is a folder.
+    fn create_beside(
+        &mut self,
+        kind: CreateKind,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = if self.root.join(rel).is_dir() {
+            rel
+        } else {
+            rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+        };
+        let typed = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        self.show_new_file = false;
+        self.open_input(InputMode::Create(kind), window, cx);
+        self.new_file_input
+            .update(cx, |state, cx| state.set_value(typed, window, cx));
+    }
+
+    /// Saves a copy of `rel` where the user says.
+    fn save_copy(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let source = self.root.join(rel);
+        let name = rel.rsplit_once('/').map_or(rel, |(_, name)| name);
+        let folder = dirs_download().unwrap_or_else(|| self.root.clone());
+        let chosen = cx.prompt_for_new_path(&folder, Some(name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(target))) = chosen.await else {
+                return;
+            };
+            let copied = cx
+                .background_spawn(async move { std::fs::copy(source, target).map(|_| ()) })
+                .await;
+            if let Err(error) = copied {
+                let _ = this.update(cx, |this, cx| {
+                    this.new_file_error = Some(format!("Can't save the file: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reveal_path(&mut self, rel: &str, cx: &mut Context<Self>) {
+        cx.reveal_path(&self.root.join(rel));
+    }
+
     /// Shows the inline input row for `mode`, or hides it when that mode is already open.
     fn open_input(&mut self, mode: InputMode, window: &mut Window, cx: &mut Context<Self>) {
         self.new_file_error = None;
@@ -670,11 +704,8 @@ impl FileExplorerView {
         cx.notify();
     }
 
-    /// Asks before deleting the selected file.
-    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rel) = self.selected.clone() else {
-            return;
-        };
+    /// Asks before deleting a file.
+    fn confirm_delete(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
@@ -720,106 +751,6 @@ impl FileExplorerView {
             Err(error) => self.new_file_error = Some(error),
         }
         cx.notify();
-    }
-
-    /// The rows to draw with their depth: the filter matches, or the open tree.
-    fn rows(&self) -> Vec<(Entry, usize)> {
-        if !self.query.trim().is_empty() {
-            return self.matches.iter().cloned().map(|e| (e, 0)).collect();
-        }
-        let mut rows = Vec::new();
-        self.collect_rows("", 0, &mut rows);
-        rows
-    }
-
-    fn collect_rows(&self, dir: &str, depth: usize, rows: &mut Vec<(Entry, usize)>) {
-        for entry in self.listings.get(dir).into_iter().flatten() {
-            rows.push((entry.clone(), depth));
-            if entry.is_dir && self.expanded.contains(&entry.rel) {
-                self.collect_rows(&entry.rel, depth + 1, rows);
-            }
-        }
-    }
-
-    fn render_row(
-        &self,
-        entry: Entry,
-        depth: usize,
-        filtering: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.expanded.contains(&entry.rel);
-        let selected = self.selected.as_deref() == Some(entry.rel.as_str());
-        let badge = self
-            .changes
-            .get(&entry.rel)
-            .map(|kind| badge(*kind, palette));
-        let icon = if entry.is_dir {
-            if open {
-                IconName::FolderOpen
-            } else {
-                IconName::Folder
-            }
-        } else {
-            IconName::FileText
-        };
-        let label = if filtering {
-            entry.rel.clone()
-        } else {
-            entry.name.clone()
-        };
-        let rel = entry.rel.clone();
-        let is_dir = entry.is_dir;
-        crate::motion::Row::new(
-            h_flex(),
-            SharedString::from(format!("file-row-{rel}")),
-            if selected {
-                cx.theme().list_active
-            } else {
-                cx.theme().list_hover.opacity(0.)
-            },
-            cx.theme().list_hover,
-        )
-        .items_center()
-        .gap_2()
-        .h(theme::layout::row_h_compact())
-        .pl(px(8. + 14. * depth as f32))
-        .pr_2p5()
-        .rounded(cx.theme().radius)
-        .cursor_pointer()
-        .child(div().w(px(12.)).flex_none().when(is_dir, |this| {
-            this.child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall()
-                .text_color(palette.text_faint),
-            )
-        }))
-        .child(Icon::new(icon).small().flex_none().text_color(palette.file))
-        .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
-        .when_some(badge, |this, (letter, color)| {
-            this.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(color)
-                    .child(letter),
-            )
-        })
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if is_dir {
-                this.toggle_dir(&rel);
-            } else {
-                this.select_file(&rel, window, cx);
-            }
-            cx.notify();
-        }))
-        .into_any_element()
     }
 
     fn render_preview(
@@ -950,9 +881,11 @@ impl FileExplorerView {
                             .icon(IconName::Trash)
                             .disabled(dirty)
                             .tooltip("Delete this file")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(rel) = this.selected.clone() {
+                                    this.confirm_delete(rel, window, cx)
+                                }
+                            })),
                     )
                     .child(
                         Button::new("file-preview")
@@ -1088,127 +1021,17 @@ impl FileExplorerView {
 impl Render for FileExplorerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let filtering = !self.query.trim().is_empty();
-        let rows = self.rows();
-        let empty = rows.is_empty();
-        let rows: Vec<AnyElement> = rows
-            .into_iter()
-            .map(|(entry, depth)| self.render_row(entry, depth, filtering, palette, cx))
-            .collect();
         let preview = match (&self.selected, &self.preview) {
             (Some(rel), Some(preview)) => Some(self.render_preview(rel, preview, palette, cx)),
             _ => None,
         };
+        let tree = self.render_tree(cx);
         v_flex()
             .size_full()
             .min_h_0()
-            .bg(cx.theme().sidebar)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .h(theme::layout::subbar_h())
-                    .px_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.filter).px_3()),
-                    )
-                    .child(
-                        Button::new("files-new")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .tooltip("New file")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_input(InputMode::Create(CreateKind::File), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("files-new-folder")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Folder)
-                            .tooltip("New folder")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_input(InputMode::Create(CreateKind::Folder), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("files-refresh")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Refresh files")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
-            )
+            .bg(cx.theme().background)
             .children(self.render_detached_box(cx))
-            .when(self.show_new_file, |this| {
-                let label = match self.input_mode {
-                    InputMode::Rename(_) => "Rename",
-                    InputMode::Create(_) => "Create",
-                };
-                this.child(
-                    h_flex()
-                        .items_center()
-                        .px_3()
-                        .py_2p5()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.new_file_input).px_3()),
-                        )
-                        .child(
-                            Button::new("files-create")
-                                .primary()
-                                .small()
-                                .label(label)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.submit_input(window, cx)
-                                    }),
-                                ),
-                        ),
-                )
-            })
-            .when_some(self.new_file_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pb_2()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .id("file-tree")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .py_1p5()
-                    .children(rows)
-                    .when(empty, |this| {
-                        this.child(centered(
-                            if filtering && self.searching {
-                                "Searching\u{2026}"
-                            } else if filtering {
-                                "No matching files"
-                            } else {
-                                "Empty folder"
-                            },
-                            palette,
-                        ))
-                    }),
-            )
+            .child(div().flex_1().min_h_0().child(tree))
             .when_some(self.edit_error.clone(), |this, error| {
                 this.child(
                     div()
@@ -1220,6 +1043,63 @@ impl Render for FileExplorerView {
             })
             .children(preview)
     }
+}
+
+impl FileExplorerView {
+    /// The box a new name is typed in, and why the last one was refused.
+    fn render_new_entry(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        if self.show_new_file {
+            let label = match self.input_mode {
+                InputMode::Rename(_) => "Rename",
+                InputMode::Create(_) => "Create",
+            };
+            rows.push(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.new_file_input).small()),
+                    )
+                    .child(
+                        Button::new("files-create")
+                            .primary()
+                            .small()
+                            .label(label)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.submit_input(window, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = self.new_file_error.clone() {
+            rows.push(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(error)
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+}
+
+/// The folder a saved copy is offered in.
+fn dirs_download() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let downloads = Path::new(&home).join("Downloads");
+    downloads.is_dir().then_some(downloads)
 }
 
 fn centered(text: &str, palette: Palette) -> AnyElement {
@@ -1243,72 +1123,6 @@ fn badge(kind: ChangeKind, palette: Palette) -> (&'static str, gpui_kit::Hsla) {
 
 fn change_map(changes: &[FileChange]) -> HashMap<String, ChangeKind> {
     changes.iter().map(|c| (c.path.clone(), c.kind)).collect()
-}
-
-fn join_rel(dir: &str, name: &str) -> String {
-    if dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{dir}/{name}")
-    }
-}
-
-/// Directories first, then files, each group alphabetical ignoring case.
-fn sort_entries(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-}
-
-/// The visible children of `rel` under `root`. Unreadable directories give an empty list.
-fn list_dir(root: &Path, rel: &str) -> Vec<Entry> {
-    let Ok(read) = std::fs::read_dir(root.join(rel)) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<Entry> = read
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if IGNORED.contains(&name.as_str()) {
-                return None;
-            }
-            // `file_type` does not follow symlinks, so a link loop can't recurse.
-            let is_dir = e.file_type().ok()?.is_dir();
-            Some(Entry {
-                rel: join_rel(rel, &name),
-                name,
-                is_dir,
-            })
-        })
-        .collect();
-    sort_entries(&mut entries);
-    entries
-}
-
-/// Every file or directory under `root` whose relative path contains `query`
-/// (case-insensitive), in tree order, at most `cap` of them.
-fn search(root: &Path, query: &str, cap: usize) -> Vec<Entry> {
-    let needle = query.to_lowercase();
-    let mut out = Vec::new();
-    let mut stack = vec![String::new()];
-    // Depth-first in listing order: push children reversed so they pop in order.
-    while let Some(dir) = stack.pop() {
-        let children = list_dir(root, &dir);
-        for entry in children.iter().rev().filter(|e| e.is_dir) {
-            stack.push(entry.rel.clone());
-        }
-        for entry in children {
-            if entry.rel.to_lowercase().contains(&needle) {
-                out.push(entry);
-                if out.len() >= cap {
-                    return out;
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Checks a user-typed relative path and returns it normalised (`/`-separated). Rejects
@@ -1518,6 +1332,7 @@ mod tests {
             Root::new(files, w, cx)
         });
         let view = view.unwrap();
+        cx.run_until_parked();
         cx.update_window(handle.into(), |_, w, cx| {
             view.update(cx, |files, cx| files.select_file("a.rs", w, cx));
         })
@@ -1563,6 +1378,7 @@ mod tests {
             Root::new(files, w, cx)
         });
         let view = view.unwrap();
+        cx.run_until_parked();
         macro_rules! step {
             ($w:ident, $app:ident, $code:block) => {{
                 cx.update_window(handle.into(), |_, $w, $app| {
@@ -1748,18 +1564,30 @@ mod tests {
         dir
     }
 
-    fn names(entries: &[Entry]) -> Vec<&str> {
+    fn names(entries: &[tree::Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.rel.as_str()).collect()
     }
 
     #[test]
-    fn lists_dirs_first_and_skips_ignored() {
+    fn lists_dirs_first_and_hides_git_and_finder_files() {
         let dir = fixture("list");
+        let root = tree::read_dir(&dir, "").unwrap();
         assert_eq!(
-            names(&list_dir(&dir, "")),
-            ["docs", "src", "alpha.rs", "Notes.md"]
+            names(&root),
+            [
+                "docs",
+                "node_modules",
+                "src",
+                "target",
+                "alpha.rs",
+                "Notes.md"
+            ]
         );
-        assert_eq!(names(&list_dir(&dir, "src")), ["src/ui", "src/main.rs"]);
+        assert!(root[1].ignored && root[3].ignored && !root[2].ignored);
+        assert_eq!(
+            names(&tree::read_dir(&dir, "src").unwrap()),
+            ["src/ui", "src/main.rs"]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1995,6 +1823,7 @@ mod tests {
             Root::new(files, w, cx)
         });
         let view = view.unwrap();
+        cx.run_until_parked();
         macro_rules! step {
             ($w:ident, $app:ident, $code:block) => {{
                 cx.update_window(handle.into(), |_, $w, $app| {
@@ -2048,6 +1877,7 @@ mod tests {
             Root::new(files, w, cx)
         });
         let view = view.unwrap();
+        cx.run_until_parked();
         macro_rules! step {
             ($w:ident, $app:ident, $code:block) => {{
                 cx.update_window(handle.into(), |_, $w, $app| {

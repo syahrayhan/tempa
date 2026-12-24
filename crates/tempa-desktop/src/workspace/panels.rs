@@ -529,7 +529,14 @@ impl Workspace {
             window,
             |this, _, event: &FileExplorerEvent, window, cx| {
                 match event {
-                    FileExplorerEvent::MentionFile(path) => this.mention_file(path, window, cx),
+                    FileExplorerEvent::MentionFile(path) => {
+                        this.mention_file(path, window, cx);
+                        this.uncover_chat(window, cx);
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                    FileExplorerEvent::CopyMention(path) => cx
+                        .write_to_clipboard(gpui_kit::ClipboardItem::new_string(mention_ref(path))),
                     FileExplorerEvent::OpenPreview(path) => {
                         this.open_preview(Some(path.clone()), window, cx)
                     }
