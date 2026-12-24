@@ -53,7 +53,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(3);
 const MAX_RETRIES: u8 = 5;
 /// The conversation is read again on a refresh once it is this old.
 const ACTIVITY_STALE: Duration = Duration::from_secs(60);
-/// How long the main button ignores presses after a refresh changed what it does.
+/// How long presses are ignored after a refresh changed what is shown.
 const SETTLE_FOR: Duration = Duration::from_millis(500);
 
 /// Events a [`PrView`] emits for its owner.
@@ -135,10 +135,8 @@ struct Reading {
     all_checks: bool,
     /// The header is folded because the body is scrolled past it.
     condensed: bool,
-    /// A refresh changed the main button: what was one press now takes two.
-    main_replaced: bool,
-    /// The main button changed just now, so a press may be aimed at what was there.
-    main_settling: bool,
+    /// A refresh changed what is shown just now, so a press may be aimed at what was there.
+    settling: bool,
 }
 
 /// A title or description being edited.
@@ -574,19 +572,23 @@ impl PrView {
         Some((detail.info.number, control, method, update))
     }
 
-    /// Starts the main button over when a refresh put another action where `before` was.
+    /// Disarms the main button when a refresh put another action where `before` was.
     fn main_moved(&mut self, before: Option<MainAction>, cx: &mut Context<Self>) {
         let after = self.main_action();
         if before.is_none() || after.is_none() || before == after {
             return;
         }
         self.confirm.disarm();
-        self.reading.main_replaced = true;
-        self.reading.main_settling = true;
+        self.settle(cx);
+    }
+
+    /// Ignores presses for a moment: things moved.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.reading.settling = true;
         self._settle_task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                this.reading.main_settling = false;
+                this.reading.settling = false;
                 cx.notify();
             });
         });
@@ -689,6 +691,9 @@ impl PrView {
             .is_none_or(|at| at.elapsed() >= ACTIVITY_STALE);
         let unknown = detail.mergeable == Mergeability::Unknown
             && matches!(detail.state, PrState::Open | PrState::Draft);
+        if matches!(&self.detail, Load::Ready(old) if *old != detail) {
+            self.settle(cx);
+        }
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
         if !same || changed || old || std::mem::take(&mut self.force_activity) {
@@ -723,13 +728,25 @@ impl PrView {
                 if this.activity_revision != revision {
                     return;
                 }
-                this.activity = match result {
-                    Ok(activity) => Load::Ready(activity),
-                    Err(error) => Load::Failed(error.into()),
-                };
-                cx.notify();
+                this.show_activity(
+                    match result {
+                        Ok(activity) => Load::Ready(activity),
+                        Err(error) => Load::Failed(error.into()),
+                    },
+                    cx,
+                );
             });
         });
+    }
+
+    fn show_activity(&mut self, activity: Load<PrActivity>, cx: &mut Context<Self>) {
+        let same =
+            matches!((&self.activity, &activity), (Load::Ready(a), Load::Ready(b)) if a == b);
+        if matches!(self.activity, Load::Ready(_)) && !same {
+            self.settle(cx);
+        }
+        self.activity = activity;
+        cx.notify();
     }
 
     fn busy(&self) -> bool {
@@ -859,7 +876,7 @@ impl PrView {
     /// First press arms `key`, the second one in time answers `true`.
     fn press(&mut self, key: ConfirmKey, cx: &mut Context<Self>) -> bool {
         // Meant for what was here before the refresh.
-        if self.reading.main_settling {
+        if self.reading.settling {
             return false;
         }
         let run = self.confirm.press(key, Instant::now());
@@ -871,12 +888,6 @@ impl PrView {
         }
         cx.notify();
         run
-    }
-
-    /// A press on a control that runs at once, unless a refresh may have put it
-    /// where another one was: then it takes two.
-    fn press_once(&mut self, key: ConfirmKey, cx: &mut Context<Self>) -> bool {
-        !self.reading.main_settling && (!self.reading.main_replaced || self.press(key, cx))
     }
 
     fn armed(&self, key: &ConfirmKey) -> bool {

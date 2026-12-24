@@ -165,7 +165,7 @@ impl PrView {
                     })
                     .disabled(busy || empty)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.press_once(key.clone(), cx) {
+                        if this.press(key.clone(), cx) {
                             this.post(number, Some(PrAction::Reopen), cx)
                         }
                     }));

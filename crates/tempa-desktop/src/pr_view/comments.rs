@@ -680,13 +680,16 @@ impl PrView {
                     button("resolve", label)
                         .disabled(self.busy())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run(
-                                PrAction::ResolveThread {
-                                    id: id.clone(),
-                                    resolved: !resolved,
-                                },
-                                cx,
-                            )
+                            // Another conversation may just have moved here.
+                            if !this.reading.settling {
+                                this.run(
+                                    PrAction::ResolveThread {
+                                        id: id.clone(),
+                                        resolved: !resolved,
+                                    },
+                                    cx,
+                                )
+                            }
                         })),
                 )
             })

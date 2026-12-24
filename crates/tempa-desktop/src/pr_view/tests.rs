@@ -2,7 +2,7 @@
 //! drawn in each state. The worktree does not exist, so no load reaches `git` or a host CLI.
 
 use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
-use tempa_git::{CheckStatus, DetailCheck, RepoId};
+use tempa_git::{CheckStatus, DetailCheck, PrNote, PrThread, RepoId};
 
 use super::*;
 
@@ -532,7 +532,7 @@ fn a_press_aimed_at_the_merge_button_never_updates_the_branch(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn a_ready_button_that_replaced_another_takes_two_presses(cx: &mut TestAppContext) {
+fn a_ready_button_takes_two_presses_and_none_right_after_a_change(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
     let mut draft = detail(NUMBER, "a");
     draft.state = PrState::Draft;
@@ -664,6 +664,56 @@ fn a_press_aimed_at_auto_merge_never_disables_it(cx: &mut TestAppContext) {
     let mut armed = draft.clone();
     armed.auto_merge = Some(MergeMethod::Squash);
     press_through_a_refresh(cx, draft, "pr-menu-auto-on", armed, "pr-menu-auto-off");
+}
+
+#[gpui_kit::test]
+fn a_press_aimed_at_a_resolved_conversation_never_resolves_the_next(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let thread = |id: &str, resolved| PrThread {
+        id: id.into(),
+        path: "src/a.rs".into(),
+        line: Some(3),
+        old_side: false,
+        resolved,
+        outdated: false,
+        notes: vec![PrNote {
+            id: format!("note-{id}"),
+            author: "ana".into(),
+            is_bot: false,
+            trusted: true,
+            body: "Rename this".into(),
+            url: String::new(),
+            at: "2026-01-02T00:00:00Z".into(),
+        }],
+    };
+    let activity = |first| {
+        Load::Ready(PrActivity {
+            threads: vec![thread("A", first), thread("B", false)],
+            ..Default::default()
+        })
+    };
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        // Someone else resolves the first one: its card folds and the second moves up.
+        for first in [false, true] {
+            view.update(app, |view, cx| view.show_activity(activity(first), cx));
+        }
+        window.render_frame(app);
+        window.click("pr-resolve-B", app);
+        assert!(view.read(app).pending.is_none());
+    });
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        // Reading the same again moves nothing.
+        view.update(app, |view, cx| view.show_activity(activity(true), cx));
+        window.render_frame(app);
+        window.click("pr-resolve-B", app);
+        assert!(matches!(
+            &view.read(app).pending,
+            Some((NUMBER, PrAction::ResolveThread { id, resolved: true })) if id == "B"
+        ));
+    });
 }
 
 #[gpui_kit::test]

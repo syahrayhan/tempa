@@ -386,7 +386,7 @@ impl PrView {
             .disabled(self.busy())
             .when(!self.compact() || armed, |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.press_once(key.clone(), cx) {
+                if this.press(key.clone(), cx) {
                     this.run(PrAction::Ready, cx);
                 }
             }));
@@ -462,7 +462,7 @@ impl PrView {
             .tooltip(label)
             .when(!self.compact() || armed, |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.reading.main_settling {
+                if this.reading.settling {
                     return;
                 }
                 if !update {
@@ -510,7 +510,6 @@ impl PrView {
         cx.notify();
     }
 
-    /// A row that runs `action` on the second press.
     /// A menu row that changes the pull request. It always takes two presses: a refresh moves
     /// rows, so a press aimed at one can land on another.
     fn confirm_row(
