@@ -197,7 +197,7 @@ impl BrowserView {
                     png,
                     text,
                 }),
-                None => cx.emit(BrowserEvent::SendToChat(CAPTURE_FAILED.into())),
+                None => cx.emit(BrowserEvent::Failed(CAPTURE_FAILED)),
             });
         });
     }

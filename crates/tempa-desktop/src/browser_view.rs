@@ -104,6 +104,9 @@ pub enum BrowserEvent {
     Navigated(String),
     /// Put this text in the composer, such as the page's errors.
     SendToChat(String),
+    /// Something the pane could not do, for the window to say.
+    #[cfg(target_os = "macos")]
+    Failed(&'static str),
     /// Insert a reviewed structure-only description into this thread's draft.
     #[cfg(target_os = "macos")]
     InsertElementContext {
@@ -511,7 +514,10 @@ impl BrowserView {
             }
             #[cfg(target_os = "macos")]
             PageMessage::RegionPicked { request, json } => self.region_picked(request, json, cx),
-            PageMessage::Shortcut(key) => self.page_key(key, cx),
+            PageMessage::Shortcut(key) => {
+                let has_keyboard = self.page_has_keyboard(cx);
+                self.page_shortcut(key, has_keyboard, cx);
+            }
             #[cfg(target_os = "macos")]
             PageMessage::Found { request, result } => self.found(request, result),
             PageMessage::OpenHere(url) => {

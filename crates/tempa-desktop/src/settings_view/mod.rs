@@ -756,10 +756,7 @@ impl SettingsView {
                 window,
                 cx,
                 |this: &mut Self, viewport, cx| {
-                    // Leaving the fields of a preset untouched keeps its name.
-                    if this.settings.browser_viewport.size() != viewport.size() {
-                        this.set(cx, |s| s.browser_viewport = viewport);
-                    }
+                    this.set(cx, |s| s.browser_viewport = viewport);
                 },
             ),
             permission_rules,

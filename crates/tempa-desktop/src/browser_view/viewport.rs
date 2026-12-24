@@ -234,6 +234,20 @@ mod tests {
             view.update(app, |view, cx| view.apply_settings(&settings, cx));
             window.render_frame(app);
             assert_eq!(view.read(app).viewport.label(), "iPhone 12 Pro");
+            // Leaving an untouched field keeps the preset.
+            view.update(app, |view, cx| {
+                view.size_fields
+                    .width
+                    .update(cx, |field, cx| field.focus(window, cx));
+            });
+            window.render_frame(app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            assert_eq!(view.read(app).viewport.label(), "iPhone 12 Pro");
+            window.render_frame(app);
             window.click("browser-rotate", app);
             assert_eq!(view.read(app).viewport.size(), Some((844, 390)));
             window.render_frame(app);

@@ -461,12 +461,14 @@ impl AppSettings {
         }
     }
 
-    /// The chosen terminal shell, when it names an installed executable.
+    /// The chosen terminal shell, when it names an installed executable. A
+    /// relative path is refused: the terminal would run it from its own folder.
     pub fn terminal_shell_program(&self) -> Option<PathBuf> {
         let name = self.terminal_shell.trim();
         (!name.is_empty())
             .then(|| tempa_acp::resolve_program_nowait(name))
             .flatten()
+            .filter(|path| path.is_absolute())
     }
 }
 
@@ -1706,5 +1708,14 @@ mod tests {
         assert!(with("sh").terminal_shell_program().is_some());
         // Arguments are not part of the setting.
         assert_eq!(with("/bin/sh -c ls").terminal_shell_program(), None);
+        // Relative paths that do exist from here.
+        let here = tempfile::tempdir_in(".").unwrap();
+        std::fs::create_dir(here.path().join("bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", here.path().join("bin/zsh")).unwrap();
+        let folder = here.path().file_name().unwrap().to_str().unwrap();
+        for relative in [format!("./{folder}/bin/zsh"), format!("{folder}/bin/zsh")] {
+            assert!(std::path::Path::new(&relative).exists());
+            assert_eq!(with(&relative).terminal_shell_program(), None, "{relative}");
+        }
     }
 }

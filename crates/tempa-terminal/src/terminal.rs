@@ -473,6 +473,11 @@ impl Terminal {
         lock(&self.inner.term).mode().contains(TermMode::APP_CURSOR)
     }
 
+    /// Whether a full-screen program holds the alternate screen.
+    pub fn alternate_screen(&self) -> bool {
+        lock(&self.inner.term).mode().contains(TermMode::ALT_SCREEN)
+    }
+
     /// Copies the screen for drawing, scrolled `scroll_offset` lines back into
     /// history (0 is the live screen; larger values are clamped to the
     /// available history, see [`Screen::total_scrollback`]).

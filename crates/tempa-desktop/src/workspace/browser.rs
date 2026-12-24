@@ -51,6 +51,8 @@ impl Workspace {
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     #[cfg(target_os = "macos")]
+                    BrowserEvent::Failed(message) => this.notice = Some((*message).into()),
+                    #[cfg(target_os = "macos")]
                     BrowserEvent::InsertElementContext {
                         thread,
                         origin,
@@ -425,6 +427,20 @@ mod tests {
                 panic!("one attachment, got {:?}", view.attached_files);
             };
             assert_eq!(std::fs::read(file).unwrap(), b"picture");
+        })
+        .unwrap();
+
+        // A failed capture is said to the user, not written into the prompt.
+        cx.update_window(frame.into(), |_, _, cx| {
+            let browser = workspace.read(cx).browser.as_ref().unwrap().0.clone();
+            browser.update(cx, |_, cx| cx.emit(BrowserEvent::Failed("No capture")));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, _, cx| {
+            let view = workspace.read(cx);
+            assert_eq!(view.notice.as_deref(), Some("No capture"));
+            assert_eq!(view.current_draft(cx).text, "Annotated region");
         })
         .unwrap();
     }

@@ -1,11 +1,13 @@
 // Find on page. Arguments: query, operation ("start" | "next" | "previous" | "stop").
 // Returns "<active> <matches>", active counted from 1 and 0 when there is none.
 const state = (window.__tempaFind ||= { index: 0 });
+// Matches are never put in the DOM selection, which the page hears about
+// through selectionchange.
 const highlights = window.CSS?.highlights;
 highlights?.delete("tempa-find");
+highlights?.delete("tempa-find-active");
 if (operation === "stop" || !query || !document.body) {
   state.index = 0;
-  window.getSelection()?.removeAllRanges();
   return "0 0";
 }
 
@@ -52,25 +54,27 @@ for (const match of text.matchAll(pattern)) {
 
 if (!ranges.length) {
   state.index = 0;
-  window.getSelection()?.removeAllRanges();
   return "0 0";
 }
 const step = { next: 1, previous: -1 }[operation];
 state.index = step ? (state.index + step + ranges.length) % ranges.length : 0;
 const active = ranges[state.index];
-const selection = window.getSelection();
-selection.removeAllRanges();
-selection.addRange(active);
 active.startContainer.parentElement?.scrollIntoView({ block: "center", inline: "nearest" });
-// Marks every match where the engine supports it; the selection marks the active one.
+// Marks the matches where the engine supports it; elsewhere it only scrolls.
 if (highlights && window.Highlight) {
   try {
     if (!state.sheet) {
       state.sheet = new CSSStyleSheet();
-      state.sheet.replaceSync("::highlight(tempa-find){background:#ffd54a;color:#000}");
+      state.sheet.replaceSync(
+        "::highlight(tempa-find){background:#ffd54a;color:#000}" +
+          "::highlight(tempa-find-active){background:#ff9632;color:#000}",
+      );
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, state.sheet];
     }
     highlights.set("tempa-find", new Highlight(...ranges));
+    const current = new Highlight(active);
+    current.priority = 1;
+    highlights.set("tempa-find-active", current);
   } catch (_) {}
 }
 return `${state.index + 1} ${ranges.length}`;

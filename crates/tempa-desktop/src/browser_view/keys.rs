@@ -42,8 +42,9 @@ pub(super) enum PageKey {
     ResetZoom,
 }
 
-/// The shortcut an IPC message carries, if it is one. A page can send these
-/// itself, so they only ever change the pane's own view of it.
+/// The shortcut an IPC message carries, if it is one. A page, or a frame in it,
+/// can post these without any key press, and one of them moves the keyboard, so
+/// the pane acts on them only through [`BrowserView::page_shortcut`].
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn page_key(body: &str) -> Option<PageKey> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -94,6 +95,41 @@ pub(super) fn install_bindings(cx: &mut App) {
 }
 
 impl BrowserView {
+    /// A shortcut from page IPC, dropped unless the page holds the keyboard:
+    /// otherwise a page could take it from the composer or a terminal.
+    pub(super) fn page_shortcut(
+        &mut self,
+        key: PageKey,
+        page_has_keyboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if page_has_keyboard {
+            self.page_key(key, cx);
+        }
+    }
+
+    /// Whether the native page, or a view inside it, is first responder.
+    #[cfg(target_os = "macos")]
+    pub(super) fn page_has_keyboard(&self, cx: &App) -> bool {
+        use objc2_app_kit::NSView;
+        use wry::WebViewExtMacOS as _;
+        let Some(page) = &self.page else { return false };
+        let page = page.read(cx).raw().webview();
+        page.window()
+            .and_then(|window| window.firstResponder())
+            .is_some_and(|responder| {
+                responder
+                    .downcast_ref::<NSView>()
+                    .is_some_and(|view| view.isDescendantOf(&page))
+            })
+    }
+
+    /// Pages report no shortcuts elsewhere.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn page_has_keyboard(&self, _: &App) -> bool {
+        false
+    }
+
     pub(super) fn page_key(&mut self, key: PageKey, cx: &mut Context<Self>) {
         match key {
             PageKey::Find => self.pending_find = true,
@@ -120,7 +156,9 @@ impl BrowserView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not a glob: it would bring in the Kit's `test` macro.
+    use super::{BrowserView, PageKey, page_key};
+    use crate::browser_view::PageMessage;
 
     #[test]
     fn page_shortcuts_are_a_fixed_set() {
@@ -130,5 +168,42 @@ mod tests {
         );
         assert_eq!(page_key(r#"{"kind":"key","text":"quit"}"#), None);
         assert_eq!(page_key(r#"{"kind":"console","text":"find"}"#), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_message_does_not_take_the_keyboard_from_another_input(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::input::InputState;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Focusable as _, base::Root, px, size};
+
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            let other = app.new(|cx| InputState::new(window, cx));
+            owner = Some((view.clone(), other));
+            Root::new(view, window, app)
+        });
+        let (view, other) = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            other.update(app, |input, cx| input.focus(window, cx));
+            // No native page holds the keyboard, as when the user types elsewhere.
+            view.update(app, |view, cx| {
+                view.on_message(PageMessage::Shortcut(PageKey::Find), cx);
+                view.on_message(PageMessage::Shortcut(PageKey::ZoomIn), cx);
+                assert!(!view.pending_find);
+                assert_eq!(view.zoom, 100);
+            });
+            window.render_frame(app);
+            assert!(other.read(app).focus_handle(app).is_focused(window));
+            // With the keyboard in the page, the same message is acted on.
+            view.update(app, |view, cx| {
+                view.page_shortcut(PageKey::Find, true, cx);
+                assert!(view.pending_find);
+            });
+        })
+        .unwrap();
     }
 }

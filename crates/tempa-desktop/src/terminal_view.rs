@@ -314,13 +314,13 @@ impl TerminalView {
         }
     }
 
-    /// Enables or disables automatically opening newly printed sign-in URLs
-    /// in the system browser (used by the Interactive Auth Terminal).
     /// Where a clicked link goes; without one it opens in the default browser.
     pub(crate) fn set_link_opener(&mut self, open: LinkOpener) {
         self.link_opener = Some(open);
     }
 
+    /// Enables or disables automatically opening newly printed sign-in URLs
+    /// in the system browser (used by the Interactive Auth Terminal).
     pub fn set_auto_open_urls(&mut self, enabled: bool) {
         self.auto_open_urls = enabled;
     }
@@ -665,6 +665,21 @@ impl TerminalView {
         self.refresh();
         cx.notify();
         true
+    }
+
+    /// A history shortcut. A full-screen program has no history to show, so it
+    /// gets the key instead.
+    fn scroll_history(&mut self, lines: isize, cx: &mut Context<Self>) {
+        if self
+            .terminal
+            .as_ref()
+            .is_some_and(Terminal::alternate_screen)
+        {
+            // On to `on_key_down`, which sends it to the program.
+            cx.propagate();
+        } else {
+            self.scroll_by(lines, cx);
+        }
     }
 
     /// One screenful, keeping a line of context.
@@ -1498,16 +1513,16 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy_screen))
             .on_action(cx.listener(|this, _: &edit::SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| {
-                this.scroll_by(this.page(), cx);
+                this.scroll_history(this.page(), cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| {
-                this.scroll_by(-this.page(), cx);
+                this.scroll_history(-this.page(), cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
-                this.scroll_by(isize::MAX, cx);
+                this.scroll_history(isize::MAX, cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollToLatest, _, cx| {
-                this.scroll_by(isize::MIN, cx);
+                this.scroll_history(isize::MIN, cx);
             }))
             .on_action(cx.listener(Self::paste))
             .size_full()
@@ -1801,6 +1816,62 @@ mod tests {
             "Listening on http://127.0.0.1:4321/cb",
             "http://127.0.0.1:4321/cb"
         ));
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_full_screen_program_gets_the_history_keys(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, px, size};
+        use std::time::Duration;
+
+        use super::TerminalView;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(300.)), |window, app| {
+            let view = app.new(|cx| {
+                TerminalView::with_command(
+                    dir.path().into(),
+                    "/bin/sh",
+                    &[
+                        "-c",
+                        "stty raw -echo; printf '\\033[?1049hready '; exec cat -v",
+                    ],
+                    window,
+                    cx,
+                )
+            });
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let wait = |cx: &mut gpui_kit::TestAppContext, text: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !cx.read(|app| view.read(app).recent_text(100).contains(text)) {
+                assert!(std::time::Instant::now() < deadline, "no {text}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(cx, "ready");
+        cx.update_window(frame.into(), |_, window, app| {
+            view.read(app).focus_handle().focus(window, app);
+            window.render_frame(app);
+            window.press("shift-pageup", app);
+            window.press("shift-pagedown", app);
+            if !cfg!(target_os = "macos") {
+                window.press("ctrl-shift-home", app);
+                window.press("ctrl-shift-end", app);
+            }
+        })
+        .unwrap();
+        wait(cx, "^[[5;2~^[[6;2~");
+        if !cfg!(target_os = "macos") {
+            wait(cx, "^[[1;6H^[[1;6F");
+        }
     }
 
     #[cfg(unix)]
