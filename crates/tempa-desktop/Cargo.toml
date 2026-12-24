@@ -65,6 +65,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 gpui-kit = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5", features = ["test-support"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile.workspace = true
 
 [build-dependencies]

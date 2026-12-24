@@ -407,6 +407,7 @@ while IFS= read -r more; do exit 1; done"#;
                         recorder: None,
                         stop_requested: false,
                         pending_prompt: None,
+                        held_for_plan: false,
                         submitted_draft: None,
                         pending_images: vec![],
                         answered: Default::default(),

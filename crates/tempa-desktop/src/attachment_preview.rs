@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::RenderImage;
+use image::codecs::webp::WebPDecoder;
 use image::{DynamicImage, Frame, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -71,20 +72,35 @@ pub(crate) fn read_picture(path: &Path, edge: u32) -> PreviewResult<Picture> {
     read_open_picture(local_file(path)?, format, edge)
 }
 
-fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
+/// Whether `bytes` decode to a picture small enough to draw behind a chat.
+pub(crate) fn check_background(bytes: &[u8]) -> PreviewResult<()> {
     let _permit = DECODE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
-        return Err("Image is too large to preview (limit: 16 MB).");
+    let format = image::guess_format(bytes).map_err(|_| BAD_BACKGROUND)?;
+    if is_animated(Cursor::new(bytes)) {
+        return Err("A background can't be animated. The background is unchanged.");
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Couldn't read this local image.")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Image is too large to preview (limit: 16 MB).");
-    }
+    decode(bytes.to_vec(), format)
+        .map(drop)
+        .map_err(|_| BAD_BACKGROUND)
+}
+
+/// Whether this is an animated WebP, of which GPUI decodes every frame without
+/// a limit. Reads only the chunk headers.
+fn is_animated(source: impl std::io::BufRead + std::io::Seek) -> bool {
+    WebPDecoder::new(source).is_ok_and(|decoder| decoder.has_animation())
+}
+
+pub(crate) fn is_animated_file(path: &Path) -> bool {
+    local_file(path).is_ok_and(|file| is_animated(std::io::BufReader::new(file)))
+}
+
+const BAD_BACKGROUND: &str = "That image is damaged, or larger than 8192 pixels on a side \
+                              or 24 megapixels. The background is unchanged.";
+
+/// Decodes `bytes` within the preview limits, upright.
+fn decode(bytes: Vec<u8>, format: ImageFormat) -> PreviewResult<DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -104,6 +120,24 @@ fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResul
     let mut decoded =
         DynamicImage::from_decoder(decoder).map_err(|_| "Couldn't decode this image.")?;
     decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
+    let _permit = DECODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
+        return Err("Image is too large to preview (limit: 16 MB).");
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Couldn't read this local image.")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Image is too large to preview (limit: 16 MB).");
+    }
+    let decoded = decode(bytes, format)?;
     let (width, height) = (decoded.width(), decoded.height());
     // Show the first frame only. Neither the thumbnail nor the viewer keeps
     // original encoded bytes or accumulates frames from an animation.
@@ -350,6 +384,35 @@ mod sent_local {
     }
 }
 
+/// A two-frame 2x2 WebP, which the `image` crate can't write.
+#[cfg(test)]
+pub(crate) fn animated_webp() -> Vec<u8> {
+    fn chunk(name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let size = (data.len() as u32).to_le_bytes();
+        let mut chunk = [&name[..], &size, data].concat();
+        chunk.resize(chunk.len() + data.len() % 2, 0);
+        chunk
+    }
+    let mut still = Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut still, ImageFormat::WebP)
+        .unwrap();
+    // The `VP8L` chunk follows the 12-byte file header.
+    let picture = &still.get_ref()[12..];
+    // Offset 0,0, size 2x2 (stored less one), 100 ms.
+    let frame = [&[0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 100, 0, 0, 0], picture].concat();
+    let body = [
+        b"WEBP".to_vec(),
+        // Animation and alpha flags, then the canvas size less one.
+        chunk(b"VP8X", &[0x12, 0, 0, 0, 1, 0, 0, 1, 0, 0]),
+        chunk(b"ANIM", &[0; 6]),
+        chunk(b"ANMF", &frame),
+        chunk(b"ANMF", &frame),
+    ]
+    .concat();
+    chunk(b"RIFF", &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +514,46 @@ mod tests {
             read_picture(&path, THUMB_EDGE).err(),
             Some("Preview is only available for regular local files.")
         );
+    }
+
+    #[test]
+    fn a_background_must_decode_within_the_limits() {
+        let png = |width, height| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        assert!(check_background(&png(24, 12)).is_ok());
+        assert!(check_background(b"\x89PNG\r\n\x1a\nrest").is_err());
+        let good = png(24, 12);
+        assert!(check_background(&good[..good.len() / 2]).is_err());
+        assert!(check_background(&png(MAX_SIDE + 1, 1)).is_err());
+    }
+
+    #[test]
+    fn an_animated_webp_is_no_background() {
+        use image::AnimationDecoder as _;
+        let bytes = animated_webp();
+        // It is a sound animation, as GPUI would decode it.
+        let frames = WebPDecoder::new(Cursor::new(&bytes)).unwrap().into_frames();
+        assert_eq!(frames.collect_frames().unwrap().len(), 2);
+        assert!(check_background(&bytes).unwrap_err().contains("animated"));
+        assert!(check_background(&still_webp()).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("moving.webp");
+        std::fs::write(&path, bytes).unwrap();
+        assert!(is_animated_file(&path));
+        std::fs::write(&path, still_webp()).unwrap();
+        assert!(!is_animated_file(&path));
+    }
+
+    fn still_webp() -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut bytes, ImageFormat::WebP)
+            .unwrap();
+        bytes.into_inner()
     }
 }

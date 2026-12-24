@@ -1,6 +1,6 @@
 //! The [`Engine`] handle: opening, projects, agents, change review, search.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -15,6 +15,7 @@ use tempa_core::{
 use tempa_store::{SearchHit, Store};
 
 use crate::error::{Error, Result};
+use crate::secrets::Secrets;
 
 pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
@@ -23,11 +24,20 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
+    /// Serialize settings read-modify-write operations across cloned handles.
+    pub(crate) settings_writes: Mutex<()>,
+    /// Serialize secret-store changes with the settings that name them. Taken
+    /// before `settings_writes`, never after.
+    pub(crate) secret_writes: Mutex<()>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
+    /// Sessions that began with an agent command and so have no preamble yet.
+    preamble_owed: Mutex<HashSet<ProviderSessionId>>,
+    /// Where sensitive environment values are kept.
+    pub(crate) secrets: crate::secrets::Secrets,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
     /// Throwaway homes `agy` reads its limits in.
@@ -130,7 +140,7 @@ impl Engine {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(data_dir.join("tempa.db"))?;
-        let engine = Engine::with_store(store, data_dir);
+        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         Ok(engine)
     }
@@ -235,7 +245,7 @@ impl Engine {
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(data_dir.join("tempa.db"))?;
-        Ok(Engine::with_store(store, data_dir))
+        Ok(Engine::with_store(store, data_dir, Secrets::Keychain))
     }
 
     /// Sets how agents start Tempa's own MCP server (see
@@ -260,18 +270,26 @@ impl Engine {
     }
 
     pub fn in_memory(data_dir: &Path) -> Result<Engine> {
-        Ok(Engine::with_store(Store::open_in_memory()?, data_dir))
+        Ok(Engine::with_store(
+            Store::open_in_memory()?,
+            data_dir,
+            Secrets::Memory(Mutex::default()),
+        ))
     }
 
-    fn with_store(store: Store, data_dir: &Path) -> Engine {
+    fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
         Engine {
             inner: Arc::new(Inner {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 account_writes: Mutex::new(()),
+                settings_writes: Mutex::new(()),
+                secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
+                preamble_owed: Mutex::default(),
+                secrets,
                 builtin_mcp: Mutex::new(None),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
@@ -288,6 +306,23 @@ impl Engine {
 
     /// Records `(id, fingerprint)` pairs accounted for by `session`; `replace`
     /// resets the snapshot when a fresh native session starts.
+    /// Notes whether `session` still has to get its context preamble, and
+    /// returns whether it did before.
+    pub(crate) fn set_preamble_owed(&self, session: &ProviderSessionId, owed: bool) -> bool {
+        let mut sessions = self
+            .inner
+            .preamble_owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = sessions.contains(session);
+        if owed {
+            sessions.insert(session.clone());
+        } else {
+            sessions.remove(session);
+        }
+        before
+    }
+
     pub(crate) fn record_injected(
         &self,
         session: &ProviderSessionId,
@@ -505,6 +540,7 @@ impl Engine {
                 });
             }
         }
+        self.add_custom_models(&mut choices);
         choices
     }
 
@@ -664,6 +700,7 @@ impl Engine {
                 });
             }
         }
+        self.add_custom_models(&mut choices);
         choices
     }
 
@@ -696,7 +733,9 @@ impl Engine {
                 )));
             }
             let use_profile = self.use_agent_profile(choice)?;
-            let launch = self.validated_account_launch(choice)?;
+            let mut launch = self.validated_account_launch(choice)?;
+            // Added here so secret values never sit in an `AgentChoice`.
+            self.apply_provider_env(choice, &mut launch)?;
             let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());

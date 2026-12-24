@@ -10,8 +10,11 @@ use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
-    input::Input, v_flex,
+    Disableable as _, Icon, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, Textarea},
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement as _,
@@ -26,12 +29,12 @@ use tempa_acp::{
 };
 use tempa_engine::{
     AgentChoice, CustomProviderConfig, ProviderAccount, ProviderOverride, is_managed_provider,
-    supported_named_provider, supports_accounts,
+    literal_args, supported_named_provider, supports_accounts,
 };
 
 use super::{
     AccountStatus, AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView,
-    card, clear_input, disclosure, labeled_field, read_text, section_with_action, slugify,
+    card, clear_input, disclosure, labeled_field, read_text, section_with_action,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -243,19 +246,15 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let args: Vec<String> = read_text(&self.new_args, cx)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let args = literal_args(&self.new_args.read(cx).value());
         let model = read_text(&self.new_model, cx);
         let default_model = if model.is_empty() {
             "default".to_owned()
         } else {
             model
         };
-        let id = format!("custom-{}", slugify(&label));
         let provider = CustomProviderConfig {
-            id,
+            id: String::new(),
             label,
             program,
             args,
@@ -264,18 +263,19 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
-        match self.engine.upsert_custom_provider(provider) {
-            Ok(()) => {
+        match self.engine.add_custom_provider(provider) {
+            Ok(_) => {
                 self.custom_providers = self.engine.custom_providers().unwrap_or_default();
                 self.refresh_agents();
                 for input in [
                     self.new_label.clone(),
                     self.new_program.clone(),
-                    self.new_args.clone(),
                     self.new_model.clone(),
                 ] {
                     clear_input(&input, window, cx);
                 }
+                self.new_args
+                    .update(cx, |state, cx| state.set_value("", window, cx));
                 self.notice = None;
                 self.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
@@ -288,19 +288,63 @@ impl SettingsView {
     }
 
     fn remove_custom_provider(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.engine.remove_custom_provider(id) {
-            Ok(()) => {
-                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
-                self.refresh_agents();
-                self.notice = None;
-                self.show_add_custom_provider = false;
+        self.remove_provider(
+            id,
+            tempa_engine::Engine::remove_custom_provider,
+            "Couldn't remove provider",
+            |this, _, cx| {
+                this.custom_providers = this.engine.custom_providers().unwrap_or_default();
+                this.refresh_agents();
+                this.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
-            }
-            Err(error) => {
-                self.notice = Some(format!("Couldn't remove provider: {error}").into());
-            }
+            },
+            cx,
+        );
+    }
+
+    /// Removes a provider off the UI thread: its saved secrets go too, and the
+    /// Keychain may ask first.
+    pub(super) fn remove_provider(
+        &mut self,
+        id: &str,
+        remove: fn(&tempa_engine::Engine, &str) -> tempa_engine::Result<()>,
+        failed: &'static str,
+        done: fn(&mut Self, &str, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        if !self.removing.insert(id.to_owned()) {
+            return;
         }
         cx.notify();
+        let engine = self.engine.clone();
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let job = id.clone();
+            let result = cx
+                .background_spawn(async move { remove(&engine, &job) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.removing.remove(&id);
+                match result {
+                    Ok(()) => {
+                        // Drop them here too, so a later save does not bring
+                        // them back.
+                        this.adopt_saved(
+                            |s| {
+                                s.provider_env.remove(&id);
+                                s.custom_models.remove(&id);
+                            },
+                            cx,
+                        );
+                        this.notice = None;
+                        done(this, &id, cx);
+                    }
+                    Err(error) => this.notice = Some(format!("{failed}: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Picks the provider to override and loads its saved override into the form.
@@ -1954,6 +1998,7 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
+                            .disabled(self.removing.contains(&id))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_custom_provider(&id, cx)
                             })),
@@ -2076,7 +2121,14 @@ impl SettingsView {
                                 h_flex().flex_wrap().items_end()
                                     .gap_2p5()
                                     .child(
-                                        labeled_field(&look, "Arguments (optional)", &self.new_args),
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w(px(140.))
+                                            .gap_1()
+                                            .child(div().text_xs().text_color(look.muted)
+                                                .child("Arguments, one per line (optional)"))
+                                            .child(Textarea::new(&self.new_args)
+                                                .aria_label("Arguments, one per line")),
                                     )
                                     .child(
                                         labeled_field(&look, "Default model (optional)", &self.new_model),
@@ -2106,6 +2158,7 @@ impl SettingsView {
             (Group::Custom, custom_section),
             (Group::Registry, registry_disclosure),
             (Group::Overrides, overrides_disclosure),
+            (Group::Environment, self.render_provider_instance(&look, cx)),
             (Group::Login, quick_auth_disclosure),
         ]
     }
@@ -2214,6 +2267,47 @@ mod tests {
         cx.update(|app| settings.update(app, |this, cx| this.cancel_auth_terminal(cx)));
     }
 
+    #[gpui_kit::test]
+    fn a_provider_is_removed_in_the_background_with_its_variables(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        engine
+            .upsert_custom_provider(tempa_engine::CustomProviderConfig {
+                id: "mine".into(),
+                label: "Mine".into(),
+                program: "mine".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                default_model: "default".into(),
+                enabled: true,
+                registry: None,
+            })
+            .unwrap();
+        engine
+            .set_custom_models("mine", vec!["my-model".into()])
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let _frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        view.update(cx, |this, cx| this.remove_custom_provider("mine", cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(this.notice, None);
+            assert!(this.custom_providers.is_empty());
+            assert!(this.settings.custom_models.is_empty());
+        });
+        assert!(engine.custom_providers().unwrap().is_empty());
+    }
+
     #[cfg(unix)]
     #[gpui_kit::test]
     fn cancelling_stops_only_the_owned_child_without_confirming_the_pending_profile(
@@ -2264,6 +2358,38 @@ mod tests {
                     .supported_profile_pending("codex", &pending.id)
                     .unwrap()
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_local_command_keeps_each_argument_line_as_typed(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |this, cx| {
+                for (input, text) in [(&this.new_label, "Mine"), (&this.new_program, "dsh")] {
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+                this.new_args.update(cx, |s, cx| {
+                    s.set_value("--profile\nmy work\nacp\n", window, cx)
+                });
+                this.add_custom_provider(window, cx);
+                assert_eq!(
+                    this.custom_providers[0].args,
+                    ["--profile", "my work", "acp"]
+                );
+            });
         })
         .unwrap();
     }

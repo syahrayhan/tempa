@@ -60,9 +60,12 @@ pub enum PaletteEvent {
     OpenMemory,
     OpenSettings,
     ToggleAppearance,
-    CycleAppearance,
+    /// Opens the list of appearance modes.
+    ChooseAppearance,
+    /// `None` follows the system; otherwise whether to be dark.
+    SetAppearance(Option<bool>),
     ChooseTheme,
-    SetTheme(&'static str),
+    SetTheme(String),
     OpenOnboarding,
     RunWorkflow(String),
 }
@@ -78,11 +81,17 @@ impl PaletteEvent {
             Self::ToggleSidebar => Some(&ToggleSidebar),
             Self::OpenSettings => Some(&OpenSettings),
             Self::ToggleAppearance => Some(&ToggleAppearance),
-            Self::CycleAppearance => Some(&CycleAppearance),
+            Self::ChooseAppearance => Some(&CycleAppearance),
             Self::ChooseTheme => Some(&ChangeTheme),
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Picker {
+    Themes,
+    Appearance,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +109,13 @@ enum PaletteEntry {
         event: PaletteEvent,
     },
     Thread(ThreadSummary),
+    /// A theme or appearance mode in one of the pickers.
+    Choice {
+        label: String,
+        detail: Option<String>,
+        icon: IconName,
+        event: PaletteEvent,
+    },
     Workflow {
         id: String,
         name: String,
@@ -125,6 +141,12 @@ impl PaletteEntry {
             Self::Command { label, .. } => (*label).into(),
             Self::Thread(thread) => format!("{}, {}", thread.title, thread.project_name).into(),
             Self::Workflow { name, .. } => format!("Workflow: {name}").into(),
+            Self::Choice {
+                label,
+                detail: Some(detail),
+                ..
+            } => format!("{label}, {detail}").into(),
+            Self::Choice { label, .. } => label.clone().into(),
             Self::SearchHit { snippet, .. } => format!("Message: {snippet}").into(),
             Self::MemoryHit { text } => format!("Memory: {text}").into(),
             Self::Link { label, .. } => label.clone().into(),
@@ -175,8 +197,8 @@ pub struct CommandPaletteView {
     project_id: Option<ProjectId>,
     query: Entity<InputState>,
     threads: Vec<ThreadSummary>,
-    /// Lists only themes, as "Change theme" does.
-    themes_only: bool,
+    /// Lists only themes or appearance modes, as their commands do.
+    picker: Option<Picker>,
     search_state: SearchState,
     selected: usize,
     scroll: ScrollHandle,
@@ -215,7 +237,7 @@ impl CommandPaletteView {
             project_id,
             query,
             threads: Vec::new(),
-            themes_only: false,
+            picker: None,
             search_state: SearchState::default(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -233,25 +255,82 @@ impl CommandPaletteView {
 
     /// Turns the palette into the theme picker.
     pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.themes_only = true;
+        self.show_picker(Picker::Themes, "Search themes…", window, cx);
+    }
+
+    /// Turns the palette into the System, Light and Dark list.
+    pub(crate) fn show_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_picker(Picker::Appearance, "Change appearance…", window, cx);
+    }
+
+    fn show_picker(
+        &mut self,
+        picker: Picker,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = Some(picker);
         self.query.update(cx, |query, cx| {
             query.set_value("", window, cx);
-            query.set_placeholder("Search themes…", window, cx);
+            query.set_placeholder(placeholder, window, cx);
             query.focus(window, cx);
         });
         self.run_search(cx);
     }
 
-    fn themes(query: &str) -> Vec<PaletteEntry> {
-        theme::ThemePreset::all()
+    fn themes(&self, query: &str, cx: &App) -> Vec<PaletteEntry> {
+        let settings = self.engine.settings().unwrap_or_default();
+        let custom = self.engine.custom_themes().unwrap_or_default();
+        let current = theme::theme_for(&settings, &custom, cx.theme().is_dark());
+        let presets = theme::ThemePreset::all()
             .iter()
-            .filter(|preset| preset.label().to_lowercase().contains(query))
-            .map(|preset| PaletteEntry::Command {
-                label: preset.label(),
-                icon: IconName::Palette,
-                event: PaletteEvent::SetTheme(preset.id()),
+            .map(|preset| (preset.id().to_owned(), preset.label().to_owned()));
+        let own = custom.iter().map(|theme| {
+            let id = format!("{}{}", theme::CUSTOM_PREFIX, theme.id);
+            (id, theme.name.clone())
+        });
+        presets
+            .chain(own)
+            .filter(|(_, label)| label.to_lowercase().contains(query))
+            .map(|(id, label)| {
+                let only = match theme::theme_modes(&id, &custom) {
+                    (true, false) => Some("For light mode"),
+                    (false, true) => Some("For dark mode"),
+                    _ => None,
+                };
+                let detail = [only, (id == current).then_some("Current")]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                PaletteEntry::Choice {
+                    label,
+                    detail: (!detail.is_empty()).then_some(detail),
+                    icon: IconName::Palette,
+                    event: PaletteEvent::SetTheme(id),
+                }
             })
             .collect()
+    }
+
+    fn appearances(&self, query: &str) -> Vec<PaletteEntry> {
+        let settings = self.engine.settings().unwrap_or_default();
+        let current = (!settings.follow_system_appearance).then_some(settings.dark_mode);
+        [
+            (None, "System", IconName::Monitor),
+            (Some(false), "Light", IconName::Sun),
+            (Some(true), "Dark", IconName::Moon),
+        ]
+        .into_iter()
+        .filter(|(_, label, _)| label.to_lowercase().contains(query))
+        .map(|(mode, label, icon)| PaletteEntry::Choice {
+            label: label.to_owned(),
+            detail: (mode == current).then(|| "Current".to_owned()),
+            icon,
+            event: PaletteEvent::SetAppearance(mode),
+        })
+        .collect()
     }
 
     pub fn reload_threads(&mut self) {
@@ -338,7 +417,7 @@ impl CommandPaletteView {
             return;
         }
         let event = match entry {
-            PaletteEntry::Command { event, .. } => event,
+            PaletteEntry::Command { event, .. } | PaletteEntry::Choice { event, .. } => event,
             PaletteEntry::Thread(thread) => PaletteEvent::OpenThread(thread.id),
             PaletteEntry::Workflow { id, .. } => PaletteEvent::RunWorkflow(id),
             PaletteEntry::SearchHit { thread_id, .. } => PaletteEvent::OpenThread(thread_id),
@@ -436,8 +515,8 @@ impl CommandPaletteView {
             },
             PaletteEntry::Command {
                 label: "Change appearance",
-                icon: IconName::Sun,
-                event: PaletteEvent::CycleAppearance,
+                icon: IconName::Monitor,
+                event: PaletteEvent::ChooseAppearance,
             },
             PaletteEntry::Command {
                 label: "Toggle Light / Dark Mode",
@@ -454,8 +533,10 @@ impl CommandPaletteView {
 
     fn entries(&self, cx: &Context<Self>) -> Vec<PaletteEntry> {
         let q = self.query.read(cx).value().trim().to_lowercase();
-        if self.themes_only {
-            return Self::themes(&q);
+        match self.picker {
+            Some(Picker::Themes) => return self.themes(&q, cx),
+            Some(Picker::Appearance) => return self.appearances(&q),
+            None => {}
         }
         let mut items = Vec::new();
 
@@ -556,6 +637,12 @@ impl Render for CommandPaletteView {
                 PaletteEntry::Workflow { name, .. } => {
                     (IconName::Play, format!("Workflow: {name}"), None, None)
                 }
+                PaletteEntry::Choice {
+                    label,
+                    detail,
+                    icon,
+                    ..
+                } => (*icon, label.clone(), detail.clone(), None),
                 PaletteEntry::SearchHit { snippet, kind, .. } => (
                     IconName::Search,
                     snippet.clone(),
@@ -887,6 +974,44 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(matches!(events.borrow().as_slice(), [PaletteEvent::Close]));
+    }
+
+    #[gpui_kit::test]
+    fn the_pickers_mark_what_is_in_use(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        engine
+            .add_custom_theme(tempa_engine::CustomTheme {
+                name: "Ink".into(),
+                dark: Some(Default::default()),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(480.), px(300.)), |window, app| {
+            let palette = app.new(|cx| CommandPaletteView::new(engine, None, window, cx));
+            view = Some(palette.clone());
+            Root::new(palette, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, _, app| {
+            let labels = |entries: Vec<PaletteEntry>| {
+                entries
+                    .iter()
+                    .map(|entry| entry.label().to_string())
+                    .collect::<Vec<_>>()
+            };
+            let palette = view.read(app);
+            assert_eq!(labels(palette.themes("ink", app)), ["Ink, For dark mode"]);
+            assert_eq!(labels(palette.themes("tempa forge", app)).len(), 1);
+            // New settings follow the system's appearance.
+            assert_eq!(
+                labels(palette.appearances("")),
+                ["System, Current", "Light", "Dark"]
+            );
+        })
+        .unwrap();
     }
 
     #[test]

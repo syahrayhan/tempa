@@ -748,7 +748,7 @@ impl PrView {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .text_color(if is_error {
-                    palette.removed
+                    cx.theme().danger
                 } else {
                     palette.added
                 })
@@ -897,7 +897,6 @@ impl PrView {
         hint: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = theme::palette(cx);
         let muted = cx.theme().muted_foreground;
         let content = if loading {
             v_flex()
@@ -910,7 +909,7 @@ impl PrView {
             div()
                 .text_sm()
                 .text_center()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else {
@@ -1282,7 +1281,7 @@ impl PrView {
         } else if let Some(error) = self.feedback_error.clone() {
             div()
                 .text_sm()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else if self.feedback.is_empty() {
@@ -1367,7 +1366,7 @@ impl PrView {
         } else if let Some(error) = self.checks_error.clone() {
             div()
                 .text_sm()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(error)
                 .into_any_element()
         } else if self.checks.is_empty() {
@@ -1564,7 +1563,7 @@ fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
 fn check_row(ix: usize, check: &PrCheck, palette: &Palette, cx: &mut App) -> AnyElement {
     let (color, surface) = match check_tone(&check.state) {
         Tone::Success => (palette.added, palette.added_surface),
-        Tone::Failure => (palette.removed, palette.removed.opacity(0.15)),
+        Tone::Failure => (cx.theme().danger, palette.removed.opacity(0.15)),
         Tone::Pending => (palette.warning, palette.warning_surface),
         Tone::Neutral => (palette.text_secondary, palette.inset),
     };

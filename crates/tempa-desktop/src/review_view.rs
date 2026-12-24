@@ -1008,7 +1008,7 @@ impl ReviewView {
                         .truncate()
                         .text_xs()
                         .text_color(if is_error {
-                            palette.removed
+                            cx.theme().danger
                         } else {
                             palette.added
                         })
@@ -1797,7 +1797,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })
@@ -1912,6 +1912,7 @@ impl ReviewView {
             Pane::Ready => Diff::new(&self.diff)
                 .line_number(true)
                 .header_visible(false)
+                .soft_wrap(theme::code_wrap())
                 .into_any_element(),
         };
         v_flex()

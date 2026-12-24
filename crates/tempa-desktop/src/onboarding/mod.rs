@@ -59,7 +59,7 @@ struct Look {
     accent_surface: Hsla,
     added: Hsla,
     added_surface: Hsla,
-    removed: Hsla,
+    error: Hsla,
     warning: Hsla,
     warning_surface: Hsla,
     radius: Pixels,
@@ -79,7 +79,7 @@ impl Look {
             accent_surface: palette.accent_surface,
             added: palette.added,
             added_surface: palette.added_surface,
-            removed: palette.removed,
+            error: theme.danger,
             warning: palette.warning,
             warning_surface: palette.warning_surface,
             radius: theme.radius_lg,
@@ -325,11 +325,7 @@ impl OnboardingView {
 
     fn change_settings(&mut self, f: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
         // Only the field just changed belongs to this view. Keep concurrent preferences.
-        let result = self.engine.settings().and_then(|mut latest| {
-            f(&mut latest);
-            self.engine.save_settings(&latest)?;
-            Ok(latest)
-        });
+        let result = self.engine.update_settings(f);
         self.publish_settings(result, cx);
     }
 
@@ -526,7 +522,7 @@ impl OnboardingView {
                 let (label, color, bg) = match (&found, checking) {
                     (_, true) => ("Looking…", look.muted, look.inset),
                     (Some(_), _) => ("Found", look.added, look.added_surface),
-                    (None, _) if tool.required => ("Needed", look.removed, look.warning_surface),
+                    (None, _) if tool.required => ("Needed", look.error, look.warning_surface),
                     (None, _) => ("Optional", look.muted, look.inset),
                 };
                 let desc = match (&found, checking) {
@@ -798,7 +794,7 @@ impl Render for OnboardingView {
                         .px_6()
                         .py_2()
                         .text_sm()
-                        .text_color(look.removed)
+                        .text_color(look.error)
                         .child(notice),
                 )
             })

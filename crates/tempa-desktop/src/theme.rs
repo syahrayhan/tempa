@@ -3,11 +3,18 @@
 //! module overrides the few surfaces that set the app's character and adds a
 //! small palette for status colours the library does not name.
 
-use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Image, ImageFormat, Rgba, Window, px, rgb, rgba};
+use gpui_kit::{App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, px, rgb, rgba};
+use tempa_engine::{
+    AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
+};
+
+/// How settings name a theme of the user's own: `custom:<id>`.
+pub const CUSTOM_PREFIX: &str = "custom:";
 
 fn hsla(color: Rgba) -> Hsla {
     color.into()
@@ -27,6 +34,13 @@ pub enum ThemePreset {
     CatppuccinMocha,
     GruvboxDark,
     SolarizedLight,
+    // T3 Code's built-in palettes. Its first one carries its brand, so it has
+    // its own name here.
+    Orchid,
+    Grove,
+    Ocean,
+    Ember,
+    Iris,
 }
 
 impl ThemePreset {
@@ -40,6 +54,11 @@ impl ThemePreset {
             Self::CatppuccinMocha,
             Self::GruvboxDark,
             Self::SolarizedLight,
+            Self::Orchid,
+            Self::Grove,
+            Self::Ocean,
+            Self::Ember,
+            Self::Iris,
         ]
     }
 
@@ -56,6 +75,11 @@ impl ThemePreset {
             Self::CatppuccinMocha => "catppuccin-mocha",
             Self::GruvboxDark => "gruvbox-dark",
             Self::SolarizedLight => "solarized-light",
+            Self::Orchid => "orchid",
+            Self::Grove => "grove",
+            Self::Ocean => "ocean",
+            Self::Ember => "ember",
+            Self::Iris => "iris",
         }
     }
 
@@ -69,6 +93,11 @@ impl ThemePreset {
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::GruvboxDark => "Gruvbox Dark",
             Self::SolarizedLight => "Solarized Light",
+            Self::Orchid => "Orchid",
+            Self::Grove => "Grove",
+            Self::Ocean => "Ocean",
+            Self::Ember => "Ember",
+            Self::Iris => "Iris",
         }
     }
 
@@ -86,7 +115,21 @@ impl ThemePreset {
 
     /// Whether the preset has a light and a dark scheme.
     pub fn has_both_modes(self) -> bool {
-        matches!(self, Self::Tempa | Self::TempaNeutral)
+        matches!(self, Self::Tempa | Self::TempaNeutral) || self.roles(false).is_some()
+    }
+
+    /// The colour roles of a preset that comes from T3 Code.
+    fn roles(self, dark: bool) -> Option<&'static [(&'static str, &'static str)]> {
+        use tempa_engine as t;
+        let (light, night) = match self {
+            Self::Orchid => (t::ORCHID_LIGHT, t::ORCHID_DARK),
+            Self::Grove => (t::GROVE_LIGHT, t::GROVE_DARK),
+            Self::Ocean => (t::OCEAN_LIGHT, t::OCEAN_DARK),
+            Self::Ember => (t::EMBER_LIGHT, t::EMBER_DARK),
+            Self::Iris => (t::IRIS_LIGHT, t::IRIS_DARK),
+            _ => return None,
+        };
+        Some(if dark { night } else { light })
     }
 
     pub fn default_mode(self) -> ThemeMode {
@@ -95,31 +138,100 @@ impl ThemePreset {
             _ => ThemeMode::Dark,
         }
     }
+}
 
-    /// Three representative colours `(background, surface, accent)` for theme pickers.
-    pub fn preview_swatches(self) -> (Hsla, Hsla, Hsla) {
-        let s = scheme(self, self.default_mode().is_dark());
-        (
-            hsla(rgb(s.background)),
-            hsla(rgb(s.muted)),
-            hsla(rgb(s.accent)),
-        )
-    }
+/// What one mode shows.
+#[derive(Clone)]
+struct Look {
+    scheme: Scheme,
+    syntax: ThemeSyntax,
+}
 
-    fn index(self) -> u8 {
-        Self::all().iter().position(|p| *p == self).unwrap_or(0) as u8
+impl Look {
+    fn plain(scheme: Scheme) -> Self {
+        Self {
+            scheme,
+            syntax: ThemeSyntax::default(),
+        }
     }
 }
 
-/// The preset the last `apply_preset` installed; `palette` reads it.
-static ACTIVE_PRESET: AtomicU8 = AtomicU8::new(0);
+/// The light and dark looks in use; `palette` reads them.
+static LOOKS: Mutex<Option<[Look; 2]>> = Mutex::new(None);
 
-/// The preset currently applied to the app.
-pub fn active_preset() -> ThemePreset {
-    ThemePreset::all()
-        .get(ACTIVE_PRESET.load(Ordering::Relaxed) as usize)
-        .copied()
-        .unwrap_or_default()
+fn current_look(dark: bool) -> Look {
+    let looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    match &*looks {
+        Some(looks) => looks[usize::from(dark)].clone(),
+        None => Look::plain(preset_scheme(ThemePreset::Tempa, dark)),
+    }
+}
+
+fn set_looks(looks: [Look; 2]) {
+    *LOOKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(looks);
+}
+
+/// The look of theme `id` in one mode; `None` when the theme has none for it.
+fn look(id: &str, custom: &[CustomTheme], dark: bool) -> Option<Look> {
+    if let Some(id) = id.strip_prefix(CUSTOM_PREFIX) {
+        let theme = custom.iter().find(|theme| theme.id == id)?;
+        return Some(Look {
+            scheme: scheme_from(theme.colors(dark)?, dark),
+            syntax: theme.syntax(dark).clone(),
+        });
+    }
+    let preset = ThemePreset::from_id(id);
+    (preset.has_both_modes() || preset.default_mode().is_dark() == dark)
+        .then(|| Look::plain(preset_scheme(preset, dark)))
+}
+
+/// Which modes theme `id` has, as (light, dark).
+pub fn theme_modes(id: &str, custom: &[CustomTheme]) -> (bool, bool) {
+    (
+        look(id, custom, false).is_some(),
+        look(id, custom, true).is_some(),
+    )
+}
+
+/// The theme the settings show in one mode: the one picked for that mode, else
+/// the base theme, else Tempa when neither has that mode.
+pub fn theme_for<'a>(settings: &'a AppSettings, custom: &[CustomTheme], dark: bool) -> &'a str {
+    let half = if dark {
+        &settings.theme_dark
+    } else {
+        &settings.theme_light
+    };
+    half.as_deref()
+        .into_iter()
+        .chain([settings.theme_preset.as_str()])
+        .find(|id| look(id, custom, dark).is_some())
+        .unwrap_or(ThemePreset::Tempa.id())
+}
+
+/// Picks theme `id`, for one mode or for every mode it has. A theme with both
+/// modes becomes the base theme and clears what was picked per mode.
+pub fn pick_theme(
+    settings: &mut AppSettings,
+    custom: &[CustomTheme],
+    id: &str,
+    only_dark: Option<bool>,
+) {
+    let (light, dark) = match only_dark {
+        Some(dark) => (!dark, dark),
+        None => theme_modes(id, custom),
+    };
+    if only_dark.is_none() && light && dark {
+        settings.theme_preset = id.to_owned();
+        settings.theme_light = None;
+        settings.theme_dark = None;
+        return;
+    }
+    if light {
+        settings.theme_light = Some(id.to_owned());
+    }
+    if dark {
+        settings.theme_dark = Some(id.to_owned());
+    }
 }
 
 /// Interface and monospace font sizes (px) that `apply_preset` keeps.
@@ -143,6 +255,262 @@ pub fn apply_typography(font_size: u16, mono_font_size: u16, cx: &mut App) {
     });
 }
 
+/// The font families the user chose; empty keeps the default.
+#[derive(Clone, Default)]
+struct Fonts {
+    ui: String,
+    code: String,
+    prompt: String,
+    terminal: String,
+}
+
+static FONTS: Mutex<Option<Fonts>> = Mutex::new(None);
+static WORD_WRAP: AtomicBool = AtomicBool::new(true);
+/// The component library's own families, kept so clearing a choice restores them.
+static DEFAULT_FONTS: OnceLock<(SharedString, SharedString)> = OnceLock::new();
+
+fn fonts() -> Fonts {
+    FONTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Puts the settings' font families and code wrapping on screen. Without
+/// "Separate fonts" the prompt follows the interface and the terminal the code.
+pub fn apply_fonts(settings: &AppSettings, cx: &mut App) {
+    let separate = |family: &str| {
+        if settings.separate_fonts {
+            family.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    *FONTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Fonts {
+        ui: settings.ui_font.clone(),
+        code: settings.code_font.clone(),
+        prompt: separate(&settings.prompt_font),
+        terminal: separate(&settings.terminal_font),
+    });
+    WORD_WRAP.store(settings.word_wrap, Ordering::Relaxed);
+    Theme::update(cx, write_fonts);
+}
+
+fn write_fonts(theme: &mut Theme) {
+    let (ui, mono) = DEFAULT_FONTS
+        .get_or_init(|| (theme.font_family.clone(), theme.mono_font_family.clone()))
+        .clone();
+    let chosen = fonts();
+    let or = |family: String, default: SharedString| {
+        if family.is_empty() {
+            default
+        } else {
+            family.into()
+        }
+    };
+    theme.font_family = or(chosen.ui, ui);
+    theme.mono_font_family = or(chosen.code, mono);
+}
+
+/// The family the composer is typed in.
+pub fn prompt_font(cx: &App) -> SharedString {
+    match fonts().prompt {
+        family if family.is_empty() => cx.theme().font_family.clone(),
+        family => family.into(),
+    }
+}
+
+/// The terminal's family.
+pub fn terminal_font(cx: &App) -> SharedString {
+    match fonts().terminal {
+        family if family.is_empty() => cx.theme().mono_font_family.clone(),
+        family => family.into(),
+    }
+}
+
+/// Whether code blocks, diffs and file previews wrap long lines.
+pub fn code_wrap() -> bool {
+    WORD_WRAP.load(Ordering::Relaxed)
+}
+
+/// Shows a theme being edited, in the mode being edited.
+pub fn preview(theme: &CustomTheme, dark: bool, window: &mut Window, cx: &mut App) {
+    let id = format!("{CUSTOM_PREFIX}{}", theme.id);
+    let custom = std::slice::from_ref(theme);
+    let of = |dark| {
+        look(&id, custom, dark)
+            .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Tempa, dark)))
+    };
+    set_looks([of(false), of(true)]);
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    set_mode(mode, Some(window), cx);
+}
+
+/// The colours a theme picker draws of a theme in one mode.
+#[derive(Clone, Copy)]
+pub struct Preview {
+    pub canvas: Hsla,
+    pub sidebar: Hsla,
+    pub surface: Hsla,
+    pub accent_surface: Hsla,
+    pub message: Hsla,
+    pub action: Hsla,
+}
+
+/// Theme `id` in one mode; Tempa's when the theme has no such mode.
+pub fn preview_colors(id: &str, custom: &[CustomTheme], dark: bool) -> Preview {
+    let s = look(id, custom, dark).map_or_else(
+        || preset_scheme(ThemePreset::Tempa, dark),
+        |look| look.scheme,
+    );
+    Preview {
+        canvas: solid(s.background),
+        sidebar: solid(s.sidebar),
+        surface: solid(s.surface),
+        accent_surface: solid(s.secondary_hover),
+        message: solid(s.message),
+        action: solid(s.primary),
+    }
+}
+
+/// Every colour role of a preset in one mode, to start a custom theme from.
+pub fn preset_colors(preset: ThemePreset, dark: bool) -> ThemeColors {
+    if let Some(table) = preset.roles(dark) {
+        return colors_of_table(table);
+    }
+    let s = preset_scheme(preset, dark);
+    let mut colors = colors_of_table(if dark {
+        tempa_engine::STANDARD_DARK
+    } else {
+        tempa_engine::STANDARD_LIGHT
+    });
+    let hex = |c: u32| match c > 0xffffff {
+        true => format!("#{c:08x}"),
+        false => format!("#{c:06x}"),
+    };
+    let painted: &[(&[&str], u32)] = &[
+        (&["canvas", "chrome"], s.background),
+        (&["text"], s.foreground),
+        (&["sidebar"], s.sidebar),
+        (&["sidebarForeground"], s.sidebar_foreground),
+        (&["toolbar"], s.title_bar),
+        (&["border", "toolbarBorder", "sidebarBorder"], s.border),
+        (&["input"], s.input),
+        (&["muted"], s.muted),
+        (&["mutedForeground", "textMuted"], s.muted_foreground),
+        (&["surfaceOverlay"], s.popover),
+        (&["surface", "surfaceRaised"], s.surface),
+        (&["secondary"], s.secondary),
+        (&["messageSurface"], s.message),
+        (&["accentSurface"], s.secondary_hover),
+        (&["sidebarRowHover"], s.list_hover),
+        (&["sidebarRowActive", "sidebarRowSelected"], s.list_active),
+        (&["messageAction"], s.primary),
+        (&["messageActionHover"], s.primary_hover),
+        (&["messageActionForeground"], s.primary_foreground),
+        (&["secondaryLabel"], s.text_secondary),
+        (&["placeholder"], s.text_faint),
+        (&["diffAdded"], s.added),
+        (&["diffRemoved"], s.removed),
+        (&["warning", "warningForeground"], s.warning),
+        (&["fileIcon"], s.file),
+        (&["terminalBackground"], s.terminal),
+        (&["terminalForeground"], s.terminal_foreground),
+        (&["terminalCursor"], s.terminal_cursor),
+        (&["codeBackground"], s.inset),
+        (&["accent", "focus"], s.accent),
+    ];
+    for &(roles, color) in painted {
+        for &role in roles {
+            colors.insert(role.to_owned(), hex(color));
+        }
+    }
+    colors.insert(
+        "terminalSelection".to_owned(),
+        format!("#{:08x}", s.terminal_selection),
+    );
+    colors
+}
+
+/// Moves the old "Custom Color Overrides" into a custom theme of the theme on
+/// screen, and picks it, so nobody loses their colours.
+pub fn migrate_custom_colors(
+    engine: &Engine,
+    settings: &mut AppSettings,
+) -> tempa_engine::Result<()> {
+    let old = settings.custom_theme_colors.clone();
+    if old == tempa_engine::CustomThemeColors::default() {
+        return Ok(());
+    }
+    let custom = engine.custom_themes()?;
+    // These colours were chosen on the theme an older version showed. One with a
+    // single mode was just moved to that mode, which need not be the one shown now.
+    let base = match (&settings.theme_light, &settings.theme_dark) {
+        (Some(moved), None) | (None, Some(moved))
+            if theme_modes(moved, &custom) != (true, true) =>
+        {
+            moved.clone()
+        }
+        _ => theme_for(settings, &custom, settings.dark_mode).to_owned(),
+    };
+    let (light, dark) = theme_modes(&base, &custom);
+    let overrides: [(&str, &[&str]); 5] = [
+        (&old.background, &["canvas", "chrome", "toolbar"]),
+        (&old.sidebar, &["sidebar"]),
+        (&old.surface, &["surface", "surfaceRaised"]),
+        (
+            &old.accent,
+            &["accent", "messageAction", "messageActionHover"],
+        ),
+        (&old.foreground, &["text"]),
+    ];
+    let colors = |dark: bool| {
+        let mut colors = match base.strip_prefix(CUSTOM_PREFIX) {
+            Some(id) => custom
+                .iter()
+                .find(|theme| theme.id == id)
+                .and_then(|theme| theme.colors(dark).cloned())
+                .unwrap_or_default(),
+            None => preset_colors(ThemePreset::from_id(&base), dark),
+        };
+        for (value, roles) in overrides {
+            let Some(color) = parse_hex_color(value) else {
+                continue;
+            };
+            let hex = format!("#{:06x}", u32::from(color) >> 8);
+            for &role in roles {
+                colors.insert(role.to_owned(), hex.clone());
+            }
+        }
+        colors
+    };
+    if overrides
+        .iter()
+        .any(|(value, _)| parse_hex_color(value).is_some())
+    {
+        let added = engine.add_custom_theme(CustomTheme {
+            name: "My colors".into(),
+            light: light.then(|| colors(false)),
+            dark: dark.then(|| colors(true)),
+            ..CustomTheme::default()
+        })?;
+        let custom = engine.custom_themes()?;
+        pick_theme(
+            settings,
+            &custom,
+            &format!("{CUSTOM_PREFIX}{}", added.id),
+            None,
+        );
+    }
+    settings.custom_theme_colors = Default::default();
+    engine.save_settings(settings)
+}
+
 /// Parses `#RRGGBB` or `RRGGBB` (case-insensitive). Empty or invalid is `None`.
 pub fn parse_hex_color(input: &str) -> Option<Rgba> {
     let text = input.trim();
@@ -151,43 +519,6 @@ pub fn parse_hex_color(input: &str) -> Option<Rgba> {
         return None;
     }
     u32::from_str_radix(hex, 16).ok().map(rgb)
-}
-
-/// Slots of [`CUSTOM`]: background, sidebar, surface, accent, foreground.
-const CUSTOM_BACKGROUND: usize = 0;
-const CUSTOM_SIDEBAR: usize = 1;
-const CUSTOM_SURFACE: usize = 2;
-const CUSTOM_ACCENT: usize = 3;
-const CUSTOM_FOREGROUND: usize = 4;
-
-type CustomOverrides = [Option<Rgba>; 5];
-
-/// The user's colour overrides; `apply_preset` and `palette` read them.
-static CUSTOM: Mutex<CustomOverrides> = Mutex::new([None; 5]);
-
-fn custom_overrides() -> CustomOverrides {
-    *CUSTOM.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Installs the user's hex overrides over the active preset. Blank or invalid
-/// fields keep the preset's colour. `background`, `sidebar`, `accent` (the
-/// theme's `primary`) and `foreground` are written to the theme; `surface`
-/// and `accent` also reach [`palette`].
-pub fn apply_custom_colors(colors: &tempa_engine::CustomThemeColors, cx: &mut App) {
-    let parse = |text: &str| parse_hex_color(text);
-    *CUSTOM.lock().unwrap_or_else(|e| e.into_inner()) = [
-        parse(&colors.background),
-        parse(&colors.sidebar),
-        parse(&colors.surface),
-        parse(&colors.accent),
-        parse(&colors.foreground),
-    ];
-    // Rebuild from the preset so a cleared field drops its old override.
-    let preset = active_preset();
-    Theme::update(cx, |theme| {
-        let scheme = scheme(preset, theme.is_dark());
-        write_colors(theme, scheme);
-    });
 }
 
 /// The Tempa logo, decoded once.
@@ -204,6 +535,7 @@ pub fn logo_image() -> Arc<Image> {
 
 /// Every colour of one scheme. Solid colours are `0xRRGGBB`; the four
 /// translucent overlays are `0xRRGGBBAA`.
+#[derive(Clone, Copy)]
 struct Scheme {
     dark: bool,
     background: u32,
@@ -234,7 +566,55 @@ struct Scheme {
     inset: u32,
     /// Highlights: active badges, selected cards, onboarding steps.
     accent: u32,
+    /// Raised cards (`Palette::surface`).
+    surface: u32,
+    /// The user's own messages.
+    message: u32,
+    terminal_foreground: u32,
+    terminal_cursor: u32,
+    /// Always `0xRRGGBBAA`.
+    terminal_selection: u32,
+    /// Error text on the canvas (`cx.theme().danger`); filled destructive
+    /// buttons keep the component library's own colour.
+    error_text: u32,
 }
+
+/// Filled in by [`preset_scheme`] for the hand-written schemes.
+const DERIVED: Scheme = Scheme {
+    dark: false,
+    background: 0,
+    foreground: 0,
+    sidebar: 0,
+    sidebar_foreground: 0,
+    title_bar: 0,
+    border: 0,
+    input: 0,
+    muted: 0,
+    muted_foreground: 0,
+    popover: 0,
+    secondary: 0,
+    secondary_hover: 0,
+    list_hover: 0,
+    list_active: 0,
+    primary: 0,
+    primary_hover: 0,
+    primary_foreground: 0,
+    text_secondary: 0,
+    text_faint: 0,
+    added: 0,
+    removed: 0,
+    warning: 0,
+    file: 0,
+    terminal: 0,
+    inset: 0,
+    accent: 0,
+    surface: 0,
+    message: 0,
+    terminal_foreground: 0,
+    terminal_cursor: 0,
+    terminal_selection: 0,
+    error_text: 0,
+};
 
 // The surface, text and status values of the two default schemes follow T3
 // Code's MIT-licensed web theme; see THIRD_PARTY_NOTICES.md.
@@ -266,6 +646,7 @@ const TEMPA_DARK: Scheme = Scheme {
     terminal: 0x000000,
     inset: 0x0a0a0a,
     accent: 0x346bf1,
+    ..DERIVED
 };
 
 const TEMPA_LIGHT: Scheme = Scheme {
@@ -296,6 +677,7 @@ const TEMPA_LIGHT: Scheme = Scheme {
     terminal: 0xfcfcfc,
     inset: 0xf4f4f5,
     accent: 0x1b4ed8,
+    ..DERIVED
 };
 
 const TEMPA_FORGE: Scheme = Scheme {
@@ -326,6 +708,7 @@ const TEMPA_FORGE: Scheme = Scheme {
     terminal: 0x0b0d10,
     inset: 0x14171d,
     accent: 0xf0883e,
+    ..DERIVED
 };
 
 const NEUTRAL_DARK: Scheme = Scheme {
@@ -356,6 +739,7 @@ const NEUTRAL_DARK: Scheme = Scheme {
     terminal: 0x141414,
     inset: 0x181818,
     accent: 0xf3f3f3,
+    ..DERIVED
 };
 
 const NEUTRAL_LIGHT: Scheme = Scheme {
@@ -386,6 +770,7 @@ const NEUTRAL_LIGHT: Scheme = Scheme {
     terminal: 0xf7f7f7,
     inset: 0xf3f3f3,
     accent: 0x1b1b1b,
+    ..DERIVED
 };
 
 const ONE_DARK: Scheme = Scheme {
@@ -416,6 +801,7 @@ const ONE_DARK: Scheme = Scheme {
     terminal: 0x282c33,
     inset: 0x2f343e,
     accent: 0x74ade8,
+    ..DERIVED
 };
 
 const TOKYO_NIGHT: Scheme = Scheme {
@@ -446,6 +832,7 @@ const TOKYO_NIGHT: Scheme = Scheme {
     terminal: 0x16161e,
     inset: 0x16161e,
     accent: 0x7aa2f7,
+    ..DERIVED
 };
 
 const CATPPUCCIN_MOCHA: Scheme = Scheme {
@@ -476,6 +863,7 @@ const CATPPUCCIN_MOCHA: Scheme = Scheme {
     terminal: 0x11111b,
     inset: 0x181825,
     accent: 0x89b4fa,
+    ..DERIVED
 };
 
 const GRUVBOX_DARK: Scheme = Scheme {
@@ -506,6 +894,7 @@ const GRUVBOX_DARK: Scheme = Scheme {
     terminal: 0x1d2021,
     inset: 0x1d2021,
     accent: 0x83a598,
+    ..DERIVED
 };
 
 const SOLARIZED_LIGHT: Scheme = Scheme {
@@ -536,21 +925,132 @@ const SOLARIZED_LIGHT: Scheme = Scheme {
     terminal: 0xeee8d5,
     inset: 0xeee8d5,
     accent: 0x268bd2,
+    ..DERIVED
 };
 
 /// The scheme for `preset`; see [`ThemePreset::has_both_modes`].
-fn scheme(preset: ThemePreset, dark: bool) -> &'static Scheme {
-    match preset {
-        ThemePreset::Tempa if dark => &TEMPA_DARK,
-        ThemePreset::Tempa => &TEMPA_LIGHT,
-        ThemePreset::TempaForge => &TEMPA_FORGE,
-        ThemePreset::TempaNeutral if dark => &NEUTRAL_DARK,
-        ThemePreset::TempaNeutral => &NEUTRAL_LIGHT,
-        ThemePreset::OneDark => &ONE_DARK,
-        ThemePreset::TokyoNight => &TOKYO_NIGHT,
-        ThemePreset::CatppuccinMocha => &CATPPUCCIN_MOCHA,
-        ThemePreset::GruvboxDark => &GRUVBOX_DARK,
-        ThemePreset::SolarizedLight => &SOLARIZED_LIGHT,
+fn preset_scheme(preset: ThemePreset, dark: bool) -> Scheme {
+    if let Some(roles) = preset.roles(dark) {
+        return scheme_from(&colors_of_table(roles), dark);
+    }
+    let s = match preset {
+        ThemePreset::TempaForge => TEMPA_FORGE,
+        ThemePreset::TempaNeutral if dark => NEUTRAL_DARK,
+        ThemePreset::TempaNeutral => NEUTRAL_LIGHT,
+        ThemePreset::OneDark => ONE_DARK,
+        ThemePreset::TokyoNight => TOKYO_NIGHT,
+        ThemePreset::CatppuccinMocha => CATPPUCCIN_MOCHA,
+        ThemePreset::GruvboxDark => GRUVBOX_DARK,
+        ThemePreset::SolarizedLight => SOLARIZED_LIGHT,
+        _ if dark => TEMPA_DARK,
+        _ => TEMPA_LIGHT,
+    };
+    Scheme {
+        surface: s.popover,
+        message: s.secondary,
+        terminal_foreground: s.foreground,
+        terminal_cursor: s.foreground,
+        terminal_selection: (s.accent << 8) | 0x52,
+        error_text: readable(s.removed, s.background),
+        ..s
+    }
+}
+
+fn colors_of_table(table: &[(&str, &str)]) -> ThemeColors {
+    table
+        .iter()
+        .filter_map(|&(role, value)| Some((role.to_owned(), tempa_engine::normalize_color(value)?)))
+        .collect()
+}
+
+/// `#rrggbb[aa]` as colour and alpha.
+fn channels(value: &str) -> Option<(u32, u8)> {
+    let hex = value.strip_prefix('#')?;
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some((n, 0xff)),
+        8 => Some((n >> 8, (n & 0xff) as u8)),
+        _ => None,
+    }
+}
+
+/// `color` at `alpha` over the opaque `base`.
+fn composite(color: u32, alpha: u8, base: u32) -> u32 {
+    let mix = |shift: u32| {
+        let of = |c: u32| (c >> shift) & 0xff;
+        let a = u32::from(alpha);
+        ((of(color) * a + of(base) * (255 - a) + 127) / 255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+/// A translucent colour as [`overlay`] reads it.
+fn encode_wash(color: u32, alpha: u8) -> u32 {
+    match alpha {
+        0xff => color,
+        // A zero red byte would read back as an opaque 24-bit colour.
+        _ => (color.max(0x01_0000) << 8) | u32::from(alpha),
+    }
+}
+
+/// `color` as text on `canvas`: kept where it reads, else moved until it does.
+fn readable(color: u32, canvas: u32) -> u32 {
+    let hex = |c: u32| format!("#{c:06x}");
+    let made = tempa_engine::readable_color(&hex(color), &hex(canvas), 4.5);
+    channels(&made).map_or(color, |(color, _)| color)
+}
+
+/// A scheme from a theme's colour roles; missing ones take the default theme's.
+fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
+    let mut all = default_theme_colors(dark);
+    all.extend(colors.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let base = preset_scheme(ThemePreset::Tempa, dark);
+    let raw = |role: &str| all.get(role).and_then(|value| channels(value));
+    let canvas = raw("canvas").map_or(base.background, |(color, _)| color);
+    let flat = |role: &str, fallback: u32| {
+        raw(role).map_or(fallback, |(color, a)| composite(color, a, canvas))
+    };
+    let wash =
+        |role: &str, fallback: u32| raw(role).map_or(fallback, |(color, a)| encode_wash(color, a));
+    let terminal = flat("terminalBackground", canvas);
+    Scheme {
+        dark,
+        background: canvas,
+        foreground: flat("text", base.foreground),
+        sidebar: flat("sidebar", canvas),
+        sidebar_foreground: flat("sidebarForeground", base.sidebar_foreground),
+        title_bar: flat("toolbar", canvas),
+        border: wash("border", base.border),
+        input: wash("input", base.input),
+        muted: flat("muted", base.muted),
+        muted_foreground: flat("mutedForeground", base.muted_foreground),
+        popover: flat("surfaceOverlay", base.popover),
+        secondary: flat("secondary", base.secondary),
+        secondary_hover: flat("accentSurface", base.secondary_hover),
+        list_hover: wash("sidebarRowHover", base.list_hover),
+        list_active: wash("sidebarRowActive", base.list_active),
+        primary: flat("messageAction", base.primary),
+        primary_hover: flat("messageActionHover", base.primary_hover),
+        primary_foreground: flat("messageActionForeground", base.primary_foreground),
+        text_secondary: flat("secondaryLabel", base.text_secondary),
+        text_faint: flat("placeholder", base.text_faint),
+        added: flat("diffAdded", base.added),
+        removed: flat("diffRemoved", base.removed),
+        warning: flat("warningForeground", base.warning),
+        file: flat("fileIcon", base.file),
+        terminal,
+        inset: flat("codeBackground", base.inset),
+        accent: flat("accent", base.accent),
+        surface: flat("surface", base.popover),
+        message: flat("messageSurface", base.secondary),
+        terminal_foreground: flat("terminalForeground", base.foreground),
+        terminal_cursor: flat("terminalCursor", base.foreground),
+        terminal_selection: raw("terminalSelection").map_or(
+            (base.accent << 8) | 0x52,
+            // An opaque selection would hide the text under it.
+            |(color, a)| (color << 8) | u32::from(if a == 0xff { 0x52 } else { a }),
+        ),
+        error_text: readable(flat("errorForeground", base.removed), canvas),
     }
 }
 
@@ -566,20 +1066,111 @@ pub fn apply_preset(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    let scheme = scheme(preset, mode.is_dark());
-    let mode = if scheme.dark {
+    let own = preset.default_mode().is_dark();
+    let of = |dark| {
+        let dark = if preset.has_both_modes() { dark } else { own };
+        Look::plain(preset_scheme(preset, dark))
+    };
+    set_looks([of(false), of(true)]);
+    set_mode(mode, window, cx);
+}
+
+/// Saves [`update_older_settings`] once, so a later choice stays. `settings`
+/// keeps the changes when saving fails.
+pub fn adopt_older_settings(
+    engine: &Engine,
+    settings: &mut AppSettings,
+) -> tempa_engine::Result<()> {
+    if update_older_settings(engine, settings) {
+        engine.save_settings(settings)?;
+    }
+    Ok(())
+}
+
+/// Changes what an older version saved and this one must not use as it is.
+/// Whoever loads the settings calls it, in case the launch could not save it.
+pub(crate) fn update_older_settings(engine: &Engine, settings: &mut AppSettings) -> bool {
+    // An animated background was accepted once; it must not be drawn.
+    let animated = settings.background_image.as_deref().is_some_and(|name| {
+        crate::attachment_preview::is_animated_file(&engine.background_image_path(name))
+    });
+    if animated {
+        settings.background_image = None;
+    }
+    let moved = move_single_mode(settings);
+    animated || moved
+}
+
+/// Older versions showed a single-mode theme whatever `dark_mode` said. Moves
+/// it to the theme of the mode it has. Returns whether it did.
+fn move_single_mode(settings: &mut AppSettings) -> bool {
+    let preset = ThemePreset::from_id(&settings.theme_preset);
+    if settings.theme_preset.starts_with(CUSTOM_PREFIX)
+        || preset.has_both_modes()
+        || settings.theme_light.is_some()
+        || settings.theme_dark.is_some()
+    {
+        return false;
+    }
+    // Following the system, the mode stays the system's.
+    if !settings.follow_system_appearance {
+        settings.dark_mode = preset.default_mode().is_dark();
+    }
+    pick_theme(settings, &[], preset.id(), None);
+    settings.theme_preset = ThemePreset::default().id().to_owned();
+    true
+}
+
+/// Installs the themes the settings name for light and dark, then shows `mode`.
+pub fn apply_settings(
+    settings: &AppSettings,
+    custom: &[CustomTheme],
+    mode: ThemeMode,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    let of = |dark| {
+        look(theme_for(settings, custom, dark), custom, dark)
+            .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Tempa, dark)))
+    };
+    set_looks([of(false), of(true)]);
+    apply_fonts(settings, cx);
+    set_mode(mode, window, cx);
+}
+
+/// Shows the light or dark look in use.
+pub fn set_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
+    let look = current_look(mode.is_dark());
+    let mode = if look.scheme.dark {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
-    ACTIVE_PRESET.store(preset.index(), Ordering::Relaxed);
     Theme::change(mode, window, cx);
     // Colours are edited in a second step: `change` reloads the mode's theme
     // and would overwrite edits made in the same update.
-    Theme::update(cx, |theme| write_colors(theme, scheme));
+    Theme::update(cx, |theme| {
+        write_colors(theme, &look.scheme);
+        if let Some(highlight) = highlight_with(&theme.highlight_theme, &look.syntax) {
+            theme.highlight_theme = highlight;
+        }
+    });
 }
 
-/// Writes `s` into `theme`, then lays the user's overrides on top.
+/// `base` with a theme's code colours over it; `None` when it has none.
+fn highlight_with(base: &HighlightTheme, syntax: &ThemeSyntax) -> Option<Arc<HighlightTheme>> {
+    if syntax.is_empty() {
+        return None;
+    }
+    let mut value = serde_json::to_value(base).ok()?;
+    let tokens = value.pointer_mut("/style/syntax")?.as_object_mut()?;
+    for (token, style) in syntax {
+        tokens.insert(token.clone(), serde_json::to_value(style).ok()?);
+    }
+    serde_json::from_value(value).ok().map(Arc::new)
+}
+
+/// Writes `s`, and the chosen sizes and fonts, into `theme`.
 fn write_colors(theme: &mut Theme, s: &Scheme) {
     let colors = &mut theme.colors;
     colors.background = solid(s.background);
@@ -605,24 +1196,12 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.primary = solid(s.primary);
     colors.primary_hover = solid(s.primary_hover);
     colors.primary_foreground = solid(s.primary_foreground);
-    let custom = custom_overrides();
-    if let Some(c) = custom[CUSTOM_BACKGROUND] {
-        colors.background = hsla(c);
-    }
-    if let Some(c) = custom[CUSTOM_SIDEBAR] {
-        colors.sidebar = hsla(c);
-    }
-    if let Some(c) = custom[CUSTOM_ACCENT] {
-        colors.primary = hsla(c);
-        colors.primary_hover = hsla(c);
-    }
-    if let Some(c) = custom[CUSTOM_FOREGROUND] {
-        colors.foreground = hsla(c);
-    }
+    colors.danger = solid(s.error_text);
     theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.radius = px(8.);
     theme.radius_lg = px(12.);
+    write_fonts(theme);
 }
 
 fn solid(color: u32) -> Hsla {
@@ -666,48 +1245,35 @@ pub struct Palette {
     pub file: Hsla,
     /// Terminal background.
     pub terminal: Hsla,
+    pub terminal_foreground: Hsla,
+    pub terminal_cursor: Hsla,
+    pub terminal_selection: Hsla,
 }
 
 /// Background, raised-surface and accent swatches of `preset` in its default
 /// mode, for theme pickers.
 pub fn swatches(preset: ThemePreset) -> [Hsla; 3] {
-    let s = scheme(preset, preset.default_mode().is_dark());
-    [solid(s.background), solid(s.popover), solid(s.accent)]
+    let s = preset_scheme(preset, preset.default_mode().is_dark());
+    [solid(s.background), solid(s.surface), solid(s.accent)]
 }
 
-/// The palette for the active preset in the app's current mode.
+/// The palette for the theme in use in the app's current mode.
 pub fn palette(cx: &App) -> Palette {
     let dark = cx.theme().is_dark();
-    with_overrides(
-        palette_for(active_preset(), dark),
-        &custom_overrides(),
-        dark,
-    )
+    palette_of(&current_look(dark).scheme)
 }
 
-/// `base` with the user's `surface` and `accent` overrides applied.
-fn with_overrides(mut base: Palette, custom: &CustomOverrides, dark: bool) -> Palette {
-    if let Some(c) = custom[CUSTOM_SURFACE] {
-        base.surface = hsla(c);
-    }
-    if let Some(c) = custom[CUSTOM_ACCENT] {
-        base.accent = hsla(c);
-        let alpha = if dark { 0x21 } else { 0x1a };
-        base.accent_surface = hsla(Rgba {
-            a: alpha as f32 / 255.,
-            ..c
-        });
-    }
-    base
-}
-
+#[cfg(test)]
 fn palette_for(preset: ThemePreset, dark: bool) -> Palette {
-    let s = scheme(preset, dark);
+    palette_of(&preset_scheme(preset, dark))
+}
+
+fn palette_of(s: &Scheme) -> Palette {
     let alpha = if s.dark { 0x21 } else { 0x1a };
     Palette {
-        surface: solid(s.popover),
+        surface: solid(s.surface),
         inset: solid(s.inset),
-        message: solid(s.secondary),
+        message: solid(s.message),
         // Every scheme's file glyphs already are its informational blue.
         info: solid(s.file),
         text_secondary: solid(s.text_secondary),
@@ -721,6 +1287,9 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Palette {
         added_surface: hsla(rgba((s.added << 8) | alpha)),
         file: solid(s.file),
         terminal: solid(s.terminal),
+        terminal_foreground: solid(s.terminal_foreground),
+        terminal_cursor: solid(s.terminal_cursor),
+        terminal_selection: hsla(rgba(s.terminal_selection)),
     }
 }
 
@@ -953,7 +1522,6 @@ mod tests {
     fn preset_ids_round_trip() {
         for preset in ThemePreset::all() {
             assert_eq!(ThemePreset::from_id(preset.id()), *preset);
-            assert_eq!(ThemePreset::all()[preset.index() as usize], *preset);
             assert!(!preset.label().is_empty());
         }
         assert_eq!(ThemePreset::from_id("nope"), ThemePreset::Tempa);
@@ -968,7 +1536,7 @@ mod tests {
     fn default_mode_matches_scheme() {
         for preset in ThemePreset::all() {
             let dark = preset.default_mode().is_dark();
-            assert_eq!(scheme(*preset, dark).dark, dark, "{}", preset.id());
+            assert_eq!(preset_scheme(*preset, dark).dark, dark, "{}", preset.id());
         }
     }
 
@@ -987,9 +1555,9 @@ mod tests {
             ThemePreset::default().id()
         );
         assert!(ThemePreset::Tempa.default_mode().is_dark());
-        assert_eq!(scheme(ThemePreset::Tempa, true).background, 0);
+        assert_eq!(preset_scheme(ThemePreset::Tempa, true).background, 0);
         for preset in ThemePreset::all() {
-            let both = scheme(*preset, true).dark != scheme(*preset, false).dark;
+            let both = preset_scheme(*preset, true).dark != preset_scheme(*preset, false).dark;
             assert_eq!(preset.has_both_modes(), both, "{}", preset.id());
         }
     }
@@ -1029,17 +1597,187 @@ mod tests {
     }
 
     #[test]
-    fn overrides_replace_only_surface_and_accent() {
-        let base = palette_for(ThemePreset::TempaForge, true);
-        let mut custom: CustomOverrides = [None; 5];
-        assert_eq!(with_overrides(base, &custom, true).accent, base.accent);
-        custom[CUSTOM_SURFACE] = parse_hex_color("#112233");
-        custom[CUSTOM_ACCENT] = parse_hex_color("#445566");
-        let p = with_overrides(base, &custom, true);
-        assert_eq!(p.surface, solid(0x112233));
-        assert_eq!(p.accent, solid(0x445566));
-        assert_ne!(p.accent_surface, base.accent_surface);
-        assert_eq!(p.inset, base.inset);
+    fn preset_colours_round_trip_into_a_custom_theme() {
+        for preset in ThemePreset::all() {
+            let dark = preset.default_mode().is_dark();
+            let from = preset_scheme(*preset, dark);
+            let to = scheme_from(&preset_colors(*preset, dark), dark);
+            assert_eq!(to.background, from.background, "{}", preset.id());
+            assert_eq!(to.foreground, from.foreground, "{}", preset.id());
+            assert_eq!(to.surface, from.surface, "{}", preset.id());
+            assert_eq!(to.accent, from.accent, "{}", preset.id());
+            assert_eq!(to.primary, from.primary, "{}", preset.id());
+            assert_eq!(to.added, from.added, "{}", preset.id());
+        }
+    }
+
+    #[test]
+    fn old_colour_overrides_become_a_custom_theme() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let mut settings = AppSettings {
+            theme_preset: "forge".into(),
+            ..AppSettings::default()
+        };
+        settings.custom_theme_colors.surface = "#112233".into();
+        settings.custom_theme_colors.accent = "445566".into();
+        migrate_custom_colors(&engine, &mut settings).unwrap();
+        assert_eq!(settings.custom_theme_colors, Default::default());
+        assert_eq!(engine.settings().unwrap(), settings);
+        let custom = engine.custom_themes().unwrap();
+        assert_eq!(custom.len(), 1);
+        assert_eq!(theme_for(&settings, &custom, true), "custom:my-colors");
+        let id = "custom:my-colors";
+        let after = look(id, &custom, true).unwrap().scheme;
+        let before = preset_scheme(ThemePreset::TempaForge, true);
+        assert_eq!(after.surface, 0x112233);
+        assert_eq!(after.accent, 0x445566);
+        assert_eq!(after.background, before.background);
+        assert_eq!(after.inset, before.inset);
+        // Nothing to move the second time.
+        migrate_custom_colors(&engine, &mut settings).unwrap();
+        assert_eq!(engine.custom_themes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_two_mode_theme_covers_both_and_a_single_mode_theme_only_its_own() {
+        let mut settings = AppSettings::default();
+        pick_theme(&mut settings, &[], "one-dark", None);
+        assert_eq!(theme_for(&settings, &[], true), "one-dark");
+        assert_eq!(theme_for(&settings, &[], false), "tempa");
+        pick_theme(&mut settings, &[], "solarized-light", None);
+        assert_eq!(theme_for(&settings, &[], true), "one-dark");
+        assert_eq!(theme_for(&settings, &[], false), "solarized-light");
+        pick_theme(&mut settings, &[], "grove", None);
+        assert_eq!(settings.theme_preset, "grove");
+        assert_eq!(
+            (&settings.theme_light, &settings.theme_dark),
+            (&None, &None)
+        );
+        pick_theme(&mut settings, &[], "ocean", Some(false));
+        assert_eq!(theme_for(&settings, &[], false), "ocean");
+        assert_eq!(theme_for(&settings, &[], true), "grove");
+    }
+
+    #[test]
+    fn an_older_single_mode_theme_is_moved_once_and_a_later_choice_stays() {
+        for (id, was_dark) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: false,
+                dark_mode: !was_dark,
+                ..AppSettings::default()
+            };
+            adopt_older_settings(&engine, &mut settings).unwrap();
+            assert_eq!(settings.dark_mode, was_dark, "{id}");
+            assert_eq!(theme_for(&settings, &[], was_dark), id);
+            assert_eq!(engine.settings().unwrap(), settings);
+            // The user picks the other mode; the next launch keeps it.
+            settings.dark_mode = !was_dark;
+            engine.save_settings(&settings).unwrap();
+            let mut next = engine.settings().unwrap();
+            adopt_older_settings(&engine, &mut next).unwrap();
+            assert_eq!(next.dark_mode, !was_dark, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_system_users_first_light_or_dark_choice_stays() {
+        for (id, own) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: true,
+                dark_mode: !own,
+                ..AppSettings::default()
+            };
+            adopt_older_settings(&engine, &mut settings).unwrap();
+            assert_eq!(settings.dark_mode, !own, "{id}");
+            assert_eq!(theme_for(&settings, &[], own), id);
+            assert_eq!(engine.settings().unwrap(), settings);
+            // The user picks the other mode than the theme's.
+            settings.follow_system_appearance = false;
+            engine.save_settings(&settings).unwrap();
+            let mut next = engine.settings().unwrap();
+            adopt_older_settings(&engine, &mut next).unwrap();
+            assert_eq!(next.dark_mode, !own, "{id}");
+        }
+    }
+
+    #[test]
+    fn overrides_stay_on_the_single_mode_theme_they_were_made_for() {
+        for (id, own) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: true,
+                dark_mode: !own,
+                ..AppSettings::default()
+            };
+            settings.custom_theme_colors.accent = "#445566".into();
+            adopt_older_settings(&engine, &mut settings).unwrap();
+            migrate_custom_colors(&engine, &mut settings).unwrap();
+            let custom = engine.custom_themes().unwrap();
+            assert_eq!(theme_for(&settings, &custom, own), "custom:my-colors");
+            assert_eq!(theme_for(&settings, &custom, !own), "tempa");
+            let after = look("custom:my-colors", &custom, own).unwrap().scheme;
+            let before = preset_scheme(ThemePreset::from_id(id), own);
+            assert_eq!(after.accent, 0x445566, "{id}");
+            assert_eq!(after.background, before.background, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_one_sided_custom_theme_falls_back() {
+        let custom = [CustomTheme {
+            id: "mine".into(),
+            name: "Mine".into(),
+            dark: Some([("canvas".to_owned(), "#102030".to_owned())].into()),
+            ..CustomTheme::default()
+        }];
+        assert_eq!(theme_modes("custom:mine", &custom), (false, true));
+        assert_eq!(theme_modes("custom:gone", &custom), (false, false));
+        let mut settings = AppSettings {
+            theme_preset: "custom:mine".into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(theme_for(&settings, &custom, true), "custom:mine");
+        assert_eq!(theme_for(&settings, &custom, false), "tempa");
+        settings.theme_preset = "custom:gone".into();
+        assert_eq!(theme_for(&settings, &custom, true), "tempa");
+        let dark = look("custom:mine", &custom, true).unwrap().scheme;
+        assert_eq!(dark.background, 0x102030);
+    }
+
+    #[test]
+    fn theme_roles_paint_their_tokens() {
+        let orchid = preset_scheme(ThemePreset::Orchid, true);
+        let roles = colors_of_table(tempa_engine::ORCHID_DARK);
+        assert_eq!(orchid.background, channels(&roles["canvas"]).unwrap().0);
+        assert_ne!(orchid.background, orchid.foreground);
+        // Alpha over a black canvas stays a wash, and never reads as opaque.
+        assert_eq!(encode_wash(0x00_10_20, 0x80) & 0xff, 0x80);
+        assert!(encode_wash(0x00_10_20, 0x80) > 0xff_ffff);
+        assert_eq!(composite(0xffffff, 0x80, 0), 0x808080);
+    }
+
+    #[test]
+    fn code_colours_lay_over_the_default_highlight_theme() {
+        let base = HighlightTheme::default_dark();
+        let syntax = ThemeSyntax::from([(
+            "keyword".to_owned(),
+            tempa_engine::SyntaxStyle {
+                color: Some("#ff0000".into()),
+                ..Default::default()
+            },
+        )]);
+        let highlight = highlight_with(&base, &syntax).expect("valid code colours");
+        assert_ne!(highlight.style, base.style);
+        assert!(highlight_with(&base, &ThemeSyntax::default()).is_none());
     }
 
     #[test]
@@ -1048,5 +1786,38 @@ mod tests {
         let b = palette_for(ThemePreset::SolarizedLight, false);
         assert_ne!(a.added, b.added);
         assert_ne!(a.terminal, b.terminal);
+    }
+
+    #[test]
+    fn error_text_reads_on_the_canvas_of_every_theme() {
+        let luminance = |c: u32| {
+            let part = |shift: u32| {
+                let v = f64::from((c >> shift) & 0xff) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        };
+        let check = |s: Scheme, name: &str| {
+            let (a, b) = (luminance(s.error_text), luminance(s.background));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{name} dark={}: {ratio:.2}", s.dark);
+        };
+        for preset in ThemePreset::all() {
+            for dark in [false, true] {
+                check(preset_scheme(*preset, dark), preset.id());
+            }
+        }
+        // A dark theme file without an `error` role, on its own canvases.
+        for canvas in ["#000000", "#1e1e2e", "#3a3a3a"] {
+            let file = format!(
+                r##"{{"version":1,"name":"Ink","appearance":"dark","colors":{{"canvas":"{canvas}"}}}}"##
+            );
+            let theme = tempa_engine::parse_theme_import(&file).unwrap().theme;
+            check(scheme_from(theme.dark.as_ref().unwrap(), true), canvas);
+        }
     }
 }

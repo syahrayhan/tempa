@@ -16,6 +16,7 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
+toml = "0.8"
 async-channel.workspace = true
 jiff.workspace = true
 # Already built for tempa-store; reads OpenCode and Antigravity histories.
@@ -24,6 +25,9 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
 
 [dev-dependencies]
 tempfile.workspace = true
