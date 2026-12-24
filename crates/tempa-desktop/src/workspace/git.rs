@@ -217,18 +217,28 @@ impl Workspace {
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let title = open.thread.title.clone();
+        let open_workdir = open.workdir.clone();
         let revision = self.revision;
         self.publishing.insert(thread_id.clone());
         self.notice = Some("Publishing the branch…".into());
         cx.notify();
+        let saves = commit.then(|| save_pending(&open_workdir, cx));
         cx.spawn(async move |this, cx| {
             let id = thread_id.clone();
-            let result = cx
-                .background_spawn(async move {
-                    let named = |wanted: bool| wanted.then_some(title.as_str());
-                    engine.publish(&id, &branch, named(commit), named(open_pr))
-                })
-                .await;
+            let saved = match saves {
+                Some(saves) => saves.await,
+                None => Ok(()),
+            };
+            let result = match saved {
+                Err(error) => Err(tempa_engine::Error::Invalid(error)),
+                Ok(()) => {
+                    cx.background_spawn(async move {
+                        let named = |wanted: bool| wanted.then_some(title.as_str());
+                        engine.publish(&id, &branch, named(commit), named(open_pr))
+                    })
+                    .await
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.publishing.remove(&thread_id);
                 match result {

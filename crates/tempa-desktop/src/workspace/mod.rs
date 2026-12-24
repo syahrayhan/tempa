@@ -63,6 +63,7 @@ use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
 use crate::theme;
+use crate::working_copy::{Recovery, init_recovery, save_pending};
 
 gpui_kit::actions!(
     tempa,
@@ -378,6 +379,8 @@ pub struct Workspace {
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
+    /// Review views by the chat folder they were opened from, kept past a chat switch.
+    reviews: Vec<(PathBuf, Entity<ReviewView>)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(
         Entity<CommandPaletteView>,
@@ -608,6 +611,8 @@ mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
+#[cfg(test)]
+mod unsaved_tests;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -680,7 +685,17 @@ impl Workspace {
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
+        init_recovery(data_dir.join("recovery"), cx);
+        let startup_notice = startup_notice.or_else(|| cx.global::<Recovery>().notice.clone());
         let subscriptions = vec![
+            cx.observe_global::<Recovery>(|this, cx| {
+                if let Some(notice) = cx.global::<Recovery>().notice.clone()
+                    && this.notice.as_ref() != Some(&notice)
+                {
+                    this.notice = Some(notice);
+                    cx.notify();
+                }
+            }),
             cx.on_app_quit(|this, cx| {
                 this.flush_composer_draft(cx);
                 std::future::ready(())
@@ -855,6 +870,7 @@ impl Workspace {
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
             review: None,
+            reviews: Vec::new(),
             settings_view: None,
             palette: None,
             onboarding: None,

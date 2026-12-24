@@ -1,7 +1,11 @@
 //! Shared editable working copy used by Files and Review. A pending save belongs to this
 //! entity, not the selection of the view that happened to start it.
 mod disk;
+mod recovery;
+mod registry;
 pub(crate) use disk::{Document, FileKey};
+pub(crate) use recovery::{Recovery, init as init_recovery};
+pub(crate) use registry::save_pending;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
@@ -11,7 +15,7 @@ use gpui_kit::{
     KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
     Window, div, prelude::FluentBuilder as _,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::motion::Button;
@@ -34,6 +38,10 @@ pub(crate) struct WorkingCopy {
     pub conflict: bool,
     /// The user threw the edits away, so closing must not save them.
     discarded: bool,
+    /// Text kept from an earlier session or a failed save, waiting to be taken back.
+    recovered: Option<(PathBuf, String)>,
+    /// The recovery file whose text is in the editor now; removed once a save succeeds.
+    restored: Option<PathBuf>,
     file: Document,
     disk: String,
     clean: String,
@@ -43,6 +51,32 @@ pub(crate) struct WorkingCopy {
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<EditEvent> for WorkingCopy {}
+
+/// The unsaved text of a closing editor.
+struct Unsaved {
+    file: Document,
+    /// What the file may hold for the write to be safe; `None` when it must not be written.
+    expected: Option<Vec<String>>,
+    text: String,
+}
+
+/// Keeps the text in a recovery file, which replaces the one it was restored from.
+fn keep_instead(unsaved: &Unsaved, restored: Option<PathBuf>, cx: &mut App) {
+    let kept = recovery::keep(&unsaved.file.key, &unsaved.text, cx);
+    if kept.is_some() && kept != restored {
+        recovery::remove(restored.as_deref());
+    }
+}
+
+impl Unsaved {
+    fn write(&self) -> Result<(), String> {
+        let Some(expected) = &self.expected else {
+            return Err(self.file.changed_message());
+        };
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        self.file.replace(Some(&expected), &self.text)
+    }
+}
 
 pub(crate) fn editor_state<T: 'static>(
     path: &str,
@@ -72,7 +106,7 @@ impl WorkingCopy {
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.dirty = input.read(cx).text() != this.clean.as_str();
-                    this.error = None;
+                    // `error` stays until a save succeeds: the text is still not on disk.
                     this.schedule_save(cx);
                     cx.emit(EditEvent::Changed);
                     cx.notify();
@@ -81,10 +115,18 @@ impl WorkingCopy {
                 _ => {}
             }),
             cx.on_release(|this, cx| this.flush(cx).detach()),
-            cx.on_app_quit(|this, cx| this.flush(cx)),
+            // Written on the spot: quitting does not wait for background work.
+            cx.on_app_quit(|this, cx| {
+                this.save_now_or_keep(cx);
+                std::future::ready(())
+            }),
         ];
         input.update(cx, |s, cx| s.focus(window, cx));
+        registry::register(&file.key, cx);
+        let recovered = recovery::find(&file.key, &disk, cx);
         Self {
+            recovered,
+            restored: None,
             input,
             file,
             disk,
@@ -123,7 +165,6 @@ impl WorkingCopy {
 
     fn write(&mut self, over: bool, cx: &mut Context<Self>) {
         self.saving = true;
-        self.error = None;
         let file = self.file.clone();
         let expected = self.disk.clone();
         let text = self.input.read(cx).text().to_string();
@@ -145,6 +186,8 @@ impl WorkingCopy {
                 match result {
                     Ok(()) => {
                         this.conflict = false;
+                        this.error = None;
+                        this.saved_to_disk();
                         this.disk = text.clone();
                         this.clean = text;
                         this.dirty = this.input.read(cx).text() != this.clean.as_str();
@@ -168,28 +211,123 @@ impl WorkingCopy {
         cx.notify();
     }
 
-    /// Writes what is still unsaved when the editor closes or the app quits.
-    fn flush(&mut self, cx: &mut App) -> Task<()> {
-        if !self.dirty || self.discarded || self.conflict {
-            return Task::ready(());
+    /// What closing has to write: the file, what it may hold, and the text. `None` when
+    /// nothing is unsaved.
+    fn unsaved(&self, cx: &App) -> Option<Unsaved> {
+        if !self.dirty || self.discarded {
+            return None;
         }
-        let file = self.file.clone();
-        let disk = self.disk.clone();
-        let writing = self.writing.clone();
         let text = self.input.read(cx).text().to_string();
-        cx.background_executor().spawn(async move {
-            // A save still in flight may or may not have landed yet.
-            let mut expected = vec![disk.as_str()];
-            expected.extend(writing.as_deref());
-            if file.replace(Some(&expected), &text).is_err() {
-                log::warn!("couldn't save a file while closing its editor");
-            }
+        // A save still in flight may or may not have landed yet.
+        let mut expected = vec![self.disk.clone(), text.clone()];
+        expected.extend(self.writing.clone());
+        Some(Unsaved {
+            file: self.file.clone(),
+            expected: (!self.conflict).then_some(expected),
+            text,
         })
+    }
+
+    /// Writes what is still unsaved when the editor closes. Text that cannot go into the
+    /// file is kept in a recovery file and the user is told.
+    fn flush(&mut self, cx: &mut App) -> Task<()> {
+        let Some(unsaved) = self.unsaved(cx) else {
+            return Task::ready(());
+        };
+        let write = cx
+            .background_executor()
+            .spawn(async move { (unsaved.write().is_ok(), unsaved) });
+        let restored = self.restored.take();
+        cx.spawn(async move |cx| match write.await {
+            (true, _) => recovery::remove(restored.as_deref()),
+            (false, unsaved) => cx.update(|cx| keep_instead(&unsaved, restored, cx)),
+        })
+    }
+
+    /// [`Self::flush`] on this thread, for when the app is quitting.
+    fn save_now_or_keep(&mut self, cx: &mut App) {
+        let Some(unsaved) = self.unsaved(cx) else {
+            return;
+        };
+        if unsaved.write().is_err() {
+            keep_instead(&unsaved, self.restored.take(), cx);
+        } else {
+            self.saved_to_disk();
+            // The release that follows must not write again.
+            self.dirty = false;
+        }
+    }
+
+    fn saved_to_disk(&mut self) {
+        recovery::remove(self.restored.take().as_deref());
+    }
+
+    /// Puts the kept text back into the editor. It is not saved on its own: the file may
+    /// have moved on, so the user picks Save or the file's version.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((entry, text)) = self.recovered.take() else {
+            return;
+        };
+        if self.dirty {
+            let current = self.input.read(cx).text().to_string();
+            recovery::keep(&self.file.key, &current, cx);
+        }
+        self._autosave = Task::ready(());
+        self.restored = Some(entry);
+        self.conflict = true;
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.dirty = self.input.read(cx).text() != self.clean.as_str();
+        cx.emit(EditEvent::Changed);
+        cx.notify();
+    }
+
+    fn drop_recovered(&mut self, cx: &mut Context<Self>) {
+        if let Some((entry, _)) = self.recovered.take() {
+            recovery::remove(Some(&entry));
+        }
+        cx.notify();
+    }
+
+    fn render_recovered(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .id("file-recovered-text")
+            .test_support()
+            .flex_none()
+            .flex_wrap()
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Tempa kept text of this file that it could not save."),
+            )
+            .child(
+                Button::new("file-recovered-restore")
+                    .outline()
+                    .xsmall()
+                    .label("Restore it")
+                    .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+            )
+            .child(
+                Button::new("file-recovered-drop")
+                    .outline()
+                    .xsmall()
+                    .label("Delete it")
+                    .on_click(cx.listener(|this, _, _, cx| this.drop_recovered(cx))),
+            )
     }
 
     /// Marks the edits thrown away, so closing the editor leaves the file alone.
     pub fn discard(&mut self) {
         self.discarded = true;
+        self.saved_to_disk();
         self._autosave = Task::ready(());
     }
 
@@ -210,6 +348,7 @@ impl WorkingCopy {
                         this.dirty = false;
                         this.conflict = false;
                         this.error = None;
+                        this.saved_to_disk();
                         cx.emit(EditEvent::Changed);
                         cx.emit(EditEvent::Saved);
                     }
@@ -280,6 +419,9 @@ impl Render for WorkingCopy {
                     cx.stop_propagation();
                 }
             }))
+            .when(self.recovered.is_some(), |this| {
+                this.child(self.render_recovered(cx))
+            })
             .when(self.conflict, |this| this.child(self.render_conflict(cx)))
             .child(
                 div()

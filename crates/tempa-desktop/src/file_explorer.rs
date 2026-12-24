@@ -110,6 +110,8 @@ pub struct FileExplorerView {
     editors: HashMap<FileKey, (Entity<WorkingCopy>, Subscription)>,
     edit_error: Option<String>,
     opening_editor: bool,
+    /// The editor to close once its save has worked.
+    closing: Option<FileKey>,
     /// The unsent comments, shared with the composer.
     comments: PendingComments,
     comments_observer: Subscription,
@@ -191,6 +193,7 @@ impl FileExplorerView {
             editors: HashMap::new(),
             edit_error: None,
             opening_editor: false,
+            closing: None,
             comments,
             comments_observer,
             commenting: None,
@@ -341,6 +344,7 @@ impl FileExplorerView {
     fn leave_editor(&mut self, cx: &mut Context<Self>) {
         self._open_editor = Task::ready(());
         self.opening_editor = false;
+        self.closing = None;
         self.edit_error = None;
         self.editors.retain(|_, (editor, _)| {
             let copy = editor.read(cx);
@@ -435,11 +439,12 @@ impl FileExplorerView {
                 match result {
                     Ok((file, text)) => {
                         let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
-                        let root = key.root.clone();
-                        let sub = cx.subscribe(&editor, move |_, _, event, cx| {
+                        let closing = key.clone();
+                        let sub = cx.subscribe(&editor, move |this, editor, event, cx| {
                             if matches!(event, EditEvent::Saved) {
-                                cx.emit(FileExplorerEvent::FileSaved(root.clone()));
+                                cx.emit(FileExplorerEvent::FileSaved(closing.root.clone()));
                             }
+                            this.finish_closing(&closing, &editor, cx);
                             cx.notify();
                         });
                         if let Some(location) = location {
@@ -462,22 +467,45 @@ impl FileExplorerView {
             return;
         };
         let key = self.key(&rel);
-        if self
-            .editors
-            .get(&key)
-            .is_some_and(|(editor, _)| editor.read(cx).saving)
-        {
+        if let Some((editor, _)) = self.editors.get(&key) {
+            let editor = editor.clone();
+            let copy = editor.read(cx);
+            if copy.dirty && (copy.error.is_some() || copy.conflict) {
+                // The button says "Discard edits" here.
+                editor.update(cx, |copy, _| copy.discard());
+            } else if copy.dirty || copy.saving {
+                // Close once the text is on disk; a failed save keeps the editor.
+                self.closing = Some(key);
+                editor.update(cx, |copy, cx| copy.save(cx));
+                return;
+            }
+        }
+        self.close_editor(rel, cx);
+    }
+
+    fn finish_closing(
+        &mut self,
+        key: &FileKey,
+        editor: &Entity<WorkingCopy>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.closing.as_ref() != Some(key) {
             return;
         }
-        // Closing saves what autosave has not yet; an edit that cannot be saved is thrown
-        // away, as the button says.
-        if let Some((editor, _)) = self.editors.remove(&key) {
-            editor.update(cx, |copy, _| {
-                if copy.error.is_some() || copy.conflict {
-                    copy.discard();
-                }
-            });
+        let copy = editor.read(cx);
+        if copy.error.is_some() || copy.conflict {
+            self.closing = None;
+        } else if !copy.dirty && !copy.saving {
+            self.closing = None;
+            if self.root == key.root && self.selected.as_ref() == Some(&key.path) {
+                self.close_editor(key.path.clone(), cx);
+            }
         }
+    }
+
+    /// Drops the editor of `rel` and reads the file again, now that nothing is left to write.
+    fn close_editor(&mut self, rel: String, cx: &mut Context<Self>) {
+        self.editors.remove(&self.key(&rel));
         self.edit_error = None;
         self.preview = Some(Preview::Loading);
         self.load_preview(rel, cx);
@@ -1814,5 +1842,58 @@ mod tests {
             Preview::Failed(_)
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui_kit::test]
+    fn back_to_preview_keeps_text_that_cannot_be_saved(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        macro_rules! step {
+            ($w:ident, $app:ident, $code:block) => {{
+                cx.update_window(handle.into(), |_, $w, $app| {
+                    $w.render_frame($app);
+                    $code
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }};
+        }
+        step!(w, app, {
+            w.click("file-row-a.txt", app);
+        });
+        step!(w, app, {
+            w.click("file-edit", app);
+        });
+        step!(w, app, {
+            w.input("typed ", app);
+        });
+        // The write fails: the file is gone.
+        std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+        step!(w, app, {
+            w.click("file-edit-back", app);
+        });
+        let text = |cx: &mut gpui_kit::TestAppContext| {
+            view.read_with(cx, |files, cx| {
+                let (editor, _) = &files.editors[&files.key("a.txt")];
+                let copy = editor.read(cx);
+                assert!(copy.error.is_some(), "the failure stays");
+                copy.input.read(cx).text().to_string()
+            })
+        };
+        assert_eq!(text(cx), "typed old");
+        step!(w, app, {
+            w.input("more ", app);
+        });
+        assert_eq!(text(cx), "typed more old");
     }
 }

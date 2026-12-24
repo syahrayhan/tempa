@@ -38,6 +38,7 @@ use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
 use crate::review_comment::{PLACEHOLDER, PendingComments};
 use crate::theme::{self, Palette};
+use crate::working_copy::save_pending;
 
 mod comments;
 mod edit;
@@ -401,25 +402,36 @@ impl ReviewView {
     /// Shows the changes of another repository of the project. Refused while
     /// an edit is unsaved, so nothing typed is lost.
     fn switch_repository(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
-        if worktree == self.worktree {
-            return;
-        }
-        if let Some(edit) = self
-            .editing
-            .as_ref()
-            .filter(|edit| edit.working.read(cx).dirty || edit.working.read(cx).saving)
-        {
-            self.action_error = Some(
-                format!(
-                    "Save or discard your edits to {} before switching repositories.",
-                    edit.path
-                )
-                .into(),
-            );
-            cx.notify();
+        if worktree == self.worktree || self.unsaved_edit_blocks("switching repositories", cx) {
             return;
         }
         self.set_worktree(worktree, cx);
+    }
+
+    /// Refuses a change of view that would drop an editor with text not on disk.
+    fn unsaved_edit_blocks(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.unsaved_path(cx) else {
+            return false;
+        };
+        self.save_edit(cx);
+        self.action_error =
+            Some(format!("Save or discard your edits to {path} before {what}.").into());
+        cx.notify();
+        true
+    }
+
+    fn unsaved_path(&self, cx: &App) -> Option<String> {
+        let edit = self.editing.as_ref()?;
+        let copy = edit.working.read(cx);
+        (copy.dirty || copy.saving).then(|| edit.path.clone())
+    }
+
+    /// Whether dropping this view would lose something the user typed or has not seen.
+    pub(crate) fn holds_state(&self, cx: &App) -> bool {
+        self.committing
+            || self.commit_status.is_some()
+            || !self.commit_message.read(cx).value().is_empty()
+            || self.unsaved_path(cx).is_some()
     }
 
     /// Reads the status and the selected diff again. The selection is kept when the file still
@@ -504,7 +516,7 @@ impl ReviewView {
 
     /// Compares against `HEAD` or against a checkpoint and reads the file list again.
     fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
-        if self.scope == scope {
+        if self.scope == scope || self.unsaved_edit_blocks("changing the diff scope", cx) {
             return;
         }
         self.scope = scope;
@@ -598,7 +610,21 @@ impl ReviewView {
         self.refreshing = false;
         match result {
             Ok(read) => {
-                self.changes = Arc::new(read.changes);
+                let mut changes = read.changes;
+                // A file with unsaved text stays listed, so its editor stays reachable.
+                if let Some(path) = self.unsaved_path(cx)
+                    && !changes.iter().any(|change| change.path == path)
+                {
+                    changes.push(FileChange {
+                        path,
+                        old_path: None,
+                        kind: ChangeKind::Modified,
+                        additions: 0,
+                        deletions: 0,
+                        binary: false,
+                    });
+                }
+                self.changes = Arc::new(changes);
                 self.phase = Phase::Ready;
                 match read.diff {
                     Ok(diff) => {
@@ -870,13 +896,25 @@ impl ReviewView {
         self.git_cancel = Arc::default();
         let cancel = self.git_cancel.clone();
         let worktree = self.worktree.clone();
+        // A commit takes what is on disk, so what was just typed has to be there first.
+        let saves = (!push).then(|| save_pending(&worktree, cx));
         self._git_task = cx.spawn_in(window, async move |this, cx| {
             let stop = cancel.clone();
-            let (committed, result) = cx
-                .background_spawn(async move {
-                    tempa_git::cancellable(cancel, || run_git_action(&worktree, action, &message))
-                })
-                .await;
+            let saved = match saves {
+                Some(saves) => saves.await,
+                None => Ok(()),
+            };
+            let (committed, result) = match saved {
+                Err(error) => (false, Err(error)),
+                Ok(()) => {
+                    cx.background_spawn(async move {
+                        tempa_git::cancellable(cancel, || {
+                            run_git_action(&worktree, action, &message)
+                        })
+                    })
+                    .await
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.committing = false;
                 if committed {
@@ -2525,6 +2563,9 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
         git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@e"]);
+        git(&["config", "commit.gpgsign", "false"]);
         git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
         git(&["checkout", "-q", "-b", "feature"]);
         std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
@@ -2824,5 +2865,158 @@ index 444..0000000
             checkpoint_label(&cp, 3_600_000),
             "0123456  1h ago  before refactor"
         );
+    }
+
+    /// A review editing `a.txt`, with "typed " not written yet.
+    fn editing_review(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui_kit::AnyWindowHandle,
+        Entity<ReviewView>,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review.select_path("a.txt", cx);
+                review.open_editor(w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            w.input("typed ", app);
+        })
+        .unwrap();
+        (repo, window, view)
+    }
+
+    fn editor_text(view: &ReviewView, cx: &App) -> String {
+        let edit = view.editing.as_ref().expect("the editor is kept");
+        edit.working.read(cx).input.read(cx).text().to_string()
+    }
+
+    #[gpui_kit::test]
+    fn a_scope_change_keeps_a_conflicted_edit(cx: &mut gpui_kit::TestAppContext) {
+        let (repo, _, view) = editing_review(cx);
+        std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
+        view.update(cx, |review, cx| review.save_edit(cx));
+        cx.run_until_parked();
+        view.update(cx, |review, cx| {
+            review.set_scope(DiffScope::Branch("main".into()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |review, cx| {
+            assert_eq!(review.scope, DiffScope::WorkingTree);
+            assert!(editor_text(review, cx).contains("typed "));
+            assert!(review.action_error.is_some());
+            assert!(review.holds_state(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_first_writes_what_was_just_typed(cx: &mut gpui_kit::TestAppContext) {
+        let (repo, window, view) = editing_review(cx);
+        commit_all_from_the_bar(window, &view, cx);
+        assert_eq!(
+            git_out(repo.path(), &["show", "HEAD:a.txt"]),
+            "typed changed\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_stops_at_a_conflicted_edit(cx: &mut gpui_kit::TestAppContext) {
+        let (repo, window, view) = editing_review(cx);
+        std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
+        let head = git_out(repo.path(), &["rev-parse", "HEAD"]);
+        commit_all_from_the_bar(window, &view, cx);
+        assert_eq!(git_out(repo.path(), &["rev-parse", "HEAD"]), head);
+        view.read_with(cx, |review, cx| {
+            let (failed, text) = review.commit_status.clone().unwrap();
+            assert!(failed && text.contains("a.txt"), "{text}");
+            assert!(editor_text(review, cx).contains("typed "));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn text_that_cannot_be_saved_is_offered_again(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (repo, window, view) = editing_review(cx);
+        cx.update(|cx| crate::working_copy::init_recovery(data.path().into(), cx));
+        std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
+        view.update(cx, |review, cx| review.save_edit(cx));
+        cx.run_until_parked();
+        drop(view);
+        cx.update_window(window, |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+        cx.update(|cx| {
+            let notice = cx.global::<crate::working_copy::Recovery>().notice.clone();
+            assert!(notice.unwrap().contains("a.txt"));
+        });
+
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review.select_path("a.txt", cx);
+                review.open_editor(w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            use gpui_kit::test::TestWindowExt as _;
+            w.render_frame(app);
+            w.click("file-recovered-restore", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |review, cx| {
+            assert_eq!(editor_text(review, cx), "typed changed\n");
+        });
+        // Nothing overwrote the file on its own.
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+            "theirs\n"
+        );
+    }
+
+    fn commit_all_from_the_bar(
+        window: gpui_kit::AnyWindowHandle,
+        view: &Entity<ReviewView>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review
+                    .commit_message
+                    .update(cx, |input, cx| input.set_value("Change", w, cx));
+                review.run_git(GitAction::CommitAll, w, cx);
+            });
+        })
+        .unwrap();
+        // The wait for a pending save polls on a timer.
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
     }
 }

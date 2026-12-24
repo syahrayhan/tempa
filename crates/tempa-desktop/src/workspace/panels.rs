@@ -5,16 +5,33 @@ use super::*;
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let review = cx.new(|cx| ReviewView::new(open.workdir.clone(), window, cx));
-        let mode = diff_mode_for(self.settings.default_diff_layout);
+        let workdir = open.workdir.clone();
+        // A view with unsaved text, a commit message or a git step is kept and shown again.
+        self.reviews
+            .retain(|(_, view)| view.read(cx).holds_state(cx));
+        let kept = self.reviews.iter().find(|(dir, _)| *dir == workdir);
+        let review = match kept {
+            Some((_, view)) => {
+                view.update(cx, |review, cx| review.refresh(cx));
+                view.clone()
+            }
+            None => {
+                let view = cx.new(|cx| ReviewView::new(workdir.clone(), window, cx));
+                let mode = diff_mode_for(self.settings.default_diff_layout);
+                view.update(cx, |review, cx| {
+                    review.set_diff_mode(mode, cx);
+                    review.set_diff_options(
+                        self.settings.diff_ignore_whitespace,
+                        self.settings.diff_files_collapsed,
+                        cx,
+                    );
+                });
+                self.reviews.push((workdir, view.clone()));
+                view
+            }
+        };
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
-            review.set_diff_mode(mode, cx);
-            review.set_diff_options(
-                self.settings.diff_ignore_whitespace,
-                self.settings.diff_files_collapsed,
-                cx,
-            );
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
