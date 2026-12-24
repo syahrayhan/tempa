@@ -125,7 +125,8 @@ fn referenced(spec: &McpServerSpec, names: &mut BTreeSet<String>) {
     let names = RefCell::new(names);
     let record = |name: &str| {
         names.borrow_mut().insert(name.to_owned());
-        Some(String::new())
+        // Anything but empty: `expand` reads empty as unset and would stop.
+        Some("x".to_owned())
     };
     let pairs = spec.env.iter().chain(&spec.headers).map(|(_, value)| value);
     for text in [&spec.command, &spec.url]
@@ -372,6 +373,21 @@ mod tests {
         for secret in ["sk-1", "${A:-sk-1}", "x${A}", "Bearer abc"] {
             assert!(!is_reference(secret), "{secret}");
         }
+    }
+
+    #[test]
+    fn two_references_in_one_value_are_both_resolved() {
+        let spec = McpServerSpec {
+            command: "${A}-${B}".into(),
+            url: "https://${C}/${D}/mcp".into(),
+            args: vec!["${E}:${F}".into()],
+            env: vec![("K".into(), "${G}${H}".into())],
+            headers: vec![("X".into(), "${I} ${J}".into())],
+            ..McpServerSpec::default()
+        };
+        let mut names = BTreeSet::new();
+        referenced(&spec, &mut names);
+        assert_eq!(names.into_iter().collect::<String>(), "ABCDEFGHIJ");
     }
 
     #[test]
