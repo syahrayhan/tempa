@@ -606,12 +606,14 @@ mod tests {
             w.click(("palette-row", 0usize), app);
         });
         frame!(w, app, {
-            assert!(w.try_find("review-back").is_some(), "Review must be open");
-            w.click("review-file:lib/main.dart", app);
+            assert!(
+                w.try_find("review-scope").is_some(),
+                "the diff must be open"
+            );
         });
         frame!(w, app, {
             assert!(
-                w.try_find("review-edit").is_some(),
+                w.try_find("review-header:lib/main.dart").is_some(),
                 "the selected diff must load"
             );
             let diff = view.read(app).engine.diff(&thread.id).unwrap();

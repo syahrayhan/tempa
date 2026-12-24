@@ -155,8 +155,15 @@ impl Workspace {
         }
     }
 
-    fn edit_settings(&mut self, edit: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
-        let mut settings = self.engine.settings().unwrap_or_default();
+    pub(in crate::workspace) fn edit_settings(
+        &mut self,
+        edit: impl FnOnce(&mut AppSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.settings_to_edit() else {
+            cx.notify();
+            return;
+        };
         edit(&mut settings);
         match self.engine.save_settings(&settings) {
             Ok(()) => self.settings = settings,
@@ -455,7 +462,7 @@ impl Workspace {
                 (branch.name.clone(), label.into(), branch.is_current)
             })
             .collect();
-        let busy = self.git_step_blocked(open);
+        let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
         row("branch-picker", IconName::GitBranch, label, cx)
             .w_full()
@@ -504,7 +511,7 @@ impl Workspace {
         // A chat that hasn't run yet has nothing to push.
         let step =
             next_git_step(dirty, unpushed, has_pr).filter(|_| dirty || !open.items.is_empty());
-        let busy = self.git_step_blocked(open);
+        let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
         let menu_branch = current.name.clone();
         let act =
@@ -581,7 +588,7 @@ impl Workspace {
         });
         row("details-changes", IconName::FileDiff, "Changes", cx)
             .w_full()
-            .child(timeline::diff_stat(additions, deletions, cx))
+            .child(crate::change_tree::diff_stat(additions, deletions, cx))
             .tooltip("Review what this chat changed since the last commit")
             .on_click(cx.listener(|this, _, window, cx| this.open_review(window, cx)))
             .into_any_element()

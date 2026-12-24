@@ -1791,6 +1791,7 @@ fn durable_drafts_are_opt_in_and_removed_with_their_owner() {
     let draft = SavedComposerDraft {
         text: "  Private draft 📝".into(),
         reply: ReplyContext::from_source(&source),
+        ..SavedComposerDraft::default()
     };
 
     first.save_composer_draft(&a.id, &draft).unwrap();

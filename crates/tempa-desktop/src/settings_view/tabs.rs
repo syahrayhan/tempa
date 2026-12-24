@@ -16,9 +16,9 @@ use gpui_kit::{
     px,
 };
 use tempa_engine::{
-    CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    QuitShortcut, RuleAction, RuntimeMode, SendShortcut, SidebarDensity, StreamingMode,
-    WorkflowConfig, WorkflowSchedule, parse_permission_rules,
+    CustomThemeColors, DiffColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile,
+    ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, SidebarDensity,
+    StreamingMode, WorkflowConfig, WorkflowSchedule, parse_permission_rules,
 };
 
 use super::{
@@ -795,6 +795,48 @@ impl SettingsView {
             cx,
         );
 
+        let diff_colors = self.segmented(
+            "diff-colors",
+            &[
+                ("Red & green", DiffColors::RedGreen),
+                ("Blue & orange", DiffColors::BlueOrange),
+            ],
+            self.settings.diff_colors,
+            |this, v, _, cx| {
+                this.set(cx, |s| s.diff_colors = v);
+                theme::apply_diff_colors(v, cx);
+            },
+            cx,
+        );
+        let hide_whitespace = self.toggle(
+            "diff-whitespace",
+            "Hide whitespace changes",
+            self.settings.diff_ignore_whitespace,
+            |s, v| s.diff_ignore_whitespace = v,
+            cx,
+        );
+        let git_actions = self.toggle(
+            "show-git-actions",
+            "Git actions",
+            self.settings.show_git_actions,
+            |s, v| s.show_git_actions = v,
+            cx,
+        );
+        let open_changes = self.toggle(
+            "open-changes-proactively",
+            "Open the changes panel proactively",
+            self.settings.open_changes_proactively,
+            |s, v| s.open_changes_proactively = v,
+            cx,
+        );
+        let file_state = self.segmented(
+            "diff-file-state",
+            &[("Collapsed", true), ("Expanded", false)],
+            self.settings.diff_files_collapsed,
+            |this, v, _, cx| this.set(cx, |s| s.diff_files_collapsed = v),
+            cx,
+        );
+
         let c = &self.settings.custom_theme_colors;
         let has_custom_colors = !c.background.is_empty()
             || !c.sidebar.is_empty()
@@ -932,6 +974,16 @@ impl SettingsView {
                     setting_row(&look, "Monospace font size (px)", None, mono_size),
                     setting_row(&look, "Chat column width (px)", None, chat_width),
                     setting_row(&look, "Default diff layout", None, diff),
+                    setting_row(&look, "Diff colors", None, diff_colors),
+                    setting_row(&look, "Hide whitespace changes", None, hide_whitespace),
+                    setting_row(&look, "Default diff file state", None, file_state),
+                    setting_row(&look, "Git actions", None, git_actions),
+                    setting_row(
+                        &look,
+                        "Open the changes panel proactively",
+                        None,
+                        open_changes,
+                    ),
                 ],
             ),
         );
