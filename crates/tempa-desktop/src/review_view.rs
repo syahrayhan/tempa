@@ -28,7 +28,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Anchor, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
@@ -47,6 +47,30 @@ mod find;
 
 /// The folders with a git step running, shared by every place that can start one.
 pub(crate) type GitBusy = Entity<HashSet<PathBuf>>;
+
+struct RunningGit(GitBusy);
+
+impl Global for RunningGit {}
+
+/// The app's one set, so a window opened again still sees what runs.
+pub(crate) fn git_busy(cx: &mut App) -> GitBusy {
+    if let Some(running) = cx.try_global::<RunningGit>() {
+        return running.0.clone();
+    }
+    let busy: GitBusy = cx.new(|_| HashSet::new());
+    cx.set_global(RunningGit(busy.clone()));
+    busy
+}
+
+/// Frees the folder, whether or not the view that claimed it is still there.
+pub(crate) fn release_git<C: AppContext>(busy: &GitBusy, worktree: &Path, cx: &mut C) {
+    busy.update(cx, |busy, cx| {
+        busy.remove(worktree);
+        cx.notify();
+    });
+}
+
+const ANOTHER_GIT_STEP: &str = "Another git step is running in this folder.";
 
 /// Registers the review's own shortcuts at application startup.
 pub(crate) fn init(cx: &mut App) {
@@ -213,7 +237,7 @@ pub struct ReviewView {
     refreshing: bool,
     reverting: bool,
     /// Commit message typed in the commit bar.
-    commit_message: Entity<InputState>,
+    pub(crate) commit_message: Entity<InputState>,
     /// A commit or push is running in the background.
     committing: bool,
     /// Whether the commit and push row shows.
@@ -225,7 +249,7 @@ pub struct ReviewView {
     /// The last push did not go through, so the button offers it again.
     push_failed: bool,
     git_busy: GitBusy,
-    git_busy_observer: Subscription,
+    _git_busy_observer: Subscription,
     /// The unsent comments, shared with the composer.
     comments: PendingComments,
     comments_observer: Subscription,
@@ -269,8 +293,6 @@ pub struct ReviewView {
     _edit_task: Task<()>,
     _changes_task: Task<()>,
     _checkpoints_task: Task<()>,
-    _revert_task: Task<()>,
-    _git_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -288,8 +310,8 @@ impl ReviewView {
         let box_observer = cx.observe(&comment_box, |_, _, cx| cx.notify());
         let filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
-        let git_busy: GitBusy = cx.new(|_| HashSet::new());
-        let git_busy_observer = cx.observe(&git_busy, |_, _, cx| cx.notify());
+        let git_busy = git_busy(cx);
+        let _git_busy_observer = cx.observe(&git_busy, |_, _, cx| cx.notify());
         let files_focus = cx.focus_handle().tab_stop(true);
         files_focus.focus(window, cx);
         let subscriptions = vec![
@@ -343,7 +365,7 @@ impl ReviewView {
             commit_status: None,
             push_failed: false,
             git_busy,
-            git_busy_observer,
+            _git_busy_observer,
             comments,
             comments_observer,
             comment_box,
@@ -370,8 +392,6 @@ impl ReviewView {
             _edit_task: Task::ready(()),
             _changes_task: Task::ready(()),
             _checkpoints_task: Task::ready(()),
-            _revert_task: Task::ready(()),
-            _git_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.load_changes(cx);
@@ -395,7 +415,6 @@ impl ReviewView {
         self.commit_status = None;
         self.push_failed = false;
         self.reset_editor();
-        self._git_task = Task::ready(());
         self.load_changes(cx);
     }
 
@@ -828,11 +847,19 @@ impl ReviewView {
         if self.reverting {
             return;
         }
+        if !self.claim_git(cx) {
+            self.action_error = Some(ANOTHER_GIT_STEP.into());
+            cx.notify();
+            return;
+        }
         self.reverting = true;
         self.action_error = None;
         let worktree = self.worktree.clone();
-        self._revert_task = cx.spawn(async move |this, cx| {
+        let (busy, claimed) = (self.git_busy.clone(), worktree.clone());
+        // Detached: the claim has to be freed even when this view is gone.
+        cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { job(worktree) }).await;
+            release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
                 this.reverting = false;
                 // Reload even after a failure: a file revert may have gone halfway.
@@ -844,7 +871,8 @@ impl ReviewView {
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -895,31 +923,18 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(crate) fn set_git_busy(&mut self, busy: GitBusy, cx: &mut Context<Self>) {
-        self.git_busy_observer = cx.observe(&busy, |_, _, cx| cx.notify());
-        self.git_busy = busy;
-        cx.notify();
-    }
-
     /// Takes this folder for a git step, unless one already runs in it.
     fn claim_git(&mut self, cx: &mut Context<Self>) -> bool {
         let worktree = self.worktree.clone();
-        let claimed = self.git_busy.update(cx, |busy, cx| {
+        self.git_busy.update(cx, |busy, cx| {
             cx.notify();
             busy.insert(worktree)
-        });
-        if !claimed {
-            self.commit_status = Some((true, "Another git step is running in this folder.".into()));
-            cx.notify();
-        }
-        claimed
+        })
     }
 
-    fn release_git(&mut self, worktree: &Path, cx: &mut Context<Self>) {
-        self.git_busy.update(cx, |busy, cx| {
-            busy.remove(worktree);
-            cx.notify();
-        });
+    /// Whether a typed commit message would be lost with this view.
+    pub(crate) fn has_commit_message(&self, cx: &App) -> bool {
+        !self.commit_message.read(cx).value().trim().is_empty()
     }
 
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -934,6 +949,8 @@ impl ReviewView {
             return;
         }
         if !self.claim_git(cx) {
+            self.commit_status = Some((true, ANOTHER_GIT_STEP.into()));
+            cx.notify();
             return;
         }
         self.committing = true;
@@ -944,13 +961,15 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         // A commit takes what is on disk, so what was just typed has to be there first.
         let saves = (!push).then(|| save_pending(&worktree, cx));
-        let claimed = worktree.clone();
-        self._git_task = cx.spawn_in(window, async move |this, cx| {
+        let (busy, claimed) = (self.git_busy.clone(), worktree.clone());
+        let window = window.window_handle();
+        cx.spawn(async move |this, cx| {
             let stop = cancel.clone();
             let saved = match saves {
                 Some(saves) => saves.await,
                 None => Ok(()),
             };
+            let submitted = message.clone();
             let (committed, result) = match saved {
                 Err(error) => (false, Err(error)),
                 Ok(()) => {
@@ -962,14 +981,26 @@ impl ReviewView {
                     .await
                 }
             };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.committing = false;
-                this.release_git(&claimed, cx);
-                this.push_failed = result.is_err() && (committed || push);
-                if committed {
-                    this.commit_message
-                        .update(cx, |state, cx| state.set_value("", window, cx));
+            release_git(&busy, &claimed, cx);
+            // Only what was committed leaves the box: more may have been typed since.
+            if committed {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.commit_message.update(cx, |state, cx| {
+                            if state.value().trim() == submitted {
+                                state.set_value("", window, cx);
+                            }
+                        });
+                    });
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                // The review has moved to another repository since.
+                if this.worktree != claimed {
+                    return;
                 }
+                this.committing = false;
+                this.push_failed = result.is_err() && (committed || push);
                 // A commit that finished stays, even when the push after it did not.
                 if action != GitAction::Push {
                     this.load_changes(cx);
@@ -1000,7 +1031,8 @@ impl ReviewView {
                 });
                 cx.notify();
             });
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1047,6 +1079,8 @@ impl ReviewView {
         }
         let message = self.commit_message.read(cx).value().trim().to_string();
         if !self.claim_git(cx) {
+            self.commit_status = Some((true, ANOTHER_GIT_STEP.into()));
+            cx.notify();
             return;
         }
         self.committing = true;
@@ -1055,8 +1089,8 @@ impl ReviewView {
         let cancel = self.git_cancel.clone();
         let stop = cancel.clone();
         let worktree = self.worktree.clone();
-        let claimed = worktree.clone();
-        self._git_task = cx.spawn(async move |this, cx| {
+        let (busy, claimed) = (self.git_busy.clone(), worktree.clone());
+        cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let open = || {
@@ -1074,9 +1108,12 @@ impl ReviewView {
                     tempa_git::cancellable(cancel, open)
                 })
                 .await;
+            release_git(&busy, &claimed, cx);
             let _ = this.update(cx, |this, cx| {
+                if this.worktree != claimed {
+                    return;
+                }
                 this.committing = false;
-                this.release_git(&claimed, cx);
                 this.commit_status = Some(match result {
                     Ok(url) => (false, format!("PR created: {}", url.trim()).into()),
                     Err(_) if stop.load(Ordering::Relaxed) => (
@@ -1087,7 +1124,8 @@ impl ReviewView {
                 });
                 cx.notify();
             });
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1212,7 +1250,8 @@ impl ReviewView {
         let owner = cx.entity().downgrade();
         let scope_owner = owner.clone();
         let scope_name = scope_label(&self.scope);
-        let busy = self.reverting || self.committing;
+        let busy =
+            self.reverting || self.committing || self.git_busy.read(cx).contains(&self.worktree);
         theme::layout::panel_header(cx)
             .child(
                 Button::new("review-back")
@@ -1832,7 +1871,7 @@ impl ReviewView {
         let palette = theme::palette(cx);
         let hunks = self.hunks.get(&change.path).cloned().unwrap_or_default();
         let owner = cx.entity().downgrade();
-        let busy = self.reverting;
+        let busy = self.reverting || self.git_busy.read(cx).contains(&self.worktree);
         // A checkpoint diff is a read-only view: its hunks do not match the working tree.
         let read_only = !matches!(self.scope, DiffScope::WorkingTree);
         // A tracked binary file has no hunks, so there is nothing to restore it from here.
@@ -1891,7 +1930,7 @@ impl ReviewView {
                         .small()
                         .icon(gpui_kit::assets::IconName::Pencil)
                         .label(if unsaved { "Edit (unsaved)" } else { "Edit" })
-                        .disabled(busy)
+                        .disabled(self.reverting)
                         .tooltip("Edit this file here, with its changes marked")
                         .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
                 )
@@ -2271,7 +2310,7 @@ fn short_id(id: &str) -> &str {
 }
 
 /// `"1h ago"`-style age of `then_ms` as seen at `now_ms`.
-fn relative_age(now_ms: u64, then_ms: u64) -> String {
+pub(crate) fn relative_age(now_ms: u64, then_ms: u64) -> String {
     let secs = now_ms.saturating_sub(then_ms) / 1000;
     match secs {
         0..60 => "just now".to_string(),
@@ -3058,6 +3097,75 @@ index 444..0000000
             std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
             "theirs\n"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_revert_takes_turns_with_other_git_steps(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        let busy = cx.update(git_busy);
+        let folder = repo.path().to_path_buf();
+        let revert = |view: &Entity<ReviewView>, cx: &mut gpui_kit::TestAppContext| {
+            view.update(cx, |review, cx| {
+                review.run_revert(
+                    |dir| {
+                        std::fs::write(dir.join("a.txt"), "reverted\n").map_err(|e| e.to_string())
+                    },
+                    cx,
+                );
+            });
+        };
+        let read = || std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+
+        busy.update(cx, |busy, _| busy.insert(folder.clone()));
+        revert(&view, cx);
+        cx.run_until_parked();
+        assert_eq!(read(), "changed\n", "a publish is running");
+        view.read_with(cx, |review, _| assert!(review.action_error.is_some()));
+
+        busy.update(cx, |busy, _| busy.remove(&folder));
+        revert(&view, cx);
+        busy.read_with(cx, |busy, _| assert!(busy.contains(&folder)));
+        // The folder is freed even when the review goes away first.
+        drop(view);
+        cx.update_window(window, |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(read(), "reverted\n");
+        busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn text_typed_during_a_commit_stays_in_the_box(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review
+                    .commit_message
+                    .update(cx, |input, cx| input.set_value("Change", w, cx));
+                review.run_git(GitAction::CommitAll, w, cx);
+                review
+                    .commit_message
+                    .update(cx, |input, cx| input.set_value("The next one", w, cx));
+            });
+        })
+        .unwrap();
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            git_out(repo.path(), &["log", "-1", "--format=%s"]),
+            "Change\n"
+        );
+        view.read_with(cx, |review, cx| {
+            assert_eq!(review.commit_message.read(cx).value(), "The next one");
+        });
     }
 
     fn commit_all_from_the_bar(

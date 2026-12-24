@@ -60,7 +60,7 @@ use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
-use crate::review_view::{GitBusy, ReviewEvent, ReviewView};
+use crate::review_view::{GitBusy, ReviewEvent, ReviewView, git_busy, release_git};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
@@ -266,6 +266,13 @@ enum Panel {
 
 /// Only the new supported named providers get the strict disconnected
 /// binding behavior; legacy Antigravity retains its current picker flow.
+fn both_notices(first: Option<SharedString>, second: Option<SharedString>) -> Option<SharedString> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}").into()),
+        (first, second) => first.or(second),
+    }
+}
+
 fn guarded_named_scope(scope: &str) -> bool {
     scope.split_once('@').is_some_and(|(provider, id)| {
         !id.is_empty() && tempa_engine::supported_named_provider(provider)
@@ -588,6 +595,7 @@ mod board;
 mod browser;
 mod checks;
 mod ci;
+mod close_guard;
 mod compare;
 mod composer_attachments;
 mod conflicts;
@@ -697,7 +705,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (settings, startup_notice) = match engine.settings() {
+        let (settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -710,13 +718,25 @@ impl Workspace {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
         init_recovery(data_dir.join("recovery"), cx);
-        let startup_notice = startup_notice.or_else(|| cx.global::<Recovery>().notice.clone());
+        Self::guard_close(window, cx);
+        let startup_notice = both_notices(
+            settings_error.clone(),
+            cx.global::<Recovery>().notice.clone(),
+        );
         let subscriptions = vec![
-            cx.observe_global::<Recovery>(|this, cx| {
-                if let Some(notice) = cx.global::<Recovery>().notice.clone()
-                    && this.notice.as_ref() != Some(&notice)
-                {
-                    this.notice = Some(notice);
+            cx.observe_global::<Recovery>(move |this, cx| {
+                let Some(recovery) = cx.global::<Recovery>().notice.clone() else {
+                    return;
+                };
+                // The settings problem stays beside it while it is still showing.
+                let shown = settings_error.clone().filter(|error| {
+                    this.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.starts_with(error.as_ref()))
+                });
+                let notice = both_notices(shown, Some(recovery));
+                if this.notice != notice {
+                    this.notice = notice;
                     cx.notify();
                 }
             }),
@@ -1003,7 +1023,7 @@ impl Workspace {
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
             git_busy: {
-                let busy: GitBusy = cx.new(|_| HashSet::new());
+                let busy = git_busy(cx);
                 cx.observe(&busy, |_, _, cx| cx.notify()).detach();
                 busy
             },

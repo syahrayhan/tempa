@@ -1,8 +1,10 @@
 //! Shared editable working copy used by Files and Review. A pending save belongs to this
 //! entity, not the selection of the view that happened to start it.
+mod dialog;
 mod disk;
 mod recovery;
 mod registry;
+pub(crate) use dialog::notice_button;
 pub(crate) use disk::{Document, FileKey};
 pub(crate) use recovery::{Recovery, init as init_recovery};
 pub(crate) use registry::save_pending;
@@ -36,6 +38,10 @@ pub(crate) struct WorkingCopy {
     pub error: Option<SharedString>,
     /// The file changed on disk under unsaved edits; both texts stay until the user picks one.
     pub conflict: bool,
+    /// What the file held when the conflict was raised: all that Save may replace.
+    seen: Option<String>,
+    /// It changed once more while the conflict was showing.
+    changed_again: bool,
     /// The user threw the edits away, so closing must not save them.
     discarded: bool,
     /// Text kept from an earlier session or a failed save, waiting to be taken back.
@@ -74,7 +80,7 @@ impl Unsaved {
             return Err(self.file.changed_message());
         };
         let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-        self.file.replace(Some(&expected), &self.text)
+        self.file.replace(&expected, &self.text)
     }
 }
 
@@ -114,7 +120,15 @@ impl WorkingCopy {
                 InputEvent::Blur => this.save(cx),
                 _ => {}
             }),
-            cx.on_release(|this, cx| this.flush(cx).detach()),
+            cx.on_release(|this, cx| {
+                // With no window left the app is on its way out, and background work
+                // would be lost with it.
+                if cx.windows().is_empty() {
+                    this.save_now_or_keep(cx);
+                } else {
+                    this.flush(cx).detach();
+                }
+            }),
             // Written on the spot: quitting does not wait for background work.
             cx.on_app_quit(|this, cx| {
                 this.save_now_or_keep(cx);
@@ -123,9 +137,21 @@ impl WorkingCopy {
         ];
         input.update(cx, |s, cx| s.focus(window, cx));
         registry::register(&file.key, cx);
-        let recovered = recovery::find(&file.key, &disk, cx);
+        if let Some(dir) = recovery::dir(cx) {
+            let (key, disk) = (file.key.clone(), disk.clone());
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_spawn(async move { recovery::find(&dir, &key, &disk) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.recovered = found;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         Self {
-            recovered,
+            recovered: None,
             restored: None,
             input,
             file,
@@ -135,6 +161,8 @@ impl WorkingCopy {
             saving: false,
             error: None,
             conflict: false,
+            seen: None,
+            changed_again: false,
             discarded: false,
             writing: None,
             _autosave: Task::ready(()),
@@ -156,7 +184,7 @@ impl WorkingCopy {
         self.write(false, cx);
     }
 
-    /// The user keeps their text, whatever the file holds by now.
+    /// The user keeps their text, over the change that raised the conflict.
     fn save_over(&mut self, cx: &mut Context<Self>) {
         if !self.saving {
             self.write(true, cx);
@@ -166,18 +194,21 @@ impl WorkingCopy {
     fn write(&mut self, over: bool, cx: &mut Context<Self>) {
         self.saving = true;
         let file = self.file.clone();
-        let expected = self.disk.clone();
+        let expected = match &self.seen {
+            Some(seen) if over => seen.clone(),
+            _ => self.disk.clone(),
+        };
         let text = self.input.read(cx).text().to_string();
         self.writing = Some(text.clone());
         cx.spawn(async move |this, cx| {
-            let (result, text, file) = cx
+            let (result, seen, text, file) = cx
                 .background_spawn(async move {
-                    let result = if over {
-                        file.replace(None, &text)
-                    } else {
-                        file.write(&expected, &text)
-                    };
-                    (result, text, file)
+                    let result = file.write(&expected, &text);
+                    let conflicted = result
+                        .as_ref()
+                        .is_err_and(|error| *error == file.changed_message());
+                    let seen = conflicted.then(|| file.text().ok()).flatten();
+                    (result, seen, text, file)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -186,6 +217,8 @@ impl WorkingCopy {
                 match result {
                     Ok(()) => {
                         this.conflict = false;
+                        this.seen = None;
+                        this.changed_again = false;
                         this.error = None;
                         this.saved_to_disk();
                         this.disk = text.clone();
@@ -198,6 +231,8 @@ impl WorkingCopy {
                         cx.emit(EditEvent::Saved);
                     }
                     Err(e) => {
+                        this.changed_again = this.conflict;
+                        this.seen = seen;
                         this.conflict = e == file.changed_message();
                         this.error = (!this.conflict).then(|| e.into());
                         cx.emit(EditEvent::Status);
@@ -265,14 +300,24 @@ impl WorkingCopy {
     /// Puts the kept text back into the editor. It is not saved on its own: the file may
     /// have moved on, so the user picks Save or the file's version.
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A save in flight would clear the conflict, then save the restored text over the
+        // file without asking.
+        if self.saving || self.recovered.is_none() {
+            return;
+        }
+        if self.dirty {
+            let current = self.input.read(cx).text().to_string();
+            // Without a copy of what is in the editor, it stays there.
+            if recovery::keep(&self.file.key, &current, cx).is_none() {
+                return;
+            }
+        }
         let Some((entry, text)) = self.recovered.take() else {
             return;
         };
-        if self.dirty {
-            let current = self.input.read(cx).text().to_string();
-            recovery::keep(&self.file.key, &current, cx);
-        }
         self._autosave = Task::ready(());
+        self.seen = None;
+        self.changed_again = false;
         self.restored = Some(entry);
         self.conflict = true;
         self.input
@@ -313,6 +358,7 @@ impl WorkingCopy {
                     .outline()
                     .xsmall()
                     .label("Restore it")
+                    .disabled(self.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
             )
             .child(
@@ -347,6 +393,8 @@ impl WorkingCopy {
                         this.clean = this.input.read(cx).text().to_string();
                         this.dirty = false;
                         this.conflict = false;
+                        this.seen = None;
+                        this.changed_again = false;
                         this.error = None;
                         this.saved_to_disk();
                         cx.emit(EditEvent::Changed);
@@ -377,10 +425,12 @@ impl WorkingCopy {
                     .flex_1()
                     .min_w_0()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
+                    .child(if self.changed_again {
+                        "The file changed on disk again. Saving replaces the newest change."
+                    } else {
                         "The file changed on disk while you were editing. \
-                         Saving replaces that change.",
-                    ),
+                         Saving replaces that change."
+                    }),
             )
             .child(
                 Button::new("file-conflict-save")
@@ -429,5 +479,122 @@ impl Render for WorkingCopy {
                     .min_h_0()
                     .child(Editor::new(&self.input).bordered(false).size_full()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, base::Root, px, size};
+
+    fn key(dir: &Path) -> FileKey {
+        FileKey {
+            root: dir.into(),
+            path: "a.txt".into(),
+        }
+    }
+
+    /// An editor of `dir/a.txt` with "typed " not written yet.
+    fn typed_into(dir: &Path, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<WorkingCopy>) {
+        cx.update(gpui_kit::init);
+        let (file, text) = key(dir).read().unwrap();
+        let mut view = None;
+        let handle = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+            let copy = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
+            view = Some(copy.clone());
+            Root::new(copy, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.input("typed ", app);
+        })
+        .unwrap();
+        (handle.into(), view.unwrap())
+    }
+
+    fn folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+        dir
+    }
+
+    fn read(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("a.txt")).unwrap()
+    }
+
+    fn click(window: AnyWindowHandle, id: &'static str, cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn save_replaces_only_the_change_that_raised_the_conflict(cx: &mut TestAppContext) {
+        let dir = folder();
+        let (window, copy) = typed_into(dir.path(), cx);
+        std::fs::write(dir.path().join("a.txt"), "theirs").unwrap();
+        copy.update(cx, |copy, cx| copy.save(cx));
+        cx.run_until_parked();
+        std::fs::write(dir.path().join("a.txt"), "newer").unwrap();
+        click(window, "file-conflict-save", cx);
+        assert_eq!(read(dir.path()), "newer");
+        copy.read_with(cx, |copy, _| assert!(copy.conflict && copy.changed_again));
+        click(window, "file-conflict-save", cx);
+        assert_eq!(read(dir.path()), "typed old");
+        copy.read_with(cx, |copy, _| assert!(!copy.conflict));
+    }
+
+    #[gpui_kit::test]
+    fn restore_waits_for_a_save_and_needs_a_copy_of_the_text(cx: &mut TestAppContext) {
+        let dir = folder();
+        let data = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            init_recovery(data.path().join("recovery"), cx);
+            assert!(recovery::keep(&key(dir.path()), "kept", cx).is_some());
+        });
+        let (window, copy) = typed_into(dir.path(), cx);
+        cx.update_window(window, |_, window, app| {
+            copy.update(app, |copy, cx| {
+                copy.save(cx);
+                copy.restore(window, cx);
+                assert!(copy.recovered.is_some(), "not while saving");
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(read(dir.path()), "typed old");
+
+        // No copy can be kept: the folder's place is taken by a file.
+        std::fs::write(data.path().join("blocked"), "").unwrap();
+        cx.update(|cx| init_recovery(data.path().join("blocked"), cx));
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input("more ", app);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, app| {
+            copy.update(app, |copy, cx| {
+                copy.restore(window, cx);
+                assert!(copy.recovered.is_some());
+                assert_eq!(copy.input.read(cx).text().to_string(), "typed more old");
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_last_window_writes_before_it_returns(cx: &mut TestAppContext) {
+        let dir = folder();
+        let (window, copy) = typed_into(dir.path(), cx);
+        drop(copy);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        // Nothing has run in the background: the app may already be gone by then.
+        assert_eq!(read(dir.path()), "typed old");
     }
 }

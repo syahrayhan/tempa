@@ -33,7 +33,6 @@ impl Workspace {
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
             review.set_repositories(repositories, cx);
-            review.set_git_busy(self.git_busy.clone(), cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
         });
