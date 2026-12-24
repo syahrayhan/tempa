@@ -80,6 +80,21 @@ impl Workspace {
         })
     }
 
+    /// The same threads as a page of the right panel.
+    pub(in crate::workspace) fn render_subagents(&self, cx: &mut Context<Self>) -> AnyElement {
+        let threads = self
+            .open
+            .as_ref()
+            .and_then(|open| self.render_child_threads(open, cx));
+        div()
+            .id("subagents")
+            .size_full()
+            .overflow_y_scroll()
+            .pb_4()
+            .children(threads)
+            .into_any_element()
+    }
+
     fn open_from_child_threads(
         &mut self,
         displayed: &ThreadId,
@@ -537,13 +552,11 @@ mod tests {
         })
         .unwrap();
 
-        cx.simulate_window_resize(view, size(px(820.), px(640.)));
+        cx.simulate_window_resize(view, size(px(1000.), px(640.)));
         cx.update_window(view, |_, window, app| {
             // The /btw dock may be open alongside this view, but opening it
             // does not create any child nor start an actual side agent.
-            workspace.update(app, |ws, cx| {
-                ws.open_dock_tab(RightDockTab::SideChat, window, cx)
-            });
+            workspace.update(app, |ws, cx| ws.open_surface(Surface::SideChat, window, cx));
             window.render_frame(app);
             let grid = window.find("child-thread-grid").bounds();
             let a = window.find(card(9)).bounds();

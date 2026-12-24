@@ -8,12 +8,13 @@ use gpui_kit::{
 };
 
 use crate::workspace::{
-    ChangeTheme, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
+    ChangeTheme, CloseTab, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
-    NavigateBack, NavigateForward, NewChat, NextThread, OpenCommandPalette, OpenSettings,
-    OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance,
-    ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    NavigateBack, NavigateForward, NewChat, NewPanelTab, NextThread, OpenCommandPalette,
+    OpenSettings, OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
+    ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
+    TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal,
     UndoThreadAction, ZoomWindow,
 };
 
@@ -55,13 +56,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         id: "view.sidebar",
         label: "Toggle Sidebar",
-        default: "mod-\\",
+        default: "mod-b",
         action: &ToggleSidebar,
     },
     Shortcut {
         id: "view.files",
         label: "Toggle File Explorer",
-        default: "mod-b",
+        default: "mod-\\",
         action: &ToggleFileExplorer,
     },
     Shortcut {
@@ -73,8 +74,38 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         id: "view.browser",
         label: "Toggle Browser",
-        default: "mod-shift-b",
+        default: "mod-shift-j",
         action: &ToggleBrowser,
+    },
+    Shortcut {
+        id: "threadPanel.toggle",
+        label: "Toggle Thread Details",
+        default: "mod-shift-b",
+        action: &ToggleDetails,
+    },
+    Shortcut {
+        id: "rightPanel.toggle",
+        label: "Toggle Right Panel",
+        default: "mod-alt-b",
+        action: &ToggleRightPanel,
+    },
+    Shortcut {
+        id: "rightPanel.toggleMaximized",
+        label: "Maximize Right Panel",
+        default: "mod-alt-e",
+        action: &TogglePanelSize,
+    },
+    Shortcut {
+        id: "rightPanel.new",
+        label: "New Panel Tab",
+        default: "mod-t",
+        action: &NewPanelTab,
+    },
+    Shortcut {
+        id: "diff.toggle",
+        label: "Toggle Diff",
+        default: "mod-d",
+        action: &ToggleDiff,
     },
     Shortcut {
         id: "view.sideChat",
@@ -362,6 +393,8 @@ const MAC_RESERVED: &[&str] = &[
 ];
 
 const TERMINAL_CONTEXT: &str = "TempaTerminal";
+/// End of input, and swapping two letters.
+const SHELL_KEYS: [&str; 2] = ["mod-d", "mod-t"];
 
 fn has_context(binding: &KeyBinding, name: &str) -> bool {
     matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(id)) if id.as_ref() == name)
@@ -437,8 +470,9 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
 }
 
 /// Resolves a persisted map defensively, without letting an invalid hand edit or a
-/// new upstream default create two actions on the same shortcut. Preserve known
-/// defaults, then drop conflicting customizations back to their own defaults.
+/// new upstream default create two actions on the same shortcut. Customizations that
+/// conflict with each other go back to their own defaults. A default gives way to a
+/// customization, so a shortcut added by an update never takes a chosen key.
 pub(crate) fn effective<'a>(
     overrides: &'a Overrides,
     cx: &App,
@@ -458,26 +492,27 @@ pub(crate) fn effective<'a>(
             (item.id, chord)
         })
         .collect();
-    loop {
-        let conflicts: Vec<_> = SHORTCUTS
+    // The actions whose key a customization of another action also uses.
+    let taken = |keys: &BTreeMap<_, Option<&str>>, custom: bool| -> Vec<&Shortcut> {
+        let customized = |item: &&Shortcut| keys[item.id].is_some_and(|key| key != item.default);
+        SHORTCUTS
             .iter()
+            .filter(|item| customized(item) == custom && keys[item.id].is_some())
             .filter(|item| {
-                let Some(key) = keys[item.id] else {
-                    return false;
-                };
-                key != item.default
-                    && keys
-                        .iter()
-                        .any(|(&id, &other)| id != item.id && other == Some(key))
+                SHORTCUTS
+                    .iter()
+                    .filter(customized)
+                    .any(|other| other.id != item.id && keys[other.id] == keys[item.id])
             })
-            .collect();
-        if conflicts.is_empty() {
-            return keys;
-        }
-        for item in conflicts {
-            keys.insert(item.id, Some(item.default));
-        }
+            .collect()
+    };
+    for item in taken(&keys, true) {
+        keys.insert(item.id, Some(item.default));
     }
+    for item in taken(&keys, false) {
+        keys.insert(item.id, None);
+    }
+    keys
 }
 
 pub(crate) fn validate(
@@ -533,9 +568,13 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
             bindings.push(binding);
         }
         // On Ctrl platforms a remap could consume readline, shell or editor keys
-        // that a terminal handles as raw input. Only mask our changed action there.
+        // that a terminal handles as raw input. Only mask our changed action there,
+        // and the defaults a shell can't do without.
         // Usage never opens from a terminal, as in T3: Ctrl+U clears its line.
-        if item.id == "usage.open" || (cfg!(not(target_os = "macos")) && chord != item.default) {
+        if item.id == "usage.open"
+            || (cfg!(not(target_os = "macos"))
+                && (chord != item.default || SHELL_KEYS.contains(&chord)))
+        {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }
     }
@@ -554,6 +593,7 @@ fn refresh_menus(cx: &App) {
         Menu::new("File").items([
             MenuItem::action("New Chat", NewChat),
             MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -570,6 +610,8 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::action("Toggle Browser", ToggleBrowser),
+            MenuItem::action("Toggle Diff", ToggleDiff),
+            MenuItem::action("Toggle Right Panel", ToggleRightPanel),
             MenuItem::action("Command Palette", OpenCommandPalette),
             MenuItem::action("Toggle Appearance", ToggleAppearance),
             MenuItem::action("Change Theme…", ChangeTheme),
@@ -605,6 +647,17 @@ mod tests {
         defaults.sort_unstable();
         defaults.dedup();
         assert_eq!(defaults.len(), SHORTCUTS.len());
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_key_beats_the_default_of_a_newer_shortcut(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            let chosen = Overrides::from([("chat.new".into(), Some("mod-t".into()))]);
+            let keys = effective(&chosen, app);
+            assert_eq!(keys["chat.new"], Some("mod-t"));
+            assert_eq!(keys["rightPanel.new"], None);
+            assert_eq!(keys["diff.toggle"], Some("mod-d"));
+        });
     }
 
     #[gpui_kit::test]
