@@ -459,6 +459,8 @@ pub struct Workspace {
     moving_draft: Option<ThreadId>,
     /// The chat whose folder was last found missing.
     missing_folder: Option<ThreadId>,
+    /// Projects whose folder is being looked through for repositories.
+    scanning: HashSet<ProjectId>,
     clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
@@ -589,6 +591,7 @@ mod compare;
 mod composer_attachments;
 mod conflicts;
 mod cross_review;
+mod discover;
 mod drafts;
 mod drag;
 mod focus;
@@ -928,6 +931,7 @@ impl Workspace {
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
             missing_folder: None,
+            scanning: HashSet::new(),
             clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
@@ -1138,6 +1142,7 @@ impl Workspace {
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
         self.check_folder(&view.thread.id, &workdir);
+        self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self
             .live

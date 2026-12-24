@@ -359,6 +359,13 @@ impl Engine {
             created_at: now_ms(),
         };
         self.inner.store.upsert_project(&project)?;
+        // So the first chat already covers the repositories inside.
+        if let Err(error) = self
+            .scan_repositories(&project.id)
+            .and_then(|found| self.apply_discovered(&project.id, &found))
+        {
+            log::warn!("couldn't look for repositories: {error}");
+        }
         Ok(project)
     }
 

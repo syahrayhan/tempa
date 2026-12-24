@@ -40,6 +40,7 @@ mod compare;
 mod conflicts;
 mod demo;
 pub mod diagnostics;
+mod discover;
 mod engine;
 mod error;
 pub mod file_log;

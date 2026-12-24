@@ -21,6 +21,9 @@ pub struct LinkedRepo {
     pub name: String,
     /// Absolute path of the repository's main checkout.
     pub root_path: String,
+    /// Found inside the project folder, so it leaves the list when it goes.
+    #[serde(default)]
+    pub discovered: bool,
 }
 
 /// A linked repository as one chat sees it.
@@ -45,7 +48,11 @@ impl Engine {
             .map_err(|e| Error::Invalid(format!("linked repositories of {project_id}: {e}")))
     }
 
-    fn save_linked_repos(&self, project_id: &ProjectId, repos: &[LinkedRepo]) -> Result<()> {
+    pub(crate) fn save_linked_repos(
+        &self,
+        project_id: &ProjectId,
+        repos: &[LinkedRepo],
+    ) -> Result<()> {
         let json = serde_json::to_string(repos)
             .map_err(|e| Error::Invalid(format!("linked repositories: {e}")))?;
         Ok(self
@@ -78,6 +85,7 @@ impl Engine {
             )));
         }
         let root_path = root.to_string_lossy().into_owned();
+        self.set_repo_hidden(project_id, &root_path, false)?;
         let mut repos = self.linked_repos(project_id)?;
         if let Some(existing) = repos.iter().find(|repo| repo.root_path == root_path) {
             return Ok(existing.clone());
@@ -87,7 +95,11 @@ impl Engine {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "repo".to_owned());
         let name = unique_name(&base, &project.name, &repos);
-        let linked = LinkedRepo { name, root_path };
+        let linked = LinkedRepo {
+            name,
+            root_path,
+            discovered: false,
+        };
         repos.push(linked.clone());
         self.save_linked_repos(project_id, &repos)?;
         Ok(linked)
@@ -102,6 +114,7 @@ impl Engine {
         if repos.len() == before {
             return Err(Error::not_found("linked repository", root_path));
         }
+        self.set_repo_hidden(project_id, root_path, true)?;
         self.save_linked_repos(project_id, &repos)
     }
 
@@ -190,7 +203,7 @@ pub(crate) fn linked_worktree_dir(main: &Path, name: &str) -> PathBuf {
 
 /// `base`, or `base-2`, `base-3`... when the project or another linked
 /// repository already has that name.
-fn unique_name(base: &str, project: &str, repos: &[LinkedRepo]) -> String {
+pub(crate) fn unique_name(base: &str, project: &str, repos: &[LinkedRepo]) -> String {
     let base: String = base
         .chars()
         .map(|c| {
@@ -244,6 +257,7 @@ mod tests {
         let repos = vec![LinkedRepo {
             name: "api".into(),
             root_path: "/a/api".into(),
+            discovered: false,
         }];
         assert_eq!(unique_name("api", "app", &repos), "api-2");
         assert_eq!(unique_name("app", "app", &repos), "app-2");
