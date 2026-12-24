@@ -1,10 +1,11 @@
-//! One read-only current-account overview. A separate explicit Refresh
-//! reuses only verified Codex logins and profile-bound live ACP connections.
+//! The Limits view of the Usage page and `/usage-limits`. An explicit Refresh
+//! reads verified Codex logins, profile-bound live ACP connections, and the
+//! agents the user gave usage access.
 use super::*;
-use crate::settings_view::VerifiedCodex;
+use crate::settings_view::{AccountStatus, VerifiedCodex, extract_email};
 use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
-use tempa_acp::AccountQuotaSnapshot;
-use tempa_engine::{ProviderUsage, UsageAmount};
+use tempa_acp::{AccountQuotaSnapshot, AuthStatus};
+use tempa_engine::{EnvVar, ProviderUsage, UsageAmount, UsageProvider, limits_cli};
 use time::OffsetDateTime;
 
 const STALE_AFTER: i64 = 300;
@@ -13,9 +14,42 @@ const WORKERS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct UsageOverview {
+    pub(super) page: super::usage_page::Page,
     codex: HashMap<Option<String>, CodexReading>,
     checking: HashSet<Option<String>>,
+    /// Codex accounts to read once their probe has verified them again.
+    wanted: HashSet<Option<String>>,
+    /// Direct readings by provider and account.
+    readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
+    reading: HashSet<LimitsKey>,
+    /// Bumped per agent (`None`: all) when a sign-in changes, so a read
+    /// started before it is dropped and done again.
+    epochs: HashMap<Option<String>, u64>,
+    /// What each sign-in's last probe found, to tell a real change.
+    sign_ins: HashMap<String, AuthStatus>,
+    /// The agents' variables that what is shown was read with.
+    env: std::collections::BTreeMap<String, Vec<EnvVar>>,
+    #[cfg(test)]
+    reads: usize,
 }
+
+impl UsageOverview {
+    pub(super) fn new(settings: &AppSettings) -> Self {
+        Self {
+            env: settings.provider_env.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn epoch(&self, provider: &str) -> u64 {
+        [None, Some(provider.to_owned())]
+            .iter()
+            .filter_map(|key| self.epochs.get(key))
+            .sum()
+    }
+}
+
+type LimitsKey = (String, Option<String>);
 
 struct CodexReading {
     origin: VerifiedCodex,
@@ -25,6 +59,7 @@ struct CodexReading {
 
 /// This presentation never carries a CLI path, profile id or account details.
 struct UsageRow {
+    scope: String,
     title: String,
     status: &'static str,
     blocks: Vec<UsageBlock>,
@@ -33,6 +68,8 @@ struct UsageRow {
 struct UsageBlock {
     provenance: String,
     lines: Vec<String>,
+    /// The used share behind each line, for its bar.
+    used: Vec<Option<f32>>,
 }
 
 fn stamp(at: OffsetDateTime) -> String {
@@ -81,8 +118,18 @@ fn percent(value: f64) -> Option<String> {
 }
 
 fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime) -> UsageBlock {
+    block("Codex official account rate limits", reading, at, now)
+}
+
+fn block(
+    source: &str,
+    reading: &ProviderUsage,
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> UsageBlock {
     let mut expired = false;
-    let (source, lines) = match reading {
+    let mut used = Vec::new();
+    let lines = match reading {
         ProviderUsage::Reported { windows, .. } if !windows.is_empty() => {
             let mut lines = Vec::new();
             for window in windows.iter().take(MAX_METERS) {
@@ -108,6 +155,11 @@ fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime)
                     expired |= reset <= now;
                     segments.push(format!("resets {}", stamp(reset)));
                 }
+                used.push(match window.amount {
+                    UsageAmount::UsedPercent(value) => Some(value as f32 / 100.),
+                    UsageAmount::RemainingPercent(value) => Some(1. - value as f32 / 100.),
+                    UsageAmount::RemainingCount(_) => None,
+                });
                 lines.push(format!(
                     "{}: {}",
                     public_label(&window.label, "Account window"),
@@ -117,24 +169,16 @@ fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime)
             if windows.len() > MAX_METERS {
                 lines.push("Additional windows were reported.".into());
             }
-            ("Codex official account rate limits", lines)
+            lines
         }
-        ProviderUsage::Unsupported => (
-            "Codex official account rate limits",
-            vec!["This version does not report account quota.".into()],
-        ),
-        ProviderUsage::Unavailable { reason } => (
-            "Codex official account rate limits",
-            vec![format!("Usage unavailable: {reason}")],
-        ),
-        _ => (
-            "Codex official account rate limits",
-            vec!["No usage window reported.".into()],
-        ),
+        ProviderUsage::Unsupported => vec!["This version does not report account quota.".into()],
+        ProviderUsage::Unavailable { reason } => vec![format!("Usage unavailable: {reason}")],
+        _ => vec!["No usage window reported.".into()],
     };
     UsageBlock {
         provenance: format!("{source} · {}", freshness(Some(at), now, expired)),
         lines,
+        used,
     }
 }
 
@@ -249,7 +293,7 @@ impl Workspace {
             .iter()
             .filter(|choice| {
                 !choice.offline
-                    && !choice.needs_account
+                    && self.has_sign_in(choice)
                     && (choice.available || choice.account.is_some())
             })
             .map(|choice| {
@@ -257,14 +301,19 @@ impl Workspace {
                     choice.provider == "codex"
                         && source.account_id.as_deref() == choice.account_id()
                 });
-                let live = self.bound_quota(choice).map(|(_, live)| live);
+                let allowed = self.quota_allowed(&choice.provider);
+                let live = self
+                    .bound_quota(choice)
+                    .map(|(_, live)| live)
+                    .filter(|_| allowed);
                 let mut blocks = Vec::new();
                 if let Some(origin) = verified {
                     if let Some(snapshot) = self
                         .usage_overview
                         .codex
                         .get(&origin.account_id)
-                        .filter(|reading| &reading.origin == origin)
+                        // A probe that found the same login again keeps it.
+                        .filter(|reading| reading.origin.cli == origin.cli)
                     {
                         blocks.push(codex_block(&snapshot.reading, snapshot.at, now));
                     }
@@ -272,8 +321,27 @@ impl Workspace {
                         blocks.push(UsageBlock {
                             provenance: "Codex official account rate limits".into(),
                             lines: vec!["Refreshing verified login…".into()],
+                            used: Vec::new(),
                         });
                     }
+                }
+                let key = (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                );
+                if let Some((at, reading)) = self.usage_overview.readings.get(&key) {
+                    let source = match reading {
+                        ProviderUsage::Reported { source, .. } => (*source).to_owned(),
+                        _ => format!("{} limits", choice.provider),
+                    };
+                    blocks.push(block(&source, reading, *at, now));
+                }
+                if self.usage_overview.reading.contains(&key) {
+                    blocks.push(UsageBlock {
+                        provenance: "Account limits".into(),
+                        lines: vec!["Refreshing…".into()],
+                        used: Vec::new(),
+                    });
                 }
                 if let Some(live) = live
                     && let Some(binding) = live.quota.as_ref()
@@ -292,6 +360,7 @@ impl Workspace {
                         )
                     };
                     blocks.push(UsageBlock {
+                        used: Vec::new(),
                         provenance: format!(
                             "Connected ACP agent · {}",
                             freshness(
@@ -307,6 +376,8 @@ impl Workspace {
                     "Provider-reported data"
                 } else if !choice.available && live.is_none() {
                     "Provider CLI unavailable"
+                } else if !allowed {
+                    "Allow usage access in Settings → Providers to see limits."
                 } else if verified.is_some() {
                     "Verified login · Not checked yet"
                 } else if live.is_some() {
@@ -328,6 +399,7 @@ impl Workspace {
                     choice.label.clone()
                 };
                 UsageRow {
+                    scope: choice.provider_scope(),
                     title,
                     status,
                     blocks,
@@ -350,8 +422,34 @@ impl Workspace {
         for key in live_keys {
             self.refresh_bound_quota(key, false, cx);
         }
+        for key in self.limits_keys() {
+            self.read_limits(key, cx);
+        }
+        self.refresh_codex(self.verified_codex(cx), cx);
+    }
+
+    /// The sign-in changed under this read: starts it again, at once or when
+    /// its running probe has verified the login.
+    fn check_codex_again(&mut self, origin: &VerifiedCodex, cx: &mut Context<Self>) {
+        self.usage_overview.checking.remove(&origin.account_id);
+        self.usage_overview.wanted.insert(origin.account_id.clone());
+        self.read_wanted_codex(cx);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    fn read_wanted_codex(&mut self, cx: &mut Context<Self>) {
+        let mut sources = self.verified_codex(cx);
+        sources.retain(|source| self.usage_overview.wanted.contains(&source.account_id));
+        self.refresh_codex(sources, cx);
+    }
+
+    /// Codex is read only through a login Settings has verified.
+    fn refresh_codex(&mut self, sources: Vec<VerifiedCodex>, cx: &mut Context<Self>) {
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
-        for (index, verified) in self.verified_codex(cx).into_iter().enumerate() {
+        let allowed = self.settings.usage.allowed(UsageProvider::Codex);
+        for (index, verified) in sources.into_iter().filter(|_| allowed).enumerate() {
+            self.usage_overview.wanted.remove(&verified.account_id);
             if self
                 .usage_overview
                 .checking
@@ -362,16 +460,14 @@ impl Workspace {
         }
         for queue in queues.into_iter().filter(|queue| !queue.is_empty()) {
             let engine = self.engine.clone();
+            let epoch = self.usage_overview.epoch("codex");
             cx.spawn(async move |this, cx| {
                 for origin in queue {
                     if !this
-                        .update(cx, |this, cx| this.verified_codex(cx).contains(&origin))
+                        .update(cx, |this, _| this.usage_overview.epoch("codex") == epoch)
                         .unwrap_or(false)
                     {
-                        let _ = this.update(cx, |this, cx| {
-                            this.usage_overview.checking.remove(&origin.account_id);
-                            cx.notify();
-                        });
+                        let _ = this.update(cx, |this, cx| this.check_codex_again(&origin, cx));
                         continue;
                     }
                     let lookup = origin.clone();
@@ -386,8 +482,12 @@ impl Workspace {
                         })
                         .await;
                     let _ = this.update(cx, |this, cx| {
+                        if this.usage_overview.epoch("codex") != epoch {
+                            this.check_codex_again(&origin, cx);
+                            return;
+                        }
                         this.usage_overview.checking.remove(&origin.account_id);
-                        if this.verified_codex(cx).contains(&origin) {
+                        if this.settings.usage.allowed(UsageProvider::Codex) {
                             this.usage_overview.codex.insert(
                                 origin.account_id.clone(),
                                 CodexReading {
@@ -406,50 +506,378 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn open_usage_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the user lets this agent's sign-in be used to read limits. An
+    /// agent without a usage access question is not held back.
+    pub(super) fn quota_allowed(&self, provider: &str) -> bool {
+        UsageProvider::from_id(provider).is_none_or(|p| self.settings.usage.allowed(p))
+    }
+
+    /// Whether there is a sign-in to read limits of. Claude Code's terminal
+    /// sign-in has them, though its chats need a Tempa account.
+    fn has_sign_in(&self, choice: &AgentChoice) -> bool {
+        !choice.needs_account
+            || choice.provider == "claude-code" && self.quota_allowed("claude-code")
+    }
+
+    /// Drops the limits of agents that are no longer allowed.
+    pub(super) fn forget_refused_limits(&mut self) {
+        let usage = &self.settings.usage;
+        let allowed =
+            |provider: &str| UsageProvider::from_id(provider).is_none_or(|p| usage.allowed(p));
+        self.usage_overview
+            .readings
+            .retain(|(provider, _), _| allowed(provider));
+        if !usage.allowed(UsageProvider::Codex) {
+            self.usage_overview.codex.clear();
+        }
+        for live in self.live.values_mut() {
+            let provider = live.quota.as_ref().map(|q| q.provider());
+            if provider.is_some_and(|p| !allowed(p)) {
+                live.connection.forget_account_quota();
+            }
+        }
+    }
+
+    /// A sign-in changed: a reading may belong to the earlier one. Reads on
+    /// their way stay marked, and start again when they return.
+    pub(super) fn forget_limits(&mut self, only: Option<&str>) {
+        let kept = |provider: &str| only.is_some_and(|only| only != provider);
+        let overview = &mut self.usage_overview;
+        *overview.epochs.entry(only.map(str::to_owned)).or_default() += 1;
+        overview.readings.retain(|(provider, _), _| kept(provider));
+        if !kept("codex") {
+            overview.codex.clear();
+        }
+    }
+
+    /// From Settings or onboarding. A probe clears the agent's limits, and
+    /// reads them again, when it found something else than the last one, or
+    /// when the user asked for it and it names no account to compare.
+    pub(super) fn account_status_changed(
+        &mut self,
+        status: &AccountStatus,
+        cx: &mut Context<Self>,
+    ) {
+        match status {
+            AccountStatus::Acted(provider) => self.forget_limits(provider.as_deref()),
+            AccountStatus::Probed {
+                provider,
+                key,
+                status,
+                asked,
+            } => {
+                let changed = !matches!(status, AuthStatus::Unknown { .. })
+                    && self
+                        .usage_overview
+                        .sign_ins
+                        .insert(key.clone(), status.clone())
+                        .is_some_and(|before| before != *status);
+                if changed || *asked && extract_email(status).is_none() {
+                    self.replace_limits(provider, cx);
+                }
+                if provider == "codex" {
+                    self.read_wanted_codex(cx);
+                }
+            }
+        }
+        self.composer_scopes = composer_scopes(&self.engine, &self.agents);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    /// Drops the limits of `provider` and reads those that were shown again.
+    fn replace_limits(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let shown: Vec<LimitsKey> = self
+            .usage_overview
+            .readings
+            .keys()
+            .filter(|(shown, _)| shown == provider)
+            .cloned()
+            .collect();
+        if provider == "codex" {
+            let held = self.usage_overview.codex.keys().cloned();
+            self.usage_overview.wanted.extend(held);
+        }
+        self.forget_limits(Some(provider));
+        for key in shown {
+            self.read_again(key, cx);
+        }
+    }
+
+    /// The variables set for an agent can name another sign-in: the limits and
+    /// totals shown may not be of the one its chats use now. Compares with what
+    /// was used, as other changes can bring new settings in unnoticed.
+    pub(super) fn provider_env_changed(&mut self, cx: &mut Context<Self>) {
+        let now = self.settings.provider_env.clone();
+        let before = std::mem::replace(&mut self.usage_overview.env, now);
+        let changed: Vec<&str> = UsageProvider::ALL
+            .map(UsageProvider::id)
+            .into_iter()
+            .filter(|id| before.get(*id) != self.settings.provider_env.get(*id))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for provider in changed {
+            self.replace_limits(provider, cx);
+            if provider == "codex" {
+                self.read_wanted_codex(cx);
+            }
+        }
+        // Also discards a scan still running.
+        self.usage_overview.page.forget();
+        if self.panel == Panel::Usage {
+            self.load_usage(cx);
+        }
+    }
+
+    /// Reads a dropped login's limits again, if it is still there and allowed.
+    fn read_again(&mut self, key: LimitsKey, cx: &mut Context<Self>) {
+        let there = self.agents.iter().any(|choice| {
+            !choice.offline && choice.provider == key.0 && choice.account_id() == key.1.as_deref()
+        });
+        if there && self.quota_allowed(&key.0) {
+            self.read_limits(key, cx);
+        }
+    }
+
+    /// Accounts whose limits are read directly: those of the agents the user
+    /// gave usage access. Codex has its own verified-login route.
+    fn limits_keys(&self) -> Vec<LimitsKey> {
+        // Kept live in memory; this runs while drawing.
+        let settings = &self.settings.usage;
+        let mut keys: Vec<LimitsKey> = self
+            .agents
+            .iter()
+            .filter(|choice| !choice.offline && self.has_sign_in(choice))
+            .filter(|choice| {
+                UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
+                    provider != UsageProvider::Codex && settings.allowed(provider)
+                })
+            })
+            .map(|choice| {
+                (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                )
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    fn read_limits(&mut self, key: LimitsKey, cx: &mut Context<Self>) {
+        if !self.usage_overview.reading.insert(key.clone()) {
+            return;
+        }
+        let engine = self.engine.clone();
+        let (provider, account) = key.clone();
+        let epoch = self.usage_overview.epoch(&key.0);
+        #[cfg(test)]
+        {
+            self.usage_overview.reads += 1;
+        }
+        cx.spawn(async move |this, cx| {
+            let reading = cx
+                .background_spawn(async move {
+                    let allowed = UsageProvider::from_id(&provider)
+                        .is_none_or(|p| engine.settings().is_ok_and(|s| s.usage.allowed(p)));
+                    match limits_cli(&provider) {
+                        _ if !allowed => ProviderUsage::Unavailable {
+                            reason: "Allow usage access in Settings → Providers to see limits.",
+                        },
+                        Some(cli) => engine.provider_usage(&provider, account.as_deref(), &cli),
+                        None => ProviderUsage::Unavailable {
+                            reason: "The agent's command is not installed.",
+                        },
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.usage_overview.reading.remove(&key);
+                if this.usage_overview.epoch(&key.0) != epoch {
+                    this.read_again(key, cx);
+                // Refused meanwhile: keep only that there is nothing to show.
+                } else if this.quota_allowed(&key.0) {
+                    this.usage_overview
+                        .readings
+                        .insert(key, (OffsetDateTime::now_utc(), reading));
+                }
+                cx.notify();
+                // A dialog over the page does not observe the workspace.
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn limits_can_refresh(&self, verified: &[VerifiedCodex]) -> bool {
+        !verified.is_empty() && self.settings.usage.allowed(UsageProvider::Codex)
+            || !self.limits_keys().is_empty()
+            || self.agents.iter().any(|choice| {
+                self.quota_allowed(&choice.provider)
+                    && self
+                        .bound_quota(choice)
+                        .is_some_and(|(_, live)| live.connection.can_read_account_quota())
+            })
+    }
+
+    fn limits_busy(&self) -> bool {
+        !self.usage_overview.checking.is_empty()
+            || !self.usage_overview.reading.is_empty()
+            || self
+                .live
+                .values()
+                .any(|live| live.quota.as_ref().is_some_and(|binding| binding.loading))
+    }
+
+    pub(super) fn render_usage_limits(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let verified = self.verified_codex(cx);
+        let rows = self.usage_rows(&verified, OffsetDateTime::now_utc());
+        let busy = self.limits_busy();
+        let can_refresh = self.limits_can_refresh(&verified);
+        let denied = UsageProvider::ALL
+            .into_iter()
+            .any(|p| !self.settings.usage.allowed(p));
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(muted).child(
+                        "Provider-reported usage by login. Windows and units are never combined.",
+                    ))
+                    .child(
+                        Button::new("refresh-usage-overview")
+                            .outline()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label(if busy {
+                                "Refreshing…"
+                            } else {
+                                "Refresh usage"
+                            })
+                            .disabled(!can_refresh || busy)
+                            .tooltip(
+                                "Read verified logins and connected agents only; no sign-in or \
+                                 model requests",
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.refresh_usage_overview(cx)),
+                            ),
+                    ),
+            )
+            .when(denied, |view| {
+                view.child(div().text_xs().text_color(muted).child(
+                    "Limits for Claude Code, Codex, OpenCode and Antigravity need usage access \
+                     in Settings → Providers.",
+                ))
+            })
+            .when(rows.is_empty(), |view| {
+                view.child(div().id("usage-overview-empty").test_support().child(
+                    "No providers or accounts are available yet. Manage sign-ins in \
+                             Settings → Providers.",
+                ))
+            })
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, row)| limits_row(index, row, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// `/usage-limits`: the current model's limits, without running the agent.
+    pub(super) fn show_usage_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+            return;
+        };
+        let scope = choice.provider_scope();
+        if let Some((key, live)) = self.bound_quota(&choice)
+            && live.connection.can_read_account_quota()
+        {
+            let key = key.to_owned();
+            self.refresh_bound_quota(key, false, cx);
+        }
+        // Asking for one login's limits by name is enough to read them.
+        if choice.provider == "codex" {
+            let mut verified = self.verified_codex(cx);
+            verified.retain(|source| source.account_id.as_deref() == choice.account_id());
+            self.refresh_codex(verified, cx);
+        } else if UsageProvider::from_id(&choice.provider).is_some() {
+            self.read_limits(
+                (
+                    choice.provider.clone(),
+                    choice.account_id().map(str::to_owned),
+                ),
+                cx,
+            );
+        }
         let owner = cx.entity().downgrade();
+        let title = format!("Usage limits · {}", choice.label);
         window.open_dialog(cx, move |dialog, window, cx| {
-            let Some(workspace) = owner.upgrade() else { return dialog.title("Usage overview") };
+            let Some(workspace) = owner.upgrade() else {
+                return dialog.title(title.clone());
+            };
             let workspace = workspace.read(cx);
             let verified = workspace.verified_codex(cx);
-            let rows = workspace.usage_rows(&verified, OffsetDateTime::now_utc());
-            let can_refresh = !verified.is_empty() || workspace.agents.iter().any(|choice| {
-                workspace.bound_quota(choice).is_some_and(|(_, live)| live.connection.can_read_account_quota())
-            });
-            let busy = !workspace.usage_overview.checking.is_empty()
-                || workspace.live.values().any(|live| live.quota.as_ref().is_some_and(|binding| binding.loading));
+            let row = workspace
+                .usage_rows(&verified, OffsetDateTime::now_utc())
+                .into_iter()
+                .find(|row| row.scope == scope);
             let max = window.viewport_size();
-            let foreground = cx.theme().foreground;
-            let muted = cx.theme().muted_foreground;
-            let refresh = owner.clone();
-            let body = v_flex().gap_2().text_sm()
-                .child(div().text_color(muted).child("Provider-reported usage by login. Windows and units are never combined."))
-                .when(rows.is_empty(), |view| view.child(div().id("usage-overview-empty").test_support().child("No providers or accounts are available yet. Manage sign-ins in Settings → Providers.")))
-                .child(v_flex().id("usage-overview-rows").max_h((max.height - px(188.)).clamp(px(96.), px(460.))).overflow_y_scroll().gap_2()
-                    .children(rows.into_iter().enumerate().map(|(index, row)| {
-                        v_flex().id(SharedString::from(format!("usage-overview-row-{index}"))).test_support()
-                            .p_2().gap_1().border_1().rounded_md().border_color(cx.theme().border)
-                            .child(div().font_semibold().text_color(foreground).child(row.title))
-                            .child(div().text_xs().text_color(muted).child(row.status))
-                            .children(row.blocks.into_iter().map(|block| v_flex().text_xs().gap_1().py_1()
-                                .child(div().text_color(muted).child(block.provenance))
-                                .children(block.lines.into_iter().map(|line| div().child(line)))))
-                    })));
-            dialog.title("Usage overview")
-                .w((max.width - px(40.)).clamp(px(260.), px(670.)))
-                .child(body)
-                .footer(h_flex().gap_2().justify_end()
-                    .child(Button::new("refresh-usage-overview").outline().small().icon(IconName::RefreshCw)
-                        .label(if busy { "Refreshing…" } else { "Refresh usage" })
-                        .disabled(!can_refresh || busy)
-                        .tooltip("Read verified logins and connected agents only; no sign-in or model requests")
-                        .on_click(move |_, _, cx| {
-                            let _ = refresh.update(cx, |this, cx| this.refresh_usage_overview(cx));
-                        }))
-                    .child(Button::new("close-usage-overview").ghost().small().label("Close")
-                        .on_click(|_, window, cx| window.close_dialog(cx))))
+            dialog
+                .title(title.clone())
+                .w((max.width - px(40.)).clamp(px(260.), px(520.)))
+                .child(match row {
+                    Some(row) => limits_row(0, row, cx).into_any_element(),
+                    None => div()
+                        .text_sm()
+                        .child("This agent reports no usage limits.")
+                        .into_any_element(),
+                })
         });
     }
+}
+
+fn limits_row(index: usize, row: UsageRow, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let (bar, track) = (cx.theme().chart_1, cx.theme().muted);
+    v_flex()
+        .id(SharedString::from(format!("usage-overview-row-{index}")))
+        .test_support()
+        .p_2()
+        .gap_1()
+        .text_sm()
+        .border_1()
+        .rounded_md()
+        .border_color(cx.theme().border)
+        .child(div().font_semibold().child(row.title))
+        .child(div().text_xs().text_color(muted).child(row.status))
+        .children(row.blocks.into_iter().map(move |block| {
+            let mut used = block.used.into_iter();
+            v_flex()
+                .text_xs()
+                .gap_1()
+                .py_1()
+                .child(div().text_color(muted).child(block.provenance))
+                .children(block.lines.into_iter().map(move |line| {
+                    v_flex()
+                        .gap_1()
+                        .child(line)
+                        .children(used.next().flatten().map(|share| {
+                            div().h(px(4.)).w_full().bg(track).child(
+                                div()
+                                    .h_full()
+                                    .w(gpui_kit::relative(share.clamp(0., 1.)))
+                                    .bg(bar),
+                            )
+                        }))
+                }))
+        }))
 }
 
 #[cfg(test)]
@@ -518,6 +946,237 @@ mod tests {
         );
     }
 
+    // The demo agent has no limits, so nothing is read and no CLI is started.
+    #[gpui_kit::test]
+    fn the_usage_limits_command_opens_a_dialog_without_running_the_agent(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Offline fixture", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            slash_parse("/usage-limits"),
+            Some((SlashCommand::UsageLimits, String::new()))
+        );
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                this.agent_ix = this.agents.iter().position(|a| a.offline).unwrap();
+                this.run_slash(SlashCommand::UsageLimits, "", w, cx);
+                assert!(this.usage_overview.reading.is_empty());
+                assert!(this.live.is_empty());
+            });
+            assert!(w.has_active_dialog(app));
+            assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+        })
+        .unwrap();
+    }
+
+    // Nothing is allowed in the stored settings, so no agent is ever started.
+    #[gpui_kit::test]
+    fn claude_terminal_limits_show_with_access_and_an_earlier_sign_ins_reading_is_dropped(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let key: LimitsKey = ("claude-code".into(), None);
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                this.agents = engine.workspace_agents();
+                this.agents
+                    .retain(|c| ["claude-code", "antigravity"].contains(&c.provider.as_str()));
+                for choice in &mut this.agents {
+                    assert!(choice.needs_account);
+                    choice.available = true;
+                }
+                let now = OffsetDateTime::now_utc();
+                assert!(this.usage_rows(&[], now).is_empty());
+                assert!(this.limits_keys().is_empty());
+
+                for provider in ["claude-code", "antigravity"] {
+                    this.settings.usage.access.insert(provider.into(), true);
+                }
+                assert_eq!(this.limits_keys(), std::slice::from_ref(&key));
+                this.agent_ix = this
+                    .agents
+                    .iter()
+                    .position(|c| c.provider == "claude-code")
+                    .unwrap();
+                this.run_slash(SlashCommand::UsageLimits, "", w, cx);
+                assert!(this.usage_overview.reading.contains(&key));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert!(this.usage_overview.readings.contains_key(&key));
+                let reading = ProviderUsage::Reported {
+                    source: "Claude account usage",
+                    windows: vec![UsageWindow {
+                        label: "Session".into(),
+                        amount: UsageAmount::UsedPercent(25.),
+                        window_minutes: Some(300),
+                        resets_at: None,
+                    }],
+                };
+                let now = OffsetDateTime::now_utc();
+                this.usage_overview
+                    .readings
+                    .insert(key.clone(), (now, reading));
+                let rows = this.usage_rows(&[], now);
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].title.ends_with("Terminal login"));
+                assert!(rows[0].blocks[0].lines[0].contains("Session: 25% used"));
+
+                // A sign-in changes while a read is on its way: what it
+                // read is dropped and the read starts again.
+                this.usage_overview.reads = 0;
+                this.forget_limits(None);
+                this.read_limits(key.clone(), cx);
+                this.forget_limits(None);
+                assert!(this.usage_overview.readings.is_empty());
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let other: LimitsKey = ("antigravity".into(), None);
+        // What Settings sends: the terminal sign-in's status is never read,
+        // and a Tempa account's names it.
+        let terminal = |asked| AccountStatus::Probed {
+            provider: "claude-code".into(),
+            key: "claude-code".into(),
+            status: AuthStatus::Unknown {
+                reason: "the terminal account is not used".into(),
+            },
+            asked,
+        };
+        let account = |email: &str, asked| AccountStatus::Probed {
+            provider: "claude-code".into(),
+            key: "claude-code/work".into(),
+            status: AuthStatus::SignedIn {
+                detail: Some(email.into()),
+            },
+            asked,
+        };
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 2);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                this.usage_overview.readings.insert(
+                    other.clone(),
+                    (OffsetDateTime::now_utc(), ProviderUsage::Unsupported),
+                );
+                // Probes Settings made itself, and ones naming the same
+                // account, keep what is shown and a read on its way.
+                this.account_status_changed(&account("a@x.dev", false), cx);
+                this.read_limits(key.clone(), cx);
+                this.account_status_changed(&account("a@x.dev", false), cx);
+                this.account_status_changed(&account("a@x.dev", true), cx);
+                this.account_status_changed(&terminal(false), cx);
+                assert_eq!(this.usage_overview.readings.len(), 2);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 3);
+                assert_eq!(this.usage_overview.readings.len(), 2);
+                // The user's check cannot tell whose terminal sign-in it is.
+                this.account_status_changed(&terminal(true), cx);
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 4);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                // Another login: only that agent's limits go and are read again.
+                this.account_status_changed(&account("b@x.dev", false), cx);
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 5);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                // Another folder for the agent is another sign-in; other
+                // settings are not.
+                let mut settings = this.settings.clone();
+                settings.word_wrap = !settings.word_wrap;
+                this.apply_settings(settings.clone(), cx);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                let folder = tempa_engine::EnvVar {
+                    name: "CLAUDE_CONFIG_DIR".into(),
+                    value: "/work".into(),
+                    ..Default::default()
+                };
+                settings
+                    .provider_env
+                    .insert("claude-code".into(), vec![folder]);
+                // Another change can bring the new variables in first.
+                this.settings = settings.clone();
+                this.usage_overview.page.data = Some(Err("old totals".into()));
+                this.apply_settings(settings, cx);
+                assert!(this.usage_overview.page.data.is_none());
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // A sign-in from onboarding reaches the limits too.
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 6);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                this.open_onboarding(w, cx);
+                let onboarding = this.onboarding.as_ref().unwrap().0.clone();
+                onboarding.update(cx, |view, cx| {
+                    let acted = AccountStatus::Acted(Some("antigravity".into()));
+                    view.on_sign_in_event(&SettingsEvent::AccountStatusChanged(acted), cx);
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let readings = &workspace.read(app).usage_overview.readings;
+            assert!(!readings.contains_key(&other));
+            assert!(readings.contains_key(&key));
+        });
+    }
+
     #[cfg(unix)]
     #[gpui_kit::test]
     fn one_sidebar_refresh_reads_verified_profiles_with_no_setup_or_model_turn(
@@ -574,6 +1233,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 .unwrap();
         }
         cx.update(gpui_kit::init);
+        cx.update(crate::workspace::init);
         let mut workspace = None;
         let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
             let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
@@ -590,11 +1250,16 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(w.find_by_label("Usage").visible());
             w.click("open-usage-overview", app);
             w.render_frame(app);
+            assert!(workspace.read(app).panel == Panel::Usage);
+            // Nothing is read before the access question is answered.
+            w.click("usage-deny", app);
+            w.press("l", app);
+            w.render_frame(app);
             assert!(w.find("usage-overview-empty").visible());
             assert!(workspace.read(app).settings_view.is_none());
             assert!(workspace.read(app).live.is_empty());
             w.press("escape", app);
-            assert!(!w.has_active_dialog(app));
+            assert!(workspace.read(app).panel == Panel::Chat);
             workspace.update(app, |this, cx| {
                 this.agents = choices
                     .into_iter()
@@ -603,8 +1268,9 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 for choice in &mut this.agents {
                     choice.available = choice.account_id() != Some(claude.id.as_str());
                 }
-                let view =
-                    cx.new(|cx| SettingsView::usage_fixture(engine.clone(), cli, &accounts, w, cx));
+                let view = cx.new(|cx| {
+                    SettingsView::usage_fixture(engine.clone(), cli.clone(), &accounts, w, cx)
+                });
                 let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
                 this.settings_view = Some((view, sub));
                 cx.notify();
@@ -612,10 +1278,29 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             w.click("open-usage-overview", app);
             w.render_frame(app);
             assert!(w.find("usage-overview-row-0").visible());
+            // Denied: neither the button nor the command starts Codex.
+            workspace.update(app, |this, cx| {
+                this.refresh_usage_overview(cx);
+                assert!(this.usage_overview.checking.is_empty());
+                assert!(!this.limits_can_refresh(&this.verified_codex(cx)));
+            });
             assert!(
                 workspace.read(app).usage_overview.codex.is_empty(),
                 "opening is cached/read only"
             );
+        })
+        .unwrap();
+        // The page's scan has read the settings, so allowing Codex now starts
+        // no scan of this machine's own history.
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            engine
+                .update_usage_settings(|usage| {
+                    usage.access.insert("codex".into(), true);
+                })
+                .unwrap();
+            workspace.update(app, |this, cx| this.sync_usage_access(cx).unwrap());
+            w.render_frame(app);
             w.click("refresh-usage-overview", app);
         })
         .unwrap();
@@ -649,9 +1334,127 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(!rendered.contains("do not relay this identity"));
             assert!(ws.live.is_empty());
             assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+            // Settings opened again while a read is on its way, and it finds
+            // the same logins: what was shown stays and the read counts.
+            workspace.update(app, |this, cx| {
+                this.refresh_usage_overview(cx);
+                let view = cx.new(|cx| {
+                    SettingsView::usage_fixture(engine.clone(), cli.clone(), &accounts, w, cx)
+                });
+                let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
+                this.settings_view = Some((view, sub));
+                let rows = this.usage_rows(&this.verified_codex(cx), OffsetDateTime::now_utc());
+                let row = rows.iter().find(|row| row.title.contains("Work")).unwrap();
+                assert!(row.blocks[0].lines.iter().any(|l| l.contains("11% used")));
+            });
             w.press("escape", app);
-            assert!(!w.has_active_dialog(app));
+            assert!(workspace.read(app).panel == Panel::Chat);
+            // Refusing Codex drops what was shown, and a sign-in change too.
+            workspace.update(app, |this, cx| {
+                assert!(!this.usage_overview.codex.is_empty());
+                engine
+                    .update_usage_settings(|usage| {
+                        usage.access.insert("codex".into(), false);
+                    })
+                    .unwrap();
+                this.sync_usage_access(cx).unwrap();
+                assert!(this.usage_overview.codex.is_empty());
+                assert!(this.usage_overview.page.data.is_none());
+                let key = ("claude-code".to_owned(), None);
+                let at = OffsetDateTime::now_utc();
+                this.usage_overview
+                    .readings
+                    .insert(key, (at, ProviderUsage::Unsupported));
+                this.reload_agents();
+                assert!(this.usage_overview.readings.is_empty());
+            });
         })
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_codex_read_dropped_during_a_probe_starts_again_when_the_probe_ends(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert("codex".into(), true);
+            })
+            .unwrap();
+        let cli = data.path().join("offline-codex");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+IFS= read -r initialize
+printf '{"id":1,"result":{}}\n'
+IFS= read -r initialized
+IFS= read -r quota
+printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let account = Some(work.id.clone());
+        let view = cx
+            .update_window(window.into(), |_, w, app| {
+                workspace.update(app, |this, cx| {
+                    this.agents = engine.workspace_agents();
+                    this.agents.retain(|choice| choice.account.is_some());
+                    this.agents[0].available = true;
+                    let accounts = std::slice::from_ref(&work);
+                    let view = cx.new(|cx| {
+                        SettingsView::usage_fixture(engine.clone(), cli.clone(), accounts, w, cx)
+                    });
+                    let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
+                    this.settings_view = Some((view.clone(), sub));
+                    this.sync_usage_access(cx).unwrap();
+                    // A sign-in in the terminal ends while a read is on its
+                    // way: it is reported, then the account is probed.
+                    this.refresh_usage_overview(cx);
+                    assert!(this.usage_overview.checking.contains(&account));
+                    this.account_status_changed(&AccountStatus::Acted(Some("codex".into())), cx);
+                    view.update(cx, |view, _| view.fixture_probing(&work.id, true));
+                    view
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert!(this.usage_overview.checking.is_empty());
+                assert!(this.usage_overview.codex.is_empty());
+                view.update(cx, |view, _| view.fixture_probing(&work.id, false));
+                let probed = AccountStatus::Probed {
+                    provider: "codex".into(),
+                    key: format!("codex/{}", work.id),
+                    status: AuthStatus::SignedIn { detail: None },
+                    asked: false,
+                };
+                this.account_status_changed(&probed, cx);
+                assert!(this.usage_overview.checking.contains(&account));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let overview = &workspace.read(app).usage_overview;
+            assert!(overview.codex.contains_key(&account));
+            assert!(overview.wanted.is_empty() && overview.checking.is_empty());
+        });
     }
 }

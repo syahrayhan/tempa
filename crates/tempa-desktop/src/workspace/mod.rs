@@ -73,7 +73,7 @@ pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
     FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
-    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use util::local_clock;
 
@@ -134,6 +134,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
     clone_jobs::init(cx);
+    usage_page::init(cx);
     crate::review_view::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
@@ -272,6 +273,7 @@ enum Panel {
     Onboarding,
     Prs,
     Board,
+    Usage,
 }
 
 /// Only the new supported named providers get the strict disconnected
@@ -683,6 +685,8 @@ mod undo;
 #[cfg(test)]
 mod unsaved_tests;
 mod usage_overview;
+mod usage_page;
+mod usage_prices;
 mod util;
 mod view_position;
 
@@ -1026,7 +1030,7 @@ impl Workspace {
             live: HashMap::new(),
             generation: 0,
             quota_profile_revision: 0,
-            usage_overview: Default::default(),
+            usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,

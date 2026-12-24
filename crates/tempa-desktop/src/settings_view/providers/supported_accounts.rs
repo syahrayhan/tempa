@@ -376,6 +376,9 @@ impl SettingsView {
         }
         self.confirm_signout = None;
         self.usage.close_if(&key);
+        cx.emit(SettingsEvent::AccountStatusChanged(
+            super::AccountStatus::Acted(Some(account.provider_id.clone())),
+        ));
         let engine = self.engine.clone();
         let cli = self.known_cli(&account.provider_id);
         let preferred: Vec<_> = self
