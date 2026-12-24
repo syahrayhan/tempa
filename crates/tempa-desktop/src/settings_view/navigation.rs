@@ -13,6 +13,7 @@ pub(super) enum Group {
     Background,
     Portable,
     Providers,
+    Generators,
     Custom,
     Registry,
     Overrides,
@@ -24,6 +25,7 @@ pub(super) enum Group {
     Keybindings,
     Git,
     Titles,
+    Writing,
     Rules,
     Mcp,
     Workflows,
@@ -82,6 +84,11 @@ impl Group {
                 "Agents & Accounts",
                 "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
             ),
+            Self::Generators => (
+                SettingsTab::Providers,
+                "Text generators",
+                "model api openai anthropic openrouter custom compatible key titles commit messages",
+            ),
             Self::Custom => (
                 SettingsTab::Providers,
                 "Custom ACP Providers",
@@ -129,8 +136,13 @@ impl Group {
             ),
             Self::Titles => (
                 SettingsTab::Workspace,
-                "Custom Thread Title Prompt",
-                "generated chat thread title instructions",
+                "Text generation",
+                "generated chat thread title instructions worktree branch naming prefix model",
+            ),
+            Self::Writing => (
+                SettingsTab::Workspace,
+                "Commit & pull request writing",
+                "source control writer model conventional commits repository conventions custom instructions templates",
             ),
             Self::Rules => (
                 SettingsTab::Workspace,
@@ -191,6 +203,7 @@ impl Group {
         Self::Background,
         Self::Portable,
         Self::Providers,
+        Self::Generators,
         Self::Custom,
         Self::Registry,
         Self::Overrides,
@@ -202,6 +215,7 @@ impl Group {
         Self::Keybindings,
         Self::Git,
         Self::Titles,
+        Self::Writing,
         Self::Rules,
         Self::Mcp,
         Self::Workflows,
@@ -271,6 +285,9 @@ impl Group {
                 working_section => "Working section",
                 project_folders => "Group chats by project",
                 auto_settle_days => "Settle quiet chats",
+            },
+            Self::Titles => compare! {
+                text_generation => "Text generation",
             },
             Self::Browser => compare! {
                 browser_link_target => "Open links in",

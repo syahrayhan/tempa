@@ -3,7 +3,7 @@
 //! - **General**: composer, agent defaults, notifications, power & quit.
 //! - **Appearance**: colour mode, theme presets, typography, layout, custom colours.
 //! - **Providers**: ACP agents, accounts, registry, binary overrides, custom providers.
-//! - **Workspace**: threads, worktrees, sidebar, Git & PR, title prompt, permission rules.
+//! - **Workspace**: threads, worktrees, sidebar, Git & PR, text generation, permission rules.
 //! - **Integrations**: MCP servers, workflows, issue trackers.
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
@@ -21,6 +21,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
 mod registry;
 mod tabs;
+mod writing;
 
 use crate::motion::Button;
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,7 @@ impl SettingsTab {
                 "Connect an agent, manage accounts, or find a provider in the ACP Registry."
             }
             Self::Workspace => {
-                "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
+                "Set defaults for new threads. Permission rules have their own Save button."
             }
             Self::Browser => "Set up the browser pane beside the chat. Changes save as you go.",
             Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
@@ -456,8 +457,9 @@ pub struct SettingsView {
     _registry_search_changed: Subscription,
     // Appearance
     appearance: appearance::AppearancePanel,
+    // Text generation
+    writing: writing::WritingPanel,
     // Threads
-    title_instructions: Entity<InputState>,
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     _terminal_shell_changed: Subscription,
@@ -499,7 +501,6 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_title_instructions: bool,
     show_permission_rules: bool,
     show_registry: bool,
     show_quick_auth: bool,
@@ -629,12 +630,6 @@ impl SettingsView {
                 }
             },
         );
-        let title_instructions = new_input(
-            window,
-            cx,
-            "e.g. Keep titles under 6 words",
-            &settings.custom_title_instructions,
-        );
         let permission_rules = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 12)
@@ -646,6 +641,7 @@ impl SettingsView {
             });
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
+        let writing = writing::WritingPanel::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -713,7 +709,7 @@ impl SettingsView {
             registry_search,
             _registry_search_changed: registry_search_changed,
             appearance,
-            title_instructions,
+            writing,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -746,7 +742,6 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_title_instructions: false,
             show_permission_rules: false,
             show_registry: false,
             show_quick_auth: false,
@@ -770,6 +765,7 @@ impl SettingsView {
     fn refresh_agents(&mut self) {
         self.usage.close();
         self.agents = self.engine.agents();
+        self.writing.refresh_agents(&self.engine);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
@@ -799,7 +795,6 @@ impl SettingsView {
         self.select_tab(group.tab(), window, cx);
         self.focused_group = Some(group);
         match group {
-            Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Registry => self.show_registry = true,
             Group::Overrides => self.show_overrides = true,

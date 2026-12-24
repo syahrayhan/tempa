@@ -641,40 +641,6 @@ impl SettingsView {
                         }))
                 }));
 
-        let title_badge = (!s.custom_title_instructions.trim().is_empty())
-            .then(|| SharedString::from("Configured"));
-        let title_disclosure = disclosure(
-            "toggle-title-instructions",
-            "Custom Thread Title Prompt",
-            title_badge,
-            self.show_title_instructions,
-            |this, _| this.show_title_instructions = !this.show_title_instructions,
-            |cx| {
-                h_flex()
-                    .gap_2p5()
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.title_instructions)
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("save-title-instructions")
-                            .primary()
-                            .small()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = read_text(&this.title_instructions, cx);
-                                this.set(cx, |s| s.custom_title_instructions = text);
-                            })),
-                    )
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
-
         let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
         let rules_badge = (!parsed_rules.is_empty())
             .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
@@ -779,7 +745,24 @@ impl SettingsView {
             (Group::Threads, section_threads),
             (Group::Sidebar, section_sidebar),
             (Group::Git, section_git),
-            (Group::Titles, title_disclosure),
+            (
+                Group::Titles,
+                section_with_action(
+                    &look,
+                    Group::Titles.title(),
+                    None,
+                    card(&look, self.text_generation_rows(&look, cx)),
+                ),
+            ),
+            (
+                Group::Writing,
+                section_with_action(
+                    &look,
+                    Group::Writing.title(),
+                    None,
+                    self.source_control_writing_card(&look, cx),
+                ),
+            ),
             (Group::Rules, rules_disclosure),
         ]
     }

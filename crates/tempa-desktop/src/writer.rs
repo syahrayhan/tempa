@@ -70,3 +70,45 @@ pub(crate) fn confirm_replace(
             })
     });
 }
+
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::io::{Read, Write};
+
+    /// A model server on this computer that answers every request with `body`.
+    pub(crate) fn model_server(body: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = Vec::new();
+                let mut part = [0; 4096];
+                // The whole request: its headers, then as much body as they announce.
+                loop {
+                    let read = stream.read(&mut part).unwrap_or(0);
+                    request.extend_from_slice(&part[..read]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let whole = text.split_once("\r\n\r\n").is_some_and(|(head, sent)| {
+                        let announced = head
+                            .split("content-length:")
+                            .nth(1)
+                            .and_then(|rest| rest.lines().next())
+                            .and_then(|length| length.trim().parse::<usize>().ok());
+                        // A request without a body, such as a list of models.
+                        announced.is_none_or(|length| sent.len() >= length)
+                    });
+                    if read == 0 || whole {
+                        break;
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+}

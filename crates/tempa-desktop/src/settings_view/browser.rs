@@ -205,7 +205,7 @@ impl SettingsView {
     }
 
     /// A drop-down for a setting with more choices than a segmented control holds.
-    fn choice<T: Clone + PartialEq + 'static>(
+    pub(super) fn choice<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
         label: &'static str,

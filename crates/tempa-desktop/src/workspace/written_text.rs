@@ -80,53 +80,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::unsaved_tests::{Chats, open_workspace, two_chats};
+    use crate::writer::test_server::model_server;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
-    use std::io::{Read, Write};
     use tempa_engine::{GeneratorKind, TextModel};
-
-    /// A model server on this computer that answers every request with `answer`.
-    fn model_server(answer: serde_json::Value) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let body = serde_json::json!({"choices":[
-            {"finish_reason":"stop","message":{"content":answer.to_string()}}
-        ]})
-        .to_string();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let mut request = Vec::new();
-                let mut part = [0; 4096];
-                // The whole request: its headers, then as much body as they announce.
-                loop {
-                    let read = stream.read(&mut part).unwrap_or(0);
-                    request.extend_from_slice(&part[..read]);
-                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                    let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                        head.split("content-length:")
-                            .nth(1)
-                            .and_then(|rest| rest.lines().next())
-                            .and_then(|length| length.trim().parse::<usize>().ok())
-                            .is_some_and(|length| body.len() >= length)
-                    });
-                    if read == 0 || whole {
-                        break;
-                    }
-                }
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            }
-        });
-        url
-    }
 
     /// Has a model on this computer write `answer` for every kind of text.
     fn written_by(chats: &Chats, answer: serde_json::Value) {
-        let url = model_server(answer);
+        let body = serde_json::json!({"choices":[
+            {"finish_reason":"stop","message":{"content":answer.to_string()}}
+        ]});
+        let url = model_server(body.to_string());
         let engine = &chats.engine;
         let id = engine
             .add_text_generator(GeneratorKind::Custom, "Local", &url, "")

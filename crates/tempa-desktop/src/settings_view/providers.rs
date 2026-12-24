@@ -2123,6 +2123,15 @@ impl SettingsView {
         let section_providers = self.render_agents_section(cx);
         vec![
             (Group::Providers, section_providers),
+            (
+                Group::Generators,
+                section_with_action(
+                    &look,
+                    Group::Generators.title(),
+                    None,
+                    self.text_generators_card(&look, cx),
+                ),
+            ),
             (Group::Custom, custom_section),
             (Group::Registry, registry_disclosure),
             (Group::Overrides, overrides_disclosure),
