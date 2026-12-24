@@ -89,7 +89,8 @@ impl SettingsView {
         if let Some(note) = &panel.note {
             rows.push(div().px_4().py_3().child(note.clone()).into_any_element());
         }
-        let cpu: f32 = panel.rows.iter().map(|p| p.cpu).sum();
+        // A sum of no floats is -0.0.
+        let cpu = panel.rows.iter().fold(0.0, |total, p| total + p.cpu);
         let memory: u64 = panel.rows.iter().map(|p| p.memory_bytes).sum();
         rows.push(
             h_flex()
