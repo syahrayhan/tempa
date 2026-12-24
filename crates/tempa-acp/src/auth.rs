@@ -293,6 +293,47 @@ pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Optio
     Some(cli_command(provider, cli, &args, profile))
 }
 
+/// Signs Codex in with an API key, written to the CLI's standard input so it
+/// is never an argument or a variable. The CLI's output is thrown away. Blocks.
+///
+/// The error never holds the key.
+pub fn codex_api_key_login(cli: &Path, profile: &Profile<'_>, key: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let command = login_command("codex", cli, profile)
+        .ok_or_else(|| "No Codex sign-in command is available.".to_owned())?;
+    let mut process = to_process(&command);
+    process
+        .arg("--with-api-key")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = process
+        .spawn()
+        .map_err(|error| format!("Couldn't start Codex: {error}"))?;
+    // Closing the pipe ends the key. A CLI that exits early is judged by its
+    // exit status, so a failed write needs no report of its own.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", key.trim());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("Codex didn't accept the API key.".to_owned()),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Codex took too long to sign in.".to_owned());
+            }
+        }
+    }
+}
+
 fn to_process(cmd: &CliCommand) -> Command {
     let mut process = Command::new(&cmd.program);
     process.args(&cmd.args).stdin(std::process::Stdio::null());
@@ -978,6 +1019,22 @@ mod tests {
         };
         let out = run_with_timeout(&mut to_process(&cmd), Duration::from_secs(10)).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_api_key_reaches_codex_on_stdin_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = fake_cli(
+            dir.path(),
+            "read -r key; [ \"$*\" = \"login --with-api-key\" ] && [ \"$key\" = sk-test ] && ! env | grep -q sk-test",
+        );
+        assert_eq!(
+            codex_api_key_login(&script, &DEFAULT, " sk-test \n"),
+            Ok(())
+        );
+        let error = codex_api_key_login(&script, &DEFAULT, "sk-wrong").unwrap_err();
+        assert!(!error.contains("sk-wrong"), "{error}");
     }
 
     #[cfg(unix)]

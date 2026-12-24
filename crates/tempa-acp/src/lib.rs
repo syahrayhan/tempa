@@ -44,8 +44,8 @@ mod shell_env;
 mod wire;
 
 pub use auth::{
-    AuthMode, AuthStatus, CliCommand, Profile, isolate, login_command, logout, logout_command,
-    prepare_profile, status,
+    AuthMode, AuthStatus, CliCommand, Profile, codex_api_key_login, isolate, login_command, logout,
+    logout_command, prepare_profile, status,
 };
 pub use connection::{
     AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
