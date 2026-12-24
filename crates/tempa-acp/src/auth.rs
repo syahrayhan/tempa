@@ -425,7 +425,11 @@ fn parse_text_status(text: &str, success: bool) -> AuthStatus {
     match rest {
         Some(rest) if success => {
             let detail = rest.strip_prefix("as ").unwrap_or(rest);
-            let detail = detail.trim().trim_end_matches('.').trim();
+            let mut detail = detail.trim().trim_end_matches('.').trim();
+            // Codex prints part of the key after this; show none of it.
+            if detail.to_ascii_lowercase().contains("api key") {
+                detail = "API key";
+            }
             AuthStatus::SignedIn {
                 detail: (!detail.is_empty()).then(|| detail.to_owned()),
             }
@@ -839,6 +843,12 @@ mod tests {
 
     #[test]
     fn text_status_parsing() {
+        assert_eq!(
+            parse_text_status("Logged in using an API key - sk-proj-ab***wxyz\n", true),
+            AuthStatus::SignedIn {
+                detail: Some("API key".into())
+            }
+        );
         assert_eq!(
             parse_text_status("Signed in as me@x.dev (Google OAuth).\n", true),
             AuthStatus::SignedIn {
