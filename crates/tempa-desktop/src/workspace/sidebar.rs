@@ -51,6 +51,8 @@ pub(super) struct ThreadFlags {
     pub(super) approval: bool,
     pub(super) confirm_archive: bool,
     pub(super) confirm_delete: bool,
+    /// A chat without a project.
+    pub(super) scratch: bool,
 }
 
 /// `collect_working` moves running chats out of the way of the ones that wait
@@ -182,6 +184,10 @@ impl Workspace {
             approval: thread.status == ThreadStatus::NeedsApproval,
             confirm_archive: self.settings.confirm_archive,
             confirm_delete: self.settings.confirm_delete,
+            scratch: self
+                .projects
+                .iter()
+                .any(|entry| entry.scratch && entry.project.id == thread.project_id),
         }
     }
 
@@ -381,6 +387,7 @@ impl Workspace {
                     .map(|thread| thread.updated_at)
                     .max()
                     .unwrap_or(entry.project.created_at),
+                meta: entry.meta.clone(),
             })
             .collect();
         for ix in project_order(&keys, self.settings.project_order) {
@@ -394,7 +401,8 @@ impl Workspace {
                 .project_scope
                 .as_ref()
                 .is_some_and(|scope| *scope != entry.project.id);
-            if hidden || (searching && chats.is_empty()) {
+            // An archived project keeps a folder only for its active chats.
+            if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
                 continue;
             }
             let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
@@ -588,10 +596,16 @@ impl Workspace {
     /// Search, then the project filter, "add project" and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.entity().downgrade();
-        let projects: Vec<(Project, Vec<tempa_engine::LinkedRepo>)> = self
+        let projects: Vec<_> = self
             .projects
             .iter()
-            .map(|entry| (entry.project.clone(), entry.repos.clone()))
+            .map(|entry| {
+                (
+                    entry.project.clone(),
+                    entry.repos.clone(),
+                    entry.meta.clone(),
+                )
+            })
             .collect();
         let scope = self.project_scope.clone();
         let scoped = scope.is_some();
@@ -643,7 +657,8 @@ impl Workspace {
                                         .on_click(pick(None)),
                                 )
                                 .separator();
-                            let menu = projects.iter().fold(menu, |menu, (project, _)| {
+                            let listed = projects.iter().filter(|(_, _, meta)| !meta.archived);
+                            let menu = listed.fold(menu, |menu, (project, ..)| {
                                 menu.item(
                                     PopupMenuItem::new(project.name.clone())
                                         .checked(scope.as_ref() == Some(&project.id))
@@ -656,17 +671,17 @@ impl Workspace {
                                 window,
                                 cx,
                                 move |menu, window, cx| {
-                                    projects.iter().fold(menu, |menu, (project, repos)| {
+                                    projects.iter().fold(menu, |menu, (project, repos, meta)| {
                                         let (owner, item) = (owner.clone(), project.clone());
-                                        let repos = repos.clone();
-                                        menu.submenu(
-                                            project.name.clone(),
-                                            window,
-                                            cx,
-                                            move |menu, _, _| {
-                                                Self::project_menu(menu, &owner, &item, &repos)
-                                            },
-                                        )
+                                        let (repos, meta) = (repos.clone(), meta.clone());
+                                        let label = if meta.archived {
+                                            format!("{} (archived)", project.name)
+                                        } else {
+                                            project.name.clone()
+                                        };
+                                        menu.submenu(label, window, cx, move |menu, _, _| {
+                                            Self::project_menu(menu, &owner, &item, &repos, &meta)
+                                        })
                                     })
                                 },
                             )
@@ -677,7 +692,9 @@ impl Workspace {
                 icon_button("add-project", IconName::FolderPlus)
                     .accessibility_label("Add project")
                     .tooltip("Add project…")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_add_project(None, window, cx)),
+                    ),
             )
             .when(self.sidebar_open, |this| {
                 this.child(self.new_chat_button(cx))
@@ -976,7 +993,12 @@ impl Workspace {
                         .h(px(20.))
                         .gap_1p5()
                         .items_center()
-                        .child(identity::project_tile(&project.name, 16., cx))
+                        .child(identity::project_tile(
+                            &project.name,
+                            self.project_icon(&project.id),
+                            16.,
+                            cx,
+                        ))
                         .when(flags.pinned, |this| this.child(mark(IconName::Pin)))
                         .when(thread.parent_thread_id.is_some(), |this| {
                             this.child(mark(IconName::GitFork))
@@ -1028,7 +1050,15 @@ impl Workspace {
                 .gap_2p5()
                 .items_center()
                 .when(kind == RowKind::Slim, |this| {
-                    this.child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+                    this.child(
+                        identity::project_tile(
+                            &project.name,
+                            self.project_icon(&project.id),
+                            16.,
+                            cx,
+                        )
+                        .opacity(0.7),
+                    )
                 })
                 .child(title(cx))
                 .when(has_draft, |this| this.child(mark(IconName::SquarePen)))
@@ -1161,7 +1191,10 @@ impl Workspace {
             .px_2p5()
             .gap_2p5()
             .items_center()
-            .child(identity::project_tile(&project.name, 16., cx).opacity(0.7))
+            .child(
+                identity::project_tile(&project.name, self.project_icon(&project.id), 16., cx)
+                    .opacity(0.7),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1219,6 +1252,7 @@ impl Workspace {
         let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
         let (menu_project, context_project) = (project.clone(), project.clone());
         let (menu_repos, context_repos) = (entry.repos.clone(), entry.repos.clone());
+        let (menu_meta, context_meta) = (entry.meta.clone(), entry.meta.clone());
         let (menu_owner, context_owner) = (owner.clone(), owner);
         h_flex()
             .h(px(36.))
@@ -1249,7 +1283,12 @@ impl Workspace {
                         this.toggle_project_collapsed(&toggle_id, cx)
                     }),
                 )
-                .child(identity::project_tile(&project.name, 16., cx))
+                .child(identity::project_tile(
+                    &project.name,
+                    self.project_icon(&project.id),
+                    16.,
+                    cx,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -1268,7 +1307,13 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground),
                 )
                 .context_menu(move |menu, _, _| {
-                    Self::project_menu(menu, &context_owner, &context_project, &context_repos)
+                    Self::project_menu(
+                        menu,
+                        &context_owner,
+                        &context_project,
+                        &context_repos,
+                        &context_meta,
+                    )
                 }),
             )
             .child(
@@ -1292,7 +1337,13 @@ impl Workspace {
                     .accessibility_label("Project menu")
                     .tooltip("Project menu")
                     .dropdown_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &menu_owner, &menu_project, &menu_repos)
+                        Self::project_menu(
+                            menu,
+                            &menu_owner,
+                            &menu_project,
+                            &menu_repos,
+                            &menu_meta,
+                        )
                     }),
             )
             .into_any_element()
@@ -1304,6 +1355,7 @@ impl Workspace {
         owner: &WeakEntity<Self>,
         project: &Project,
         repos: &[tempa_engine::LinkedRepo],
+        meta: &tempa_engine::ProjectMeta,
     ) -> PopupMenu {
         let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
         let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
@@ -1313,6 +1365,7 @@ impl Workspace {
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
         let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
+        let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
         let menu = menu
             .item(
                 context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
@@ -1351,6 +1404,12 @@ impl Workspace {
                     });
                 }),
             )
+            .item(
+                context_menu::command("Publish repository…").on_click(move |_, window, cx| {
+                    let _ = publish_owner
+                        .update(cx, |this, cx| this.open_publish(&publish_root, window, cx));
+                }),
+            )
             .item(context_menu::command("Link another repository…").on_click(
                 move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
@@ -1364,6 +1423,7 @@ impl Workspace {
                 }),
             )
         });
+        let menu = Self::project_meta_menu(menu.separator(), owner, &project.id, meta);
         menu.separator()
             .item(
                 context_menu::command(REVEAL_LABEL)
@@ -1470,6 +1530,7 @@ impl Workspace {
             approval,
             confirm_archive,
             confirm_delete,
+            scratch,
         } = flags;
         let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
         let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
@@ -1504,65 +1565,74 @@ impl Workspace {
                     .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
             }),
         );
-        menu.submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
-            let choice = |label: &'static str, follow: bool| {
-                let (owner, id) = (auto_owner.clone(), auto_id.clone());
-                context_menu::command(label)
-                    .checked(follow != keep_active)
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
-                    })
-            };
-            menu.item(choice("Follow settings", true))
-                .item(choice("Never", false))
-        })
-        .item(
-            context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                let _ = rename_owner.update(cx, |this, cx| {
-                    this.start_rename(rename_id.clone(), in_header, window, cx)
-                });
-            }),
-        )
-        .item(
-            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-            }),
-        )
-        .item(
-            context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-            }),
-        )
-        .item(
-            context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-            }),
-        )
-        .separator()
-        .item(
-            context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &archive_owner,
-                    archive_id.clone(),
-                    false,
-                    confirm_archive,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .item(
-            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &delete_owner,
-                    delete_id.clone(),
-                    true,
-                    confirm_delete,
-                    window,
-                    cx,
-                );
-            }),
-        )
+        let menu = menu
+            .submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
+                let choice = |label: &'static str, follow: bool| {
+                    let (owner, id) = (auto_owner.clone(), auto_id.clone());
+                    context_menu::command(label)
+                        .checked(follow != keep_active)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
+                        })
+                };
+                menu.item(choice("Follow settings", true))
+                    .item(choice("Never", false))
+            })
+            .item(
+                context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                    let _ = rename_owner.update(cx, |this, cx| {
+                        this.start_rename(rename_id.clone(), in_header, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                    let _ =
+                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+                }),
+            )
+            .item(
+                context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+                }),
+            );
+        let menu = Self::move_menu(menu, owner, thread_id, busy);
+        let menu = if scratch {
+            Self::scratch_menu(menu, owner, thread_id, busy)
+        } else {
+            menu
+        };
+        menu.separator()
+            .item(
+                context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &archive_owner,
+                        archive_id.clone(),
+                        false,
+                        confirm_archive,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .item(
+                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &delete_owner,
+                        delete_id.clone(),
+                        true,
+                        confirm_delete,
+                        window,
+                        cx,
+                    );
+                }),
+            )
     }
 }
 

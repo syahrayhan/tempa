@@ -11,10 +11,11 @@ use crate::workspace::{
     ChangeTheme, CloseTab, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
-    NavigateBack, NavigateForward, NewChat, NewPanelTab, NextThread, OpenCommandPalette,
-    OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance,
-    ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize,
-    ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
+    NavigateBack, NavigateForward, NewChat, NewPanelTab, NewScratchChat, NextThread,
+    OpenCommandPalette, OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
+    ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
+    TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -33,6 +34,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "New Chat",
         default: "mod-n",
         action: &NewChat,
+    },
+    Shortcut {
+        id: "chat.newWithoutProject",
+        label: "New Chat Without Project",
+        default: "mod-alt-n",
+        action: &NewScratchChat,
     },
     Shortcut {
         id: "app.commandPalette",
