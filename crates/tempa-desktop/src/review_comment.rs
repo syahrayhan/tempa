@@ -399,9 +399,32 @@ pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
     const LONGEST: usize = 256 * 1024;
     let mut prompt = message;
     let mut comments = Vec::new();
-    if message.len() > LONGEST {
+    if message.len() > LONGEST || !message.ends_with(CLOSING) {
         return (message, comments);
     }
+    // Where a comment block starts (1) or ends (-1), also inside another block.
+    let mut next = 0;
+    let marks: Vec<(usize, i32)> = message
+        .split_inclusive('\n')
+        .filter_map(|line| {
+            let at = next;
+            next += line.len();
+            let line = line.trim_end_matches(['\r', '\n']);
+            let starts = line.starts_with(OPENING)
+                && line.ends_with("\">")
+                && line.contains(" rangeLabel=\"");
+            match (starts, line == CLOSING) {
+                (true, _) => Some((at, 1)),
+                (_, true) => Some((at, -1)),
+                _ => None,
+            }
+        })
+        .collect();
+    // Whether every block in this part of the message has both its lines there.
+    let whole = |part: std::ops::Range<usize>| {
+        let inside = marks.iter().filter(|(at, _)| part.contains(at));
+        inside.map(|(_, step)| step).sum::<i32>() == 0
+    };
     while prompt.ends_with(CLOSING) {
         // The nearest opening may be a line that the comment quotes: then the comment's own
         // opening is left without an end, and the ones before it are tried.
@@ -411,8 +434,10 @@ pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
             .filter(|&at| at == 0 || prompt[..at].ends_with("\n\n"))
             .take(8)
             .find_map(|at| {
-                let comment = ReviewComment::from_block(&prompt[at..])?;
-                every_block_ends(&prompt[..at]).then_some((at, comment))
+                if !whole(0..at) || !whole(at..prompt.len()) {
+                    return None;
+                }
+                Some((at, ReviewComment::from_block(&prompt[at..])?))
             });
         let Some((at, comment)) = found else {
             return (message, Vec::new());
@@ -422,16 +447,6 @@ pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
     }
     comments.reverse();
     (prompt, comments)
-}
-
-/// Whether `text` has as many ends of comment blocks as complete first lines of them.
-fn every_block_ends(text: &str) -> bool {
-    let starts = text
-        .lines()
-        .filter(|line| line.starts_with(OPENING) && line.ends_with("\">"))
-        .filter(|line| line.contains(" rangeLabel=\""))
-        .count();
-    starts == text.lines().filter(|line| *line == CLOSING).count()
 }
 
 /// Undoes [`attribute`].
@@ -687,6 +702,17 @@ mod tests {
             (back[0].path.as_str(), back[0].text.as_str()),
             ("b.md", pasted.as_str())
         );
+
+        // Lines of blocks among the quoted or typed ones: which block ends where is a guess.
+        let opening = pasted.lines().nth(2).unwrap();
+        assert!(opening.starts_with(OPENING));
+        for line in [CLOSING, opening] {
+            let quotes = ReviewComment::on_file("a.md", line, 1, 1, "This line").unwrap();
+            let sent = with_comments("Look".into(), &[quotes, comments[1].clone()]);
+            assert_eq!(split_comments(&sent), (sent.as_str(), Vec::new()));
+        }
+        let cut = with_comments(format!("Look\n\n{opening}\nInner"), &comments[1..]);
+        assert_eq!(split_comments(&cut), (cut.as_str(), Vec::new()));
 
         // Not what Tempa writes: it stays text.
         let one = with_comments("Look".into(), &comments[1..]);
