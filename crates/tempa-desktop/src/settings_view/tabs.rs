@@ -502,6 +502,8 @@ impl SettingsView {
                         format_bytes(stats.worktrees_bytes)
                     ),
                 ),
+                stat_row("Screenshots", format_bytes(stats.screenshots_bytes)),
+                stat_row("Logs", format_bytes(stats.logs_bytes)),
                 stat_row("Data directory", stats.data_dir.display().to_string()),
             ],
             None => vec![stat_row(
@@ -513,6 +515,7 @@ impl SettingsView {
         };
 
         let mut rows = stat_rows;
+        rows.extend(self.cleanup_run_rows(look, cx));
         rows.push(setting_row(
             look,
             "Device screenshots",

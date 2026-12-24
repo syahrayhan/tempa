@@ -68,6 +68,8 @@ impl std::fmt::Debug for Engine {
 pub struct StorageStats {
     /// Size of the database file plus its WAL and shared-memory files.
     pub db_bytes: u64,
+    pub screenshots_bytes: u64,
+    pub logs_bytes: u64,
     /// Total size of everything under `data_dir/worktrees`.
     pub worktrees_bytes: u64,
     /// Number of worktree directories (`worktrees/<project>/<leaf>`).
@@ -1048,59 +1050,19 @@ impl Engine {
             .sum();
         let root = dir.join("worktrees");
         let dirs = worktree_dirs(&root);
+        let logs_bytes = ["tempa.log", "tempa.log.1", "crash.log"]
+            .iter()
+            .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
+            .map(|m| m.len())
+            .sum();
         Ok(StorageStats {
             db_bytes,
+            screenshots_bytes: dir_size(&dir.join("screenshots")),
+            logs_bytes,
             worktrees_bytes: dirs.iter().map(|d| dir_size(d)).sum(),
             worktree_count: dirs.len(),
             data_dir: dir.clone(),
         })
-    }
-
-    /// Removes engine-owned worktrees that no live (non-archived) thread uses
-    /// and that have no uncommitted changes. A directory whose state cannot be
-    /// checked is left alone. Returns how many were removed.
-    pub fn prune_unused_worktrees(&self) -> Result<usize> {
-        let store = &self.inner.store;
-        let projects = store.list_projects()?;
-        let mut in_use = Vec::new();
-        for project in &projects {
-            for thread in store.list_threads(&project.id)? {
-                if thread.status != ThreadStatus::Archived
-                    && let Some(path) = thread.worktree_path
-                {
-                    in_use.push(canonical(Path::new(&path)));
-                }
-            }
-        }
-        let repos: Vec<_> = projects
-            .iter()
-            .filter_map(|p| tempa_git::Repo::discover(&p.root_path).ok())
-            .collect();
-        let mut removed = 0;
-        for dir in worktree_dirs(&self.inner.data_dir.join("worktrees")) {
-            if in_use.contains(&canonical(&dir)) {
-                continue;
-            }
-            let wt_dir = canonical(&dir);
-            let owner = repos.iter().find(|repo| {
-                repo.list_worktrees().is_ok_and(|list| {
-                    list.iter()
-                        .any(|w| !w.is_main && canonical(&w.path) == wt_dir)
-                })
-            });
-            let clean = tempa_git::status(&dir).is_ok_and(|c| c.is_empty());
-            match owner {
-                // Non-force removal: git itself refuses dirty or locked trees.
-                Some(repo) if clean => match repo.remove_worktree(&dir, false) {
-                    Ok(()) => removed += 1,
-                    Err(error) => log::warn!("keeping worktree {}: {error}", dir.display()),
-                },
-                // Leftover empty directory, not known to git.
-                None if dir_is_empty(&dir) && std::fs::remove_dir(&dir).is_ok() => removed += 1,
-                _ => {}
-            }
-        }
-        Ok(removed)
     }
 
     // ---- workflows ---------------------------------------------------------
@@ -1136,7 +1098,7 @@ impl Engine {
     }
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -1151,16 +1113,12 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Worktree directories under `root`, laid out as `<project>/<leaf>`.
-fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
     subdirs(root).iter().flat_map(|p| subdirs(p)).collect()
 }
 
-fn dir_is_empty(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
-}
-
 /// Total file size below `dir`; symlinks are counted, never followed.
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()

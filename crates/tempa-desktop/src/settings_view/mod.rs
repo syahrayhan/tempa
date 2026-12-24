@@ -18,6 +18,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
+mod storage;
 mod tabs;
 mod unfinished;
 mod usage_access;
@@ -95,6 +96,8 @@ pub enum SettingsEvent {
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
+    /// Run the cleanup rules; the workspace knows which folders are in use.
+    CleanUpNow,
 }
 
 const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
@@ -542,6 +545,9 @@ pub struct SettingsView {
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
+    /// A cleanup is running.
+    cleaning: bool,
+    last_cleanup: Option<tempa_engine::CleanupReport>,
     show_background_advanced: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -715,6 +721,7 @@ impl SettingsView {
             &settings.jira_site,
         );
 
+        let last_cleanup = engine.last_cleanup().unwrap_or_default();
         Self {
             engine,
             tab: SettingsTab::General,
@@ -804,6 +811,8 @@ impl SettingsView {
             show_add_custom_provider: false,
             adding_provider: None,
             show_add_mcp: false,
+            cleaning: false,
+            last_cleanup,
             show_background_advanced: false,
             show_add_workflow: false,
             show_unavailable_agents: false,

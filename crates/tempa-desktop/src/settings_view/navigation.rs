@@ -347,7 +347,15 @@ impl Group {
             ],
             Self::Wifi => &["Pair", "Connect"],
             Self::NewWorktrees => &["Start from remote"],
-            Self::Cleanup => &["Unused worktrees"],
+            Self::Cleanup => &[
+                "Unused worktrees",
+                "Delete worktrees with deleted threads",
+                "Delete merged worktrees",
+                "Delete inactive worktrees",
+                "Delete settled worktrees",
+                "Delete unchanged worktrees",
+                "Keep worktrees with local changes",
+            ],
             Self::Updates => &["Provider update checks", "Continue threads after restarts"],
             Self::Activity => &[
                 "Background activity",
@@ -360,7 +368,12 @@ impl Group {
                 "Reset background activity",
                 "Keep awake while agents work",
             ],
-            Self::Storage => &["Device screenshots"],
+            Self::Storage => &[
+                "Delete old browser artifacts",
+                "Delete old rotated logs",
+                "Delete now",
+                "Device screenshots",
+            ],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             _ => &[],
         }
@@ -391,6 +404,8 @@ impl Group {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
             }
             "Start from remote" => "start worktrees from remote",
+            "Delete now" => "storage cleanup run now results report removed kept failed",
+            "Delete inactive worktrees" => "worktree cleanup retention days disk",
             _ => "",
         }
     }
@@ -532,6 +547,7 @@ impl Group {
                 pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
+            Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {

@@ -675,6 +675,8 @@ pub struct AppSettings {
     // Integrations
     /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
     pub check_provider_releases: bool,
+    /// Rules that free disk space; all off unless turned on.
+    pub cleanup: crate::CleanupRules,
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
@@ -792,6 +794,7 @@ impl Default for AppSettings {
             pause_when_on_battery: None,
             keep_awake: true,
             check_provider_releases: false,
+            cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),

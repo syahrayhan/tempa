@@ -688,6 +688,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod storage_cleanup;
 mod suggestions;
 mod thread_find;
 mod threads;
@@ -1134,6 +1135,7 @@ impl Workspace {
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
         this.start_provider_health(cx);
+        this.start_cleanup(cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {

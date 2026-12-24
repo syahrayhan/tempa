@@ -37,6 +37,7 @@ mod background;
 mod browser;
 mod check;
 mod ci_fix;
+mod cleanup;
 mod compare;
 mod conflicts;
 mod demo;
@@ -122,6 +123,7 @@ pub use browser::{
 };
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
+pub use cleanup::{CleanupEntry, CleanupOutcome, CleanupReport, CleanupRules, KeepWhen};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,

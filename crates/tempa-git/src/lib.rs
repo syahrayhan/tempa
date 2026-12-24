@@ -31,6 +31,7 @@ mod pr_activity;
 mod pr_detail;
 mod publish;
 mod repo;
+mod safety;
 mod spotlight;
 mod sync;
 
@@ -79,6 +80,7 @@ pub use pr_detail::{
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};
+pub use safety::{WorktreeSafety, worktree_safety};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,

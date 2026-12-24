@@ -743,15 +743,19 @@ impl SettingsView {
             |s, v| s.start_worktree_from_remote = v,
             cx,
         )];
-        let clean = setting_row(
+        let mut clean = vec![setting_row(
             &look,
             "Unused worktrees",
-            Some("Remove worktrees no thread uses. Active and modified worktrees stay.".into()),
+            Some(
+                "Remove worktrees no thread uses. Worktrees with changes or commits that are not pushed stay."
+                    .into(),
+            ),
             self.prune_worktrees_button(cx),
-        );
+        )];
+        clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
             self.section(&look, Group::NewWorktrees, branches),
-            self.section(&look, Group::Cleanup, vec![clean]),
+            self.section(&look, Group::Cleanup, clean),
         ]
     }
 
