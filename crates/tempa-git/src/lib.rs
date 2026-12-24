@@ -25,6 +25,9 @@ mod issues;
 mod log;
 mod patch;
 mod pr;
+mod pr_actions;
+mod pr_activity;
+mod pr_detail;
 mod repo;
 mod spotlight;
 mod sync;
@@ -58,9 +61,15 @@ pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
-    list_open_prs, mark_pr_ready, merge_pr, parse_github_pr, parse_github_pr_checks,
-    parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
-    pr_number_from_url,
+    list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
+    pr_checks, pr_comment, pr_host_from_url, pr_number_from_url,
+};
+pub use pr_actions::{PrAction, run_pr_change};
+pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
+pub use pr_detail::{
+    CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
+    PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
+    checks_state, pr_detail, primary_control,
 };
 pub use repo::{Repo, Worktree};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};

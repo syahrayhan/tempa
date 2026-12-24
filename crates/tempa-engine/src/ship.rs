@@ -16,7 +16,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tempa_core::{ThreadId, TimestampMs, now_ms};
-use tempa_git::{CiStatus, CiVerdict, PrCheck, PrHost};
+use tempa_git::{CiStatus, CiVerdict, MergeMethod, PrAction, PrCheck, PrHost, RepoId};
 
 use crate::ci_fix::{build_fix, failure_signature};
 use crate::conflicts::{BaseUpdate, merge_base};
@@ -482,8 +482,8 @@ impl Engine {
             }),
             Decision::Stop(why) => Ok(ShipStep::Stopped(why)),
             Decision::Wait(why) => Ok(ShipStep::Waiting(why)),
-            Decision::MarkReady => match tempa_git::mark_pr_ready(&dir, number) {
-                Ok(_) => Ok(ShipStep::Progress(format!(
+            Decision::MarkReady => match change_pr(&dir, &status, &PrAction::Ready) {
+                Ok(()) => Ok(ShipStep::Progress(format!(
                     "Marked PR #{number} ready for review."
                 ))),
                 Err(error) => Ok(ShipStep::Stopped(format!(
@@ -533,8 +533,16 @@ impl Engine {
                     ))),
                 }
             }
-            Decision::Merge => match tempa_git::merge_pr(&dir, number) {
-                Ok(_) => Ok(ShipStep::Merged {
+            // Pinned to the head whose checks and reviews were just looked at.
+            Decision::Merge => match change_pr(
+                &dir,
+                &status,
+                &PrAction::Merge {
+                    method: MergeMethod::Squash,
+                    head: status.head_sha.clone(),
+                },
+            ) {
+                Ok(()) => Ok(ShipStep::Merged {
                     pr_number: number,
                     url: status.pr.url,
                 }),
@@ -588,6 +596,14 @@ impl Engine {
             capitalize(&done.join(", "))
         )))
     }
+}
+
+/// Runs `action` on the pull request `status` describes.
+fn change_pr(dir: &Path, status: &CiStatus, action: &PrAction) -> tempa_git::Result<()> {
+    let repository = RepoId::from_pr_url(&status.pr.url).ok_or_else(|| {
+        tempa_git::Error::Parse(format!("unexpected pull request url: {}", status.pr.url))
+    })?;
+    tempa_git::run_pr_change(dir, &repository, status.pr.number, action)
 }
 
 fn capitalize(text: &str) -> String {

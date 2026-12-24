@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commits, pushes and reverts in one folder take turns, also after the window is reopened. Closing the window asks first while a git step runs or a commit message is typed.
 - Review comments stay with their chat and keep the lines they quoted.
 - "Latest turn" shows the turn of the open chat, and settings no longer reset after a failed read.
+- Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
 
 ## [0.1.0]
 
