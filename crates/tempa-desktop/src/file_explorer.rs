@@ -443,8 +443,13 @@ impl FileExplorerView {
                 this.opening_editor = false;
                 match result {
                     Ok((file, text)) => {
-                        // Typed while the file was read: that text wins.
-                        if let Some(editor) = this.unwritten_editor(&key, cx) {
+                        // Typed while the file was read: that text wins. An editor that
+                        // has the file as it is keeps its undo history.
+                        let open = this.unwritten_editor(&key, cx).or_else(|| {
+                            let (editor, _) = this.editors.get(&key)?;
+                            editor.read(cx).is(&text).then(|| editor.clone())
+                        });
+                        if let Some(editor) = open {
                             if let Some(location) = location {
                                 this.activate_problem(&key, &editor, location, window, cx);
                             }

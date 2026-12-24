@@ -148,7 +148,7 @@ impl PortablePreset {
         settings.keybindings.extend(self.keybindings.clone());
     }
 
-    fn changes(&self, before: &Self) -> Vec<String> {
+    fn changes(&self, before: &Self, cx: &App) -> Vec<String> {
         let mut rows = Vec::new();
         macro_rules! summarize {
             ($field:ident, $label:literal, $display:expr) => {
@@ -184,18 +184,19 @@ impl PortablePreset {
             "Default diff layout",
             |v: &DiffLayout| v.label()
         );
+        // What each action ends up with: a choice also takes its key from another action.
+        let (old, new) = (
+            crate::keybindings::effective(&before.keybindings, cx),
+            crate::keybindings::effective(&self.keybindings, cx),
+        );
         for action in crate::keybindings::SHORTCUTS {
-            let get = |keys: &Self| {
-                keys.keybindings
-                    .get(action.id)
-                    .map_or(Some(action.default), Option::as_deref)
-                    .map_or_else(
-                        || "Unassigned".to_owned(),
-                        crate::keybindings::display_chord,
-                    )
+            let show = |chord: Option<&str>| {
+                chord.map_or_else(
+                    || "Unassigned".to_owned(),
+                    crate::keybindings::display_chord,
+                )
             };
-            let old = get(before);
-            let new = get(self);
+            let (old, new) = (show(old[action.id]), show(new[action.id]));
             if old != new {
                 rows.push(format!("{}: {old} → {new}", action.label));
             }
@@ -239,7 +240,7 @@ impl SettingsView {
                 .settings()
                 .map_err(|_| "Could not read local settings.")?;
             let before = PortablePreset::from_settings(&latest, cx);
-            let changes = target.changes(&before);
+            let changes = target.changes(&before, cx);
             Ok::<_, &'static str>(Preview {
                 target,
                 before,
@@ -471,12 +472,14 @@ mod tests {
         };
         engine.save_settings(&before).unwrap();
         cx.update(gpui_kit::init);
+        let mut opened = None;
         let handle = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 view.open_group(Group::Portable, window, cx);
                 view
             });
+            opened = Some(view.clone());
             let input = view.read(app).portable.input.clone();
             let mut target = PortablePreset::from_settings(&before, app);
             target.always_reduce_motion = true;
@@ -492,6 +495,7 @@ mod tests {
             });
             Root::new(view, window, app)
         });
+        let view = opened.unwrap();
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
@@ -507,6 +511,12 @@ mod tests {
             );
             window.render_frame(app);
             window.click("preview-portable-preferences", app);
+            let changes = &view.read(app).portable.preview.as_ref().unwrap().changes;
+            // `mod-shift-b` is another action's today, which loses it.
+            assert!(
+                changes.iter().any(|row| row.ends_with("→ Unassigned")),
+                "{changes:?}"
+            );
             assert_eq!(engine.settings().unwrap(), before);
             assert!(!app.reduce_motion());
             window.render_frame(app);
