@@ -267,15 +267,9 @@ fn age(at: &str) -> String {
     }
 }
 
-/// Opens a link from pull request text. Only web and mail addresses leave the app.
+/// Opens an address the forge gave. Only web and mail addresses leave the app.
 fn open_link(url: &str, cx: &mut App) {
-    let lower = url.to_ascii_lowercase();
-    if ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| lower.starts_with(scheme))
-    {
-        cx.open_url(url);
-    }
+    let _ = crate::links::open_url(url, cx);
 }
 
 /// Only GitHub and GitLab have CLI support in `tempa-git`.
@@ -1006,8 +1000,16 @@ impl PrView {
             .or_insert_with(|| cx.new(|cx| TextViewState::markdown(text, cx)))
             .clone();
         state.update(cx, |state, cx| state.set_text(text, cx));
+        let this = cx.weak_entity();
         crate::workspace::assistant_markdown(&state, cx)
-            .on_link_click(|url, _, _, cx| open_link(url, cx))
+            .on_link_click(move |url, _, _, cx| {
+                if let Err(reason) = crate::links::open_url(url, cx) {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = Some((None, true, reason.into()));
+                        cx.notify();
+                    });
+                }
+            })
             .into_any_element()
     }
 

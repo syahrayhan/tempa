@@ -55,6 +55,15 @@ pub fn parse_file_link(url: &str) -> Option<FileLink> {
     Some(FileLink { path, line, column })
 }
 
+/// Whether the system may be handed `url`: a web or mail address. Anything else, a
+/// `file:` address or a path, could start an app or a script.
+pub fn is_web_link(url: &str) -> bool {
+    ["http://", "https://", "mailto:"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 /// Takes `:12`, `:12:3` or `:12-20` off the end.
 fn split_position(path: &str) -> (&str, Option<u32>, u32) {
     let number = |text: &str| text.parse::<u32>().ok();
@@ -103,6 +112,25 @@ fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_and_mail_addresses_leave_the_app() {
+        for url in ["http://a.dev", "HTTPS://a.dev/x", "MailTo:a@a.dev"] {
+            assert!(is_web_link(url), "{url}");
+        }
+        for url in [
+            "file:///Applications/Calculator.app/",
+            "FILE:///tmp/evil.command",
+            "file://LOCALHOST/tmp/evil.command",
+            "file:/tmp/evil.command",
+            "/tmp/evil.app/",
+            "evil.app/",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(!is_web_link(url), "{url}");
+        }
+    }
 
     #[test]
     fn reads_the_file_and_the_place_a_link_names() {

@@ -781,12 +781,22 @@ impl PreviewView {
                 if self.markdown_source {
                     render_lines(body, palette, mono)
                 } else {
+                    let owner = cx.weak_entity();
                     v_flex()
                         .id("preview-markdown-body")
                         .test_support()
                         .p_6()
                         .child(
-                            TextView::markdown("preview-markdown", source.clone()).selectable(true),
+                            TextView::markdown("preview-markdown", source.clone())
+                                .selectable(true)
+                                .on_link_click(move |url, _, _, cx| {
+                                    if let Err(reason) = crate::links::open_url(url, cx) {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.status = Some(reason);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
                         )
                         .when(body.truncated, |this| this.child(truncated_note(palette)))
                         .into_any_element()
@@ -1793,6 +1803,48 @@ mod tests {
 
     fn kind(name: &str) -> PreviewKind {
         detect_preview_kind(Path::new(name))
+    }
+
+    #[gpui_kit::test]
+    fn a_link_in_a_file_does_not_start_what_it_names(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.md");
+        std::fs::write(
+            &path,
+            "[open the calculator now](file:///Applications/Calculator.app/)",
+        )
+        .unwrap();
+        let (root, file) = (folder.path().to_path_buf(), path.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        cx.run_until_parked();
+        // The text is parsed after the frame that first draws it.
+        for _ in 0..2 {
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        // Not through the view: the click itself updates it.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click_at(
+                "preview-markdown-body",
+                gpui_kit::point(gpui_kit::px(48.), gpui_kit::px(34.)),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        window
+            .update(cx, |view, _, _| {
+                let status = view.status.clone().unwrap_or_default();
+                assert!(
+                    status.starts_with("Not opened"),
+                    "the click lands: {status:?}"
+                );
+            })
+            .unwrap();
     }
 
     #[gpui_kit::test]

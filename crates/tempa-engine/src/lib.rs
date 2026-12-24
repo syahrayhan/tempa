@@ -133,7 +133,7 @@ pub use devices::{
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
-pub use file_link::{FileLink, parse_file_link};
+pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
