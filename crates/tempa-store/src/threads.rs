@@ -174,6 +174,10 @@ impl Store {
             tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
             tx.execute(
                 "DELETE FROM kv WHERE key = ?1",
+                [format!("{}{id}", crate::drafts::SPARES_PREFIX)],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key = ?1",
                 [format!("thread_folder.{id}")],
             )?;
             tx.execute(

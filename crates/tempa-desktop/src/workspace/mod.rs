@@ -1395,6 +1395,7 @@ impl Workspace {
             .drafts
             .remove(&view.thread.id)
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
+        self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
             && previous != thread_id

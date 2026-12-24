@@ -1711,6 +1711,18 @@ mod tests {
                 },
             )
             .unwrap();
+        engine
+            .store()
+            .save_spare_composer_drafts(
+                &thread.id,
+                &[crate::SavedComposerDraft {
+                    text: "Waiting".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let spares = || engine.store().spare_composer_drafts(&thread.id).unwrap();
+        assert_eq!(spares().len(), 1);
         assert!(
             engine
                 .store()
@@ -1729,6 +1741,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(spares().is_empty());
         assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
     }
 

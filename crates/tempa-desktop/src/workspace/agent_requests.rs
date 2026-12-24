@@ -269,4 +269,69 @@ mod tests {
         .unwrap();
         assert!(engine.pending_agent_requests().unwrap().is_empty());
     }
+
+    #[gpui_kit::test]
+    fn a_refused_message_is_still_there_after_a_restart(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        engine
+            .update_settings(|s| s.recover_composer_drafts = true)
+            .unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = || {
+            let thread = engine
+                .create_thread(&project.id, "t", Isolation::ProjectRoot)
+                .unwrap()
+                .id;
+            engine
+                .set_chat_runtime_mode(&thread, RuntimeMode::FullAccess)
+                .unwrap();
+            let unsent = tempa_engine::SavedComposerDraft {
+                text: "mine".into(),
+                ..Default::default()
+            };
+            engine
+                .store()
+                .save_composer_draft(&thread, &unsent)
+                .unwrap();
+            thread
+        };
+        // One on screen when the message is refused, one never opened.
+        let (shown, closed) = (chat(), chat());
+        let requests =
+            [&shown, &closed].map(|id| engine.request_turn(id, "go on", None, None).unwrap());
+        cx.update(gpui_kit::init);
+        let open = |cx: &mut gpui_kit::TestAppContext| {
+            let mut owner = None;
+            let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+                let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+                owner = Some(ws.clone());
+                Root::new(ws, w, app)
+            });
+            (frame, owner.unwrap())
+        };
+        let (frame, first) = open(cx);
+        cx.update_window(frame.into(), |_, w, app| {
+            first.update(app, |ws, cx| {
+                ws.open_thread(&shown, w, cx);
+                for request in requests {
+                    ws.run_agent_request(request, None, w, cx);
+                }
+            });
+        })
+        .unwrap();
+        let (frame, second) = open(cx);
+        cx.update_window(frame.into(), |_, w, app| {
+            second.update(app, |ws, cx| {
+                for id in [&shown, &closed] {
+                    ws.open_thread(id, w, cx);
+                    assert_eq!(ws.composer.read(cx).value().as_ref(), "mine");
+                    let spare = &ws.spare_drafts[id][0];
+                    assert_eq!(spare.text, "go on");
+                }
+            });
+        })
+        .unwrap();
+    }
 }

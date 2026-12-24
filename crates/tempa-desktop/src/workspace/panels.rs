@@ -682,6 +682,9 @@ impl Workspace {
                 for (id, draft) in &self.drafts {
                     self.persist_composer_draft(id, draft);
                 }
+                for id in self.spare_drafts.keys() {
+                    self.persist_spare_drafts(id);
+                }
             }
         }
     }

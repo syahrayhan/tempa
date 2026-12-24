@@ -73,6 +73,57 @@ impl TurnMessage {
     }
 }
 
+/// What of a draft may cross a restart: editable text, the quote and the
+/// review comments. Files verified by a picker, chat references, and send intent
+/// stay in RAM.
+fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
+    let json = |comments: &[ReviewComment]| {
+        comments
+            .iter()
+            .filter_map(|comment| serde_json::to_value(comment).ok())
+            .collect()
+    };
+    SavedComposerDraft {
+        text: draft.text.clone(),
+        reply: draft
+            .reply
+            .as_ref()
+            .filter(|reply| &reply.thread == id)
+            .map(|reply| reply.source.clone()),
+        comments: json(&draft.comments),
+        comment_boxes: json(&draft.boxes),
+    }
+}
+
+fn revive_draft(id: &ThreadId, saved: SavedComposerDraft, items: &[Item]) -> ComposerDraft {
+    // The current thread history, not the saved snapshot, authorizes a quote.
+    let reply = saved.reply.and_then(|source| {
+        let ix = source.resolve(id, items)?;
+        let current = ReplyContext::from_source(&items[ix])?;
+        (source == current).then(|| reply::ReplyDraft {
+            thread: id.clone(),
+            source: current,
+        })
+    });
+    let comments = |saved: Vec<serde_json::Value>| {
+        saved
+            .into_iter()
+            .filter_map(|value| {
+                serde_json::from_value(value)
+                    .inspect_err(|_| log::warn!("couldn't read a saved review comment"))
+                    .ok()
+            })
+            .collect()
+    };
+    ComposerDraft {
+        text: saved.text,
+        reply,
+        comments: comments(saved.comments),
+        boxes: comments(saved.comment_boxes),
+        ..ComposerDraft::default()
+    }
+}
+
 impl Workspace {
     /// Save after idle typing instead of touching SQLite on each keystroke.
     /// Switching chats, closing, and clearing flush immediately.
@@ -103,25 +154,7 @@ impl Workspace {
         if !self.settings.recover_composer_drafts {
             return;
         }
-        // The only serialized fields are editable text, the quote and the review
-        // comments. Files verified by a picker, chat references, and send intent
-        // stay in RAM.
-        let json = |comments: &[ReviewComment]| {
-            comments
-                .iter()
-                .filter_map(|comment| serde_json::to_value(comment).ok())
-                .collect()
-        };
-        let draft = SavedComposerDraft {
-            text: draft.text.clone(),
-            reply: draft
-                .reply
-                .as_ref()
-                .filter(|reply| &reply.thread == id)
-                .map(|reply| reply.source.clone()),
-            comments: json(&draft.comments),
-            comment_boxes: json(&draft.boxes),
-        };
+        let draft = saved_form(id, draft);
         if self.engine.store().save_composer_draft(id, &draft).is_err() {
             // Do not put draft text, quoted text or other user data in logs.
             log::warn!("couldn't save the local composer draft");
@@ -140,31 +173,46 @@ impl Workspace {
                 return ComposerDraft::default();
             }
         };
-        // The current thread history, not the saved snapshot, authorizes a quote.
-        let reply = saved.reply.and_then(|source| {
-            let ix = source.resolve(id, items)?;
-            let current = ReplyContext::from_source(&items[ix])?;
-            (source == current).then(|| reply::ReplyDraft {
-                thread: id.clone(),
-                source: current,
-            })
-        });
-        let comments = |saved: Vec<serde_json::Value>| {
-            saved
-                .into_iter()
-                .filter_map(|value| {
-                    serde_json::from_value(value)
-                        .inspect_err(|_| log::warn!("couldn't read a saved review comment"))
-                        .ok()
-                })
-                .collect()
-        };
-        ComposerDraft {
-            text: saved.text,
-            reply,
-            comments: comments(saved.comments),
-            boxes: comments(saved.comment_boxes),
-            ..ComposerDraft::default()
+        revive_draft(id, saved, items)
+    }
+
+    pub(super) fn persist_spare_drafts(&self, id: &ThreadId) {
+        if !self.settings.recover_composer_drafts {
+            return;
+        }
+        let drafts: Vec<_> = self
+            .spare_drafts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|draft| saved_form(id, draft))
+            .filter(|draft| *draft != SavedComposerDraft::default())
+            .collect();
+        if self
+            .engine
+            .store()
+            .save_spare_composer_drafts(id, &drafts)
+            .is_err()
+        {
+            log::warn!("couldn't save the local composer draft");
+        }
+    }
+
+    /// Takes back the spare drafts an earlier run kept for a chat.
+    pub(super) fn load_spare_drafts(&mut self, id: &ThreadId, items: &[Item]) {
+        if !self.settings.recover_composer_drafts || self.spare_drafts.contains_key(id) {
+            return;
+        }
+        match self.engine.store().spare_composer_drafts(id) {
+            Ok(saved) if !saved.is_empty() => {
+                let drafts = saved
+                    .into_iter()
+                    .map(|saved| revive_draft(id, saved, items))
+                    .collect();
+                self.spare_drafts.insert(id.clone(), drafts);
+            }
+            Ok(_) => {}
+            Err(_) => log::warn!("couldn't read the local composer draft"),
         }
     }
 
@@ -259,18 +307,30 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-        } else if let std::collections::hash_map::Entry::Vacant(entry) =
-            self.drafts.entry(id.clone())
-        {
-            let saved = draft.clone();
-            entry.insert(draft);
-            self.persist_composer_draft(id, &saved);
-            return;
+        } else {
+            // What an earlier run kept for this chat comes first, so it is not
+            // written over.
+            let items = self.engine.store().list_items(id).unwrap_or_default();
+            self.load_spare_drafts(id, &items);
+            if !self.drafts.contains_key(id) {
+                let kept = self.restore_composer_draft(id, &items);
+                if !kept.is_empty() {
+                    self.drafts.insert(id.clone(), kept);
+                }
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.drafts.entry(id.clone())
+            {
+                let saved = draft.clone();
+                entry.insert(draft);
+                self.persist_composer_draft(id, &saved);
+                return;
+            }
         }
         self.spare_drafts
             .entry(id.clone())
             .or_default()
             .push_back(draft);
+        self.persist_spare_drafts(id);
         cx.notify();
     }
 
@@ -294,6 +354,7 @@ impl Workspace {
             self.spare_drafts.remove(id);
         }
         self.apply_composer_draft(next, true, window, cx);
+        self.persist_spare_drafts(id);
         cx.notify();
     }
 
