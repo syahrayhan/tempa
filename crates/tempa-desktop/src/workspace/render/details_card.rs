@@ -455,7 +455,7 @@ impl Workspace {
                 (branch.name.clone(), label.into(), branch.is_current)
             })
             .collect();
-        let busy = self.git_step_blocked(open);
+        let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
         row("branch-picker", IconName::GitBranch, label, cx)
             .w_full()
@@ -504,7 +504,7 @@ impl Workspace {
         // A chat that hasn't run yet has nothing to push.
         let step =
             next_git_step(dirty, unpushed, has_pr).filter(|_| dirty || !open.items.is_empty());
-        let busy = self.git_step_blocked(open);
+        let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
         let menu_branch = current.name.clone();
         let act =

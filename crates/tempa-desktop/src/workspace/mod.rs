@@ -59,7 +59,7 @@ use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
-use crate::review_view::{ReviewEvent, ReviewView};
+use crate::review_view::{GitBusy, ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
 use crate::theme;
@@ -527,6 +527,8 @@ pub struct Workspace {
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
     publishing: HashSet<ThreadId>,
+    /// Folders with a git step running, shared with the review views.
+    git_busy: GitBusy,
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
@@ -958,6 +960,11 @@ impl Workspace {
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
+            git_busy: {
+                let busy: GitBusy = cx.new(|_| HashSet::new());
+                cx.observe(&busy, |_, _, cx| cx.notify()).detach();
+                busy
+            },
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),

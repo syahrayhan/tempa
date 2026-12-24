@@ -44,6 +44,9 @@ mod comments;
 mod edit;
 mod find;
 
+/// The folders with a git step running, shared by every place that can start one.
+pub(crate) type GitBusy = Entity<HashSet<PathBuf>>;
+
 /// Registers the review's own shortcuts at application startup.
 pub(crate) fn init(cx: &mut App) {
     find::init(cx);
@@ -218,6 +221,10 @@ pub struct ReviewView {
     git_cancel: Arc<AtomicBool>,
     /// Outcome of the last commit or push: `(is_error, text)`.
     commit_status: Option<(bool, SharedString)>,
+    /// The last push did not go through, so the button offers it again.
+    push_failed: bool,
+    git_busy: GitBusy,
+    git_busy_observer: Subscription,
     /// The unsent comments, shared with the composer.
     comments: PendingComments,
     comments_observer: Subscription,
@@ -275,6 +282,8 @@ impl ReviewView {
         let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
         let filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
+        let git_busy: GitBusy = cx.new(|_| HashSet::new());
+        let git_busy_observer = cx.observe(&git_busy, |_, _, cx| cx.notify());
         let files_focus = cx.focus_handle().tab_stop(true);
         files_focus.focus(window, cx);
         let subscriptions = vec![
@@ -335,6 +344,9 @@ impl ReviewView {
             git_actions: false,
             git_cancel: Arc::default(),
             commit_status: None,
+            push_failed: false,
+            git_busy,
+            git_busy_observer,
             comments,
             comments_observer,
             commenting: None,
@@ -382,6 +394,7 @@ impl ReviewView {
         self.clear_diff(cx);
         self.committing = false;
         self.commit_status = None;
+        self.push_failed = false;
         self.commenting = None;
         self.reset_editor();
         self._git_task = Task::ready(());
@@ -402,7 +415,10 @@ impl ReviewView {
     /// Shows the changes of another repository of the project. Refused while
     /// an edit is unsaved, so nothing typed is lost.
     fn switch_repository(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
-        if worktree == self.worktree || self.unsaved_edit_blocks("switching repositories", cx) {
+        if worktree == self.worktree
+            || self.committing
+            || self.unsaved_edit_blocks("switching repositories", cx)
+        {
             return;
         }
         self.set_worktree(worktree, cx);
@@ -880,6 +896,33 @@ impl ReviewView {
         cx.notify();
     }
 
+    pub(crate) fn set_git_busy(&mut self, busy: GitBusy, cx: &mut Context<Self>) {
+        self.git_busy_observer = cx.observe(&busy, |_, _, cx| cx.notify());
+        self.git_busy = busy;
+        cx.notify();
+    }
+
+    /// Takes this folder for a git step, unless one already runs in it.
+    fn claim_git(&mut self, cx: &mut Context<Self>) -> bool {
+        let worktree = self.worktree.clone();
+        let claimed = self.git_busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(worktree)
+        });
+        if !claimed {
+            self.commit_status = Some((true, "Another git step is running in this folder.".into()));
+            cx.notify();
+        }
+        claimed
+    }
+
+    fn release_git(&mut self, worktree: &Path, cx: &mut Context<Self>) {
+        self.git_busy.update(cx, |busy, cx| {
+            busy.remove(worktree);
+            cx.notify();
+        });
+    }
+
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.committing {
             return;
@@ -891,13 +934,18 @@ impl ReviewView {
             cx.notify();
             return;
         }
+        if !self.claim_git(cx) {
+            return;
+        }
         self.committing = true;
         self.commit_status = None;
+        self.push_failed = false;
         self.git_cancel = Arc::default();
         let cancel = self.git_cancel.clone();
         let worktree = self.worktree.clone();
         // A commit takes what is on disk, so what was just typed has to be there first.
         let saves = (!push).then(|| save_pending(&worktree, cx));
+        let claimed = worktree.clone();
         self._git_task = cx.spawn_in(window, async move |this, cx| {
             let stop = cancel.clone();
             let saved = match saves {
@@ -917,6 +965,8 @@ impl ReviewView {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.committing = false;
+                this.release_git(&claimed, cx);
+                this.push_failed = result.is_err() && (committed || push);
                 if committed {
                     this.commit_message
                         .update(cx, |state, cx| state.set_value("", window, cx));
@@ -997,28 +1047,43 @@ impl ReviewView {
             return;
         }
         let message = self.commit_message.read(cx).value().trim().to_string();
+        if !self.claim_git(cx) {
+            return;
+        }
         self.committing = true;
         self.commit_status = None;
+        self.git_cancel = Arc::default();
+        let cancel = self.git_cancel.clone();
+        let stop = cancel.clone();
         let worktree = self.worktree.clone();
+        let claimed = worktree.clone();
         self._git_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let title = if message.is_empty() {
-                        tempa_git::Repo::discover(&worktree)
-                            .and_then(|repo| repo.current_branch())
-                            .map_err(|error| error.to_string())?
-                            .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?
-                    } else {
-                        message
+                    let open = || {
+                        let title = if message.is_empty() {
+                            tempa_git::Repo::discover(&worktree)
+                                .and_then(|repo| repo.current_branch())
+                                .map_err(|error| error.to_string())?
+                                .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?
+                        } else {
+                            message
+                        };
+                        tempa_git::create_pr(&worktree, &title, "", false)
+                            .map_err(|error| error.to_string())
                     };
-                    tempa_git::create_pr(&worktree, &title, "", false)
-                        .map_err(|error| error.to_string())
+                    tempa_git::cancellable(cancel, open)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.committing = false;
+                this.release_git(&claimed, cx);
                 this.commit_status = Some(match result {
                     Ok(url) => (false, format!("PR created: {}", url.trim()).into()),
+                    Err(_) if stop.load(Ordering::Relaxed) => (
+                        false,
+                        "Cancelled. Check whether the pull request was opened.".into(),
+                    ),
                     Err(error) => (true, error.into()),
                 });
                 cx.notify();
@@ -1029,6 +1094,8 @@ impl ReviewView {
 
     fn render_commit_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
+        let busy =
+            self.committing || self.reverting || self.git_busy.read(cx).contains(&self.worktree);
         h_flex()
             .flex_none()
             .items_center()
@@ -1064,7 +1131,7 @@ impl ReviewView {
                     .small()
                     .label("Commit all")
                     .loading(self.committing)
-                    .disabled(self.committing || self.reverting)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run_git(GitAction::CommitAll, window, cx)
                     })),
@@ -1075,7 +1142,7 @@ impl ReviewView {
                     .small()
                     .label("Commit staged")
                     .tooltip("Commit only the files you staged")
-                    .disabled(self.committing || self.reverting)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run_git(GitAction::CommitStaged, window, cx)
                     })),
@@ -1085,7 +1152,7 @@ impl ReviewView {
                     .outline()
                     .small()
                     .label("Commit & push")
-                    .disabled(self.committing || self.reverting)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run_git(GitAction::CommitAndPush, window, cx)
                     })),
@@ -1094,8 +1161,12 @@ impl ReviewView {
                 Button::new("review-push")
                     .outline()
                     .small()
-                    .label("Push")
-                    .disabled(self.committing || self.reverting)
+                    .label(if self.push_failed {
+                        "Push again"
+                    } else {
+                        "Push"
+                    })
+                    .disabled(busy)
                     .on_click(
                         cx.listener(|this, _, window, cx| {
                             this.run_git(GitAction::Push, window, cx)
@@ -1108,7 +1179,7 @@ impl ReviewView {
                     .small()
                     .label("Create PR")
                     .tooltip("Open a pull request for the pushed branch")
-                    .disabled(self.committing || self.reverting)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
             )
             .when(self.committing, |this| {
@@ -1995,10 +2066,9 @@ impl Render for ReviewView {
             })
             .child(div().flex_1().min_h_0().child(body))
             .when(
-                // A running action stays on screen with its Cancel button.
-                (self.git_actions || self.committing)
-                    && matches!(self.phase, Phase::Ready)
-                    && !self.changes.is_empty(),
+                // A running step keeps its Cancel button on screen and a finished one
+                // its result, even once nothing is left to commit.
+                self.git_actions || self.committing || self.commit_status.is_some(),
                 |this| this.child(self.render_commit_bar(cx)),
             )
     }
@@ -3018,5 +3088,53 @@ index 444..0000000
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_rejected_push_stays_on_screen_after_the_tree_is_clean(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = feature_repo();
+        let remote = tempfile::tempdir().unwrap();
+        git_out(remote.path(), &["init", "-q", "--bare"]);
+        let hook = remote.path().join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = remote.path().to_str().unwrap();
+        git_out(repo.path(), &["remote", "add", "origin", url]);
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review
+                    .commit_message
+                    .update(cx, |input, cx| input.set_value("Change", w, cx));
+                review.run_git(GitAction::CommitAndPush, w, cx);
+                // A second step in the same folder waits its turn.
+                review.committing = false;
+                review.run_git(GitAction::Push, w, cx);
+                let (failed, text) = review.commit_status.clone().unwrap();
+                assert!(failed && text.contains("Another git step"), "{text}");
+                review.committing = true;
+            });
+        })
+        .unwrap();
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+        view.read_with(cx, |review, _| {
+            assert!(review.changes.is_empty(), "the commit is kept");
+            assert!(review.commit_status.as_ref().unwrap().0);
+            assert!(review.push_failed);
+        });
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            assert!(w.try_find("review-push").is_some());
+        })
+        .unwrap();
     }
 }

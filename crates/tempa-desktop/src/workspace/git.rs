@@ -186,9 +186,10 @@ impl Workspace {
 
     /// Whether the open chat can start a git step: nothing may be writing to
     /// its folder, and one step runs at a time.
-    pub(super) fn git_step_blocked(&self, open: &OpenThread) -> bool {
+    pub(super) fn git_step_blocked(&self, open: &OpenThread, cx: &App) -> bool {
         self.preparing_open()
             || self.publishing.contains(&open.thread.id)
+            || self.git_busy.read(cx).contains(&open.workdir)
             || self.projects.iter().any(|entry| {
                 entry.project.id == open.project.id
                     && entry.threads.iter().any(|thread| {
@@ -211,7 +212,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
-        if self.git_step_blocked(open) {
+        if self.git_step_blocked(open, cx) {
             return;
         }
         let engine = self.engine.clone();
@@ -220,9 +221,12 @@ impl Workspace {
         let open_workdir = open.workdir.clone();
         let revision = self.revision;
         self.publishing.insert(thread_id.clone());
+        self.git_busy
+            .update(cx, |busy, _| busy.insert(open_workdir.clone()));
         self.notice = Some("Publishing the branch…".into());
         cx.notify();
         let saves = commit.then(|| save_pending(&open_workdir, cx));
+        let claimed = open_workdir;
         cx.spawn(async move |this, cx| {
             let id = thread_id.clone();
             let saved = match saves {
@@ -241,6 +245,10 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 this.publishing.remove(&thread_id);
+                this.git_busy.update(cx, |busy, cx| {
+                    busy.remove(&claimed);
+                    cx.notify();
+                });
                 match result {
                     Ok(Some(url)) => {
                         this.notice = Some(format!("Pull request created: {url}").into());

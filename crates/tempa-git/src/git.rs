@@ -50,6 +50,15 @@ pub fn cancellable<T>(cancel: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Runs `run` with cancelling off: for the steps that find out or undo what a stopped
+/// command did.
+pub(crate) fn uncancellable<T>(run: impl FnOnce() -> T) -> T {
+    let outer = CANCEL.replace(None);
+    let out = run();
+    CANCEL.set(outer);
+    out
+}
+
 fn cancelled() -> bool {
     CANCEL.with_borrow(|flag| {
         flag.as_ref()
@@ -342,6 +351,9 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// user's real index.
 pub(crate) struct TempIndex {
     path: PathBuf,
+    real: PathBuf,
+    /// When the real index was copied, to put the copy back with the same time.
+    real_modified: Option<SystemTime>,
 }
 
 impl TempIndex {
@@ -363,11 +375,36 @@ impl TempIndex {
         );
         let path = real.with_file_name(name);
         // Create the guard first so that a failed copy still cleans up after itself.
-        let idx = Self { path };
-        if seed && real.is_file() {
-            fs::copy(&real, &idx.path)?;
+        let real_modified = fs::metadata(&real).and_then(|m| m.modified()).ok();
+        let idx = Self {
+            path,
+            real,
+            real_modified,
+        };
+        if seed && idx.real.is_file() {
+            fs::copy(&idx.real, &idx.path)?;
         }
         Ok(idx)
+    }
+
+    /// Puts the real index back as it was when this seeded copy was taken.
+    pub fn restore(&self) -> Result<()> {
+        if !self.path.is_file() {
+            // There was no index yet.
+            if self.real.is_file() {
+                fs::remove_file(&self.real)?;
+            }
+            return Ok(());
+        }
+        fs::copy(&self.path, &self.real)?;
+        // git rechecks files no older than the index, so keep its old time.
+        if let Some(modified) = self.real_modified {
+            fs::File::options()
+                .write(true)
+                .open(&self.real)?
+                .set_modified(modified)?;
+        }
+        Ok(())
     }
 
     /// A git invocation that uses this index.

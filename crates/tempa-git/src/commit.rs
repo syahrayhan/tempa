@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path};
 
-use crate::git::{Git, NETWORK_TIMEOUT, absolute, head_sha};
+use crate::git::{Git, NETWORK_TIMEOUT, TempIndex, absolute, head_sha, uncancellable};
 use crate::{Error, Result};
 
 /// Stages everything (`git add -A`) and commits it, returning the new commit's SHA.
@@ -19,17 +19,38 @@ pub fn commit_all(worktree: &Path, message: &str) -> Result<String> {
         return Err(Error::InvalidInput("empty commit message".to_string()));
     }
     let dir = absolute(worktree)?;
-    Git::new(&dir, ["add", "-A"]).run()?;
-    let staged = Git::new(&dir, ["diff", "--cached", "--quiet"])
+    let before = TempIndex::new(&dir, true)?;
+    let committed = Git::new(&dir, ["add", "-A"])
+        .run()
+        .and_then(|_| commit_index(&dir, message));
+    // No commit was made, so what `add` staged goes back too.
+    if committed.is_err()
+        && let Err(error) = before.restore()
+    {
+        log::warn!("couldn't restore the index after a failed commit: {error}");
+    }
+    committed
+}
+
+/// Commits what is staged. A cancel can arrive after git wrote the commit, so `HEAD`
+/// says what happened.
+fn commit_index(dir: &Path, message: &str) -> Result<String> {
+    let staged = Git::new(dir, ["diff", "--cached", "--quiet"])
         .allow_exit(1)
         .run()?;
     if staged.code == 0 {
         return Err(Error::NothingToCommit);
     }
-    Git::new(&dir, ["commit", "--quiet", "-m"])
+    let before = head_sha(dir)?;
+    let run = Git::new(dir, ["commit", "--quiet", "-m"])
         .arg(message)
-        .run()?;
-    head_sha(&dir)?.ok_or_else(|| Error::Parse("HEAD is missing after commit".to_string()))
+        .run();
+    let after = uncancellable(|| head_sha(dir))?;
+    match (run, after) {
+        (_, Some(sha)) if Some(&sha) != before.as_ref() => Ok(sha),
+        (Err(error), _) => Err(error),
+        (Ok(_), _) => Err(Error::Parse("HEAD is missing after commit".to_string())),
+    }
 }
 
 fn check_path(path: &str) -> Result<()> {
@@ -133,17 +154,7 @@ pub fn commit_staged(dir: &Path, message: &str) -> Result<String> {
     if message.trim().is_empty() {
         return Err(Error::InvalidInput("empty commit message".to_string()));
     }
-    let dir = absolute(dir)?;
-    let staged = Git::new(&dir, ["diff", "--cached", "--quiet"])
-        .allow_exit(1)
-        .run()?;
-    if staged.code == 0 {
-        return Err(Error::NothingToCommit);
-    }
-    Git::new(&dir, ["commit", "--quiet", "-m"])
-        .arg(message)
-        .run()?;
-    head_sha(&dir)?.ok_or_else(|| Error::Parse("HEAD is missing after commit".to_string()))
+    commit_index(&absolute(dir)?, message)
 }
 
 /// Pushes the current branch without forcing and returns git's porcelain summary.
@@ -252,4 +263,78 @@ pub fn fetch_origin(dir: &Path) -> Result<()> {
         .timeout(NETWORK_TIMEOUT)
         .run()?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A repository with `staged.txt` in the index, `loose.txt` not, and a `hook` that
+    /// hangs after leaving a marker.
+    fn repo(hook: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q", "-b", "feature"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@e"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.hooksPath", "hooks"],
+            &["commit", "-q", "--allow-empty", "-m", "initial"],
+        ] {
+            Git::new(dir.path(), args).run().unwrap();
+        }
+        std::fs::create_dir(dir.path().join("hooks")).unwrap();
+        let script = dir.path().join("hooks").join(hook);
+        std::fs::write(&script, "#!/bin/sh\ntouch .git/hook-ran\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("staged.txt"), "a").unwrap();
+        std::fs::write(dir.path().join("loose.txt"), "b").unwrap();
+        stage_file(dir.path(), "staged.txt").unwrap();
+        dir
+    }
+
+    /// Commits everything and cancels once the hook runs.
+    fn commit_and_cancel(dir: &Path) -> Result<String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let marker = dir.join(".git/hook-ran");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..1000 {
+                    if marker.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::Relaxed);
+            });
+            crate::cancellable(cancel.clone(), || commit_all(dir, "change"))
+        })
+    }
+
+    fn staged(dir: &Path) -> String {
+        Git::new(dir, ["diff", "--cached", "--name-only"])
+            .run()
+            .unwrap()
+            .text()
+    }
+
+    #[test]
+    fn a_cancelled_commit_leaves_the_index_as_it_was() {
+        let dir = repo("pre-commit");
+        let head = head_sha(dir.path()).unwrap();
+        assert!(commit_and_cancel(dir.path()).is_err());
+        assert_eq!(head_sha(dir.path()).unwrap(), head);
+        assert_eq!(staged(dir.path()), "staged.txt");
+    }
+
+    #[test]
+    fn a_commit_that_finished_is_not_reported_as_cancelled() {
+        let dir = repo("post-commit");
+        let sha = commit_and_cancel(dir.path()).unwrap();
+        assert_eq!(head_sha(dir.path()).unwrap(), Some(sha));
+        assert_eq!(staged(dir.path()), "");
+    }
 }
