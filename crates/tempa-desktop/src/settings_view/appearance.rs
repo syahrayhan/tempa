@@ -942,14 +942,22 @@ impl SettingsView {
         .detach();
     }
 
+    /// Saves `name` as the background. A failed save shows the saved one again, so
+    /// a later save can't name an image that is gone.
+    fn save_background(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.settings.background_image = name;
+        if !self.try_save_settings(cx) {
+            self.settings.background_image = self.saved_settings.background_image.clone();
+        }
+    }
+
     /// Copies `pick` in and shows it, or removes the background for `None`.
     fn change_background(&mut self, pick: Option<PathBuf>, cx: &mut Context<Self>) {
         self.appearance.background_change += 1;
         let change = self.appearance.background_change;
         // A removal shows at once; its images go after any copy still running.
         if pick.is_none() {
-            self.settings.background_image = None;
-            self.try_save_settings(cx);
+            self.save_background(None, cx);
         }
         let previous = std::mem::replace(&mut self.appearance.background_task, Task::ready(()));
         let engine = self.engine.clone();
@@ -968,10 +976,7 @@ impl SettingsView {
                     .await;
                 let _ = this.update(cx, |this, cx| match stored {
                     _ if !latest(this) => {}
-                    Ok(name) => {
-                        this.settings.background_image = Some(name);
-                        this.try_save_settings(cx);
-                    }
+                    Ok(name) => this.save_background(Some(name), cx),
                     Err(error) => {
                         this.notice = Some(error.to_string().into());
                         cx.notify();
@@ -1650,6 +1655,35 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(engine.settings().unwrap().background_image, None);
         assert_eq!(stored(), 0);
+
+        // A pick or removal that can't be saved leaves the saved image in place, also
+        // after a later save.
+        pick(cx, Some(&first));
+        cx.run_until_parked();
+        let kept = engine.settings().unwrap().background_image;
+        let database = rusqlite::Connection::open(data.path().join("tempa.db")).unwrap();
+        for change in [Some(&second), None] {
+            database
+                .execute_batch(
+                    "CREATE TRIGGER full BEFORE UPDATE ON kv BEGIN SELECT RAISE(FAIL, 'full'); END;
+                     CREATE TRIGGER new BEFORE INSERT ON kv BEGIN SELECT RAISE(FAIL, 'full'); END;",
+                )
+                .unwrap();
+            pick(cx, change);
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| assert!(view.notice.is_some()));
+            database
+                .execute_batch("DROP TRIGGER full; DROP TRIGGER new;")
+                .unwrap();
+            view.update(cx, |view, cx| view.set(cx, |s| s.chat_width += 1));
+            assert_eq!(engine.settings().unwrap().background_image, kept);
+            assert!(
+                engine
+                    .background_image_path(kept.as_ref().unwrap())
+                    .exists()
+            );
+            assert_eq!(stored(), 1);
+        }
     }
 
     #[gpui_kit::test]

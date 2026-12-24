@@ -451,7 +451,11 @@ pub fn migrate_custom_colors(
     // These colours were chosen on the theme an older version showed. One with a
     // single mode was just moved to that mode, which need not be the one shown now.
     let base = match (&settings.theme_light, &settings.theme_dark) {
-        (Some(moved), None) | (None, Some(moved)) => moved.clone(),
+        (Some(moved), None) | (None, Some(moved))
+            if theme_modes(moved, &custom) != (true, true) =>
+        {
+            moved.clone()
+        }
         _ => theme_for(settings, &custom, settings.dark_mode).to_owned(),
     };
     let (light, dark) = theme_modes(&base, &custom);

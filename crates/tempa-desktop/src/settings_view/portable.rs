@@ -273,6 +273,8 @@ impl PortablePreset {
 struct Preview {
     target: PortablePreset,
     before: PortablePreset,
+    /// Whether the mode followed the system, which a preset does not say.
+    followed_system: bool,
     changes: Vec<String>,
 }
 
@@ -316,6 +318,7 @@ impl SettingsView {
             Ok::<_, &'static str>(Preview {
                 target,
                 before,
+                followed_system: latest.follow_system_appearance,
                 changes,
             })
         })();
@@ -348,7 +351,9 @@ impl SettingsView {
                 .settings()
                 .map_err(|_| "Could not read local settings.")?;
             let custom = self.engine.custom_themes().unwrap_or_default();
-            if PortablePreset::from_settings(&latest, &custom, cx) != preview.before {
+            if PortablePreset::from_settings(&latest, &custom, cx) != preview.before
+                || latest.follow_system_appearance != preview.followed_system
+            {
                 return Err(
                     "Settings changed since the preview. Paste the preset again to review changes.",
                 );
@@ -542,6 +547,7 @@ mod tests {
         engine.save_settings(&before).unwrap();
         cx.update(gpui_kit::init);
         let mut opened = None;
+        let mut preset = String::new();
         let handle = cx.open_window(gpui_kit::size(px(950.), px(750.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
@@ -559,9 +565,8 @@ mod tests {
                 ("view.files".to_owned(), Some("mod-shift-b".to_owned())),
                 ("view.browser".to_owned(), Some("mod-shift-j".to_owned())),
             ]);
-            input.update(app, |input, cx| {
-                input.set_value(serde_json::to_string(&target).unwrap(), window, cx)
-            });
+            preset = serde_json::to_string(&target).unwrap();
+            input.update(app, |input, cx| input.set_value(preset.clone(), window, cx));
             Root::new(view, window, app)
         });
         let view = opened.unwrap();
@@ -593,6 +598,20 @@ mod tests {
             );
             assert_eq!(engine.settings().unwrap(), before);
             assert!(!app.reduce_motion());
+            // Applying ends "System", so a change of it since the preview is refused.
+            let mut fixed = before.clone();
+            fixed.follow_system_appearance = false;
+            engine.save_settings(&fixed).unwrap();
+            window.render_frame(app);
+            window.click("apply-portable-preferences", app);
+            assert_eq!(engine.settings().unwrap(), fixed);
+            engine.save_settings(&before).unwrap();
+            view.update(app, |view, cx| {
+                view.portable
+                    .input
+                    .update(cx, |input, cx| input.set_value(preset, window, cx));
+                view.preview_portable(window, cx);
+            });
             window.render_frame(app);
             window.click("apply-portable-preferences", app);
             assert!(app.reduce_motion());
