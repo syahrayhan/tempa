@@ -379,6 +379,8 @@ pub struct Workspace {
     projects: Vec<ProjectEntry>,
     open: Option<OpenThread>,
     panel: Panel,
+    /// What Settings lies over, to come back to.
+    behind_settings: Panel,
     board_failures: HashMap<ThreadId, (tempa_core::RunId, ItemId)>,
     motion: WorkspaceMotion,
     composer: Entity<TextareaState>,
@@ -670,6 +672,8 @@ mod right_panel;
 mod scratch;
 mod scripts;
 mod scroll;
+#[cfg(test)]
+mod settings_tests;
 mod ship;
 mod shortcuts;
 mod side_chat;
@@ -949,6 +953,7 @@ impl Workspace {
             projects: Vec::new(),
             open: None,
             panel: Panel::Chat,
+            behind_settings: Panel::Chat,
             board_failures: HashMap::new(),
             motion: WorkspaceMotion::default(),
             composer,
@@ -1173,7 +1178,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
-                if self.panel == Panel::Board {
+                if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
             }

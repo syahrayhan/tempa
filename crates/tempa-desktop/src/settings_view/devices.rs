@@ -3,15 +3,12 @@
 
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, input::Input, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Task, Window, div, px,
+    AppContext as _, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Task, Window, div, px,
 };
 use tempa_engine::{Devices, HostReport, ToolVersions};
 
-use super::{
-    Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
-    setting_row,
-};
+use super::{Group, Sections, SettingsView, new_input, read_text, setting_row};
 use crate::motion::Button;
 use gpui_kit::component::input::InputState;
 
@@ -86,7 +83,7 @@ impl SettingsView {
     }
 
     pub(super) fn render_devices_tab(&self, cx: &mut Context<Self>) -> Sections {
-        let look = Look::new(cx);
+        let look = self.look(cx);
         let s = &self.settings;
         let found = self.devices.found.as_ref();
         let hub = found.map_or(tempa_engine::DEVICE_HUB_VERSION, |(_, v)| v.required);
@@ -243,13 +240,10 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let section = |group: Group, rows: Vec<AnyElement>| {
-            (
-                group,
-                section_with_action(&look, group.title(), None, card(&look, rows)),
-            )
-        };
-        vec![section(Group::Devices, rows), section(Group::Wifi, wifi)]
+        vec![
+            self.section(&look, Group::Devices, rows),
+            self.section(&look, Group::Wifi, wifi),
+        ]
     }
 }
 

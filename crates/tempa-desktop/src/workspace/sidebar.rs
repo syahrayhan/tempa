@@ -706,7 +706,7 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let has_open = self.open.is_some();
         let memories = self.memories.len();
-        let tools_active = matches!(self.panel, Panel::Board | Panel::Memory);
+        let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
         h_flex()
             .flex_none()
             .p_2()
@@ -722,8 +722,8 @@ impl Workspace {
             )
             .child(
                 icon_button("open-pull-requests", IconName::GitPullRequest)
-                    .toggled(self.panel == Panel::Prs)
-                    .selected(self.panel == Panel::Prs)
+                    .toggled(self.page() == Panel::Prs)
+                    .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
                     .accessibility_label("Pull requests")
                     .tooltip("Pull requests")

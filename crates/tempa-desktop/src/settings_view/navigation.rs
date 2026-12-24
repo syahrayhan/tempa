@@ -4,60 +4,84 @@ use tempa_engine::AppSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
-    Composer,
-    Agents,
     System,
+    Sidebar,
+    Confirmations,
+    Terminal,
     Theme,
     Motion,
     Type,
     Background,
     Portable,
+    Composer,
+    FollowUps,
+    Diffs,
+    PullRequests,
+    Keybindings,
     Providers,
+    UsageAccess,
     Custom,
     Registry,
     Overrides,
     Environment,
     Login,
+    OwnTools,
+    Mcp,
     Threads,
-    Sidebar,
+    Rules,
+    UsageLimits,
+    Settle,
+    Titles,
     Browser,
     Devices,
     Wifi,
-    Keybindings,
-    Git,
-    Titles,
-    Rules,
-    Mcp,
     Workflows,
+    Git,
     Trackers,
-    About,
-    Diagnostics,
+    NewWorktrees,
+    Cleanup,
+    Activity,
     Storage,
+    Diagnostics,
+    About,
+}
+
+/// Where a search result leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    pub(super) group: Group,
+    /// The row's title, or the section's.
+    pub(super) title: &'static str,
 }
 
 impl Group {
-    /// Category, section title and alternative terms a person might search for.
+    /// Page, section title and alternative terms a person might search for.
     fn info(self) -> (SettingsTab, &'static str, &'static str) {
         match self {
-            Self::Composer => (
-                SettingsTab::General,
-                "Composer & Chat",
-                "send keyboard shortcut enter message response streaming paragraphs slash command menu queue follow-ups unsent draft recovery restart local restore",
-            ),
-            Self::Agents => (
-                SettingsTab::General,
-                "Agent Defaults",
-                "runtime interaction plan edit check turns continue usage limit resume interrupted share history manage chats",
-            ),
             Self::System => (
                 SettingsTab::General,
-                "Notifications & System",
-                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut terminal shell",
+                "Notifications",
+                "desktop notification alert completed approval failed background focus sound",
+            ),
+            Self::Sidebar => (
+                SettingsTab::General,
+                "Sidebar",
+                "density compact comfortable project order recent sort working section group folder",
+            ),
+            Self::Confirmations => (
+                SettingsTab::General,
+                "Confirmations",
+                "confirm archive delete quit shortcut ask",
+            ),
+            Self::Terminal => (
+                SettingsTab::General,
+                "Terminal",
+                "terminal shell zsh bash fish",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
-                "Theme",
-                "light dark system mode theme preset palette custom colour colors accent create import export vs code",
+                "Themes",
+                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -66,8 +90,8 @@ impl Group {
             ),
             Self::Type => (
                 SettingsTab::Appearance,
-                "Typography & Layout",
-                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels diff split unified diff colors colorblind whitespace collapsed expanded file state",
+                "Typography",
+                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels",
             ),
             Self::Background => (
                 SettingsTab::Appearance,
@@ -79,10 +103,40 @@ impl Group {
                 "Portable preferences",
                 "preset settings import export themes appearance shortcut keybindings transfer json backup restore",
             ),
+            Self::Composer => (
+                SettingsTab::Chat,
+                "Composer",
+                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore",
+            ),
+            Self::FollowUps => (
+                SettingsTab::Chat,
+                "Follow-ups",
+                "queue follow-ups steer busy",
+            ),
+            Self::Diffs => (
+                SettingsTab::Diffs,
+                "Diffs",
+                "diff split unified colors colorblind whitespace collapsed expanded file state git actions changes panel",
+            ),
+            Self::PullRequests => (
+                SettingsTab::Diffs,
+                "Pull requests",
+                "browser PR MR merge request",
+            ),
+            Self::Keybindings => (
+                SettingsTab::Keybindings,
+                "Workspace Keybindings",
+                "keybindings keyboard shortcut hotkey mapping rebind command palette new chat terminal reset unassign",
+            ),
             Self::Providers => (
                 SettingsTab::Providers,
                 "Agents & Accounts",
-                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+                "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+            ),
+            Self::UsageAccess => (
+                SettingsTab::Providers,
+                "Usage access",
+                "usage page cost tokens history read allow refuse retention keep days",
             ),
             Self::Custom => (
                 SettingsTab::Providers,
@@ -102,62 +156,47 @@ impl Group {
             Self::Environment => (
                 SettingsTab::Providers,
                 "Environment & models",
-                "environment variables API keys endpoint secret sensitive router custom model id per agent",
+                "environment variables API keys endpoint secret sensitive router custom model id per agent auto-compact window hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
                 "CLI Sign-in Shortcuts",
                 "github gitlab gh glab auth login sign in",
             ),
-            Self::Threads => (
-                SettingsTab::Workspace,
-                "Threads & Worktrees",
-                "new thread isolation project root git branch remote archive merge delete confirm",
-            ),
-            Self::Sidebar => (
-                SettingsTab::Workspace,
-                "Sidebar",
-                "density compact comfortable project order recent sort working section group folder settle",
-            ),
-            Self::Keybindings => (
-                SettingsTab::Keybindings,
-                "Workspace Keybindings",
-                "keybindings keyboard shortcut hotkey mapping rebind command palette new chat terminal reset unassign",
-            ),
-            Self::Git => (
-                SettingsTab::Workspace,
-                "Git & Pull Requests",
-                "auto fetch background interval browser PR MR CLI git gh glab",
-            ),
-            Self::Titles => (
-                SettingsTab::Workspace,
-                "Custom Thread Title Prompt",
-                "generated chat thread title instructions",
-            ),
-            Self::Rules => (
-                SettingsTab::Workspace,
-                "Permission Rules",
-                "allow deny execute edit delete command pattern",
+            Self::OwnTools => (
+                SettingsTab::Tools,
+                "Tempa tools",
+                "share history search manage chats threads agents start message",
             ),
             Self::Mcp => (
-                SettingsTab::Integrations,
+                SettingsTab::Tools,
                 "MCP Servers",
                 "model context protocol tools command arguments env environment variables",
             ),
-            Self::Workflows => (
-                SettingsTab::Integrations,
-                "Workflows",
-                "slash command trigger schedule automation prompt run",
+            Self::Threads => (
+                SettingsTab::Threads,
+                "New threads",
+                "isolation worktree project root runtime permission mode interaction plan edit response streaming paragraphs check turns",
             ),
-            Self::Trackers => (
-                SettingsTab::Integrations,
-                "Issue Trackers",
-                "linear workspace jira site link",
+            Self::Rules => (
+                SettingsTab::Threads,
+                "Permission Rules",
+                "allow deny execute edit delete command pattern",
             ),
-            Self::About => (
-                SettingsTab::About,
-                "App Information",
-                "tempa version setup wizard onboarding system",
+            Self::UsageLimits => (
+                SettingsTab::Threads,
+                "Usage limits",
+                "continue resume rate limit reset",
+            ),
+            Self::Settle => (
+                SettingsTab::Threads,
+                "Auto-settle",
+                "settle inactive days archive merge pull request",
+            ),
+            Self::Titles => (
+                SettingsTab::Threads,
+                "Thread title instructions",
+                "generated chat thread title prompt custom",
             ),
             Self::Browser => (
                 SettingsTab::Browser,
@@ -174,16 +213,167 @@ impl Group {
                 "Android over Wi-Fi",
                 "adb pair connect wireless debugging phone",
             ),
+            Self::Workflows => (
+                SettingsTab::ScheduledTasks,
+                "Workflows",
+                "slash command trigger schedule automation prompt run",
+            ),
+            Self::Git => (
+                SettingsTab::SourceControl,
+                "Command line tools",
+                "CLI git gh glab github gitlab installed missing",
+            ),
+            Self::Trackers => (
+                SettingsTab::SourceControl,
+                "Issue Trackers",
+                "linear workspace jira site link",
+            ),
+            Self::NewWorktrees => (
+                SettingsTab::Worktrees,
+                "New worktrees",
+                "git branch remote origin start",
+            ),
+            Self::Cleanup => (
+                SettingsTab::Worktrees,
+                "Cleanup",
+                "prune clean unused git worktrees remove",
+            ),
+            Self::Activity => (
+                SettingsTab::Maintenance,
+                "Background activity",
+                "auto fetch interval power profile battery performance interrupted continue restart",
+            ),
+            Self::Storage => (
+                SettingsTab::Maintenance,
+                "Storage",
+                "database data directory disk usage delete clear screenshots",
+            ),
             Self::Diagnostics => (
-                SettingsTab::About,
+                SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
-            Self::Storage => (
+            Self::About => (
                 SettingsTab::About,
-                "Storage & Maintenance",
-                "database data directory disk usage prune clean unused git worktrees delete clear screenshots",
+                "App Information",
+                "tempa version copy build info open setup wizard onboarding system",
             ),
+        }
+    }
+
+    /// The titles of its rows, each a search result of its own.
+    fn rows(self) -> &'static [&'static str] {
+        match self {
+            Self::System => &[
+                "Desktop notifications",
+                "Completed",
+                "Approval needed",
+                "Failed",
+                "Only when Tempa is in the background",
+                "Notification sound",
+            ],
+            Self::Sidebar => &[
+                "Group threads by project",
+                "Project order",
+                "Working section",
+                "Sidebar density",
+            ],
+            Self::Confirmations => &[
+                "Archive confirmation",
+                "Delete confirmation",
+                "Quit shortcut",
+            ],
+            Self::Terminal => &["Terminal shell"],
+            Self::Motion => &["Reduced motion"],
+            Self::Type => &[
+                "Interface font",
+                "Word wrap",
+                "Separate fonts",
+                "Interface font size (px)",
+                "Monospace font size (px)",
+                "Chat column width (px)",
+            ],
+            Self::Background => &["Background image"],
+            Self::Composer => &["Send shortcut", "Show / menu", "Recover unsent drafts"],
+            Self::FollowUps => &["Queue follow-ups"],
+            Self::Diffs => &[
+                "Diff colors",
+                "Hide whitespace changes",
+                "Default diff file state",
+                "Diff layout",
+                "Open the changes panel proactively",
+                "Git actions",
+            ],
+            Self::PullRequests => &["Open new pull requests in the browser"],
+            Self::OwnTools => &[
+                "Share chat history with agents",
+                "Let agents start and message chats",
+            ],
+            Self::Threads => &[
+                "New threads",
+                "Permissions",
+                "Interaction mode",
+                "Response streaming",
+                "Check after each turn",
+            ],
+            Self::UsageLimits => &["Resume after usage limits"],
+            Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
+            Self::Browser => &[
+                "Open links in",
+                "Default browser viewport",
+                "Default browser zoom",
+                "Default browser appearance",
+                "Search engine",
+            ],
+            Self::UsageAccess => &[
+                "Claude Code",
+                "Codex",
+                "OpenCode",
+                "Antigravity",
+                "Usage history",
+            ],
+            Self::Devices => &[
+                "Use devices",
+                "Agents can use devices",
+                "Device hub",
+                "iOS",
+                "Android",
+            ],
+            Self::Wifi => &["Pair", "Connect"],
+            Self::NewWorktrees => &["Start from remote"],
+            Self::Cleanup => &["Unused worktrees"],
+            Self::Activity => &[
+                "Continue threads after restarts",
+                "Power profile",
+                "Git fetch interval",
+            ],
+            Self::Storage => &["Device screenshots"],
+            Self::Diagnostics => &["Collect local operation diagnostics"],
+            _ => &[],
+        }
+    }
+
+    /// More words a row is found by: what it was called before, and the rows
+    /// that only show after a choice in it.
+    fn row_words(row: &str) -> &'static str {
+        match row {
+            "Approval needed" => "needs approval",
+            "Completed" => "task completed",
+            "Failed" => "task failed",
+            "Group threads by project" => "group chats by project",
+            "Separate fonts" => "prompt font code font terminal font",
+            "Show / menu" => "show slash command menu",
+            "Default browser appearance" => "color scheme light dark",
+            "Search engine" => "custom search url",
+            "New threads" => "where new threads work git worktree project root",
+            "Permissions" => "runtime mode",
+            "Resume after usage limits" => "continue after usage limit",
+            "Continue threads after restarts" => "continue interrupted turns",
+            "Auto-settle inactive threads" => "settle quiet chats",
+            "Archive merged threads" => "archive chats when a pull request merges",
+            "Git fetch interval" => "auto-fetch interval",
+            "Start from remote" => "start worktrees from remote",
+            _ => "",
         }
     }
 
@@ -193,110 +383,128 @@ impl Group {
     pub(super) fn tab(self) -> SettingsTab {
         self.info().0
     }
+    /// In the order the pages show them.
     const ALL: &[Self] = &[
-        Self::Composer,
-        Self::Agents,
         Self::System,
+        Self::Sidebar,
+        Self::Confirmations,
+        Self::Terminal,
         Self::Theme,
         Self::Motion,
         Self::Type,
         Self::Background,
         Self::Portable,
+        Self::Composer,
+        Self::FollowUps,
+        Self::Diffs,
+        Self::PullRequests,
+        Self::Keybindings,
         Self::Providers,
+        Self::UsageAccess,
         Self::Custom,
         Self::Registry,
         Self::Overrides,
         Self::Environment,
         Self::Login,
+        Self::OwnTools,
+        Self::Mcp,
         Self::Threads,
-        Self::Sidebar,
+        Self::Rules,
+        Self::UsageLimits,
+        Self::Settle,
+        Self::Titles,
         Self::Browser,
         Self::Devices,
         Self::Wifi,
-        Self::Keybindings,
-        Self::Git,
-        Self::Titles,
-        Self::Rules,
-        Self::Mcp,
         Self::Workflows,
+        Self::Git,
         Self::Trackers,
-        Self::About,
-        Self::Diagnostics,
+        Self::NewWorktrees,
+        Self::Cleanup,
+        Self::Activity,
         Self::Storage,
+        Self::Diagnostics,
+        Self::About,
     ];
 
-    /// Only compare ordinary interface preferences, never values such as
-    /// providers, login state, commands, permissions, or project data.
-    fn changed_labels(self, current: &AppSettings, default: &AppSettings) -> Vec<&'static str> {
+    /// Puts the interface preferences of this section back to their defaults
+    /// and names the ones that were not. Never touches providers, sign-ins,
+    /// commands, permissions or project data.
+    fn restore(self, current: &mut AppSettings, default: &AppSettings) -> Vec<&'static str> {
         let mut labels = Vec::new();
-        macro_rules! compare {
+        macro_rules! restore {
             ($($field:ident => $label:literal),* $(,)?) => {{
-                $(if current.$field != default.$field { labels.push($label); })*
+                $(if current.$field != default.$field {
+                    current.$field = default.$field.clone();
+                    labels.push($label);
+                })*
             }};
         }
         match self {
-            Self::Composer => compare! {
-                send_shortcut => "Send shortcut",
-                streaming_mode => "Streaming display",
-                show_slash_menu => "Slash command menu",
-            },
-            Self::System => compare! {
+            Self::System => restore! {
                 desktop_notifications => "Desktop notifications",
-                notify_on_completed => "Task completed",
-                notify_on_approval => "Needs approval",
-                notify_on_failed => "Task failed",
-                notify_only_in_background => "Only in background",
+                notify_on_completed => "Completed",
+                notify_on_approval => "Approval needed",
+                notify_on_failed => "Failed",
+                notify_only_in_background => "Only when Tempa is in the background",
                 notification_sound => "Notification sound",
-                power_profile => "Power profile",
-                quit_shortcut => "Quit shortcut",
-                terminal_shell => "Terminal shell",
             },
-            Self::Theme => {
-                compare! {
-                    dark_mode => "Light or dark mode",
-                    follow_system_appearance => "Follow the system appearance",
-                    theme_preset => "Theme preset",
-                    theme_light => "Light theme",
-                    theme_dark => "Dark theme",
-                }
-            }
-            Self::Motion => compare! { always_reduce_motion => "Reduced motion" },
-            Self::Type => compare! {
-                font_size => "Interface font size",
-                mono_font_size => "Monospace font size",
-                chat_width => "Chat width",
-                default_diff_layout => "Default diff layout",
-                diff_colors => "Diff colors",
-                diff_ignore_whitespace => "Hide whitespace changes",
-                diff_files_collapsed => "Default diff file state",
-                show_git_actions => "Git actions",
-                open_changes_proactively => "Open the changes panel proactively",
+            Self::Sidebar => restore! {
+                project_folders => "Group threads by project",
+                project_order => "Project order",
+                working_section => "Working section",
+                sidebar_density => "Sidebar density",
+            },
+            Self::Confirmations => restore! {
+                confirm_archive => "Archive confirmation",
+                confirm_delete => "Delete confirmation",
+                quit_shortcut => "Quit shortcut",
+            },
+            Self::Terminal => restore! { terminal_shell => "Terminal shell" },
+            Self::Theme => restore! {
+                follow_system_appearance => "Follow the system appearance",
+                theme_preset => "Theme preset",
+                theme_light => "Light theme",
+                theme_dark => "Dark theme",
+            },
+            Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
+            Self::Type => restore! {
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",
                 code_font => "Code font",
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
                 word_wrap => "Word wrap",
+                font_size => "Interface font size",
+                mono_font_size => "Monospace font size",
+                chat_width => "Chat width",
             },
-            Self::Background => compare! { background_image => "Background image" },
-            Self::Sidebar => compare! {
-                sidebar_density => "Sidebar density",
-                project_order => "Project sort order",
-                working_section => "Working section",
-                project_folders => "Group chats by project",
-                auto_settle_days => "Settle quiet chats",
+            Self::Composer => restore! {
+                send_shortcut => "Send shortcut",
+                show_slash_menu => "Show / menu",
             },
-            Self::Browser => compare! {
+            Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::Diffs => restore! {
+                diff_colors => "Diff colors",
+                diff_ignore_whitespace => "Hide whitespace changes",
+                diff_files_collapsed => "Default diff file state",
+                default_diff_layout => "Diff layout",
+                open_changes_proactively => "Open the changes panel proactively",
+                show_git_actions => "Git actions",
+            },
+            Self::PullRequests => restore! {
+                open_pr_in_browser => "Open new pull requests in the browser",
+            },
+            Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
+            Self::Browser => restore! {
                 browser_link_target => "Open links in",
                 browser_viewport => "Default browser viewport",
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
             },
-            Self::Devices => compare! {
-                use_devices => "Use devices",
-                agent_device_access => "Agents can use devices",
-            },
+            Self::Activity => restore! { power_profile => "Power profile" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
@@ -304,62 +512,58 @@ impl Group {
                         (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
                     })
                 }));
+                if !labels.is_empty() {
+                    current.keybindings.clone_from(&default.keybindings);
+                }
             }
             _ => {}
         }
         labels
     }
 
-    pub(super) fn search_results(
-        query: &str,
-        changed_only: bool,
-        settings: &AppSettings,
-    ) -> Vec<(Self, Vec<&'static str>)> {
-        if !changed_only {
-            return Self::search(query)
-                .into_iter()
-                .map(|group| (group, Vec::new()))
-                .collect();
-        }
+    /// Restores the interface preferences; names what changed.
+    pub(super) fn restore_all(settings: &mut AppSettings) -> Vec<&'static str> {
         let default = AppSettings::default();
-        let query = query.trim().to_lowercase();
         Self::ALL
             .iter()
-            .copied()
-            .filter_map(|group| {
-                let labels = group.changed_labels(settings, &default);
-                if labels.is_empty() {
-                    return None;
-                }
-                let haystack = format!(
-                    "{} {} {}",
-                    group.tab().label(),
-                    group.title(),
-                    labels.join(" ")
-                )
-                .to_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|term| haystack.contains(term))
-                    .then_some((group, labels))
-            })
+            .flat_map(|group| group.restore(settings, &default))
             .collect()
     }
 
-    pub(super) fn search(query: &str) -> Vec<Self> {
+    /// Settings and sections whose words match every term, titles first.
+    pub(super) fn search(query: &str) -> Vec<Found> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return Vec::new();
         }
-        Self::ALL
-            .iter()
-            .copied()
-            .filter(|group| {
-                let (tab, title, terms) = group.info();
-                let haystack = format!("{} {title} {terms}", tab.label()).to_lowercase();
-                query.split_whitespace().all(|term| haystack.contains(term))
-            })
-            .collect()
+        let has = |text: &str| query.split_whitespace().all(|term| text.contains(term));
+        let mut found: Vec<(u8, Found)> = Vec::new();
+        for &group in Self::ALL {
+            let (tab, title, terms) = group.info();
+            let page = tab.label().to_lowercase();
+            // The other words of a section lead to the section, not to each row.
+            let words = format!("{page} {} {}", title.to_lowercase(), terms.to_lowercase());
+            let rows = group
+                .rows()
+                .iter()
+                .map(|&row| (row, Self::row_words(row).to_owned()));
+            for (title, words) in std::iter::once((title, words)).chain(rows) {
+                let name = title.to_lowercase();
+                let rank = if name.starts_with(&query) {
+                    0
+                } else if has(&name) {
+                    1
+                } else if has(&format!("{page} {name} {words}")) {
+                    2
+                } else {
+                    continue;
+                };
+                found.push((rank, Found { group, title }));
+            }
+        }
+        found.sort_by_key(|(rank, _)| *rank);
+        found.dedup_by_key(|(_, found)| *found);
+        found.into_iter().map(|(_, found)| found).collect()
     }
 }
 
@@ -367,36 +571,57 @@ impl Group {
 mod tests {
     use super::*;
 
+    fn titles(query: &str) -> Vec<&'static str> {
+        Group::search(query).iter().map(|f| f.title).collect()
+    }
+
     #[test]
-    fn search_spans_categories_and_matches_all_terms() {
-        assert_eq!(Group::search("  PERMISSION   deny "), [Group::Rules]);
-        assert_eq!(Group::search("mono width"), [Group::Type]);
-        assert_eq!(Group::search("reduce motion"), [Group::Motion]);
+    fn search_finds_rows_first_and_sections_by_their_other_words() {
+        assert_eq!(titles("  PERMISSION   deny "), ["Permission Rules"]);
+        assert_eq!(
+            titles("interface font"),
+            ["Interface font", "Interface font size (px)", "Typography"]
+        );
+        assert_eq!(titles("reduce motion"), ["Reduced motion", "Accessibility"]);
         for query in [
             "ChatGPT",
             "chat gpt",
             "Codex account",
             "OpenAI login",
-            "account usage",
             "quota",
         ] {
-            assert_eq!(Group::search(query), [Group::Providers]);
+            assert_eq!(titles(query), ["Agents & Accounts"]);
         }
-        assert_eq!(Group::search("copy diagnostics"), [Group::Diagnostics]);
-        assert!(Group::search("workflow gitlab").is_empty());
-        assert!(Group::search("  ").is_empty());
+        assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
+        for (query, first) in [
+            ("Custom search URL", "Search engine"),
+            ("Terminal font", "Separate fonts"),
+            ("color scheme", "Themes"),
+            (
+                "Continue interrupted turns",
+                "Continue threads after restarts",
+            ),
+            ("Settle quiet chats", "Auto-settle inactive threads"),
+            ("Hidden skills", "Environment & models"),
+            ("Copy build info", "App Information"),
+        ] {
+            assert!(titles(query).contains(&first), "{query}");
+        }
+        assert!(titles("workflow gitlab").is_empty());
+        assert!(titles("  ").is_empty());
     }
 
     #[test]
-    fn changed_preferences_show_public_labels_for_allowlisted_fields_only() {
+    fn restoring_defaults_names_and_resets_interface_preferences_only() {
         let mut settings = AppSettings::default();
-        assert!(Group::search_results("", true, &settings).is_empty());
+        assert!(Group::restore_all(&mut settings).is_empty());
         settings.permission_rules = "sensitive rule".into();
         settings.custom_title_instructions = "sensitive prompt".into();
         settings.default_provider_id = Some("sensitive profile".into());
         settings.share_chats_with_agents = true;
         settings.onboarding_completed = true;
-        assert!(Group::search_results("", true, &settings).is_empty());
+        let kept = settings.clone();
+        assert!(Group::restore_all(&mut settings).is_empty());
         settings.always_reduce_motion = true;
         settings.chat_width = 920;
         settings
@@ -404,34 +629,30 @@ mod tests {
             .insert("chat.new".into(), Some("mod-n".into()));
         settings.keybindings.insert("view.files".into(), None);
         assert_eq!(
-            Group::search_results("", true, &settings),
-            [
-                (Group::Motion, vec!["Reduced motion"]),
-                (Group::Type, vec!["Chat width"]),
-                (Group::Keybindings, vec!["Toggle File Explorer"])
-            ]
+            Group::restore_all(&mut settings),
+            ["Reduced motion", "Chat width", "Toggle File Explorer"]
         );
-        assert_eq!(
-            Group::search_results("motion", true, &settings),
-            [(Group::Motion, vec!["Reduced motion"])]
-        );
-        for query in ["permission", "sensitive", "monospace", "new chat"] {
-            assert!(Group::search_results(query, true, &settings).is_empty());
-        }
-        assert_eq!(
-            Group::search_results("permission", false, &settings),
-            [(Group::Rules, vec![])]
-        );
+        assert_eq!(settings, kept);
     }
 
     #[test]
-    fn all_categories_and_their_sections_are_reachable() {
-        for tab in SettingsTab::ALL {
-            let results = Group::search(tab.label());
-            assert!(results.iter().any(|g| g.tab() == tab));
+    fn every_page_and_section_is_reachable() {
+        for (_, tabs) in SettingsTab::GROUPS {
+            for tab in tabs {
+                assert!(
+                    Group::search(tab.label())
+                        .iter()
+                        .any(|f| f.group.tab() == *tab)
+                );
+            }
         }
-        for group in Group::ALL {
-            assert!(Group::search(group.title()).contains(group));
+        for &group in Group::ALL {
+            let found = Group::search(group.title());
+            assert!(
+                found
+                    .iter()
+                    .any(|f| f.group == group && f.title == group.title())
+            );
         }
     }
 }

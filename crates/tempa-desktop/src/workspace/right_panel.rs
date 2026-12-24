@@ -259,7 +259,7 @@ impl Render for DraggedTab {
 impl Workspace {
     /// The open chat's tabs, while the chat is on screen and shows its panel.
     fn shown_tabs(&self) -> Option<&Tabs> {
-        let open = self.open.as_ref().filter(|_| self.panel == Panel::Chat)?;
+        let open = self.open.as_ref().filter(|_| self.page() == Panel::Chat)?;
         self.right
             .tabs
             .get(&open.thread.id)
@@ -414,7 +414,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel == Panel::Chat && !self.behind_palette(cx) {
+        if self.panel == Panel::Chat && !self.covered(cx) {
             self.toggle_surface(surface, window, cx);
         }
     }
@@ -511,7 +511,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_panel_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.right_panel_shown() {
+        if !self.right_panel_shown() || self.panel != Panel::Chat {
             return;
         }
         let Some(tabs) = self.tabs_mut() else { return };
@@ -534,7 +534,10 @@ impl Workspace {
 
     /// Closes the tab on show; without one, closes the window.
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.panel == Panel::Settings && self.palette.is_none() {
+            return self.close_settings(window, cx);
+        }
+        if self.covered(cx) {
             return;
         }
         match self.surface() {
@@ -1139,7 +1142,7 @@ impl Workspace {
 
     /// The menu for a new tab, under the strip. For the shortcut.
     pub(super) fn new_panel_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.covered(cx) {
             return;
         }
         match self.shown_tabs() {
