@@ -78,7 +78,7 @@ impl Group {
             Self::Theme => (
                 SettingsTab::Appearance,
                 "Themes",
-                "light dark system mode theme preset palette custom colour colors accent create import export vs code",
+                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -128,7 +128,7 @@ impl Group {
             Self::Providers => (
                 SettingsTab::Providers,
                 "Agents & Accounts",
-                "built-in installed available missing demo agent provider CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+                "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
             ),
             Self::Custom => (
                 SettingsTab::Providers,
@@ -148,7 +148,7 @@ impl Group {
             Self::Environment => (
                 SettingsTab::Providers,
                 "Environment & models",
-                "environment variables API keys endpoint secret sensitive router custom model id per agent",
+                "environment variables API keys endpoint secret sensitive router custom model id per agent auto-compact window hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -238,7 +238,7 @@ impl Group {
             Self::About => (
                 SettingsTab::About,
                 "App Information",
-                "tempa version setup wizard onboarding system",
+                "tempa version copy build info open setup wizard onboarding system",
             ),
         }
     }
@@ -315,7 +315,32 @@ impl Group {
                 "Git fetch interval",
             ],
             Self::Storage => &["Device screenshots"],
+            Self::Diagnostics => &["Collect local operation diagnostics"],
             _ => &[],
+        }
+    }
+
+    /// More words a row is found by: what it was called before, and the rows
+    /// that only show after a choice in it.
+    fn row_words(row: &str) -> &'static str {
+        match row {
+            "Approval needed" => "needs approval",
+            "Completed" => "task completed",
+            "Failed" => "task failed",
+            "Group threads by project" => "group chats by project",
+            "Separate fonts" => "prompt font code font terminal font",
+            "Show / menu" => "show slash command menu",
+            "Default browser appearance" => "color scheme light dark",
+            "Search engine" => "custom search url",
+            "New threads" => "where new threads work git worktree project root",
+            "Permissions" => "runtime mode",
+            "Resume after usage limits" => "continue after usage limit",
+            "Continue threads after restarts" => "continue interrupted turns",
+            "Auto-settle inactive threads" => "settle quiet chats",
+            "Archive merged threads" => "archive chats when a pull request merges",
+            "Git fetch interval" => "auto-fetch interval",
+            "Start from remote" => "start worktrees from remote",
+            _ => "",
         }
     }
 
@@ -401,7 +426,6 @@ impl Group {
             },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },
             Self::Theme => restore! {
-                dark_mode => "Light or dark mode",
                 follow_system_appearance => "Follow the system appearance",
                 theme_preset => "Theme preset",
                 theme_light => "Light theme",
@@ -483,7 +507,10 @@ impl Group {
             let page = tab.label().to_lowercase();
             // The other words of a section lead to the section, not to each row.
             let words = format!("{page} {} {}", title.to_lowercase(), terms.to_lowercase());
-            let rows = group.rows().iter().map(|&row| (row, String::new()));
+            let rows = group
+                .rows()
+                .iter()
+                .map(|&row| (row, Self::row_words(row).to_owned()));
             for (title, words) in std::iter::once((title, words)).chain(rows) {
                 let name = title.to_lowercase();
                 let rank = if name.starts_with(&query) {
@@ -530,6 +557,20 @@ mod tests {
             assert_eq!(titles(query), ["Agents & Accounts"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
+        for (query, first) in [
+            ("Custom search URL", "Search engine"),
+            ("Terminal font", "Separate fonts"),
+            ("color scheme", "Themes"),
+            (
+                "Continue interrupted turns",
+                "Continue threads after restarts",
+            ),
+            ("Settle quiet chats", "Auto-settle inactive threads"),
+            ("Hidden skills", "Environment & models"),
+            ("Copy build info", "App Information"),
+        ] {
+            assert!(titles(query).contains(&first), "{query}");
+        }
         assert!(titles("workflow gitlab").is_empty());
         assert!(titles("  ").is_empty());
     }

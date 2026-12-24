@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Global, Hsla, IntoElement as _,
     ParentElement as _, PathPromptOptions, Rgba, SharedString, Styled as _, Subscription, Task,
-    Window, WindowAppearance, div, prelude::FluentBuilder as _, px, relative,
+    Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use tempa_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, default_theme_colors, normalize_color,
@@ -253,6 +253,33 @@ impl AppearancePanel {
             background_change: 0,
             background_task: Task::ready(()),
         }
+    }
+}
+
+impl AppearancePanel {
+    /// Shows the families `settings` name in the font lists.
+    pub(super) fn show_fonts(
+        &self,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        for (slot, select) in &self.fonts {
+            let family = match slot.family(settings).as_str() {
+                "" => DEFAULT_FONT.into(),
+                family => SharedString::from(family.to_owned()),
+            };
+            select.update(cx, |select, cx| {
+                select.set_selected_value(&family, window, cx)
+            });
+        }
+    }
+
+    /// Whether a pasted theme waits to be added.
+    pub(super) fn importing(&self, cx: &App) -> bool {
+        self.import
+            .as_ref()
+            .is_some_and(|text| !text.read(cx).value().trim().is_empty())
     }
 }
 
@@ -507,11 +534,7 @@ impl SettingsView {
 
     fn choose_mode(&mut self, choice: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.follow_system_appearance = choice.is_none();
-        let system = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        self.settings.dark_mode = choice.unwrap_or(system);
+        self.settings.dark_mode = choice.unwrap_or_else(|| theme::system_is_dark(window));
         self.apply_themes(window, cx);
         self.save_settings(cx);
     }

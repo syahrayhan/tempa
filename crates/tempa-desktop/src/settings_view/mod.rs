@@ -16,6 +16,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
 mod registry;
 mod tabs;
+mod unfinished;
 
 use crate::motion::Button;
 use std::{
@@ -174,7 +175,9 @@ fn section_with_action(
                 .min_h(px(28.))
                 .items_center()
                 .when_some(look.found(title), |row, target| {
-                    row.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                    row.rounded(look.radius)
+                        .bg(look.active)
+                        .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
                 })
                 .child(div().flex_1().text_base().font_semibold().child(title))
                 .when_some(action, |row, act| row.child(act)),
@@ -207,10 +210,8 @@ fn disclosure(
         cx.notify();
     });
     let content = open.then(|| body(cx));
+    let found = look.found(title);
     v_flex()
-        .when_some(look.found(title), |card, target| {
-            card.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
-        })
         .rounded(look.radius)
         .border_1()
         .border_color(border)
@@ -225,6 +226,11 @@ fn disclosure(
                 .py_3()
                 .accessibility_label(title)
                 .aria_expanded(open)
+                .when_some(found, |header, target| {
+                    header
+                        .bg(look.active)
+                        .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                })
                 .on_click(toggle_listener)
                 .child(
                     h_flex()
@@ -272,6 +278,12 @@ fn labeled_field(look: &Look, label: &'static str, input: &Entity<InputState>) -
         .into_any_element()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The titles drawn so far, to check that the search knows them.
+    static ROWS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A settings row: title and optional description on the left, control on the right.
 fn setting_row(
     look: &Look,
@@ -279,6 +291,8 @@ fn setting_row(
     desc: Option<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    #[cfg(test)]
+    ROWS.with_borrow_mut(|rows| rows.push(title));
     let muted = look.muted;
     let mark = look.active;
     h_flex()
@@ -319,6 +333,14 @@ fn read_text(input: &Entity<InputState>, cx: &App) -> String {
 
 fn clear_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<SettingsView>) {
     input.update(cx, |state, cx| state.set_value("", window, cx));
+}
+
+/// Escape empties a search box that has text; an empty one lets it close Settings.
+fn escape_clears(search: &Entity<InputState>, cx: &mut Context<SettingsView>) {
+    search.update(cx, |state, _| {
+        let typed = !state.value().is_empty();
+        state.set_clean_on_escape(typed);
+    });
 }
 
 fn new_input(
@@ -384,6 +406,7 @@ pub struct SettingsView {
     picked: usize,
     _search_changed: Subscription,
     focus: FocusHandle,
+    trap: FocusHandle,
     scroll: ScrollHandle,
     nav_scroll: ScrollHandle,
     /// The row or section the last search result led to.
@@ -541,6 +564,7 @@ impl SettingsView {
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.picked = 0;
+                    escape_clears(&this.search, cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -580,8 +604,9 @@ impl SettingsView {
         let registry_search_changed = cx.subscribe_in(
             &registry_search,
             window,
-            |_, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+            |this: &mut Self, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
                 if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    escape_clears(&this.registry_search, cx);
                     cx.notify();
                 }
             },
@@ -664,6 +689,7 @@ impl SettingsView {
             picked: 0,
             _search_changed: search_changed,
             focus: cx.focus_handle(),
+            trap: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
             target: None,
@@ -884,11 +910,17 @@ impl SettingsView {
     fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.settings.clone();
         Group::restore_all(&mut self.settings);
+        // The defaults follow the system: show the mode it has now.
+        if self.settings.follow_system_appearance {
+            self.settings.dark_mode = theme::system_is_dark(window);
+        }
         if !self.try_save_settings(cx) {
             self.settings = before;
             return;
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
+        self.appearance.show_fonts(&self.settings, window, cx);
+        theme::apply_fonts(&self.settings, cx);
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
         theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
@@ -1537,12 +1569,24 @@ mod changed_settings_ui_tests {
 
     #[gpui_kit::test]
     fn every_page_draws_and_names_what_the_search_finds(cx: &mut gpui_kit::TestAppContext) {
-        let (_data, _, view, window) = open(&AppSettings::default(), cx);
+        let settings = AppSettings {
+            separate_fonts: true,
+            browser_search_engine: tempa_engine::BrowserSearchEngine::Custom,
+            ..AppSettings::default()
+        };
+        let (_data, _, view, window) = open(&settings, cx);
         for (_, tabs) in SettingsTab::GROUPS {
             for tab in tabs.iter() {
                 frame(window, cx, |w, app| {
                     view.update(app, |view, cx| view.select_tab(*tab, w, cx));
+                    ROWS.take();
                     w.render_frame(app);
+                    for row in ROWS.take() {
+                        assert!(
+                            Group::search(row).iter().any(|f| f.group.tab() == *tab),
+                            "the search does not find {row} on {tab:?}"
+                        );
+                    }
                     assert!(
                         w.try_find(SharedString::from(format!("tab-{}", tab.label())))
                             .is_some()

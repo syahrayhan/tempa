@@ -13,8 +13,8 @@ mod timeline;
 mod transcript_actions;
 
 use super::*;
-use crate::motion::Row;
-use gpui_kit::base::TestSupportExt as _;
+use crate::motion::{FadeIn as _, Row};
+use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
@@ -284,6 +284,7 @@ impl Workspace {
                         .child(view.clone())
                         .reveal("settings-reveal"),
                 )
+                .focus_trap("settings-trap", &view.read(cx).trap())
                 .into_any_element(),
         )
     }
@@ -1566,16 +1567,20 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(
-                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                if !this.covered(cx) {
                     this.toggle_terminal(window, cx)
-                }),
-            )
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
-                this.cycle_terminal_tab(1, window, cx)
+                if !this.covered(cx) {
+                    this.cycle_terminal_tab(1, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                this.cycle_terminal_tab(-1, window, cx)
+                if !this.covered(cx) {
+                    this.cycle_terminal_tab(-1, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(
@@ -1583,7 +1588,11 @@ impl Render for Workspace {
                     this.new_scratch_chat(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if !this.covered(cx) {
+                    this.toggle_sidebar(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
                 this.toggle_appearance(window, cx)
             }))
@@ -1620,12 +1629,12 @@ impl Render for Workspace {
                 cx.listener(|this, _: &NewPanelTab, window, cx| this.new_panel_tab(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
-                if !this.behind_palette(cx) {
+                if !this.covered(cx) {
                     this.toggle_right_panel(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePanelSize, window, cx| {
-                if !this.behind_palette(cx) {
+                if !this.covered(cx) {
                     this.toggle_panel_size(window, cx)
                 }
             }))

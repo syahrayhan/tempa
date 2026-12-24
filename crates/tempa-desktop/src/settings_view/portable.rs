@@ -296,6 +296,13 @@ impl PortablePanel {
     }
 }
 
+impl PortablePanel {
+    /// Whether a pasted preset waits to be applied.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        self.preview.is_some() || !self.input.read(cx).value().trim().is_empty()
+    }
+}
+
 impl SettingsView {
     fn preview_portable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.portable.preview = None;

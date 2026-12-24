@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, px, rgb, rgba};
+use gpui_kit::{
+    App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, WindowAppearance, px, rgb, rgba,
+};
 use tempa_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
 };
@@ -1150,6 +1152,13 @@ fn move_single_mode(settings: &mut AppSettings) -> bool {
     pick_theme(settings, &[], preset.id(), None);
     settings.theme_preset = ThemePreset::default().id().to_owned();
     true
+}
+
+pub(crate) fn system_is_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
 }
 
 /// Installs the themes the settings name for light and dark, then shows `mode`.

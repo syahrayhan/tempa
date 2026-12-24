@@ -1,7 +1,7 @@
 //! The keyboard shortcuts that move between chats and pages: jumping, cycling,
 //! history, stopping a turn, copying its pull request, themes and reopening.
 
-use gpui_kit::{Div, Modifiers, ModifiersChangedEvent, Stateful, WindowAppearance};
+use gpui_kit::{Div, Modifiers, ModifiersChangedEvent, Stateful};
 
 use super::*;
 use gpui_kit::component::input as edit;
@@ -63,13 +63,6 @@ fn next_appearance(follow_system: bool, dark: bool) -> (bool, Option<bool>) {
         (false, false) => (false, Some(true)),
         (false, true) => (true, None),
     }
-}
-
-fn system_is_dark(window: &Window) -> bool {
-    matches!(
-        window.appearance(),
-        WindowAppearance::Dark | WindowAppearance::VibrantDark
-    )
 }
 
 fn mode_of(dark: bool) -> ThemeMode {
@@ -191,19 +184,23 @@ impl Workspace {
         })
     }
 
-    /// Whether the command palette is open. The key then goes on to it rather
-    /// than acting on what is behind.
-    pub(super) fn behind_palette(&self, cx: &mut Context<Self>) -> bool {
-        if self.palette.is_some() {
+    /// Whether the command palette or Settings lies over the page. The key then
+    /// goes on to it rather than acting on what is behind.
+    pub(super) fn covered(&self, cx: &mut Context<Self>) -> bool {
+        let covered = self.palette.is_some() || self.panel == Panel::Settings;
+        if covered {
             cx.propagate();
         }
-        self.palette.is_some()
+        covered
     }
 
     /// Back and forward by shortcut. Off macOS their keys are a terminal's too
     /// (Ctrl+[ is Escape), so a focused terminal keeps them.
     fn history_from_key(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if back && self.panel == Panel::Settings && self.palette.is_none() {
+            return self.close_settings(window, cx);
+        }
+        if self.covered(cx) {
             return;
         }
         if cfg!(not(target_os = "macos")) && self.terminal_focused(window, cx) {
@@ -215,7 +212,10 @@ impl Workspace {
 
     /// Opens the `ix`th chat of the sidebar, counted from the top.
     fn jump_to_thread(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.model_menu_open {
+        if self.covered(cx) {
+            return;
+        }
+        if self.model_menu_open {
             cx.propagate();
             return;
         }
@@ -226,8 +226,7 @@ impl Workspace {
     }
 
     fn cycle_thread(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            cx.propagate();
+        if self.covered(cx) {
             return;
         }
         let order = self.visible_threads();
@@ -269,7 +268,7 @@ impl Workspace {
     /// Copies the pull request's link or `#number`; without a pull request the
     /// link shortcut copies the thread ID, which pastes as a thread chip.
     fn copy_pull_request(&mut self, number: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.covered(cx) {
             return;
         }
         let Some(open) = self
@@ -322,7 +321,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings.follow_system_appearance = mode.is_none();
-        let dark = mode.unwrap_or_else(|| system_is_dark(window));
+        let dark = mode.unwrap_or_else(|| theme::system_is_dark(window));
         self.show_mode(dark, window, cx);
         self.save_appearance(cx);
     }
@@ -362,7 +361,7 @@ impl Workspace {
         let (follow, dark) =
             next_appearance(self.settings.follow_system_appearance, cx.theme().is_dark());
         self.settings.follow_system_appearance = follow;
-        let dark = dark.unwrap_or_else(|| system_is_dark(window));
+        let dark = dark.unwrap_or_else(|| theme::system_is_dark(window));
         self.notice = Some(
             match (follow, dark) {
                 (true, _) => "Appearance: System",
@@ -383,7 +382,7 @@ impl Workspace {
 
     /// Matches the system's light or dark mode when the user follows it.
     fn match_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dark = system_is_dark(window);
+        let dark = theme::system_is_dark(window);
         // Not the mode on screen: a theme preview can show the other one.
         if self.settings.follow_system_appearance && dark != self.settings.dark_mode {
             self.show_mode(dark, window, cx);
@@ -396,7 +395,7 @@ impl Workspace {
     }
 
     fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) || self.panel != Panel::Chat {
+        if self.covered(cx) || self.panel != Panel::Chat {
             return;
         }
         let Some(open) = &self.open else { return };

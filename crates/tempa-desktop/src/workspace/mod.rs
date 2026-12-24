@@ -667,6 +667,8 @@ mod right_panel;
 mod scratch;
 mod scripts;
 mod scroll;
+#[cfg(test)]
+mod settings_tests;
 mod ship;
 mod shortcuts;
 mod side_chat;

@@ -578,6 +578,19 @@ impl Workspace {
 
     fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
+        self.behind_settings = self.page();
+        self.panel = Panel::Settings;
+        // Text not saved yet and a running sign-in are still there.
+        if let Some((view, _)) = &self.settings_view
+            && view.read(cx).unfinished(cx)
+        {
+            view.clone().update(cx, |view, cx| {
+                view.resume(current_project, providers, window, cx);
+                view.focus_surface(window, cx);
+            });
+            cx.notify();
+            return;
+        }
         let view = cx.new(|cx| {
             if providers {
                 SettingsView::provider_setup(self.engine.clone(), current_project, window, cx)
@@ -625,8 +638,6 @@ impl Workspace {
         );
         view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
-        self.behind_settings = self.page();
-        self.panel = Panel::Settings;
         cx.notify();
     }
 
@@ -1000,7 +1011,11 @@ impl Workspace {
     }
 
     pub(super) fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_covered(window) {
+        if self.panel == Panel::Settings
+            && let Some((view, _)) = &self.settings_view
+        {
+            view.update(cx, |view, cx| view.focus_surface(window, cx));
+        } else if self.chat_covered(window) {
             self.areas.dock.focus(window, cx);
         } else if self.open.is_some() && self.panel == Panel::Chat {
             self.composer

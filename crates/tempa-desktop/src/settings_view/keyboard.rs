@@ -49,8 +49,9 @@ fn group_of(id: &str) -> usize {
 impl KeyboardEditor {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = new_input(window, cx, "Find by action, ID, or key…", "");
-        let search_changed = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let search_changed = cx.subscribe(&search, |_, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                escape_clears(&search, cx);
                 cx.notify();
             }
         });

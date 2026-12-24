@@ -3,8 +3,8 @@
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
-    switch::Switch, v_flex,
+    Disableable as _, ElementExt as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
+    h_flex, switch::Switch, v_flex,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
@@ -418,6 +418,10 @@ impl SettingsView {
             .border_1()
             .border_color(look.border)
             .bg(look.surface)
+            .when_some(look.found(Group::About.title()), |card, target| {
+                card.bg(look.active)
+                    .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+            })
             .child(img(theme::logo_image()).size(px(52.)).rounded(px(12.)))
             .child(
                 v_flex()

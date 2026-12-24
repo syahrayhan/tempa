@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use tempa_engine::{AppSettings, EnvVar};
 
-use super::{Look, SettingsEvent, SettingsView, disclosure};
+use super::{Look, SettingsEvent, SettingsView, disclosure, read_text};
 use crate::theme;
 
 /// One editable `name = value` row.
@@ -121,6 +121,19 @@ impl ProviderInstancePanel {
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
             compact: cx.new(|cx| InputState::new(window, cx).placeholder("Agent default")),
         }
+    }
+}
+
+impl ProviderInstancePanel {
+    /// Whether an agent's values are on screen, or a model id was typed.
+    pub(super) fn in_use(&self, cx: &App) -> bool {
+        self.provider.is_some() || !read_text(&self.model, cx).is_empty()
+    }
+}
+
+impl VarRows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 

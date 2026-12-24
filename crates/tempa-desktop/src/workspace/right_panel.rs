@@ -354,7 +354,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel == Panel::Chat && !self.behind_palette(cx) {
+        if self.panel == Panel::Chat && !self.covered(cx) {
             self.toggle_surface(surface, window, cx);
         }
     }
@@ -474,11 +474,13 @@ impl Workspace {
 
     /// Closes the tab on show; without one, closes the window.
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.panel == Panel::Settings && self.palette.is_none() {
+            return self.close_settings(window, cx);
+        }
+        if self.covered(cx) {
             return;
         }
         match self.surface() {
-            _ if self.panel == Panel::Settings => self.close_settings(window, cx),
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
             None => self.close_window(window, cx),
@@ -1077,11 +1079,10 @@ impl Workspace {
 
     /// The menu for a new tab, under the strip. For the shortcut.
     pub(super) fn new_panel_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.covered(cx) {
             return;
         }
         match self.shown_tabs() {
-            _ if self.panel == Panel::Settings => {}
             None => self.toggle_right_panel(window, cx),
             Some(tabs) if tabs.active.is_none() => self.right.launcher.focus(window, cx),
             Some(_) => {
