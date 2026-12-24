@@ -802,6 +802,20 @@ impl SettingsView {
             |s, v| s.diff_ignore_whitespace = v,
             cx,
         );
+        let git_actions = self.toggle(
+            "show-git-actions",
+            "Git actions",
+            self.settings.show_git_actions,
+            |s, v| s.show_git_actions = v,
+            cx,
+        );
+        let open_changes = self.toggle(
+            "open-changes-proactively",
+            "Open the changes panel proactively",
+            self.settings.open_changes_proactively,
+            |s, v| s.open_changes_proactively = v,
+            cx,
+        );
         let file_state = self.segmented(
             "diff-file-state",
             &[("Collapsed", true), ("Expanded", false)],
@@ -950,6 +964,13 @@ impl SettingsView {
                     setting_row(&look, "Diff colors", None, diff_colors),
                     setting_row(&look, "Hide whitespace changes", None, hide_whitespace),
                     setting_row(&look, "Default diff file state", None, file_state),
+                    setting_row(&look, "Git actions", None, git_actions),
+                    setting_row(
+                        &look,
+                        "Open the changes panel proactively",
+                        None,
+                        open_changes,
+                    ),
                 ],
             ),
         );

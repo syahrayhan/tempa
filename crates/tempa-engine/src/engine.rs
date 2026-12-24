@@ -747,6 +747,20 @@ impl Engine {
         Ok(tempa_git::list_checkpoints(&dir)?)
     }
 
+    /// Whether files changed since the thread's latest turn started.
+    pub fn last_turn_changed(&self, thread_id: &tempa_core::ThreadId) -> Result<bool> {
+        let dir = self.workdir_of(thread_id)?;
+        let Some(start) = self
+            .checkpoints(thread_id)?
+            .into_iter()
+            .rev()
+            .find(|c| crate::rewind::is_thread_checkpoint(&c.label, thread_id))
+        else {
+            return Ok(false);
+        };
+        Ok(!tempa_git::diff_since_checkpoint(&dir, &start.id)?.is_empty())
+    }
+
     /// Makes the thread's work tree match the checkpoint `id`, removing files
     /// created after it.
     pub fn restore_checkpoint(&self, thread_id: &tempa_core::ThreadId, id: &str) -> Result<()> {

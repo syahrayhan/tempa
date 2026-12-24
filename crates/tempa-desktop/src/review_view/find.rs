@@ -3,7 +3,6 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::diff::{DiffLinePosition, DiffSpanHighlight};
 use gpui_kit::{KeyBinding, actions};
 

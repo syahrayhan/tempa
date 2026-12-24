@@ -828,6 +828,7 @@ impl Workspace {
                 self.notify_thread(&thread_id, kind, what, cx);
             }
             self.mark_unseen(&thread_id);
+            self.open_changes_after_turn(&thread_id, cx);
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }

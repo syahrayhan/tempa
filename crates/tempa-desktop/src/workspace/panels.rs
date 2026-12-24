@@ -17,6 +17,7 @@ impl Workspace {
             );
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), cx);
+            review.set_git_actions(self.settings.show_git_actions, cx);
         });
         let subscription = cx.subscribe_in(
             &review,
@@ -34,6 +35,14 @@ impl Workspace {
                     } => {
                         let (comparison_id, thread_id) = (comparison_id.clone(), thread_id.clone());
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
+                    }
+                    &ReviewEvent::ShowGitActions(shown) => {
+                        let mut settings = this.engine.settings().unwrap_or_default();
+                        settings.show_git_actions = shown;
+                        this.settings.show_git_actions = shown;
+                        if let Err(error) = this.engine.save_settings(&settings) {
+                            this.fail("Couldn't save the setting", error);
+                        }
                     }
                     ReviewEvent::SendReviewComments => {
                         this.panel = Panel::Chat;

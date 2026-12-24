@@ -570,6 +570,7 @@ mod multitask;
 mod needs_you;
 mod panels;
 mod plan;
+mod proactive;
 mod project_defaults;
 mod queue;
 mod references;

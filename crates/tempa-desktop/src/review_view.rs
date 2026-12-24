@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
     button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
@@ -19,7 +20,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     scroll::Scrollbar,
     spinner::Spinner,
@@ -56,6 +57,8 @@ pub enum ReviewEvent {
     ChangesReverted,
     /// The user asked to go to the composer and send the pending comments.
     SendReviewComments,
+    /// The user showed or hid the Git actions row.
+    ShowGitActions(bool),
     /// The user asked to review another candidate of the comparison.
     ShowCandidate(ThreadId),
     /// The user picked a candidate's result as the comparison's winner.
@@ -208,6 +211,8 @@ pub struct ReviewView {
     commit_message: Entity<InputState>,
     /// A commit or push is running in the background.
     committing: bool,
+    /// Whether the commit and push row shows.
+    git_actions: bool,
     /// Stops the running commit or push.
     git_cancel: Arc<AtomicBool>,
     /// Outcome of the last commit or push: `(is_error, text)`.
@@ -326,6 +331,7 @@ impl ReviewView {
             repositories: Vec::new(),
             commit_message,
             committing: false,
+            git_actions: false,
             git_cancel: Arc::default(),
             commit_status: None,
             comments,
@@ -842,6 +848,12 @@ impl ReviewView {
 
     /// Commits everything or only the staged changes, or pushes the current branch, off the UI
     /// thread. Both commits refuse to run on a protected branch.
+    /// Shows or hides the commit and push row.
+    pub(crate) fn set_git_actions(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.git_actions = shown;
+        cx.notify();
+    }
+
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.committing {
             return;
@@ -1920,13 +1932,35 @@ impl Render for ReviewView {
             .min_h_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_header(cx))
+            .child({
+                let owner = cx.entity().downgrade();
+                let shown = self.git_actions;
+                div()
+                    .id("review-header")
+                    .test_support()
+                    .flex_none()
+                    .child(self.render_header(cx))
+                    .context_menu(move |menu, _, _| {
+                        let owner = owner.clone();
+                        menu.item(PopupMenuItem::new("Git actions").checked(shown).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_git_actions(!shown, cx);
+                                    cx.emit(ReviewEvent::ShowGitActions(!shown));
+                                });
+                            },
+                        ))
+                    })
+            })
             .when_some(self.render_compare_strip(cx), |this, strip| {
                 this.child(strip)
             })
             .child(div().flex_1().min_h_0().child(body))
             .when(
-                matches!(self.phase, Phase::Ready) && !self.changes.is_empty(),
+                // A running action stays on screen with its Cancel button.
+                (self.git_actions || self.committing)
+                    && matches!(self.phase, Phase::Ready)
+                    && !self.changes.is_empty(),
                 |this| this.child(self.render_commit_bar(cx)),
             )
     }
@@ -2602,6 +2636,25 @@ mod tests {
             assert_eq!(comments[0].quote, "@@ -0,0 +1,2 @@\n+one\n+two");
             assert!(review.commenting.is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn git_actions_stay_hidden_until_turned_on(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                w.try_find("review-push").is_some()
+            })
+            .unwrap()
+        };
+        assert!(!shown(cx));
+        view.update(cx, |review, cx| review.set_git_actions(true, cx));
+        assert!(shown(cx));
     }
 
     #[gpui_kit::test]

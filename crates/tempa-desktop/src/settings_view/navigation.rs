@@ -234,6 +234,8 @@ impl Group {
                 diff_colors => "Diff colors",
                 diff_ignore_whitespace => "Hide whitespace changes",
                 diff_files_collapsed => "Default diff file state",
+                show_git_actions => "Git actions",
+                open_changes_proactively => "Open the changes panel proactively",
             },
             Self::Colors => compare! { custom_theme_colors => "Custom colours" },
             Self::Sidebar => compare! {
