@@ -1892,6 +1892,7 @@ impl ReviewView {
             Pane::Ready => Diff::new(&self.diff)
                 .line_number(true)
                 .header_visible(false)
+                .soft_wrap(theme::code_wrap())
                 .into_any_element(),
         };
         v_flex()

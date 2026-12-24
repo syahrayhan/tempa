@@ -1047,7 +1047,7 @@ impl CellMetrics {
     /// line height.
     fn measure(window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
-        let font = font(theme.mono_font_family.clone());
+        let font = font(crate::theme::terminal_font(cx));
         let font_size = theme.mono_font_size;
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);

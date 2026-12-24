@@ -713,7 +713,11 @@ impl FileExplorerView {
                                     .text_color(palette.text_faint)
                                     .child(format!("{}", i + 1)),
                             )
-                            .child(div().child(SharedString::from(line.clone())))
+                            .child(
+                                div()
+                                    .when(theme::code_wrap(), |d| d.flex_1().min_w_0())
+                                    .child(SharedString::from(line.clone())),
+                            )
                     }))
                     .when(*truncated, |this| {
                         this.child(
@@ -875,7 +879,10 @@ impl FileExplorerView {
                     .id("file-preview-body")
                     .flex_1()
                     .min_h_0()
-                    .when(editor.is_none(), |pane| pane.overflow_scroll())
+                    .when(editor.is_none(), |pane| match preview {
+                        Preview::Text { .. } if theme::code_wrap() => pane.overflow_y_scroll(),
+                        _ => pane.overflow_scroll(),
+                    })
                     .child(body),
             )
             .into_any_element()
