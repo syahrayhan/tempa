@@ -23,8 +23,6 @@ pub(super) const CONDENSED_ROW_H: Pixels = px(28.);
 
 /// Below this column width action labels turn into icons.
 pub(super) const COMPACT_W: Pixels = px(480.);
-/// Below this column width the checkout command is one button.
-const NARROW_W: Pixels = px(560.);
 
 /// Icon, colour and word of a pull request's state.
 pub(super) fn state_look(state: PrState, cx: &App) -> (IconName, Hsla, &'static str) {
@@ -310,7 +308,9 @@ impl PrView {
                     .min_w_0()
                     .text_base()
                     .font_semibold()
+                    .overflow_hidden()
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(detail.info.title.clone()),
             )
             .when(detail.can_write, |this| {
@@ -419,7 +419,7 @@ impl PrView {
         } else {
             "Copy checkout command"
         };
-        let narrow = self.width > px(0.) && self.width < NARROW_W;
+        let narrow = self.compact();
         let text: SharedString = command.clone().into();
         let updated = age(&detail.updated_at);
         h_flex()
@@ -485,33 +485,38 @@ impl PrView {
             .children(self.render_base_warning(detail, cx))
             .child(
                 div()
+                    .flex_none()
                     .max_w(gpui_kit::relative(0.4))
                     .truncate()
                     .child(detail.info.base_branch.clone()),
             )
-            .child(Icon::new(IconName::ArrowLeft).size_3())
+            .child(Icon::new(IconName::ArrowLeft).flex_none().size_3())
             .child(
-                Button::new("pr-copy-branch")
-                    .ghost()
-                    .xsmall()
-                    .px_1()
-                    .min_w_0()
-                    .accessibility_label(if copied {
-                        "Branch name copied"
-                    } else {
-                        "Copy pull request branch"
-                    })
-                    .tooltip(if copied {
-                        "Branch name copied".to_string()
-                    } else {
-                        format!("Copy {head}")
-                    })
-                    .child(div().min_w_0().truncate().child(head.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy("pr-copy-branch", head.clone(), cx)
-                    })),
+                // Takes what is left, so a long name is cut instead of pushing the counts out.
+                h_flex().flex_1().min_w_0().overflow_hidden().child(
+                    Button::new("pr-copy-branch")
+                        .ghost()
+                        .xsmall()
+                        .px_1()
+                        .min_w_0()
+                        .max_w_full()
+                        .flex_shrink_1()
+                        .accessibility_label(if copied {
+                            "Branch name copied"
+                        } else {
+                            "Copy pull request branch"
+                        })
+                        .tooltip(if copied {
+                            "Branch name copied".to_string()
+                        } else {
+                            format!("Copy {head}")
+                        })
+                        .child(div().w_full().min_w_0().truncate().child(head.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy("pr-copy-branch", head.clone(), cx)
+                        })),
+                ),
             )
-            .child(div().flex_1())
             .child(
                 h_flex()
                     .flex_none()

@@ -132,8 +132,8 @@ impl PrView {
         let close_key = ("pr-comment-close", PrAction::Close);
         let armed = self.armed(&close_key);
         let toggle = match state {
-            PrState::Open | PrState::Draft if change => Some(
-                Button::new("pr-comment-close")
+            PrState::Open | PrState::Draft if change => {
+                let button = Button::new("pr-comment-close")
                     .outline()
                     .xsmall()
                     .text_color(theme::palette(cx).removed)
@@ -147,8 +147,9 @@ impl PrView {
                         if this.press(close_key.clone(), cx) {
                             this.post(number, Some(PrAction::Close), cx);
                         }
-                    })),
-            ),
+                    }));
+                Some(self.disarm_outside(button, armed, cx))
+            }
             PrState::Closed if change => Some(
                 Button::new("pr-comment-reopen")
                     .outline()

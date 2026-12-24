@@ -197,6 +197,22 @@ fn one_press_arms_the_merge_and_new_commits_keep_the_seen_head(cx: &mut TestAppC
         assert!(view.read(app).confirm.any());
         assert!(view.read(app).pending.is_none());
 
+        // A press anywhere else disarms, so the next one only arms again.
+        window.click("pr-section-checks", app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+        window.click("pr-merge", app);
+        window.render_frame(app);
+        assert!(view.read(app).confirm.any());
+        assert!(view.read(app).pending.is_none());
+        // The second press on the armed button merges.
+        window.click("pr-merge", app);
+        assert!(view.read(app).pending.is_some());
+        view.update(app, |view, cx| {
+            view.pending = None;
+            view.press(("pr-merge", PrAction::Ready), cx);
+        });
+
         deliver(
             &view,
             loaded(Load::Ready(detail(NUMBER, "2222222222")), None),

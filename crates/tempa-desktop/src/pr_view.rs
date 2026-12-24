@@ -737,6 +737,18 @@ impl PrView {
         self.confirm.is_armed(key, Instant::now())
     }
 
+    /// `button`, disarming on a press anywhere else while it is armed.
+    fn disarm_outside(
+        &self,
+        button: crate::motion::Button,
+        armed: bool,
+        cx: &mut Context<Self>,
+    ) -> crate::motion::Button {
+        button.when(armed, |button| {
+            button.on_mouse_down_out(cx.listener(|this, _, _, cx| this.disarm(cx)))
+        })
+    }
+
     fn disarm(&mut self, cx: &mut Context<Self>) {
         if self.confirm.any() {
             self.confirm.disarm();

@@ -58,6 +58,8 @@ struct Row {
     danger: bool,
     disabled: bool,
     checked: bool,
+    /// Waits for its second press.
+    armed: bool,
     shortcut: Option<Kbd>,
 }
 
@@ -71,6 +73,7 @@ impl Row {
             danger: false,
             disabled: false,
             checked: false,
+            armed: false,
             shortcut: None,
         }
     }
@@ -122,6 +125,8 @@ impl Row {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            // Buttons keep their text on one line; a note may take two.
+                            .whitespace_normal()
                             .child(div().text_sm().child(self.label))
                             .when_some(self.note, |this, note| {
                                 this.child(div().text_xs().text_color(muted).child(note))
@@ -132,6 +137,9 @@ impl Row {
                     })
                     .children(self.shortcut),
             )
+            .when(self.armed, |button| {
+                button.on_mouse_down_out(cx.listener(|this, _, _, cx| this.disarm(cx)))
+            })
             .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
             .into_any_element()
     }
@@ -246,29 +254,27 @@ impl PrView {
             PrimaryControl::Merge | PrimaryControl::EnableAutoMerge
         );
         let show_label = !self.compact() || armed || pending;
-        Some(
-            Button::new("pr-approve")
-                .xsmall()
-                .icon(IconName::Check)
-                .accessibility_label(label)
-                .tooltip(label)
-                .loading(pending)
-                .disabled(self.busy())
-                .when(show_label, |this| this.label(label))
-                .map(|this| {
-                    if merges {
-                        this.outline()
-                    } else {
-                        this.primary()
-                    }
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.press(key.clone(), cx) {
-                        this.run(action.clone(), cx);
-                    }
-                }))
-                .into_any_element(),
-        )
+        let button = Button::new("pr-approve")
+            .xsmall()
+            .icon(IconName::Check)
+            .accessibility_label(label)
+            .tooltip(label)
+            .loading(pending)
+            .disabled(self.busy())
+            .when(show_label, |this| this.label(label))
+            .map(|this| {
+                if merges {
+                    this.outline()
+                } else {
+                    this.primary()
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.press(key.clone(), cx) {
+                    this.run(action.clone(), cx);
+                }
+            }));
+        Some(self.disarm_outside(button, armed, cx).into_any_element())
     }
 
     pub(super) fn render_primary(
@@ -391,7 +397,7 @@ impl PrView {
         } else {
             resting
         };
-        Button::new(id)
+        let button = Button::new(id)
             .primary()
             .xsmall()
             .icon(if armed {
@@ -408,8 +414,8 @@ impl PrView {
                 if this.press(key.clone(), cx) {
                     this.run(action.clone(), cx);
                 }
-            }))
-            .into_any_element()
+            }));
+        self.disarm_outside(button, armed, cx).into_any_element()
     }
 
     fn render_resolve(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
@@ -483,6 +489,7 @@ impl PrView {
             Row {
                 label: confirm.into(),
                 icon: IconName::Check,
+                armed: true,
                 ..row
             }
         } else {
