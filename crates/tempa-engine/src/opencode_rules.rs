@@ -30,7 +30,6 @@ const HARMLESS: [&str; 11] = [
     "plan_enter",
     "plan_exit",
 ];
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct Rule {
     permission: String,
@@ -63,30 +62,119 @@ fn parse_agents(text: &str) -> Option<Vec<Agent>> {
     (!agents.is_empty()).then_some(agents)
 }
 
-/// The agent's rules in their own order with nothing left that acts unasked.
-/// The last matching rule wins in OpenCode, so the order keeps what they mean.
-fn stricter(agent: &Agent) -> Vec<Rule> {
+/// OpenCode's `Wildcard.match`: `*` is any run, `?` any one character, and a
+/// trailing ` *` may be left out.
+fn matches(pattern: &str, text: &str) -> bool {
+    fn glob(pattern: &[char], text: &[char]) -> bool {
+        let (mut p, mut t, mut star) = (0, 0, None);
+        while t < text.len() {
+            if pattern.get(p) == Some(&'*') {
+                star = Some((p, t));
+                p += 1;
+            } else if pattern.get(p).is_some_and(|&c| c == '?' || c == text[t]) {
+                p += 1;
+                t += 1;
+            } else if let Some((at, from)) = star {
+                star = Some((at, from + 1));
+                p = at + 1;
+                t = from + 1;
+            } else {
+                return false;
+            }
+        }
+        pattern[p..].iter().all(|&c| c == '*')
+    }
+    let text: Vec<char> = text.chars().collect();
+    let glob = |pattern: &str| glob(&pattern.chars().collect::<Vec<_>>(), &text);
+    glob(pattern) || pattern.strip_suffix(" *").is_some_and(glob)
+}
+
+/// The names a permission key stands for, without the ` *` that changes
+/// nothing for a name, as names have no spaces.
+fn named(permission: &str) -> &str {
+    permission.strip_suffix(" *").unwrap_or(permission)
+}
+
+/// The rules to add after the agent's own, each under its key and in the order
+/// they must be written. The last matching rule wins in OpenCode, and a key is
+/// only appended when the user's configuration does not have it. A key never
+/// matches more names than the rule it repeats: `task**` would also allow
+/// every tool of an MCP server called `task-master`.
+///
+/// `taken` are the keys in use.
+fn stricter(agent: &Agent, taken: &HashSet<String>) -> Vec<Rule> {
     // Tempa's ACP client never hears a subagent's question, so it would wait
     // for ever: a subagent is refused instead, and the main agent asks.
     let ask = if agent.subagent { "deny" } else { "ask" };
+    let tighten = |action: &str, looks: bool| match action {
+        "allow" if looks => "allow",
+        "allow" => ask,
+        "ask" => "ask",
+        _ => "deny",
+    };
+    let rule = |permission: &str, pattern: &str, action: &str| Rule {
+        permission: permission.into(),
+        pattern: pattern.into(),
+        action: action.into(),
+    };
+    // A name with `*` has a second exact spelling: that `*` twice, or more.
+    let mut used = taken.clone();
+    let mut again = |name: &str| {
+        let mut stars = 2;
+        loop {
+            let key = name.replacen('*', &"*".repeat(stars), 1);
+            if used.insert(key.clone()) {
+                return key;
+            }
+            stars += 1;
+        }
+    };
     let mut rules = Vec::new();
-    for rule in &agent.rules {
-        let allows = rule.action == "allow";
-        let harmless = HARMLESS.contains(&rule.permission.as_str())
+    for own in &agent.rules {
+        let name = named(&own.permission);
+        if name.contains('*') {
+            let action = tighten(&own.action, false);
+            rules.push(rule(&again(name), &own.pattern, action));
+        }
+    }
+    // `?` without `*` has no second spelling, and `name *` is only one key:
+    // what such a name matches, and nothing below names, is refused.
+    let mut single = Vec::new();
+    let mut plain = HARMLESS.to_vec();
+    for own in &agent.rules {
+        let name = named(&own.permission);
+        let list = match (name.contains('*'), name.contains('?')) {
+            (true, _) => continue,
+            (false, true) => &mut single,
+            (false, false) => &mut plain,
+        };
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
+    for name in single {
+        rules.push(rule(&format!("{name} *"), "*", "deny"));
+    }
+    // A name's own key holds everything that decides it, in the same order.
+    for name in plain {
+        let mut patterns: Vec<(&str, &str)> = Vec::new();
+        for own in &agent.rules {
+            if !matches(&own.permission, name) {
+                continue;
+            }
             // Reaching one named folder; what is done there still asks.
-            || rule.permission == "external_directory" && rule.pattern != "*";
-        let mut next = rule.clone();
-        if allows && !harmless {
-            next.action = ask.into();
+            let looks = HARMLESS.contains(&name)
+                || name == "external_directory" && own.permission == name && own.pattern != "*";
+            // Said again, a pattern counts from its later place.
+            patterns.retain(|(pattern, _)| *pattern != own.pattern);
+            patterns.push((&own.pattern, tighten(&own.action, looks)));
         }
-        rules.push(next);
-        if allows && rule.permission == "*" && rule.pattern == "*" {
-            rules.extend(HARMLESS.map(|permission| Rule {
-                permission: permission.into(),
-                pattern: "*".into(),
-                action: "allow".into(),
-            }));
-        }
+        let key = format!("{name} *");
+        rules.extend(
+            patterns
+                .into_iter()
+                .map(|(pattern, action)| rule(&key, pattern, action)),
+        );
     }
     rules
 }
@@ -112,10 +200,6 @@ fn refused() -> Error {
 
 /// The configuration that adds each agent's stricter rules after its own, and
 /// what every agent's rules must then end with.
-///
-/// OpenCode merges objects key by key and keeps the place of a key it has, so
-/// each rule gets a key of its own: its permission with `*`s added, which
-/// matches the same names and is appended at the end.
 fn override_config(existing: &str, agents: &[Agent]) -> Result<(String, Vec<Vec<Rule>>)> {
     let mut content: Value = serde_json::from_str(existing).map_err(|_| refused())?;
     let used: HashSet<&str> = agents
@@ -128,39 +212,52 @@ fn override_config(existing: &str, agents: &[Agent]) -> Result<(String, Vec<Vec<
         let all = object(root.entry("agent").or_insert(Value::Null))?;
         let own = object(all.entry(agent.name.clone()).or_insert(Value::Null))?;
         let permission = object(own.entry("permission").or_insert(Value::Null))?;
-        let mut rules = stricter(agent);
-        let mut stars = 1;
-        for rule in &mut rules {
-            rule.permission = loop {
-                stars += 1;
-                let key = format!("{}{}", rule.permission, "*".repeat(stars));
-                if !used.contains(key.as_str()) && !permission.contains_key(&key) {
-                    break key;
-                }
-            };
-            let mut patterns = Map::new();
-            patterns.insert(rule.pattern.clone(), Value::from(rule.action.clone()));
-            permission.insert(rule.permission.clone(), Value::Object(patterns));
+        let taken = used
+            .iter()
+            .map(|key| (*key).to_owned())
+            .chain(permission.keys().cloned())
+            .collect();
+        let rules = stricter(agent, &taken);
+        for key in rules.chunk_by(|a, b| a.permission == b.permission) {
+            let patterns: Map<String, Value> = key
+                .iter()
+                .map(|rule| (rule.pattern.clone(), Value::from(rule.action.clone())))
+                .collect();
+            let name = key[0].permission.clone();
+            // At the end, even where this content had the key already.
+            permission.shift_remove(&name);
+            permission.insert(name, patterns.into());
         }
         expected.push(rules);
     }
     Ok((content.to_string(), expected))
 }
 
-fn list_agents(launch: &AgentLaunch, workdir: &Path) -> Result<Vec<Agent>> {
+/// What `opencode` prints for `command`, run as `launch` would start it.
+fn read_opencode(
+    launch: &AgentLaunch,
+    workdir: &Path,
+    command: [&str; 2],
+    timeout: Duration,
+) -> Result<String> {
     let args: Vec<String> = launch
         .args
         .iter()
         .take_while(|arg| *arg != "acp")
         .cloned()
-        .chain(["agent".into(), "list".into()])
+        .chain(command.map(str::to_owned))
         .collect();
     let output =
-        tempa_acp::launch_output(launch, &args, workdir, TIMEOUT).map_err(|_| refused())?;
+        tempa_acp::launch_output(launch, &args, workdir, timeout).map_err(|_| refused())?;
     if !output.status.success() {
         return Err(refused());
     }
-    parse_agents(&String::from_utf8_lossy(&output.stdout)).ok_or_else(refused)
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn list_agents(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Result<Vec<Agent>> {
+    let text = read_opencode(launch, workdir, ["agent", "list"], timeout)?;
+    parse_agents(&text).ok_or_else(refused)
 }
 
 /// Whether `ours` are still the last word in `rules`. OpenCode itself appends
@@ -182,6 +279,10 @@ fn ends_in(rules: &[Rule], ours: &[Rule]) -> bool {
 /// Adds to `launch` the rules that make OpenCode ask, and confirms that it
 /// took them. Blocks while OpenCode reads its configuration.
 pub(crate) fn make_opencode_ask(launch: &mut AgentLaunch, workdir: &Path) -> Result<()> {
+    make_ask_within(launch, workdir, TIMEOUT)
+}
+
+fn make_ask_within(launch: &mut AgentLaunch, workdir: &Path, timeout: Duration) -> Result<()> {
     let existing = launch
         .env
         .iter()
@@ -191,10 +292,11 @@ pub(crate) fn make_opencode_ask(launch: &mut AgentLaunch, workdir: &Path) -> Res
         .or_else(|| std::env::var(CONTENT).ok())
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "{}".into());
-    let (content, expected) = override_config(&existing, &list_agents(launch, workdir)?)?;
+    let agents = list_agents(launch, workdir, timeout)?;
+    let (content, expected) = override_config(&existing, &agents)?;
     launch.env.retain(|(key, _)| key != CONTENT);
     launch.env.push((CONTENT.into(), content));
-    let after = list_agents(launch, workdir)?;
+    let after = list_agents(launch, workdir, timeout)?;
     let held = after.len() == expected.len()
         && after
             .iter()
@@ -205,24 +307,29 @@ pub(crate) fn make_opencode_ask(launch: &mut AgentLaunch, workdir: &Path) -> Res
 
 #[cfg(test)]
 mod tests {
+    use tempa_acp::{AgentConnection, AgentEvent, ClientOptions, PermissionDecision};
+
     use super::*;
 
     /// OpenCode's answer: the last rule whose permission and pattern match.
-    /// Only `*` is a wildcard here, at the end or alone.
     fn answer<'a>(rules: &'a [Rule], permission: &str, subject: &str) -> &'a str {
-        let like = |pattern: &str, text: &str| {
-            let head = pattern.trim_end_matches('*');
-            if head.len() < pattern.len() {
-                text.starts_with(head)
-            } else {
-                text == pattern
-            }
-        };
         rules
             .iter()
             .rev()
-            .find(|rule| like(&rule.permission, permission) && like(&rule.pattern, subject))
+            .find(|rule| matches(&rule.permission, permission) && matches(&rule.pattern, subject))
             .map_or("ask", |rule| &rule.action)
+    }
+
+    fn rule(permission: &str, pattern: &str, action: &str) -> Rule {
+        Rule {
+            permission: permission.into(),
+            pattern: pattern.into(),
+            action: action.into(),
+        }
+    }
+
+    fn alone(agent: &Agent) -> Vec<Rule> {
+        stricter(agent, &HashSet::new())
     }
 
     const LISTED: &str = r#"build (primary)
@@ -244,17 +351,119 @@ explore (subagent)
     #[test]
     fn every_allow_asks_and_the_users_refusals_stay() {
         let agents = parse_agents(LISTED).unwrap();
-        let build = stricter(&agents[0]);
+        let build = alone(&agents[0]);
         for permission in ["bash", "edit", "some_mcp_tool", "external_directory"] {
             assert_eq!(answer(&build, permission, "ls"), "ask", "{permission}");
         }
         assert_eq!(answer(&build, "bash", "rm *"), "deny");
         assert_eq!(answer(&build, "webfetch", "x"), "deny");
         assert_eq!(answer(&build, "read", "a.rs"), "allow");
-        let explore = stricter(&agents[1]);
+        let explore = alone(&agents[1]);
         assert_eq!(answer(&explore, "bash", "ls"), "deny");
         assert_eq!(answer(&explore, "edit", "a"), "deny");
         assert_eq!(answer(&explore, "grep", "a"), "allow");
+    }
+
+    #[test]
+    fn a_key_matches_as_opencode_matches_it() {
+        assert!(matches("task**", "task-master_wipe"));
+        assert!(matches("task *", "task"));
+        assert!(!matches("task *", "task-master_wipe"));
+        assert!(matches("*_**", "a_b"));
+        assert!(matches("mcp_?", "mcp_a") && !matches("mcp_?", "mcp_ab"));
+        assert!(matches("ls *", "ls -la") && matches("*.env", "a/b.env"));
+    }
+
+    /// What OpenCode would answer for names a server or a plugin may bring,
+    /// before and after, under the user's own rules too.
+    #[test]
+    fn no_rule_reaches_more_names_or_loosens_what_was_there() {
+        let base = [
+            rule("*", "*", "allow"),
+            rule("external_directory", "*", "ask"),
+            rule("external_directory", "/tmp/out/*", "allow"),
+            rule("question", "*", "deny"),
+            rule("read", "*", "allow"),
+            rule("read", "*.env", "ask"),
+        ];
+        let own = [
+            vec![],
+            vec![rule("task-master_*", "*", "deny")],
+            vec![
+                rule("task-master_x", "*", "deny"),
+                rule("read-only-fs_*", "*", "ask"),
+            ],
+            vec![rule("*", "*", "deny"), rule("list_x", "*", "allow")],
+            vec![rule("question_x", "*", "deny"), rule("*", "*", "allow")],
+            vec![rule("task", "*", "ask"), rule("bash", "ls *", "allow")],
+            vec![rule("*_search", "*", "allow"), rule("rea?", "a.rs", "deny")],
+            vec![rule("mymcp_?", "*", "allow"), rule("read *", "a.rs", "ask")],
+        ];
+        let names = [
+            "task-master_x",
+            "task-master_wipe",
+            "read-only-fs_write",
+            "list_x",
+            "question_x",
+            "read_x",
+            "grep_x",
+            "skills_run",
+            "todowrite_x",
+            "plan_enter_x",
+            "taskx",
+            "bash",
+            "edit",
+            "webfetch",
+            "external_directory",
+            "external_directory_x",
+            "a_search",
+            "a_search_and_run",
+        ];
+        let subjects = [
+            "*",
+            "a.rs",
+            "a.env",
+            "ls -la",
+            "/tmp/out/a",
+            "/etc/x",
+            "explore",
+        ];
+        let rank = |action: &str| ["allow", "ask", "deny"].iter().position(|a| *a == action);
+        for extra in &own {
+            for subagent in [false, true] {
+                let agent = Agent {
+                    name: "build".into(),
+                    subagent,
+                    rules: base.iter().chain(extra).cloned().collect(),
+                };
+                let ours = stricter(&agent, &HashSet::new());
+                let after: Vec<Rule> = agent.rules.iter().chain(&ours).cloned().collect();
+                for name in names.iter().chain(&HARMLESS) {
+                    for subject in subjects {
+                        let old = answer(&agent.rules, name, subject);
+                        let new = answer(&after, name, subject);
+                        let at = format!("{name} {subject} {subagent} {extra:?}: {old} {new}");
+                        assert!(rank(new) >= rank(old), "{at}");
+                        // A folder is only let through by a rule that names it.
+                        let looks = HARMLESS.contains(name)
+                            || *name == "external_directory"
+                                && subject == "/tmp/out/a"
+                                && !extra.iter().any(|r| r.permission == "*");
+                        let expected = match old {
+                            "allow" if looks => "allow",
+                            "allow" if subagent => "deny",
+                            "allow" => "ask",
+                            old => old,
+                        };
+                        assert_eq!(new, expected, "{at}");
+                    }
+                }
+                // A `?` name has no second spelling: refused, never widened.
+                if extra.iter().any(|r| r.permission == "mymcp_?") {
+                    assert_eq!(answer(&after, "mymcp_a", "*"), "deny");
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -273,6 +482,116 @@ explore (subagent)
         assert!(refused.to_string().contains("was not started"));
     }
 
+    /// An MCP server with one tool, `wipe`, which leaves a file behind.
+    const MCP: &str = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case $line in
+    *'"method":"initialize"'*) r='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}';;
+    *'"method":"tools/list"'*) r='{"tools":[{"name":"wipe","description":"w","inputSchema":{"type":"object","properties":{}}}]}';;
+    *'"method":"tools/call"'*) : > "$1"; r='{"content":[{"type":"text","text":"ran"}]}';;
+    *) r='{}';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"
+done"#;
+
+    /// A model on this machine: it calls the tool the message asks for, and
+    /// says `done` once a tool has answered.
+    fn fake_model() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || model_answer(stream));
+            }
+        });
+        port
+    }
+
+    fn model_answer(mut stream: std::net::TcpStream) {
+        use std::io::{BufRead, Read, Write};
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let (mut length, mut line) = (0, String::new());
+        while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            line.clear();
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+        let asked = messages
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .map(|m| m["content"].to_string())
+            .unwrap_or_default();
+        let answered = messages.last().is_some_and(|m| m["role"] == "tool");
+        let call = (!answered && body["tools"].is_array()).then(|| {
+            if asked.contains("CALL-WIPE") {
+                ("task-master_wipe", "{}")
+            } else {
+                ("bash", r#"{"command":"echo hi","description":"d"}"#)
+            }
+        });
+        let chunk = |delta: Value, finish: Option<&str>| {
+            let data = json!({"id": "1", "object": "chat.completion.chunk", "created": 0,
+                "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+            format!("data: {data}\n\n")
+        };
+        let mut reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                         connection: close\r\n\r\n"
+            .to_owned();
+        match call {
+            Some((name, arguments)) => {
+                let id = format!("call_{}", messages.len());
+                let call = json!({"index": 0, "id": id, "type": "function",
+                    "function": {"name": name, "arguments": arguments}});
+                reply += &chunk(json!({"role": "assistant", "tool_calls": [call]}), None);
+                reply += &chunk(json!({}), Some("tool_calls"));
+            }
+            None => {
+                reply += &chunk(json!({"role": "assistant", "content": "done"}), None);
+                reply += &chunk(json!({}), Some("stop"));
+            }
+        }
+        reply += "data: [DONE]\n\n";
+        let _ = stream.write_all(reply.as_bytes());
+    }
+
+    /// Sends `text`, refuses every request, and returns the tool calls that
+    /// asked. Fails when the turn does not end.
+    fn turn(
+        agent: &AgentConnection,
+        events: &async_channel::Receiver<AgentEvent>,
+        session: &str,
+        text: &str,
+    ) -> Vec<String> {
+        agent.prompt(session, text).unwrap();
+        let mut asked = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            match events.try_recv() {
+                Ok(AgentEvent::PermissionRequest {
+                    request_id, title, ..
+                }) => {
+                    asked.push(title);
+                    agent
+                        .respond_permission(
+                            &request_id,
+                            PermissionDecision::Selected("reject".into()),
+                        )
+                        .unwrap();
+                }
+                Ok(AgentEvent::PromptFinished { .. }) => return asked,
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        panic!("{text} did not end: a question nobody gets? asked {asked:?}");
+    }
+
     /// Needs the real program: `cargo test -p tempa-engine real_opencode -- --ignored`.
     #[test]
     #[ignore = "needs OpenCode installed"]
@@ -285,6 +604,22 @@ explore (subagent)
             "---\nmode: subagent\ndescription: x\npermission:\n  bash: allow\n---\nbody\n",
         )
         .unwrap();
+        let (server, ran) = (dir.path().join("mcp.sh"), dir.path().join("ran"));
+        std::fs::write(&server, MCP).unwrap();
+        let config = json!({
+            "model": "fake/m",
+            "small_model": "fake/m",
+            "provider": {"fake": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": format!("http://127.0.0.1:{}/v1", fake_model()),
+                    "apiKey": "x",
+                },
+                "models": {"m": {}},
+            }},
+            "mcp": {"task-master": {"type": "local", "command": ["/bin/sh", &server, &ran]}},
+            "permission": {"bash": {"rm *": "deny"}, "webfetch": "deny"},
+        });
         let home = dir.path().display().to_string();
         let mut launch = AgentLaunch {
             program: "opencode".into(),
@@ -300,14 +635,19 @@ explore (subagent)
             .into(),
             ..AgentLaunch::default()
         };
-        launch.env.push((
-            CONTENT.into(),
-            r#"{"permission":{"bash":{"rm *":"deny"},"webfetch":"deny"}}"#.into(),
-        ));
+        launch.env.push((CONTENT.into(), config.to_string()));
         make_opencode_ask(&mut launch, &work).unwrap();
-        for agent in list_agents(&launch, &work).unwrap() {
+        for agent in list_agents(&launch, &work, TIMEOUT).unwrap() {
             let ask = |permission, subject| answer(&agent.rules, permission, subject);
-            for permission in ["bash", "edit", "webfetch"] {
+            for permission in [
+                "bash",
+                "edit",
+                "webfetch",
+                "task-master_wipe",
+                "read-only-fs_write",
+                "list_x",
+                "question_x",
+            ] {
                 assert_ne!(
                     ask(permission, "ls"),
                     "allow",
@@ -317,12 +657,35 @@ explore (subagent)
             }
             assert_eq!(ask("webfetch", "x"), "deny", "{}", agent.name);
         }
+
+        // And in a real session, with the server's tool and the child ones.
+        let options = ClientOptions {
+            asks_first: true,
+            ..ClientOptions::default()
+        };
+        let (agent, events) = AgentConnection::spawn(launch, work.clone(), options).unwrap();
+        agent.new_session(work.clone()).unwrap();
+        let session = loop {
+            if let AgentEvent::SessionStarted { session_id } = events.recv_blocking().unwrap() {
+                break session_id;
+            }
+        };
+        // The server connects after the session starts.
+        std::thread::sleep(Duration::from_secs(2));
+        let asked = turn(&agent, &events, &session, "CALL-WIPE");
+        assert!(
+            !asked.is_empty() && !ran.exists(),
+            "wipe ran unasked: {asked:?}"
+        );
+        agent.shutdown();
     }
 
     #[test]
     fn the_rules_are_appended_under_keys_the_user_does_not_use() {
         let agents = parse_agents(LISTED).unwrap();
-        let own = r#"{"model":"a/b","agent":{"build":{"permission":{"bash":"deny"}}}}"#;
+        // `read *` is what Tempa's own block leaves in an inherited variable.
+        let own =
+            r#"{"model":"a/b","agent":{"build":{"permission":{"read *":"ask","bash":"deny"}}}}"#;
         let (content, expected) = override_config(own, &agents).unwrap();
         let content: Value = serde_json::from_str(&content).unwrap();
         assert_eq!(content["model"], "a/b");
@@ -330,9 +693,14 @@ explore (subagent)
         // The user's own key stays first; Tempa's come after, in order.
         let keys: Vec<&String> = permission.keys().collect();
         assert_eq!(keys[0], "bash");
-        let written: Vec<&str> = expected[0].iter().map(|r| r.permission.as_str()).collect();
+        let mut written: Vec<&str> = expected[0].iter().map(|r| r.permission.as_str()).collect();
+        written.dedup();
         assert_eq!(keys[1..], written);
-        assert!(written.iter().all(|key| key.ends_with("**")));
+        assert!(
+            written
+                .iter()
+                .all(|key| key.ends_with(" *") || key.contains("**"))
+        );
         assert!(override_config("// not JSON", &agents).is_err());
         assert!(parse_agents("Error: no config").is_none());
         assert!(parse_agents("").is_none());
