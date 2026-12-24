@@ -1,16 +1,16 @@
 //! What a model is shown to write commit and pull request text, and the
 //! rename of a branch nobody else has seen.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::git::{Git, TempIndex, absolute, diff_base};
-use crate::{Error, Result};
+use crate::{Error, Repo, Result};
 
 /// Bytes of a patch that are read; the prompt keeps less.
 const PATCH_BYTES: u64 = 200 * 1024;
-/// Bytes of the list of changed names that are read.
-const LIST_BYTES: u64 = 8 * 1024 * 1024;
+/// Bytes of a list of files that are read.
+const LIST_BYTES: u64 = 64 * 1024 * 1024;
 /// Files whose content goes into one excerpt.
 const PATCH_FILES: usize = 400;
 /// Tracked secret files that a changed file is compared with.
@@ -85,8 +85,27 @@ fn sendable(listed: &str) -> Vec<&str> {
     paths
 }
 
+/// The folder that git names files from; a chat may work in one below it.
+fn top(worktree: &Path) -> Result<PathBuf> {
+    Ok(Repo::discover(absolute(worktree)?)?.root().to_path_buf())
+}
+
+/// Each path of `ls-files --stage -z` or `ls-tree -r -z`, with its content's id.
+fn contents(listed: &str) -> impl Iterator<Item = (&str, &str)> {
+    listed.split('\0').filter_map(|line| {
+        let (meta, path) = line.split_once('\t')?;
+        Some((path, meta.split(' ').find(|field| field.len() >= 40)?))
+    })
+}
+
 /// The patch of `args` (a diff selection) over the files that are not secret.
-fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String> {
+/// `before` and `after` are git commands that list the files of either side.
+fn patch(
+    dir: &Path,
+    index: Option<&TempIndex>,
+    args: &[&str],
+    [before, after]: [&[&str]; 2],
+) -> Result<String> {
     let git = |args: Vec<&str>| match index {
         Some(index) => index.git(dir, args),
         None => Git::new(dir, args),
@@ -107,31 +126,42 @@ fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String>
     };
     // Low thresholds: a renamed secret that was edited is still one.
     let names = ["--name-status", "-z", "-M20%", "-C20%", "-l0"];
-    let listed = diff(&names, &[]).limit(LIST_BYTES).run()?.raw_text();
-    let tracked = git(vec!["ls-files", "-z"])
-        .limit(LIST_BYTES)
-        .run()?
-        .raw_text();
-    let secrets: Vec<&str> = tracked.split('\0').filter(|p| is_secret_path(p)).collect();
+    let read = |command: Git| Ok::<_, Error>(command.limit(LIST_BYTES).run()?.raw_text());
+    let listed = read(diff(&names, &[]))?;
+    let (before, after) = (read(git(before.to_vec()))?, read(git(after.to_vec()))?);
+    let secrets: Vec<&str> = contents(&after)
+        .map(|(path, _)| path)
+        .filter(|path| is_secret_path(path))
+        .collect();
     // A cut list could hide a secret below a listed folder.
-    if listed.len() as u64 > LIST_BYTES
-        || tracked.len() as u64 > LIST_BYTES
+    if [&listed, &before, &after]
+        .iter()
+        .any(|list| list.len() as u64 > LIST_BYTES)
         || secrets.len() > SECRET_FILES
     {
         return Ok(String::new());
     }
+    // Git calls a secret written over another file a change of that file.
+    let secret_ids: HashSet<&str> = contents(&before)
+        .chain(contents(&after))
+        .filter_map(|(path, id)| is_secret_path(path).then_some(id))
+        .collect();
+    let ids: HashMap<&str, &str> = contents(&after).collect();
+    let holds_secret = |path: &str| ids.get(path).is_some_and(|id| secret_ids.contains(id));
     let mut files = sendable(&listed);
+    files.retain(|path| !holds_secret(path));
     files.truncate(PATCH_FILES);
     // Git finds the copy of a file that did not change only when it is asked
     // to look at that file too.
-    // shortcut: a copy of a secret that git does not track is not recognised,
-    // read the ignored secret files as well when that matters.
+    // shortcut: a copy of a secret that git does not track, and an edited one
+    // written over another file, are not recognised; compare the lines with
+    // those of every secret file in the folder when that matters.
     let again;
     if !files.is_empty() && !secrets.is_empty() {
         let mut names = names.to_vec();
         names.push("--find-copies-harder");
         files.extend(&secrets);
-        again = diff(&names, &files).limit(LIST_BYTES).run()?.raw_text();
+        again = read(diff(&names, &files))?;
         files = sendable(&again);
     }
     // No path at all would mean every path.
@@ -148,7 +178,7 @@ fn patch(dir: &Path, index: Option<&TempIndex>, args: &[&str]) -> Result<String>
 /// else every change. `None` when there is nothing. The real index is not
 /// touched.
 pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<ChangeContext>> {
-    let dir = absolute(worktree)?;
+    let dir = top(worktree)?;
     let index = if staged_only {
         None
     } else {
@@ -172,14 +202,22 @@ pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<Chang
     Ok(Some(ChangeContext {
         commits: String::new(),
         summary,
-        patch: patch(&dir, index.as_ref(), &selection)?,
+        patch: patch(
+            &dir,
+            index.as_ref(),
+            &selection,
+            [
+                &["ls-tree", "-r", "-z", &base],
+                &["ls-files", "--stage", "-z"],
+            ],
+        )?,
     }))
 }
 
 /// What the current branch changed since it left `base`, committed work only.
 /// `None` when it has no commit of its own.
 pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext>> {
-    let dir = absolute(worktree)?;
+    let dir = top(worktree)?;
     check_ref(base)?;
     let commits = Git::new(
         &dir,
@@ -207,7 +245,15 @@ pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext
     Ok(Some(ChangeContext {
         commits,
         summary,
-        patch: patch(&dir, None, &[&range])?,
+        patch: patch(
+            &dir,
+            None,
+            &[&range],
+            [
+                &["ls-tree", "-r", "-z", base],
+                &["ls-tree", "-r", "-z", "HEAD"],
+            ],
+        )?,
     }))
 }
 
@@ -433,6 +479,44 @@ mod tests {
         let all = commit_context(path, false).unwrap().unwrap();
         assert!(all.patch.contains("+two"));
         assert!(!all.patch.contains("hunter"), "{}", all.patch);
+    }
+
+    #[test]
+    fn a_secret_written_over_another_file_is_left_out() {
+        for moved in [false, true] {
+            let dir = repo();
+            let path = dir.path();
+            std::fs::write(path.join(".env"), "A=1\nTOKEN=hunter2\n").unwrap();
+            std::fs::write(path.join("config.txt"), "size=1\n").unwrap();
+            git(path, &["add", "-A"]);
+            git(path, &["commit", "-qm", "secrets"]);
+            git(path, &["checkout", "-qb", "work"]);
+            std::fs::copy(path.join(".env"), path.join("config.txt")).unwrap();
+            if moved {
+                std::fs::remove_file(path.join(".env")).unwrap();
+            }
+            std::fs::write(path.join("a.txt"), "two\n").unwrap();
+
+            let all = commit_context(path, false).unwrap().unwrap();
+            assert!(all.patch.contains("+two"));
+            assert!(!all.patch.contains("hunter"), "{}", all.patch);
+            git(path, &["add", "-A"]);
+            git(path, &["commit", "-qm", "moved"]);
+            let range = range_context(path, "main").unwrap().unwrap();
+            assert!(range.patch.contains("+two"));
+            assert!(!range.patch.contains("hunter"), "{}", range.patch);
+        }
+    }
+
+    #[test]
+    fn a_chat_in_a_folder_of_the_repository_still_quotes_its_changes() {
+        let dir = repo();
+        let below = dir.path().join("app");
+        std::fs::create_dir(&below).unwrap();
+        std::fs::write(below.join("b.txt"), "new\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let all = commit_context(&below, false).unwrap().unwrap();
+        assert!(all.patch.contains("+new") && all.patch.contains("+two"));
     }
 
     #[test]

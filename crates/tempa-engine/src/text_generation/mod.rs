@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tempa_core::{ThreadId, ThreadStatus};
+use tempa_core::{Thread, ThreadId, ThreadStatus};
 
 use crate::EnvVar;
 use crate::engine::{AgentChoice, Engine};
@@ -459,11 +459,9 @@ impl Engine {
             .replace_thread_title(thread_id, expected, title)?)
     }
 
-    /// Gives the new worktree of a chat a branch named after its first
-    /// `message`. Only the placeholder branch nobody else uses and that was
-    /// never pushed is renamed. Returns the new name.
-    pub fn write_branch(&self, thread_id: &ThreadId, message: &str) -> Result<Option<String>> {
-        let settings = self.settings()?;
+    /// The chat and its placeholder branch, while a rename harms nobody: no
+    /// other chat uses it, it was never pushed and it is not being shipped.
+    fn placeholder_branch(&self, thread_id: &ThreadId) -> Result<Option<(Thread, String)>> {
         let thread = self.thread_of(thread_id)?;
         let (Some(branch), Some(worktree)) = (&thread.branch, &thread.worktree_path) else {
             return Ok(None);
@@ -484,10 +482,25 @@ impl Engine {
                     && (other.branch.as_ref() == Some(branch)
                         || other.worktree_path.as_ref() == Some(worktree))
             });
-        let dir = Path::new(worktree);
-        if shared || !tempa_git::unpushed(dir, branch)? {
+        if shared || self.shipping(thread_id)? || !tempa_git::unpushed(Path::new(worktree), branch)?
+        {
             return Ok(None);
         }
+        let branch = branch.clone();
+        Ok(Some((thread, branch)))
+    }
+
+    /// Writes a name after the first `message` for the branch of a chat's new
+    /// worktree. [`Self::rename_branch`] gives it.
+    pub fn write_branch(
+        &self,
+        thread_id: &ThreadId,
+        message: &str,
+    ) -> Result<Option<WrittenBranch>> {
+        let settings = self.settings()?;
+        let Some((thread, _)) = self.placeholder_branch(thread_id)? else {
+            return Ok(None);
+        };
         let text = &settings.text_generation;
         let purpose = Purpose {
             source_control: true,
@@ -506,7 +519,28 @@ impl Engine {
         }) else {
             return Ok(None);
         };
-        let Some(name) = tempa_git::rename_unpushed_branch(dir, branch, &name)? else {
+        let mut folders: Vec<_> = thread.worktree_path.iter().map(PathBuf::from).collect();
+        folders.extend(
+            self.thread_repos(&thread)?
+                .into_iter()
+                .map(|repo| repo.path),
+        );
+        Ok(Some(WrittenBranch { name, folders }))
+    }
+
+    /// Renames the placeholder branch of a chat's new worktree. No git step
+    /// may run in its folders meanwhile. Returns the name it got.
+    pub fn rename_branch(
+        &self,
+        thread_id: &ThreadId,
+        written: &WrittenBranch,
+    ) -> Result<Option<String>> {
+        let Some((thread, branch)) = self.placeholder_branch(thread_id)? else {
+            return Ok(None);
+        };
+        let (branch, dir) = (&branch, thread.worktree_path.as_deref().unwrap_or_default());
+        let renamed = tempa_git::rename_unpushed_branch(Path::new(dir), branch, &written.name)?;
+        let Some(name) = renamed else {
             return Ok(None);
         };
         for repo in self.thread_repos(&thread)? {
@@ -855,6 +889,13 @@ impl Engine {
         .map_err(Error::Invalid)?;
         Ok(model)
     }
+}
+
+/// A name for a chat's branch, and the folders that have the branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenBranch {
+    name: String,
+    pub folders: Vec<PathBuf>,
 }
 
 fn is_claude(writers: &[Writer]) -> bool {

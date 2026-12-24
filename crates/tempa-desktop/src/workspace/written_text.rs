@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How often a branch rename looks whether the git step before it is done.
+const RENAME_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl Workspace {
     /// After the first message: a written title in place of `placeholder`, and
     /// a name for the new worktree's branch. A failure leaves both as they are.
@@ -19,9 +22,7 @@ impl Workspace {
                 None => Ok(false),
             }
         });
-        let (engine, id) = (self.engine.clone(), thread_id.clone());
-        let branch =
-            cx.background_spawn(async move { Ok(engine.write_branch(&id, &message)?.is_some()) });
+        let branch = self.name_branch(thread_id.clone(), message, cx);
         for (what, task) in [("title", title), ("branch name", branch)] {
             let id = thread_id.clone();
             cx.spawn(async move |this, cx| {
@@ -34,6 +35,44 @@ impl Workspace {
             })
             .detach();
         }
+    }
+
+    /// The rename takes its turn with the git steps in the chat's folders: a
+    /// commit or pull request that is being written counts on their branch.
+    fn name_branch(
+        &self,
+        thread_id: ThreadId,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Task<tempa_engine::Result<bool>> {
+        let (engine, busy) = (self.engine.clone(), self.git_busy.clone());
+        cx.spawn(async move |_, cx| {
+            let (writer, id) = (engine.clone(), thread_id.clone());
+            let written = cx
+                .background_spawn(async move { writer.write_branch(&id, &message) })
+                .await?;
+            let Some(written) = written else {
+                return Ok(false);
+            };
+            let folders = written.folders.clone();
+            while !busy.update(cx, |busy, cx| {
+                let free = folders.iter().all(|folder| !busy.contains(folder));
+                if free {
+                    busy.extend(folders.iter().cloned());
+                    cx.notify();
+                }
+                free
+            }) {
+                cx.background_executor().timer(RENAME_RETRY).await;
+            }
+            let renamed = cx
+                .background_spawn(async move { engine.rename_branch(&thread_id, &written) })
+                .await;
+            for folder in &folders {
+                release_git(&busy, folder, cx);
+            }
+            Ok(renamed?.is_some())
+        })
     }
 
     /// Writes a new title from the whole chat. A rename made meanwhile wins.
@@ -118,6 +157,42 @@ mod tests {
         let title = |id| chats.engine.store().get_thread(id).unwrap().unwrap().title;
         assert_eq!(title(&chats.a), "Fix the login");
         assert_eq!(title(&chats.b), "B");
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_is_renamed_only_after_the_git_step_in_its_folder(cx: &mut TestAppContext) {
+        let chats = two_chats();
+        written_by(&chats, serde_json::json!({"branch": "Fix login"}));
+        let project = chats.engine.projects().unwrap()[0].id.clone();
+        let chat = chats
+            .engine
+            .create_thread(&project, "New chat", tempa_engine::Isolation::Worktree)
+            .unwrap();
+        let folder = std::path::PathBuf::from(chat.worktree_path.unwrap());
+        let (_, ws) = open_workspace(&chats, cx);
+        let busy = ws.read_with(cx, |ws, _| ws.git_busy.clone());
+        let branch = || {
+            let thread = chats.engine.store().get_thread(&chat.id).unwrap().unwrap();
+            thread.branch.unwrap()
+        };
+
+        busy.update(cx, |busy, _| busy.insert(folder.clone()));
+        ws.update(cx, |ws, cx| {
+            ws.write_names(
+                chat.id.clone(),
+                "New chat".into(),
+                "the login fails".into(),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(chat.branch.as_deref(), Some(branch().as_str()));
+
+        busy.update(cx, |busy, _| busy.remove(&folder));
+        cx.executor().advance_clock(super::RENAME_RETRY * 2);
+        cx.run_until_parked();
+        assert_eq!(branch(), "tempa/fix-login");
+        busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
     }
 
     #[gpui_kit::test]

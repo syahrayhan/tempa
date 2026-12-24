@@ -583,7 +583,16 @@ impl Engine {
             "" => subjects.last().cloned().unwrap_or_default(),
             title => title.to_owned(),
         };
+        let branch = || tempa_git::Repo::discover(dir)?.current_branch();
+        let started = branch()?;
         let (title, body) = self.pull_request_or(thread_id, dir, &title, &pr_body(&subjects));
+        // Writing it can take a minute.
+        if branch()? != started {
+            return Ok(ShipStep::Stopped(format!(
+                "The worktree left {} before the pull request was opened. Switch back, then ship again.",
+                started.as_deref().unwrap_or("its branch")
+            )));
+        }
         let url = match tempa_git::create_pr(dir, &title, &body, false) {
             Ok(url) => url,
             Err(error) => {

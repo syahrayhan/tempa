@@ -121,6 +121,11 @@ impl Fixture {
         thread.id
     }
 
+    fn name_branch(&self, id: &ThreadId, message: &str) -> Option<String> {
+        let written = self.engine.write_branch(id, message).unwrap()?;
+        self.engine.rename_branch(id, &written).unwrap()
+    }
+
     fn title(&self, id: &ThreadId) -> String {
         self.engine.thread_of(id).unwrap().title
     }
@@ -303,7 +308,7 @@ fn a_new_worktree_branch_takes_the_name_until_it_is_pushed() {
     let f = fixture();
     f.stand_in("codex", r#"{"branch":"Add Search!"}"#, "");
     let id = f.chat("codex", Isolation::Worktree);
-    let name = f.engine.write_branch(&id, "add a search box").unwrap();
+    let name = f.name_branch(&id, "add a search box");
     assert_eq!(name.as_deref(), Some("tempa/add-search"));
     let thread = f.engine.thread_of(&id).unwrap();
     assert_eq!(thread.branch, name);
@@ -313,7 +318,7 @@ fn a_new_worktree_branch_takes_the_name_until_it_is_pushed() {
         .unwrap();
     assert_eq!(head, name);
     // Named once: not the placeholder any more.
-    assert_eq!(f.engine.write_branch(&id, "other").unwrap(), None);
+    assert_eq!(f.name_branch(&id, "other"), None);
 
     // A pushed placeholder stays.
     let pushed = f.chat("codex", Isolation::Worktree);
@@ -326,8 +331,22 @@ fn a_new_worktree_branch_takes_the_name_until_it_is_pushed() {
             "HEAD",
         ],
     );
-    assert_eq!(f.engine.write_branch(&pushed, "x").unwrap(), None);
+    assert_eq!(f.name_branch(&pushed, "x"), None);
     assert_eq!(f.engine.thread_of(&pushed).unwrap().branch, Some(branch));
+
+    // One that is pushed while the name is written stays too.
+    let late = f.chat("codex", Isolation::Worktree);
+    let written = f.engine.write_branch(&late, "x").unwrap().unwrap();
+    let branch = f.engine.thread_of(&late).unwrap().branch.unwrap();
+    git(
+        Path::new(&f.project.root_path),
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ],
+    );
+    assert_eq!(f.engine.rename_branch(&late, &written).unwrap(), None);
 }
 
 #[cfg(unix)]

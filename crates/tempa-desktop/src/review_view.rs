@@ -144,6 +144,13 @@ enum GitAction {
     Push,
 }
 
+const MOVED_BRANCH: &str = "The folder moved to another branch while the text was written.";
+
+fn current_branch(worktree: &Path) -> Option<String> {
+    let repo = tempa_git::Repo::discover(worktree).ok()?;
+    repo.current_branch().ok().flatten()
+}
+
 /// Runs `action` and says whether it left a new commit behind; `None` when a commit is there
 /// that may not be this one.
 fn run_git_action(
@@ -155,11 +162,7 @@ fn run_git_action(
     if action == GitAction::Push {
         return (Some(false), tempa_git::push_branch(worktree).map_err(text));
     }
-    let current = || {
-        let repo = tempa_git::Repo::discover(worktree).ok()?;
-        repo.current_branch().ok().flatten()
-    };
-    let started = current();
+    let started = current_branch(worktree);
     if let Some(branch) = &started
         && tempa_git::is_protected_branch(branch)
     {
@@ -175,13 +178,10 @@ fn run_git_action(
         Err(error) => return (Some(false), Err(error)),
     };
     // Writing the message can take a minute.
-    if current() != started {
+    if current_branch(worktree) != started {
         return (
             Some(false),
-            Err(
-                "The folder moved to another branch while the message was written. Nothing was committed."
-                    .to_owned(),
-            ),
+            Err(format!("{MOVED_BRANCH} Nothing was committed.")),
         );
     }
     let commit = if action == GitAction::CommitStaged {
@@ -1232,6 +1232,7 @@ impl ReviewView {
                             }
                             None => (message, String::new()),
                         };
+                        let started = current_branch(&worktree);
                         // A failed or slow writer leaves the pull request as it was before.
                         if body.is_empty()
                             && let Some(writer) = writer
@@ -1251,6 +1252,9 @@ impl ReviewView {
                                 .and_then(|repo| repo.current_branch())
                                 .map_err(|error| error.to_string())?
                                 .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?;
+                        }
+                        if current_branch(&worktree) != started {
+                            return Err(format!("{MOVED_BRANCH} No pull request was opened."));
                         }
                         tempa_git::create_pr(&worktree, &title, &body, false)
                             .map_err(|error| error.to_string())
