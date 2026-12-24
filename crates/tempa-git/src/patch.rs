@@ -304,17 +304,18 @@ fn unquote(s: &str) -> String {
 /// of files with non-UTF-8 content may fail to apply; git then rejects the patch without
 /// touching the file.
 ///
-/// `header` is the hunk's `@@` line as the user saw it. A hunk at other lines is left alone:
-/// the file changed since, or it was renamed, where [`diff_file`] shows one whole new file.
+/// `seen` is the hunk as the user saw it. A hunk that differs is left alone: the file changed
+/// since, or it was renamed, where [`diff_file`] shows one whole new file.
 ///
 /// # Errors
-/// [`Error::HunkNotFound`] for an unknown index, another `header` or an unchanged/binary file;
+/// [`Error::HunkNotFound`] for an unknown index, another hunk than `seen` or an
+/// unchanged/binary file;
 /// [`Error::Git`] when the hunk no longer applies.
 pub fn revert_hunk(
     worktree: &Path,
     path: &str,
     hunk_index: usize,
-    header: Option<&str>,
+    seen: Option<&Hunk>,
 ) -> Result<()> {
     let root = Repo::discover(worktree)?.root().to_path_buf();
     let patch = diff_file(&root, path)?;
@@ -329,9 +330,7 @@ pub fn revert_hunk(
         .or(files.first())
         .ok_or_else(not_found)?;
     let hunk = file.hunk_text.get(hunk_index).ok_or_else(not_found)?;
-    // `@@ -1,4 +1,4 @@ fn first()`: only the line numbers count.
-    let lines = |header: &str| header.split(" @@").next().unwrap_or_default().to_string();
-    if header.is_some_and(|seen| lines(seen) != lines(hunk[0])) {
+    if seen.is_some_and(|seen| file.file.hunks.get(hunk_index) != Some(seen)) {
         return Err(not_found());
     }
 

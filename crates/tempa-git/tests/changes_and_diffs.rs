@@ -383,16 +383,14 @@ fn revert_hunk_reverts_only_the_chosen_hunk() {
 }
 
 #[test]
-fn revert_hunk_leaves_a_hunk_at_other_lines_alone() {
+fn revert_hunk_leaves_a_hunk_that_was_not_seen_alone() {
     let Some(t) = two_hunk_setup() else { return };
-    let headers = |path: &str| -> Vec<String> {
+    let hunks = |path: &str| {
         parse_patch(&diff_file(&t.root, path).unwrap())[0]
             .hunks
-            .iter()
-            .map(|hunk| hunk.header.clone())
-            .collect()
+            .clone()
     };
-    let seen = headers("big.txt");
+    let seen = hunks("big.txt");
     revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])).unwrap();
     // The second hunk is the first one now, so the number seen before no longer fits.
     let before = t.read("big.txt");
@@ -408,6 +406,18 @@ fn revert_hunk_leaves_a_hunk_at_other_lines_alone() {
         Err(Error::HunkNotFound { .. })
     ));
     assert_eq!(t.read("moved.txt"), before);
+    std::fs::rename(t.root.join("moved.txt"), t.root.join("big.txt")).unwrap();
+    // Other text on the same lines was never on screen.
+    let seen = hunks("big.txt");
+    let added = &seen[0].lines.iter().find(|l| l.kind == DiffLineKind::Add);
+    let retyped = before.replace(&added.unwrap().text, "typed since");
+    t.write("big.txt", &retyped);
+    assert_eq!(hunks("big.txt")[0].header, seen[0].header);
+    assert!(matches!(
+        revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("big.txt"), retyped);
 }
 
 #[test]

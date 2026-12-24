@@ -449,16 +449,16 @@ fn file_menu(
             let menu = menu.min_w(px(280.)).accessibility_label("Revert hunk");
             hunks.iter().enumerate().fold(menu, |menu, (index, hunk)| {
                 let (owner, path) = (owner.clone(), path.clone());
-                let header = hunk.header.clone();
+                let seen = hunk.hunk.clone();
                 menu.item(
                     PopupMenuItem::new(format!(
                         "{}  +{} \u{2212}{}",
-                        hunk.header, hunk.additions, hunk.deletions
+                        hunk.hunk.header, hunk.additions, hunk.deletions
                     ))
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.selected = Some(path.clone());
-                            this.revert_hunk(index, header.clone(), cx);
+                            this.revert_hunk(index, seen.clone(), cx);
                         });
                     }),
                 )

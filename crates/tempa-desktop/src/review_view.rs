@@ -34,7 +34,7 @@ use gpui_kit::{
 };
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_engine::{DiffView, DiffViewScope};
-use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
+use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk};
 
 use crate::change_tree::diff_stat;
 use crate::review_comment::{CommentBox, PendingComments};
@@ -193,7 +193,8 @@ enum Phase {
 /// A hunk of the selected file, as shown in the "Revert hunk" menu.
 #[derive(Clone, Debug)]
 struct HunkSummary {
-    header: SharedString,
+    /// The hunk as it was read, so that no other text is reverted in its place.
+    hunk: Arc<Hunk>,
     additions: usize,
     deletions: usize,
 }
@@ -444,10 +445,13 @@ impl ReviewView {
     /// Shows the changes of another repository of the project. Refused while
     /// an edit is unsaved, so nothing typed is lost.
     fn switch_repository(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
-        if worktree == self.worktree
-            || self.committing
-            || self.unsaved_edit_blocks("switching repositories", cx)
-        {
+        if worktree == self.worktree || self.unsaved_edit_blocks("switching repositories", cx) {
+            return;
+        }
+        if self.committing {
+            self.action_error =
+                Some("Wait for the commit to finish before switching repositories.".into());
+            cx.notify();
             return;
         }
         self.set_worktree(worktree, cx);
@@ -595,7 +599,10 @@ impl ReviewView {
             }
         }
         // Asked for by name, so it shows even where tests are left out.
-        self.hide_tests &= !is_test_path(path);
+        if self.hide_tests && is_test_path(path) {
+            self.hide_tests = false;
+            self.install_files(cx);
+        }
         self.reveal = Some(path.to_string());
         if !self.refreshing {
             self.load_changes(cx);
@@ -834,12 +841,12 @@ impl ReviewView {
         self.changes.iter().find(|change| &change.path == path)
     }
 
-    fn revert_hunk(&mut self, index: usize, header: SharedString, cx: &mut Context<Self>) {
+    fn revert_hunk(&mut self, index: usize, seen: Arc<Hunk>, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;
         };
         self.run_revert(
-            move |worktree| match tempa_git::revert_hunk(&worktree, &path, index, Some(&header)) {
+            move |worktree| match tempa_git::revert_hunk(&worktree, &path, index, Some(&seen)) {
                 Err(tempa_git::Error::HunkNotFound { .. }) => {
                     Err(format!("{path} changed since. Pick the hunk again."))
                 }
@@ -1644,7 +1651,7 @@ fn hunk_summaries(patch: &str) -> HashMap<String, Arc<Vec<HunkSummary>>> {
                         .iter()
                         .filter(|line| line.kind == DiffLineKind::Remove)
                         .count(),
-                    header: hunk.header.into(),
+                    hunk: Arc::new(hunk),
                 })
                 .collect();
             (file.path, Arc::new(hunks))
@@ -1998,7 +2005,7 @@ mod tests {
             assert_eq!(hunks.len(), 2);
             // Even asked for, it does not take the whole new file for the hunk.
             view.selected = Some("new.txt".into());
-            view.revert_hunk(0, hunks[0].header.clone(), cx);
+            view.revert_hunk(0, hunks[0].hunk.clone(), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.action_error.is_some()));
@@ -2089,6 +2096,23 @@ mod tests {
             assert!(w.try_find("review-header:a.txt").is_some());
         })
         .unwrap();
+        // The diff is already read here, and a test still comes back into it.
+        view.update(cx, |view, cx| {
+            view.hide_tests = true;
+            view.install_files(cx);
+            assert_eq!(view.diff.read(cx).files().len(), 1);
+            view.show_change(repo.path(), "tests/it.rs", cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.selected.as_deref(), Some("tests/it.rs"));
+            assert_eq!(view.diff.read(cx).files().len(), 2);
+            // A running commit keeps its repository on screen, and says so.
+            view.committing = true;
+            view.show_change(other.path(), "a.txt", cx);
+            assert_eq!(view.worktree, repo.path());
+            assert!(view.action_error.is_some());
+        });
         // None of this was the user picking a scope for other chats.
         assert_eq!(picks.get(), 0);
     }
