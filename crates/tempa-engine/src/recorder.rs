@@ -324,7 +324,6 @@ impl TurnRecorder {
                 self.fail_run(&reason, &mut changes);
             }
             AgentEvent::Initialized { .. }
-            | AgentEvent::FileWritten { .. }
             | AgentEvent::ToolPaths { .. }
             | AgentEvent::McpCall { .. }
             | AgentEvent::McpApproval { .. }

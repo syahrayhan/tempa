@@ -71,12 +71,13 @@ impl SessionRestore {
 type RestoreDone = mpsc::Sender<std::result::Result<(), String>>;
 
 /// Options for the client side of the connection.
+///
+/// Tempa never writes files for an agent: `fs/write_text_file` would change a
+/// file with no permission asked for it, so it is neither offered nor served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientOptions {
     /// Advertise and serve `fs/read_text_file` (confined to the session cwd).
     pub allow_fs_read: bool,
-    /// Advertise and serve `fs/write_text_file` (confined to the session cwd).
-    pub allow_fs_write: bool,
     /// Client name sent in `clientInfo`.
     pub client_name: String,
     /// Client version sent in `clientInfo`.
@@ -92,11 +93,10 @@ pub struct ClientOptions {
 }
 
 impl Default for ClientOptions {
-    /// Both file capabilities on, client name `tempa`, this crate's version.
+    /// File reading on, client name `tempa`, this crate's version.
     fn default() -> Self {
         Self {
             allow_fs_read: true,
-            allow_fs_write: true,
             client_name: "tempa".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             extra_roots: Vec::new(),
@@ -578,7 +578,13 @@ impl Core {
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
             "fs/read_text_file" => self.handle_read(id, params),
-            "fs/write_text_file" => self.handle_write(id, params),
+            // Some agents call this without being offered it, as OpenCode does
+            // after an allowed edit, and then write the file themselves.
+            "fs/write_text_file" => self.respond_error(
+                id,
+                -32601,
+                "Tempa does not write files for an agent; use your own edit tool, which asks",
+            ),
             other => self.respond_error(
                 id,
                 -32601,
@@ -636,34 +642,6 @@ impl Core {
                         message: format!("refused file read: {}", e.message()),
                     });
                 }
-                self.respond_error(id, e.code(), &e.message());
-            }
-        }
-    }
-
-    fn handle_write(&self, id: Value, params: Option<&Value>) {
-        if !self.options.allow_fs_write {
-            self.respond_error(
-                id,
-                -32601,
-                "fs/write_text_file is not enabled by this client",
-            );
-            return;
-        }
-        let Some(p) = parse_params::<wire::WriteParams>(params) else {
-            self.respond_error(id, -32602, "invalid fs/write_text_file params");
-            return;
-        };
-        let root = self.fs_root(&p.session_id, Path::new(&p.path));
-        match fsops::write_text(&root, Path::new(&p.path), &p.content) {
-            Ok(path) => {
-                self.respond(id, json!({}));
-                self.emit(AgentEvent::FileWritten { path });
-            }
-            Err(e) => {
-                self.emit(AgentEvent::Error {
-                    message: format!("refused file write: {}", e.message()),
-                });
                 self.respond_error(id, e.code(), &e.message());
             }
         }
@@ -1090,7 +1068,7 @@ impl AgentConnection {
             "clientCapabilities": {
                 "fs": {
                     "readTextFile": options.allow_fs_read,
-                    "writeTextFile": options.allow_fs_write,
+                    "writeTextFile": false,
                 },
                 "terminal": false,
                 // Terminal sign-in methods: Tempa runs the agent's own

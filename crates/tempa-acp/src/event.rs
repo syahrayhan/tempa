@@ -480,11 +480,6 @@ pub enum AgentEvent {
         /// Choices to present.
         options: Vec<PermissionOption>,
     },
-    /// The agent wrote a file through `fs/write_text_file`.
-    FileWritten {
-        /// Canonical path of the written file.
-        path: PathBuf,
-    },
     /// A prompt turn ended.
     PromptFinished {
         /// Session the turn belongs to.

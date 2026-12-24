@@ -1,4 +1,4 @@
-//! Workspace-confined file access for `fs/read_text_file` and `fs/write_text_file`.
+//! Workspace-confined paths, and file reading for `fs/read_text_file`.
 //!
 //! Every path is resolved against a canonical root. The longest existing
 //! prefix of the path is canonicalised (which resolves symlinks and `..`), the
@@ -16,17 +16,15 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) enum FsError {
     /// The path resolves outside the workspace root.
     Outside(PathBuf),
-    /// An I/O error while resolving, reading or writing.
+    /// An I/O error while resolving or reading.
     Io(io::Error),
-    /// A file that is never written without asking.
-    Protected(PathBuf),
 }
 
 impl FsError {
     /// JSON-RPC error code for this failure.
     pub(crate) fn code(&self) -> i64 {
         match self {
-            FsError::Outside(_) | FsError::Protected(_) => -32602,
+            FsError::Outside(_) => -32602,
             FsError::Io(e) if e.kind() == io::ErrorKind::NotFound => -32002,
             FsError::Io(_) => -32603,
         }
@@ -37,10 +35,6 @@ impl FsError {
         match self {
             FsError::Outside(p) => format!("path is outside the workspace: {}", p.display()),
             FsError::Io(e) => e.to_string(),
-            FsError::Protected(p) => format!(
-                "Tempa writes this file only when the user allows it; use a tool that asks: {}",
-                p.display()
-            ),
         }
     }
 }
@@ -198,21 +192,6 @@ pub(crate) fn read_text(
     Ok(text.split_inclusive('\n').skip(skip).take(take).collect())
 }
 
-/// Write a text file, creating missing parent directories. Returns the
-/// canonical path that was written.
-pub(crate) fn write_text(root: &Path, path: &Path, content: &str) -> Result<PathBuf, FsError> {
-    let resolved = resolve_in_root(root, path)?;
-    // These writes are not asked about, and these files must be.
-    if is_protected_path(root, &path.to_string_lossy()) {
-        return Err(FsError::Protected(resolved));
-    }
-    if let Some(parent) = resolved.parent() {
-        fs::create_dir_all(parent).map_err(FsError::Io)?;
-    }
-    fs::write(&resolved, content).map_err(FsError::Io)?;
-    Ok(resolved)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,14 +209,13 @@ mod tests {
         assert_eq!(pick_root(&roots, &inside_other), roots[1]);
         assert_eq!(pick_root(&roots, Path::new("src/main.rs")), roots[0]);
         assert_eq!(pick_root(&roots, Path::new("/elsewhere/x")), roots[0]);
-        assert!(write_text(&pick_root(&roots, &inside_other), &inside_other, "x").is_ok());
+        assert!(resolve_in_root(&pick_root(&roots, &inside_other), &inside_other).is_ok());
     }
 
     #[test]
-    fn writes_new_nested_file_inside_root() {
+    fn a_new_nested_file_resolves_inside_the_root() {
         let dir = tempfile::tempdir().unwrap();
-        let written = write_text(dir.path(), Path::new("a/b/c.txt"), "hi").unwrap();
-        assert_eq!(fs::read_to_string(&written).unwrap(), "hi");
+        let written = resolve_in_root(dir.path(), Path::new("a/b/c.txt")).unwrap();
         assert!(written.starts_with(dir.path().canonicalize().unwrap()));
     }
 
@@ -256,17 +234,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ws");
         fs::create_dir(&root).unwrap();
-        assert!(is_outside(write_text(
+        assert!(is_outside(resolve_in_root(
             &root,
-            Path::new("../escape.txt"),
-            "x"
+            Path::new("../escape.txt")
         )));
-        assert!(is_outside(write_text(
+        assert!(is_outside(resolve_in_root(
             &root,
-            &root.join("new/../../escape.txt"),
-            "x"
+            &root.join("new/../../escape.txt")
         )));
-        assert!(!dir.path().join("escape.txt").exists());
     }
 
     #[test]
@@ -277,8 +252,7 @@ mod tests {
         let other = dir.path().join("other.txt");
         fs::write(&other, "secret").unwrap();
         assert!(is_outside(read_text(&root, &other, None, None)));
-        assert!(is_outside(write_text(&root, &other, "x")));
-        assert_eq!(fs::read_to_string(&other).unwrap(), "secret");
+        assert!(is_outside(resolve_in_root(&root, &other)));
     }
 
     #[test]
@@ -288,7 +262,7 @@ mod tests {
         let sibling = dir.path().join("ws-evil");
         fs::create_dir(&root).unwrap();
         fs::create_dir(&sibling).unwrap();
-        assert!(is_outside(write_text(&root, &sibling.join("f.txt"), "x")));
+        assert!(is_outside(resolve_in_root(&root, &sibling.join("f.txt"))));
     }
 
     #[cfg(unix)]
@@ -301,9 +275,8 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("missing"), root.join("dangling")).unwrap();
-        assert!(is_outside(write_text(&root, Path::new("link/f.txt"), "x")));
-        assert!(is_outside(write_text(&root, Path::new("dangling"), "x")));
-        assert!(!outside.join("f.txt").exists());
+        assert!(is_outside(resolve_in_root(&root, Path::new("link/f.txt"))));
+        assert!(is_outside(resolve_in_root(&root, Path::new("dangling"))));
     }
 
     #[test]
@@ -371,8 +344,5 @@ mod tests {
         ] {
             assert!(!protected(path), "{path}");
         }
-        assert!(write_text(&cwd, Path::new("src/a.rs"), "x").is_ok());
-        assert!(write_text(&cwd, Path::new(".git/hooks/pre-commit"), "x").is_err());
-        assert!(!cwd.join(".git/hooks/pre-commit").exists());
     }
 }

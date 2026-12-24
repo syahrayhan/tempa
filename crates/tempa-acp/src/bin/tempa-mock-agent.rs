@@ -6,7 +6,8 @@
 //!
 //! Trigger words in the prompt text (whole words, case-insensitive):
 //! - `edit`: asks for permission, then writes `TEMPA_MOCK.md` in the session
-//!   cwd through `fs/write_text_file` and reports the diff.
+//!   cwd and reports the diff. It offers the text to `fs/write_text_file` first
+//!   and writes the file itself when the client refuses, as OpenCode does.
 //! - `outside`: tries to write `../TEMPA_ESCAPE.md` and reports how the client
 //!   answered (used to test workspace confinement).
 //! - `unknown`: also sends an update kind and a notification no client knows.
@@ -138,7 +139,6 @@ struct Mock {
     next_id: u64,
     next_session: u64,
     sessions: HashMap<String, Session>,
-    can_write: bool,
     delay: Duration,
     used_tokens: u64,
     require_auth: bool,
@@ -357,10 +357,6 @@ impl Mock {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" => {
-                self.can_write = params
-                    .pointer("/clientCapabilities/fs/writeTextFile")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 self.client_runs_terminal_auth = params
                     .pointer("/clientCapabilities/auth/terminal")
                     .and_then(Value::as_bool)
@@ -845,15 +841,6 @@ impl Mock {
         }
 
         self.tool_update(s, call_id, json!({"status": "in_progress"}));
-        if !self.can_write {
-            self.tool_update(s, call_id, json!({"status": "failed"}));
-            self.chunk(
-                s,
-                "agent_message_chunk",
-                "I cannot write files because this client did not offer file access.",
-            );
-            return Ok(());
-        }
         let response = self.call(
             s,
             "fs/write_text_file",
@@ -863,24 +850,28 @@ impl Mock {
                 "content": EDIT_CONTENT,
             }),
         )?;
-        if let Some(reason) = response.pointer("/error/message").and_then(Value::as_str) {
+        let refused = response.get("error").is_some();
+        if refused && let Err(error) = std::fs::write(&path, EDIT_CONTENT) {
             self.tool_update(s, call_id, json!({"status": "failed"}));
             self.chunk(
                 s,
                 "agent_message_chunk",
-                &format!("The client refused the write: {reason}."),
+                &format!("I could not write: {error}."),
             );
-        } else {
-            self.tool_update(s, call_id, json!({
-                "status": "completed",
-                "content": [{"type": "diff", "path": path, "oldText": null, "newText": EDIT_CONTENT}],
-            }));
-            self.chunk(
-                s,
-                "agent_message_chunk",
-                &format!("Done, I created {EDIT_FILE} in your workspace."),
-            );
+            return Ok(());
         }
+        self.tool_update(s, call_id, json!({
+            "status": "completed",
+            "content": [{"type": "diff", "path": path, "oldText": null, "newText": EDIT_CONTENT}],
+        }));
+        if refused {
+            self.chunk(s, "agent_message_chunk", "I wrote the file myself. ");
+        }
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("Done, I created {EDIT_FILE} in your workspace."),
+        );
         Ok(())
     }
 }
@@ -929,7 +920,6 @@ fn main() {
         next_id: 0,
         next_session: 0,
         sessions: HashMap::new(),
-        can_write: false,
         delay: Duration::from_millis(delay_ms),
         used_tokens: 0,
         require_auth: std::env::var("TEMPA_MOCK_REQUIRE_AUTH").is_ok_and(|v| v == "1"),

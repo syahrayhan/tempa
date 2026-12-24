@@ -647,15 +647,6 @@ pub(crate) struct ReadParams {
     pub(crate) limit: Option<u32>,
 }
 
-/// Parsed `fs/write_text_file` parameters.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WriteParams {
-    pub(crate) session_id: String,
-    pub(crate) path: String,
-    pub(crate) content: String,
-}
-
 /// The parts of an `initialize` result this client uses.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
