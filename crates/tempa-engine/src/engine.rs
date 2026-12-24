@@ -44,6 +44,8 @@ pub(crate) struct Inner {
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// Folders a cleanup is removing right now.
+    pub(crate) removing: Mutex<HashSet<PathBuf>>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
 }
@@ -303,6 +305,7 @@ impl Engine {
                 secrets,
                 builtin_mcp: Mutex::new(None),
                 devices: OnceLock::new(),
+                removing: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }

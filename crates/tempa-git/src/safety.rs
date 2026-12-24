@@ -5,39 +5,116 @@ use std::path::Path;
 use crate::error::Result;
 use crate::git::Git;
 
+/// Files and folders git leaves in a worktree's git folder while a step waits.
+/// The edits it holds then may not show in `status`, as with `--autostash`.
+const UNFINISHED: [&str; 8] = [
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "MERGE_HEAD",
+    "MERGE_AUTOSTASH",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+];
+
 /// The state of one worktree. Anything git cannot say is an error, and the
 /// caller keeps the worktree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeSafety {
     /// Changed and untracked files that are not committed.
     pub uncommitted: usize,
+    /// Files `assume-unchanged` or `skip-worktree` keep out of `status`.
+    pub hidden: bool,
+    /// A rebase, merge, cherry-pick, revert or bisect is not finished.
+    pub unfinished: bool,
     /// Ignored files other than `node_modules`, such as `.env`.
     pub ignored: bool,
     /// A remote-tracking branch holds `HEAD`.
     pub pushed: bool,
     /// `HEAD` adds no commit to the default branch, local or `origin`'s.
     pub in_default: bool,
+    /// The commit `HEAD` points at.
+    pub head: String,
 }
 
 impl WorktreeSafety {
+    /// Why removing the worktree would lose work that is not committed.
+    pub fn local_work(&self) -> Option<&'static str> {
+        if self.uncommitted > 0 {
+            Some("It has uncommitted changes.")
+        } else if self.hidden {
+            Some("It has files marked assume-unchanged or skip-worktree.")
+        } else if self.unfinished {
+            Some("A rebase, merge, cherry-pick, revert or bisect is not finished.")
+        } else {
+            None
+        }
+    }
+
     /// Whether every commit is kept somewhere besides this worktree's branch.
     pub fn commits_are_safe(&self) -> bool {
         self.pushed || self.in_default
     }
 }
 
+/// `status` as git has it, whatever the user's settings hide from it.
+fn status(dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(
+        Git::new(dir, ["status", "--porcelain", "--ignore-submodules=none"])
+            .config("core.fsmonitor=false")
+            .config("core.untrackedCache=false")
+            .config("status.renames=false")
+            .args(args)
+            .run()?
+            .text(),
+    )
+}
+
+fn hidden(dir: &Path) -> Result<bool> {
+    let out = Git::new(dir, ["ls-files", "-v", "-z"]).run()?.stdout;
+    Ok(out.split(|byte| *byte == 0).any(|entry| {
+        let Some((&tag, rest)) = entry.split_first() else {
+            return false;
+        };
+        // Lowercase: assume-unchanged. `S`: skip-worktree, which a sparse
+        // checkout also sets on the files it leaves off disk.
+        tag.is_ascii_lowercase()
+            || tag == b'S' && {
+                let name = String::from_utf8_lossy(rest.get(1..).unwrap_or_default());
+                name.contains('\u{FFFD}') || dir.join(&*name).symlink_metadata().is_ok()
+            }
+    }))
+}
+
+fn unfinished(dir: &Path) -> Result<bool> {
+    let git_dir = Git::new(dir, ["rev-parse", "--absolute-git-dir"])
+        .run()?
+        .text();
+    for name in UNFINISHED {
+        if Path::new(&git_dir).join(name).try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether nothing in the worktree at `dir` is uncommitted, hidden from
+/// `status` or held by an unfinished git step.
+pub fn no_local_work(dir: &Path) -> Result<bool> {
+    Ok(status(dir, &["--untracked-files=all"])?.is_empty() && !hidden(dir)? && !unfinished(dir)?)
+}
+
 /// Reads the safety of the worktree at `dir`, whose repository's default
 /// branch is `default_branch`.
 pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {
-    let porcelain = |args: &[&str]| -> Result<String> { Ok(Git::new(dir, args).run()?.text()) };
-    let uncommitted = porcelain(&["status", "--porcelain", "--untracked-files=all"])?
-        .lines()
-        .count();
-    let ignored = porcelain(&["status", "--porcelain", "--ignored"])?
+    let text = |args: &[&str]| -> Result<String> { Ok(Git::new(dir, args).run()?.text()) };
+    let uncommitted = status(dir, &["--untracked-files=all"])?.lines().count();
+    let ignored = status(dir, &["--ignored", "--untracked-files=normal"])?
         .lines()
         .filter_map(|line| line.strip_prefix("!! "))
         .any(|path| !path.trim_end_matches('/').ends_with("node_modules"));
-    let pushed = !porcelain(&["branch", "--remotes", "--contains", "HEAD"])?
+    let pushed = !text(&["branch", "--remotes", "--contains", "HEAD"])?
         .trim()
         .is_empty();
     let mut in_default = false;
@@ -54,8 +131,11 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
     }
     Ok(WorktreeSafety {
         uncommitted,
+        hidden: hidden(dir)?,
+        unfinished: unfinished(dir)?,
         ignored,
         pushed,
         in_default,
+        head: text(&["rev-parse", "HEAD"])?,
     })
 }

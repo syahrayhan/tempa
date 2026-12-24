@@ -117,6 +117,14 @@ impl SettingsView {
         rows
     }
 
+    /// What "Remove unused" removed and kept, until the rules run again.
+    pub(super) fn unused_result_rows(&self, look: &Look) -> Vec<AnyElement> {
+        match &self.last_cleanup {
+            Some(report) if report.unused_only => result_rows(report, look),
+            _ => Vec::new(),
+        }
+    }
+
     /// Ages for captures and logs, "Delete now" and the last run.
     pub(super) fn cleanup_run_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let rules = self.settings.cleanup;
@@ -179,7 +187,15 @@ impl SettingsView {
     ) {
         self.cleaning = false;
         match result {
-            Ok(report) => self.last_cleanup = Some(report),
+            Ok(report) => {
+                if report.unused_only {
+                    self.status = Some(match report.removed {
+                        0 => "No unused worktrees to remove.".into(),
+                        n => format!("Removed {n} unused worktree(s).").into(),
+                    });
+                }
+                self.last_cleanup = Some(report);
+            }
             Err(error) => self.notice = Some(format!("Couldn't clean up: {error}").into()),
         }
         self.refresh_stats(cx);

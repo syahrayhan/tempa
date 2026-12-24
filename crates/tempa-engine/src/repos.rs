@@ -183,7 +183,7 @@ impl Engine {
             if !dir.exists() {
                 continue;
             }
-            if !force && !tempa_git::status(&dir).is_ok_and(|changes| changes.is_empty()) {
+            if !force && !tempa_git::no_local_work(&dir).is_ok_and(|clean| clean) {
                 log::info!("kept worktree {} (uncommitted changes)", dir.display());
                 continue;
             }

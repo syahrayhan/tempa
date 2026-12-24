@@ -102,6 +102,8 @@ pub enum SettingsEvent {
     RunWorkflow(String),
     /// Run the cleanup rules; the workspace knows which folders are in use.
     CleanUpNow,
+    /// Remove the worktrees no live chat uses, keeping clear of those in use.
+    RemoveUnused,
     /// The open process list asks for a fresh sample.
     ReadProcesses,
     RestoreArchived(tempa_core::ThreadId),

@@ -293,6 +293,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.held_by_cleanup(&cwd, cx) {
+            return;
+        }
         let mut env = self.shell_env_for(&cwd);
         let shell = match self.open.as_ref().filter(|open| open.workdir == cwd) {
             Some(open) => match self.engine.project_defaults(&open.project.id) {
@@ -647,7 +650,12 @@ impl Workspace {
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
-                    SettingsEvent::CleanUpNow => this.run_cleanup(cx),
+                    SettingsEvent::CleanUpNow => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                    }
+                    SettingsEvent::RemoveUnused => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                    }
                     SettingsEvent::ReadProcesses => this.read_processes(cx),
                     SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
                     SettingsEvent::DeleteArchived(id) => {

@@ -227,6 +227,9 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if self.held_by_cleanup(&target.workdir, cx) {
+            return false;
+        }
         if !self.check_folder(&target.thread_id, &target.workdir) {
             self.notice = Some(
                 "Workspace folder missing. Restore it or choose another before sending.".into(),
@@ -308,6 +311,8 @@ impl Workspace {
             let _ = request_mode(live, &native, mode);
         }
         let engine = self.engine.clone();
+        // A cleanup took the chat's worktree: this message makes it again.
+        let restore = !workdir.is_dir();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
@@ -322,6 +327,7 @@ impl Workspace {
 
         cx.spawn_in(window, async move |this, cx| {
             let planned = thread_id.clone();
+            let retry_folder = workdir.clone();
             let agent_dir = workdir.clone();
             let message = text.clone();
             let selected = editable
@@ -329,6 +335,9 @@ impl Workspace {
                 .map(composer_attachments::AttachmentSelection::from_draft);
             let outcome = cx
                 .background_spawn(async move {
+                    if restore {
+                        engine.restore_worktree(&planned)?;
+                    }
                     // A (re)started agent first tries to bring the thread's
                     // stored native session back, so the turn need not hand
                     // the whole thread over again.
@@ -447,6 +456,10 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.fail("Couldn't start the turn", error);
+                        // Offer another folder when the worktree stays gone.
+                        if restore && !retry_folder.is_dir() {
+                            this.missing_folder = Some(thread_id.clone());
+                        }
                         this.reload_open_thread();
                         this.reload_projects();
                         this.notify_thread(

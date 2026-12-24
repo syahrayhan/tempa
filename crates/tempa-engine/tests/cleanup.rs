@@ -158,3 +158,110 @@ fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
     assert!(fx.engine.data_dir().join("tempa.log").exists());
     assert!(!screenshots.join("device-1.png").exists());
 }
+
+/// Rules that take any clean, pushed or merged worktree of an idle chat.
+fn inactive(keep_when: KeepWhen) -> CleanupRules {
+    CleanupRules {
+        worktree_after_days: Some(0),
+        keep_when,
+        ..Default::default()
+    }
+}
+
+fn sweep(fx: &Fixture) {
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+}
+
+#[test]
+fn edits_hidden_from_status_keep_their_worktree() {
+    let fx = Fixture::new();
+    let assumed = archived(&fx, "Assumed");
+    git(
+        &assumed,
+        &["update-index", "--assume-unchanged", "AGENTS.md"],
+    );
+    std::fs::write(assumed.join("AGENTS.md"), "only here").unwrap();
+    let skipped = archived(&fx, "Skipped");
+    git(&skipped, &["update-index", "--skip-worktree", "AGENTS.md"]);
+    std::fs::write(skipped.join("AGENTS.md"), "only here").unwrap();
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(assumed.exists(), "assume-unchanged");
+    assert!(skipped.exists(), "skip-worktree");
+}
+
+#[test]
+fn an_unfinished_rebase_keeps_its_worktree() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join("base.txt"), "base").unwrap();
+    git(&fx.project_dir, &["add", "base.txt"]);
+    git(&fx.project_dir, &["commit", "-qm", "base"]);
+    let paused = archived(&fx, "Paused");
+    std::fs::write(paused.join("base.txt"), "held by the autostash").unwrap();
+    // Stops after the pick: `status` is clean, the edit is in the autostash.
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&paused)
+        .args(["rebase", "--autostash", "--exec", "false", "HEAD~1"])
+        .output()
+        .unwrap();
+    assert_eq!(git(&paused, &["status", "--porcelain"]).trim(), "");
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(paused.exists());
+}
+
+#[test]
+fn settings_that_hide_untracked_files_hide_nothing_from_cleanup() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    git(
+        &fx.project_dir,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    let env = archived(&fx, "Env");
+    std::fs::write(env.join(".env"), "local").unwrap();
+    let new = archived(&fx, "New");
+    std::fs::write(new.join("new.txt"), "not added").unwrap();
+    rules(&fx, inactive(KeepWhen::AnyLocalFiles));
+    sweep(&fx);
+    assert!(env.exists(), "ignored file");
+    assert!(new.exists(), "untracked file");
+}
+
+#[test]
+fn a_worktree_that_holds_a_linked_repository_is_never_removed() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), "vendor/\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    let outer = archived(&fx, "Outer");
+    let inner = outer.join("vendor");
+    std::fs::create_dir_all(&inner).unwrap();
+    git(&inner, &["init", "-q"]);
+    git(&inner, &["commit", "-qm", "only here", "--allow-empty"]);
+    fx.engine.link_repo(&fx.project.id, &inner).unwrap();
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(inner.join(".git").exists());
+}
+
+#[test]
+fn unchanged_worktrees_go_only_once_their_chat_is_settled_or_archived() {
+    let fx = Fixture::new();
+    let done = archived(&fx, "Done");
+    let open = fx.thread("Open", Isolation::Worktree);
+    let open = PathBuf::from(open.worktree_path.unwrap());
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        },
+    );
+    sweep(&fx);
+    assert!(!done.exists());
+    assert!(open.exists(), "a chat that has not committed yet");
+}
