@@ -274,6 +274,14 @@ impl Workspace {
             return false;
         }
         self.notice = None;
+        // A message of the user's own replaces a planned resume.
+        if self
+            .resumes
+            .get(&target.thread_id)
+            .is_some_and(|resume| !resume.fired)
+        {
+            self.resumes.remove(&target.thread_id);
+        }
         // A pause is over once nothing waits behind it.
         if !self.queue.has(&target.thread_id) {
             self.queue.resume(&target.thread_id);

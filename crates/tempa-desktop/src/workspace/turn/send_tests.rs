@@ -208,3 +208,45 @@ fn several_models_each_get_the_prompt_in_a_worktree_of_their_own(cx: &mut TestAp
         );
     });
 }
+
+#[gpui_kit::test]
+fn a_limit_without_a_reset_time_retries_until_cancelled(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.act(cx, |ws, _, _| {
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+    });
+    fake.how("limit");
+    fake.type_message(cx, "work");
+    fake.act(cx, |ws, w, cx| {
+        assert!(ws.send(w, cx));
+    });
+    let retry = |ws: &Workspace| ws.resumes.get(&fake.thread).map(|r| (r.retry, r.at));
+    fake.wait(cx, |ws| {
+        retry(ws).is_some_and(|(n, at)| n == 0 && at.is_some())
+    });
+
+    // The try comes back without a reset time again: the next wait.
+    fake.act(cx, |ws, _, cx| {
+        ws.resume_after_limit(&fake.thread, None, cx)
+    });
+    fake.wait(cx, |ws| {
+        retry(ws).is_some_and(|(n, at)| n == 1 && at.is_some())
+    });
+    assert_eq!(fake.prompts().len(), 2);
+
+    fake.act(cx, |ws, w, cx| {
+        ws.cancel_resume(&fake.thread, cx);
+        assert_eq!(ws.resumes[&fake.thread].at, None);
+        // A message of the user's own replaces the stopped state.
+        ws.settings.resume_after_limit = false;
+        ws.composer
+            .update(cx, |state, cx| state.set_value("go on", w, cx));
+        assert!(ws.send(w, cx));
+        assert!(!ws.resumes.contains_key(&fake.thread));
+    });
+    fake.wait(cx, |ws| retry(ws).is_some_and(|(_, at)| at.is_none()));
+}

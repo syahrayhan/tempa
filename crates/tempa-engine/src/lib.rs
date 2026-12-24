@@ -119,7 +119,7 @@ pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
-pub use limits::{LimitHit, limit_hit};
+pub use limits::{LimitHit, limit_hit, resume_at};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;

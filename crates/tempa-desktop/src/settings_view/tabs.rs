@@ -284,6 +284,13 @@ impl SettingsView {
             |s, v| s.resume_after_limit = v,
             cx,
         );
+        let snooze_limited = self.toggle(
+            "snooze-until-limit-reset",
+            "Snooze until limits reset",
+            s.snooze_until_limit_reset,
+            |s, v| s.snooze_until_limit_reset = v,
+            cx,
+        );
         let continue_interrupted = self.toggle(
             "continue-interrupted-turns",
             "Continue interrupted turns",
@@ -449,6 +456,12 @@ impl SettingsView {
                         "Continue after usage limit",
                         Some("Resume automatically when a rate limit resets".into()),
                         resume,
+                    ),
+                    setting_row(
+                        &look,
+                        "Snooze until limits reset",
+                        Some("Snooze a chat stopped on a limit until the limit resets".into()),
+                        snooze_limited,
                     ),
                     setting_row(
                         &look,
