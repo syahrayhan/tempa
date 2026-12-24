@@ -46,6 +46,7 @@ pub(super) enum Group {
     Processes,
     Diagnostics,
     About,
+    Licenses,
     Archived,
 }
 
@@ -266,6 +267,11 @@ impl Group {
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
+            Self::Licenses => (
+                SettingsTab::About,
+                "Legal",
+                "open source licenses licences third-party notices",
+            ),
             Self::Archived => (
                 SettingsTab::Archive,
                 "Archived threads",
@@ -386,6 +392,7 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
+            Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             _ => &[],
@@ -473,6 +480,7 @@ impl Group {
         Self::Processes,
         Self::Diagnostics,
         Self::About,
+        Self::Licenses,
         Self::Archived,
     ];
 

@@ -7,6 +7,7 @@ mod browser;
 mod devices;
 mod diagnostics;
 mod keyboard;
+mod licenses;
 mod maintenance;
 mod mcp;
 mod navigation;
@@ -556,6 +557,7 @@ pub struct SettingsView {
     last_cleanup: Option<tempa_engine::CleanupReport>,
     processes: processes::ProcessPanel,
     archive: archive::ArchivePanel,
+    licenses: licenses::LicensePanel,
     show_background_advanced: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -823,6 +825,7 @@ impl SettingsView {
             last_cleanup,
             processes: Default::default(),
             archive: archive::ArchivePanel::new(window, cx),
+            licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
