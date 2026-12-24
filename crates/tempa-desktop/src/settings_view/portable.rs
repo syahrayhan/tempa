@@ -294,7 +294,7 @@ impl SettingsView {
         let look = Look::new(cx);
         let preview = self.portable.preview.as_ref();
         let mut body = v_flex().p_4().gap_2()
-            .child(div().text_sm().child("Move appearance and workspace shortcuts between Tempa installs. Does not include account, project, permission, or provider data. Custom color overrides stay local."))
+            .child(div().text_sm().child("Move appearance and workspace shortcuts between Tempa installs. Does not include account, project, permission, or provider data. Custom themes stay local."))
             .child(h_flex().child(Button::new("copy-portable-preferences").outline().small().label("Copy preset JSON").on_click(cx.listener(|this, _, _, cx| {
                 let result = this.engine.settings().ok().and_then(|latest| serde_json::to_string_pretty(&PortablePreset::from_settings(&latest, cx)).ok());
                 match result {

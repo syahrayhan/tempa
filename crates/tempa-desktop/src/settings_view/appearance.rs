@@ -1247,7 +1247,8 @@ impl SettingsView {
         rows.push(setting_row(
             look,
             "Word wrap",
-            Some("Wrap long lines in code blocks, diffs and file previews.".into()),
+            // Code blocks in messages always wrap: the library cannot scroll them.
+            Some("Wrap long lines in diffs and file previews.".into()),
             wrap,
         ));
         rows
