@@ -439,8 +439,18 @@ fn revert_hunk_sees_the_last_line_break_and_bytes_that_are_not_utf_8() {
     std::fs::write(&file, b"caf\xe9\n").unwrap();
     commit_all(&t.root, "latin").unwrap();
     std::fs::write(&file, "tea\n").unwrap();
-    revert_hunk(&t.root, "latin.txt", 0, None).unwrap();
+    let seen = |path| parse_patch(&diff_file(&t.root, path).unwrap())[0].hunks[0].clone();
+    revert_hunk(&t.root, "latin.txt", 0, Some(&seen("latin.txt"))).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9\n");
+    // Two Latin-1 letters read alike, so an added one is never thrown away.
+    std::fs::write(&file, b"th\xe9\n").unwrap();
+    let before = seen("latin.txt");
+    std::fs::write(&file, b"th\xe8\n").unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "latin.txt", 0, Some(&before)),
+        Err(Error::HunkNotUtf8)
+    ));
+    assert_eq!(std::fs::read(&file).unwrap(), b"th\xe8\n");
 }
 
 #[test]

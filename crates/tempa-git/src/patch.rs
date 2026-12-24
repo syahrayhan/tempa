@@ -313,6 +313,7 @@ fn unquote(s: &str) -> String {
 /// # Errors
 /// [`Error::HunkNotFound`] for an unknown index, another hunk than `seen` or an
 /// unchanged/binary file;
+/// [`Error::HunkNotUtf8`] when `seen` is given and the hunk adds bytes that are not UTF-8;
 /// [`Error::Git`] when the hunk no longer applies.
 pub fn revert_hunk(
     worktree: &Path,
@@ -344,6 +345,12 @@ pub fn revert_hunk(
     // From the bytes git wrote: a line that is not UTF-8 goes back as it was. Reading it
     // lossily keeps every line break, so the line numbers are the same.
     let lines: Vec<&[u8]> = patch.split(|byte| *byte == b'\n').collect();
+    // shortcut: `seen` is text, where all bytes that are not UTF-8 look alike, so an edit
+    // among them would be lost. Keep the raw bytes in `Hunk` to revert these too.
+    let unreadable = |line: &&[u8]| line.starts_with(b"+") && std::str::from_utf8(line).is_err();
+    if seen.is_some() && lines[hunk.clone()].iter().any(unreadable) {
+        return Err(Error::HunkNotUtf8);
+    }
     let mut payload = Vec::new();
     for line in lines[file.header.clone()].iter().chain(&lines[hunk]) {
         payload.extend_from_slice(line);

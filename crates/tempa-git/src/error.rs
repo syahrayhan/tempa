@@ -60,6 +60,12 @@ pub enum Error {
         index: usize,
     },
 
+    /// The hunk adds bytes that are not UTF-8, so what the user saw cannot be compared.
+    #[error(
+        "This hunk adds text that is not UTF-8, so Tempa cannot tell whether it changed since. Undo it in an editor."
+    )]
+    HunkNotUtf8,
+
     /// No default branch could be determined.
     #[error("could not determine the default branch")]
     NoDefaultBranch,
