@@ -70,7 +70,7 @@ impl ProjectPicker {
                         Some(Some(project)) => this.move_draft_to(&project.clone(), window, cx),
                         Some(None) => {
                             let draft = this.open.as_ref().map(|open| open.thread.id.clone());
-                            this.open_folder_with(draft, window, cx)
+                            this.open_add_project(draft, window, cx)
                         }
                         None => {}
                     }

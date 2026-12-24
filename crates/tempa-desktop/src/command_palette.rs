@@ -46,7 +46,7 @@ pub enum PaletteEvent {
     Close,
     OpenThread(ThreadId),
     NewChat,
-    OpenFolder,
+    AddProject,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -365,9 +365,9 @@ impl CommandPaletteView {
                 event: PaletteEvent::NewChat,
             },
             PaletteEntry::Command {
-                label: "Open project folder…",
-                icon: IconName::FolderOpen,
-                event: PaletteEvent::OpenFolder,
+                label: "Add project",
+                icon: IconName::FolderPlus,
+                event: PaletteEvent::AddProject,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",
@@ -816,7 +816,7 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(
             events.borrow().as_slice(),
-            [PaletteEvent::OpenFolder]
+            [PaletteEvent::AddProject]
         ));
         cx.update_window(handle.into(), |_, window, app| {
             window.press("enter", app);

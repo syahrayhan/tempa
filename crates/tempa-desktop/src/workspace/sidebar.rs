@@ -677,7 +677,9 @@ impl Workspace {
                 icon_button("add-project", IconName::FolderPlus)
                     .accessibility_label("Add project")
                     .tooltip("Add project…")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_add_project(None, window, cx)),
+                    ),
             )
             .when(self.sidebar_open, |this| {
                 this.child(self.new_chat_button(cx))
