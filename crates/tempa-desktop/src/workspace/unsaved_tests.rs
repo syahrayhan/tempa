@@ -83,9 +83,7 @@ fn a_conflicted_edit_survives_a_new_review_and_a_chat_switch(cx: &mut TestAppCon
     let review = ws.read_with(cx, |ws, _| ws.review.as_ref().unwrap().0.clone());
     cx.update_window(window, |_, window, app| {
         window.render_frame(app);
-        review.update(app, |review, cx| review.select_path("a.txt", cx));
-        window.render_frame(app);
-        window.click("review-edit", app);
+        review.update(app, |review, cx| review.edit_file("a.txt", window, cx));
     })
     .unwrap();
     cx.run_until_parked();

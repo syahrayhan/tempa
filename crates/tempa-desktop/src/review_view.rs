@@ -1749,6 +1749,7 @@ mod tests {
         dir
     }
 
+    /// A review of what is not committed.
     fn open_review(
         worktree: &Path,
         cx: &mut gpui_kit::TestAppContext,
@@ -1759,6 +1760,9 @@ mod tests {
         let worktree = worktree.to_path_buf();
         let frame = cx.open_window(size(px(1380.), px(940.)), |window, cx| {
             let review = cx.new(|cx| ReviewView::new(worktree, window, cx));
+            review.update(cx, |review, cx| {
+                review.set_scope(DiffScope::Uncommitted, cx)
+            });
             view = Some(review.clone());
             Root::new(review, window, cx)
         });
@@ -1773,8 +1777,8 @@ mod tests {
         std::fs::write(repo.path().join("c.txt"), "later\n").unwrap();
         let (_, view) = open_review(repo.path(), cx);
         let commit = view.read_with(cx, |view, _| {
-            assert_eq!(view.commits.len(), 1);
-            view.commits[0].clone()
+            assert_eq!(view.facts.commits.len(), 1);
+            view.facts.commits[0].clone()
         });
         view.update(cx, |view, cx| {
             view.set_scope(
@@ -1789,7 +1793,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             let paths: Vec<_> = view.changes.iter().map(|c| c.path.as_str()).collect();
             assert_eq!(paths, ["a.txt", "b.txt"]);
-            assert_eq!(scope_label(&view.scope), "add files");
+            assert_eq!(view.shown.scope.label(), "add files");
         });
     }
 
@@ -1824,11 +1828,136 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_branch_shows_commits_and_uncommitted_work_together(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("c.txt"), "later\n").unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        let paths = |view: &ReviewView| -> Vec<String> {
+            view.changes.iter().map(|c| c.path.clone()).collect()
+        };
+        view.update(cx, |view, cx| view.set_scope(DiffScope::Branch(None), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(paths(view), ["a.txt", "b.txt", "c.txt"]);
+            assert_eq!(view.shown.base.as_deref(), Some("main"));
+            // Hunks against `main` do not fit staging or reverting.
+            assert!(!view.shown.against_head());
+        });
+        // Compared with the branch's own commit only the new file is left.
+        let head = git_out(repo.path(), &["rev-parse", "HEAD"]);
+        view.update(cx, |view, cx| {
+            view.set_scope(DiffScope::Branch(Some(head.trim().into())), cx)
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(paths(view), ["c.txt"]));
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_shows_what_changed_until_the_next_one_started(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        let write = |name: &str, text: &str| {
+            std::fs::write(repo.path().join(name), text).unwrap();
+        };
+        let checkpoint = |label: &str| {
+            tempa_git::create_checkpoint(repo.path(), label).unwrap();
+        };
+        checkpoint("run-1 t");
+        write("first.txt", "1\n");
+        checkpoint("run-2 t");
+        write("second.txt", "2\n");
+        let (_, view) = open_review(repo.path(), cx);
+        view.update(cx, |view, cx| view.set_thread("t", cx));
+        for (scope, expected, turn) in [
+            (DiffScope::Turn(1), "first.txt", 1),
+            (DiffScope::LatestTurn, "second.txt", 2),
+        ] {
+            view.update(cx, |view, cx| view.set_scope(scope, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let paths: Vec<_> = view.changes.iter().map(|c| c.path.as_str()).collect();
+                assert_eq!(paths, [expected]);
+                assert_eq!(view.shown.turn, Some(turn));
+            });
+        }
+        // Another chat of the same folder has no turns: its latest one is the branch.
+        view.update(cx, |view, cx| view.set_thread("other", cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.shown.scope, DiffScope::Branch(None));
+            assert_eq!(view.changes.len(), 4);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_file_tree_folds_filters_and_leaves_tests_out(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::create_dir_all(repo.path().join("src/tests")).unwrap();
+        std::fs::write(repo.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(repo.path().join("src/tests/it.rs"), "\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            assert!(w.try_find("review-file:src/main.rs").is_none());
+            w.click("review-tree", app);
+            w.render_frame(app);
+            assert!(w.try_find("review-file:src/tests/it.rs").is_some());
+            w.click("review-folder:src", app);
+            w.render_frame(app);
+            assert!(w.try_find("review-file:src/main.rs").is_none());
+            // Walking to a file opens the folders above it.
+            view.update(app, |view, cx| view.select_path("src/main.rs", cx));
+            w.render_frame(app);
+            assert!(w.try_find("review-file:src/main.rs").is_some());
+            w.click("review-hide-tests", app);
+            w.render_frame(app);
+            assert!(w.try_find("review-file:src/tests/it.rs").is_none());
+        })
+        .unwrap();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.diff.read(cx).files().len(), 1);
+            let before = DiffView::default();
+            let after = view.view(before);
+            assert!(after.file_tree && after.hide_tests);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_file_menu_only_offers_what_the_scope_allows(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        let offers = |label: &str, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                w.right_click("review-header:a.txt", app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                let found = w.within("popup-menu").try_find_by_label(label).is_some();
+                w.press("escape", app);
+                w.render_frame(app);
+                found
+            })
+            .unwrap()
+        };
+        assert!(offers("Stage", cx));
+        assert!(offers("Edit", cx));
+        view.update(cx, |view, cx| view.set_scope(DiffScope::Branch(None), cx));
+        cx.run_until_parked();
+        assert!(!offers("Stage", cx));
+        assert!(offers("Edit", cx));
+    }
+
+    #[gpui_kit::test]
     fn a_line_comment_waits_until_it_is_sent(cx: &mut gpui_kit::TestAppContext) {
         let repo = feature_repo();
         let (window, view) = open_review(repo.path(), cx);
         view.update(cx, |review, cx| {
-            review.set_scope(DiffScope::Branch("main".to_string()), cx);
+            review.set_scope(DiffScope::Branch(Some("main".into())), cx);
         });
         cx.run_until_parked();
         window
@@ -2011,19 +2140,6 @@ index 444..0000000
     }
 
     #[test]
-    fn labels_the_diff_scope() {
-        assert_eq!(scope_label(&DiffScope::WorkingTree), "Working tree");
-        assert_eq!(
-            scope_label(&DiffScope::Checkpoint("0123456789abcdef".into())),
-            "Since checkpoint 0123456"
-        );
-        assert_eq!(
-            scope_label(&DiffScope::Branch("origin/main".into())),
-            "Whole branch (since origin/main)"
-        );
-    }
-
-    #[test]
     fn formats_checkpoint_rows() {
         assert_eq!(relative_age(100_000, 99_000), "just now");
         assert_eq!(relative_age(1_000_000, 1_000_000 - 5 * 60_000), "5m ago");
@@ -2081,11 +2197,11 @@ index 444..0000000
         view.update(cx, |review, cx| review.save_edit(cx));
         cx.run_until_parked();
         view.update(cx, |review, cx| {
-            review.set_scope(DiffScope::Branch("main".into()), cx);
+            review.set_scope(DiffScope::Branch(Some("main".into())), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |review, cx| {
-            assert_eq!(review.scope, DiffScope::WorkingTree);
+            assert_eq!(review.scope, DiffScope::Uncommitted);
             assert!(editor_text(review, cx).contains("typed "));
             assert!(review.action_error.is_some());
             assert!(review.holds_state(cx));
@@ -2380,22 +2496,6 @@ index 444..0000000
             });
         })
         .unwrap();
-    }
-
-    #[test]
-    fn last_turn_is_the_newest_turn() {
-        let checkpoint = |id: &str, label: &str| tempa_git::Checkpoint {
-            id: id.into(),
-            reference: String::new(),
-            label: label.into(),
-            created_at_ms: 0,
-        };
-        let checkpoints = [
-            checkpoint("old", "run-1 t"),
-            checkpoint("new", "run-2 t"),
-            checkpoint("manual", "before refactor"),
-        ];
-        assert_eq!(last_turn(&checkpoints).as_deref(), Some("new"));
     }
 
     #[gpui_kit::test]
