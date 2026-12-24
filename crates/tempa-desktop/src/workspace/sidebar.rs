@@ -1186,7 +1186,7 @@ impl Workspace {
                 )
             })
             .when(flags.offers_snooze(), |this| {
-                if self.snoozing_row.as_ref() == Some(&key) {
+                if self.snoozing_row.as_ref() == Some(key) {
                     self.snoozing_row_drawn.set(true);
                 }
                 this.child(
