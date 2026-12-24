@@ -786,6 +786,7 @@ impl Workspace {
                         )
                     }),
             )
+            .children(self.undo_notice(cx))
             .into_any_element()
     }
 

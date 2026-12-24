@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Sidebar rows look like T3 Code's: project and time on top, the title below with the agent's icon. The branch is hidden until you add it under "Customize", which replaces "Sidebar density".
+- The undo notice sits in the sidebar's footer, where it covers nothing.
 - A folded project folder no longer lists the chats that wait for you; its dot tells. The folder's menu opens with a right click or `Shift+F10`.
 - Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.

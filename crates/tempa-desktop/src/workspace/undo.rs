@@ -2,6 +2,7 @@
 //! archiving a chat.
 
 use super::*;
+use gpui_kit::TestSupportExt as _;
 use tempa_engine::Placement;
 
 /// How long a change can be taken back.
@@ -55,6 +56,14 @@ impl UndoState {
         match self.reverts.len() {
             1 => format!("{} 1 {noun}", self.verb),
             n => format!("{} {n} {noun}s", self.verb),
+        }
+    }
+
+    /// Short enough for the room beside the footer's icons.
+    fn short(&self) -> String {
+        match self.reverts.len() {
+            1 => format!("{},", self.verb),
+            n => format!("{} {n},", self.verb),
         }
     }
 
@@ -120,49 +129,67 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// "Settled, ⌘Z to undo", in the free room of the sidebar's footer.
+    pub(super) fn undo_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.undo.pending() {
             return None;
         }
         let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let shortcut = keys
-            .get("thread.undo")
-            .copied()
-            .flatten()
-            .map(crate::keybindings::display_chord);
+        let label = match keys.get("thread.undo").copied().flatten() {
+            // The sign, since the word leaves no room for what was done.
+            Some(chord) => {
+                let chord = crate::keybindings::display_chord(chord).replace("Cmd+", "⌘");
+                format!("{chord} to undo")
+            }
+            None => "Undo".to_owned(),
+        };
         Some(
             h_flex()
                 .id("undo-notice")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .gap_1()
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(div().min_w_0().truncate().child(self.undo.short()))
+                .child(
+                    div()
+                        .id("undo-thread-action")
+                        .test_support()
+                        .flex_none()
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(format!("Undo: {}", self.undo.summary()))
+                        .text_color(cx.theme().foreground)
+                        .hover(|style| style.underline())
+                        .focus_visible(|style| style.underline())
+                        .child(label)
+                        .on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The notice for a window whose sidebar is hidden.
+    pub(super) fn render_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = (!self.sidebar_open).then(|| self.undo_notice(cx))??;
+        Some(
+            div()
                 .absolute()
                 .bottom_3()
                 .left_3()
-                .gap_3()
                 .px_3()
                 .py_2()
                 .rounded(cx.theme().radius)
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().popover)
-                .text_color(cx.theme().popover_foreground)
                 .shadow_md()
-                .text_sm()
                 .occlude()
-                .child(self.undo.summary())
-                .when_some(shortcut, |this, shortcut| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(shortcut),
-                    )
-                })
-                .child(
-                    Button::new("undo-thread-action")
-                        .outline()
-                        .small()
-                        .label("Undo")
-                        .on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx))),
-                )
+                .child(notice)
                 .into_any_element(),
         )
     }
@@ -204,6 +231,28 @@ mod tests {
         cx.executor().advance_clock(UNDO_FOR * 2);
         cx.run_until_parked();
         cx.update(|app| assert!(!owner.read(app).undo.pending()));
+    }
+
+    #[gpui_kit::test]
+    fn the_notice_sits_in_the_sidebar_or_floats_without_one(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            for sidebar in [true, false] {
+                owner.update(app, |view, cx| {
+                    if view.sidebar_open != sidebar {
+                        view.toggle_sidebar(window, cx);
+                    }
+                    view.toggle_pin(&ids[1], cx);
+                });
+                window.render_frame(app);
+                window.click("undo-thread-action", app);
+                assert!(owner.read(app).settings.pinned_threads.is_empty());
+                assert!(window.try_find("undo-notice").is_none());
+            }
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
