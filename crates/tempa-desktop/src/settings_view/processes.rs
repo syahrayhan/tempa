@@ -270,7 +270,9 @@ fn confirm_stop(
 ) {
     let view = cx.weak_entity();
     let title = format!("Stop {name}?");
-    let description = format!("Tempa ends process {pid}. What it is doing for {owner} is lost.");
+    let description = format!(
+        "Tempa ends process {pid} and every process it started. What it is doing for {owner} is lost."
+    );
     let started = started.to_string();
     crate::motion::alert(window, cx, move |alert, _, _| {
         let (view, started) = (view.clone(), started.clone());

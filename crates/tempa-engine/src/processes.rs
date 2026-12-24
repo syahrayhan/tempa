@@ -188,29 +188,62 @@ fn assign_owners(processes: &mut [Process], roots: &HashMap<u32, String>) {
 /// How long a process gets to leave before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// Stops one process below this one. The start time is read again right before
-/// each signal, so a number that now means another process is left alone.
+/// Stops one process below this one, and every process below it, children
+/// first. The start time of each is read again right before each signal, so a
+/// number that now means another process is left alone. Tempa's agents share
+/// its process group, so a group signal is not an option.
 ///
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
-    let still_there = || -> Result<bool, String> {
-        Ok(child_processes()?
-            .iter()
-            .any(|p| p.pid == pid && p.started == started))
-    };
-    if !still_there()? {
+    let all = child_processes()?;
+    let Some(target) = all.iter().find(|p| p.pid == pid && p.started == started) else {
         return Err("That process has already ended.".into());
+    };
+    let mut tree = vec![target.clone()];
+    let mut next = 0;
+    while next < tree.len() {
+        let parent = tree[next].pid;
+        next += 1;
+        tree.extend(all.iter().filter(|p| p.parent == parent).cloned());
     }
-    signal(pid, "-TERM");
-    let deadline = Instant::now() + STOP_GRACE;
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-        if !still_there()? {
-            return Ok(());
+    // Deepest first, so that each still hangs from Tempa when it is asked.
+    tree.reverse();
+    let running = |p: &Process| started_at(p.pid).as_deref() == Some(p.started.as_str());
+    for process in &tree {
+        if running(process) {
+            signal(process.pid, "-TERM");
         }
     }
-    signal(pid, "-KILL");
+    let deadline = Instant::now() + STOP_GRACE;
+    while Instant::now() < deadline && tree.iter().any(running) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // One whose parent has gone is no longer listed below Tempa; its number
+    // and start time still name it.
+    for process in &tree {
+        if running(process) {
+            signal(process.pid, "-KILL");
+        }
+    }
     Ok(())
+}
+
+/// When the running process `pid` started; `None` once it has ended.
+fn started_at(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut fields = text.split_whitespace();
+    // A zombie has ended; only its parent has not collected it yet.
+    if fields.next()?.starts_with('Z') {
+        return None;
+    }
+    Some(fields.collect::<Vec<_>>().join(" "))
 }
 
 fn signal(pid: u32, signal: &str) {
@@ -309,5 +342,33 @@ mod tests {
 
         stop_process(found.pid, &found.started).expect("stopped");
         assert!(!child.wait().expect("ended").success());
+    }
+
+    #[test]
+    fn stopping_a_process_ends_those_below_it_too() {
+        // One leaves when asked, one has to be killed.
+        let script = "sleep 30 & (trap '' TERM; exec sleep 30) & wait";
+        let mut child = Command::new("sh").args(["-c", script]).spawn().expect("sh");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (parent, below) = loop {
+            let all = child_processes().expect("list");
+            let below: Vec<Process> = all
+                .iter()
+                .filter(|p| p.parent == child.id() && p.name == "sleep")
+                .cloned()
+                .collect();
+            if below.len() == 2 {
+                let parent = all.into_iter().find(|p| p.pid == child.id());
+                break (parent.expect("the shell is listed"), below);
+            }
+            assert!(Instant::now() < deadline, "the shell starts its sleeps");
+        };
+
+        stop_process(parent.pid, &parent.started).expect("stopped");
+        child.wait().expect("ended");
+        std::thread::sleep(Duration::from_millis(200));
+        for process in below {
+            assert_eq!(started_at(process.pid), None, "{} lives on", process.pid);
+        }
     }
 }
