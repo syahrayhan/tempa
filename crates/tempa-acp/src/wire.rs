@@ -186,12 +186,23 @@ pub(crate) fn parse_config_options(value: &Value) -> Vec<ConfigOption> {
         .collect()
 }
 
+/// The config option that holds the permission mode of an agent that offers it
+/// only that way.
+pub(crate) fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
+    let named = |o: &&ConfigOption| o.category.is_none() && o.id == "mode";
+    options
+        .iter()
+        .find(|o| o.category.as_deref() == Some("mode"))
+        .or_else(|| options.iter().find(named))
+}
+
 /// Parse the `models`, `modes` and `configOptions` of a `session/new` or
-/// `session/load` result.
+/// `session/load` result. Modes offered only as a config option are read from
+/// it.
 pub(crate) fn parse_session_config(result: &Value) -> SessionConfig {
     let models = result.get("models").unwrap_or(&Value::Null);
     let modes = result.get("modes").unwrap_or(&Value::Null);
-    SessionConfig {
+    let mut config = SessionConfig {
         current_model_id: str_field(models, "currentModelId"),
         available_models: model_options(models),
         current_mode_id: str_field(modes, "currentModeId"),
@@ -200,7 +211,22 @@ pub(crate) fn parse_session_config(result: &Value) -> SessionConfig {
             .get("configOptions")
             .map(parse_config_options)
             .unwrap_or_default(),
+    };
+    if config.available_modes.is_empty()
+        && let Some(option) = mode_option(&config.config_options)
+    {
+        config.current_mode_id = Some(option.current_value.clone());
+        config.available_modes = option
+            .options
+            .iter()
+            .map(|choice| ModeOption {
+                id: choice.value.clone(),
+                name: choice.name.clone(),
+                description: choice.description.clone(),
+            })
+            .collect();
     }
+    config
 }
 
 /// Text of a content block, `None` for non-text blocks.

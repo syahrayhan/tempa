@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 
 use crate::account_quota::{AccountQuotaError, AccountQuotaSnapshot};
 use crate::error::{AcpError, Result};
-use crate::event::{AgentEvent, AuthMethod, McpServerSpec, PermissionDecision, PromptBlock};
+use crate::event::{
+    AgentEvent, AuthMethod, ConfigOption, McpServerSpec, PermissionDecision, PromptBlock,
+};
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
 use crate::shell_env::{login_path, resolve_program, run_with_timeout};
@@ -168,6 +170,8 @@ struct State {
     pending: HashMap<u64, Pending>,
     permissions: HashMap<String, PendingPermission>,
     session_roots: HashMap<String, PathBuf>,
+    /// Sessions whose modes are a config option, with that option's id.
+    mode_options: HashMap<String, String>,
     next_permission: u64,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
@@ -265,6 +269,27 @@ impl Core {
     fn emit(&self, event: AgentEvent) {
         // The receiver may be gone; the GUI is then not interested any more.
         let _ = self.events.try_send(event);
+    }
+
+    /// New config options of a session, followed by its mode when that is one
+    /// of them.
+    fn emit_config_options(&self, session_id: String, config_options: Vec<ConfigOption>) {
+        let option = lock(&self.state).mode_options.get(&session_id).cloned();
+        let mode_id = option.and_then(|id| {
+            let option = config_options.iter().find(|option| option.id == id)?;
+            Some(option.current_value.clone())
+        });
+        let session = session_id.clone();
+        self.emit(AgentEvent::ConfigOptionsUpdated {
+            session_id,
+            config_options,
+        });
+        if let Some(mode_id) = mode_id {
+            self.emit(AgentEvent::ModeUpdated {
+                session_id: session,
+                mode_id,
+            });
+        }
     }
 
     fn send_json(&self, value: &Value) -> Result<()> {
@@ -492,7 +517,13 @@ impl Core {
                 return;
             }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
-                self.emit(event);
+                match event {
+                    AgentEvent::ConfigOptionsUpdated {
+                        session_id,
+                        config_options,
+                    } => self.emit_config_options(session_id, config_options),
+                    event => self.emit(event),
+                }
             }
         } else {
             log::debug!("ignoring notification `{method}`");
@@ -736,10 +767,9 @@ impl Core {
                 session_id,
                 model_id,
             } => match result.get("configOptions") {
-                Some(options) => self.emit(AgentEvent::ConfigOptionsUpdated {
-                    session_id,
-                    config_options: wire::parse_config_options(options),
-                }),
+                Some(options) => {
+                    self.emit_config_options(session_id, wire::parse_config_options(options));
+                }
                 None => log::debug!("model of {session_id} set to {model_id}; no configOptions"),
             },
             // Not every agent sends `current_mode_update`, so the response
@@ -747,16 +777,22 @@ impl Core {
             Pending::SetMode {
                 session_id,
                 mode_id,
-            } => self.emit(AgentEvent::ModeUpdated {
-                session_id,
-                mode_id,
-            }),
+            } => {
+                if let Some(options) = result.get("configOptions") {
+                    let config_options = wire::parse_config_options(options);
+                    self.emit(AgentEvent::ConfigOptionsUpdated {
+                        session_id: session_id.clone(),
+                        config_options,
+                    });
+                }
+                self.emit(AgentEvent::ModeUpdated {
+                    session_id,
+                    mode_id,
+                });
+            }
             Pending::SetConfigOption { session_id } => {
                 if let Some(options) = result.get("configOptions") {
-                    self.emit(AgentEvent::ConfigOptionsUpdated {
-                        session_id,
-                        config_options: wire::parse_config_options(options),
-                    });
+                    self.emit_config_options(session_id, wire::parse_config_options(options));
                 }
             }
             Pending::Authenticate { method_id } => {
@@ -782,6 +818,15 @@ impl Core {
     /// GUI knows the models and modes before it sends the first prompt.
     fn emit_session_started(&self, session_id: String, result: &Value) {
         let config = wire::parse_session_config(result);
+        let real = result.pointer("/modes/availableModes");
+        if real.and_then(Value::as_array).is_none_or(Vec::is_empty)
+            && let Some(option) = wire::mode_option(&config.config_options)
+        {
+            let id = option.id.clone();
+            lock(&self.state)
+                .mode_options
+                .insert(session_id.clone(), id);
+        }
         if !config.is_empty() {
             self.emit(AgentEvent::SessionConfig {
                 session_id: session_id.clone(),
@@ -1471,7 +1516,8 @@ impl AgentConnection {
         self.core.send_request("session/set_model", params, pending)
     }
 
-    /// Switch the mode of a session (`session/set_mode`). Success arrives as
+    /// Switch the mode of a session (`session/set_mode`, or its config option
+    /// when the agent offers modes only that way). Success arrives as
     /// [`AgentEvent::ModeUpdated`] (a second one may follow if the agent also
     /// notifies). Failures arrive as [`AgentEvent::Error`].
     pub fn set_mode(
@@ -1480,12 +1526,25 @@ impl AgentConnection {
         mode_id: impl Into<String>,
     ) -> Result<()> {
         let (session_id, mode_id) = (session_id.into(), mode_id.into());
-        let params = json!({"sessionId": &session_id, "modeId": &mode_id});
+        let option = lock(&self.core.state)
+            .mode_options
+            .get(&session_id)
+            .cloned();
+        let (method, params) = match option {
+            Some(config_id) => (
+                "session/set_config_option",
+                json!({"sessionId": &session_id, "configId": config_id, "value": &mode_id}),
+            ),
+            None => (
+                "session/set_mode",
+                json!({"sessionId": &session_id, "modeId": &mode_id}),
+            ),
+        };
         let pending = Pending::SetMode {
             session_id,
             mode_id,
         };
-        self.core.send_request("session/set_mode", params, pending)
+        self.core.send_request(method, params, pending)
     }
 
     /// Set a config option of a session (`session/set_config_option`). When

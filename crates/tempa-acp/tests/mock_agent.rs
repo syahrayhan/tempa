@@ -405,6 +405,61 @@ fn permission_rejected_writes_nothing_and_ends_the_turn_normally() {
     assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
 }
 
+/// An agent may offer its permission modes only as a config option.
+#[cfg(unix)]
+#[test]
+fn modes_offered_as_a_config_option_are_read_and_switched_there() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; read -r a; \
+         case $a in *set_config_option*'\"approval\"'*) echo '{}';; esac; cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(
+            2,
+            serde_json::json!({"sessionId": "s", "configOptions": option("yolo")})
+        ),
+        answer(3, serde_json::json!({"configOptions": option("ask")})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    let next = |wanted: fn(&AgentEvent) -> bool| loop {
+        let event = events.recv_blocking().unwrap();
+        if wanted(&event) {
+            break event;
+        }
+    };
+    conn.new_session(dir.path().into()).unwrap();
+    let AgentEvent::SessionConfig { config, .. } =
+        next(|e| matches!(e, AgentEvent::SessionConfig { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(config.current_mode_id.as_deref(), Some("yolo"));
+    assert_eq!(config.available_modes.len(), 2);
+    conn.set_mode("s", "ask").unwrap();
+    let AgentEvent::ModeUpdated { mode_id, .. } =
+        next(|e| matches!(e, AgentEvent::ModeUpdated { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(mode_id, "ask");
+    conn.shutdown();
+}
+
 #[test]
 fn a_client_file_write_is_never_done() {
     let mut h = Harness::start();
