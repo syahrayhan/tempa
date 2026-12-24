@@ -103,9 +103,12 @@ impl Workspace {
 
     fn drag_sidebar_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let open = x >= theme::layout::sidebar_min_w() * HIDE_SHARE;
-        // One dragged away went through its smallest width, and comes back so.
         let width = x.clamp(theme::layout::sidebar_min_w(), max_width(window));
-        self.sidebar_width = width;
+        // One dragged away went through its smallest width, and comes back so.
+        // A pull too short to open a hidden one leaves its width alone.
+        if open || self.sidebar_open {
+            self.sidebar_width = width;
+        }
         if self.sidebar_open != open {
             self.show_sidebar(open, window, cx);
         } else if open && !self.columns.read(cx).is_resizing() {
@@ -391,6 +394,26 @@ mod tests {
         let (open, width, saved) = state(cx);
         assert!(open && saved.open);
         assert_eq!(width, px(250.), "it follows the pointer");
+    }
+
+    #[gpui_kit::test]
+    fn a_handle_that_is_barely_pulled_opens_at_the_kept_width(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        drag(cx, window, 256., &[300., 320.]);
+        let kept = state(cx, &owner).1;
+        cx.update_window(window, |_, window, app| window.click("toggle-sidebar", app))
+            .unwrap();
+        settle(cx, window);
+
+        // A pull that is too short to open it.
+        drag(cx, window, 12., &[20., 30.]);
+        assert_eq!(state(cx, &owner).2.width, kept.as_f32());
+        // A click whose hand trembled.
+        drag(cx, window, 12., &[13.]);
+        settle(cx, window);
+        let (open, width, saved) = state(cx, &owner);
+        assert!(open && saved.open);
+        assert_eq!((width, px(saved.width)), (kept, kept));
     }
 
     #[gpui_kit::test]
