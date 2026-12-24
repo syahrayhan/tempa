@@ -172,6 +172,8 @@ struct State {
     session_roots: HashMap<String, PathBuf>,
     /// Sessions whose modes are a config option, with that option's id.
     mode_options: HashMap<String, String>,
+    /// Sessions that have not offered any mode yet.
+    modeless: HashSet<String>,
     next_permission: u64,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
@@ -274,7 +276,18 @@ impl Core {
     /// New config options of a session, followed by its mode when that is one
     /// of them.
     fn emit_config_options(&self, session_id: String, config_options: Vec<ConfigOption>) {
-        let option = lock(&self.state).mode_options.get(&session_id).cloned();
+        let option = {
+            let mut state = lock(&self.state);
+            // Modes first offered after the session started.
+            if let Some(option) = wire::mode_option(&config_options)
+                && state.modeless.remove(&session_id)
+            {
+                state
+                    .mode_options
+                    .insert(session_id.clone(), option.id.clone());
+            }
+            state.mode_options.get(&session_id).cloned()
+        };
         let mode_id = option.and_then(|id| {
             let option = config_options.iter().find(|option| option.id == id)?;
             Some(option.current_value.clone())
@@ -837,13 +850,18 @@ impl Core {
     fn emit_session_started(&self, session_id: String, result: &Value) {
         let config = wire::parse_session_config(result);
         let real = result.pointer("/modes/availableModes");
-        if real.and_then(Value::as_array).is_none_or(Vec::is_empty)
-            && let Some(option) = wire::mode_option(&config.config_options)
-        {
-            let id = option.id.clone();
-            lock(&self.state)
-                .mode_options
-                .insert(session_id.clone(), id);
+        if real.and_then(Value::as_array).is_none_or(Vec::is_empty) {
+            let mut state = lock(&self.state);
+            match wire::mode_option(&config.config_options) {
+                Some(option) => {
+                    state
+                        .mode_options
+                        .insert(session_id.clone(), option.id.clone());
+                }
+                None => {
+                    state.modeless.insert(session_id.clone());
+                }
+            }
         }
         if !config.is_empty() {
             self.emit(AgentEvent::SessionConfig {

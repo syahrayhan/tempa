@@ -482,6 +482,54 @@ fn an_opencode_without_the_asking_rules_gets_no_prompt_below_full_access(
 
 #[cfg(unix)]
 #[gpui_kit::test]
+fn a_mode_first_offered_after_the_session_started_is_applied(cx: &mut gpui_kit::TestAppContext) {
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Late", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, _, app| {
+        owner.update(app, |ws, cx| {
+            let live = listening("gemini", &t.id, dir.path(), Default::default());
+            ws.live.insert("key".into(), live);
+            assert_eq!(ws.gate_of("key"), turn::PromptGate::Send);
+            let option = serde_json::from_value(serde_json::json!({
+                "id": "mode", "name": "Mode", "category": "mode", "description": null,
+                "current_value": "yolo",
+                "options": [
+                    {"value": "default", "name": "Default", "description": null, "group": null},
+                    {"value": "yolo", "name": "YOLO", "description": null, "group": null}
+                ]
+            }))
+            .unwrap();
+            let update = AgentEvent::ConfigOptionsUpdated {
+                session_id: "offline-session".into(),
+                config_options: vec![option],
+            };
+            ws.on_agent_event("key", 1, update, cx);
+            // The switch to the chat's mode is out; nothing goes before it.
+            assert_eq!(ws.gate_of("key"), turn::PromptGate::Wait);
+            ws.live.remove("key").unwrap().connection.shutdown();
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
 fn an_opencode_that_asks_says_what_its_subagents_are_refused(cx: &mut gpui_kit::TestAppContext) {
     cx.executor().allow_parking();
     let data = tempfile::tempdir().unwrap();

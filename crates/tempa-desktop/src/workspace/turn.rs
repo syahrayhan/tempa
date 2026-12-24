@@ -856,9 +856,27 @@ impl Workspace {
                 }
                 remembered = Some(config.clone());
             }
-            AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
-                if let Some(config) = &mut live.session_config {
-                    config.config_options = config_options.clone();
+            AgentEvent::ConfigOptionsUpdated {
+                session_id,
+                config_options,
+            } if live
+                .native
+                .as_ref()
+                .is_none_or(|native| native == session_id) =>
+            {
+                let config = live.session_config.get_or_insert_default();
+                config.config_options = config_options.clone();
+                // Modes first offered now: the chat's is applied before the
+                // next prompt goes.
+                if config.adopt_mode_option()
+                    && let Some(mode) = mode_switch(
+                        &live.provider,
+                        self.engine.chat_runtime_mode(&live.thread_id),
+                        self.interaction_mode,
+                        config,
+                    )
+                {
+                    let _ = request_mode(live, session_id, mode);
                 }
             }
             AgentEvent::ModeUpdated {

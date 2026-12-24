@@ -212,11 +212,22 @@ pub(crate) fn parse_session_config(result: &Value) -> SessionConfig {
             .map(parse_config_options)
             .unwrap_or_default(),
     };
-    if config.available_modes.is_empty()
-        && let Some(option) = mode_option(&config.config_options)
-    {
-        config.current_mode_id = Some(option.current_value.clone());
-        config.available_modes = option
+    config.adopt_mode_option();
+    config
+}
+
+impl SessionConfig {
+    /// Reads the modes from the config options when none are known yet. True
+    /// when that found some.
+    pub fn adopt_mode_option(&mut self) -> bool {
+        if !self.available_modes.is_empty() {
+            return false;
+        }
+        let Some(option) = mode_option(&self.config_options) else {
+            return false;
+        };
+        self.current_mode_id = Some(option.current_value.clone());
+        self.available_modes = option
             .options
             .iter()
             .map(|choice| ModeOption {
@@ -225,8 +236,8 @@ pub(crate) fn parse_session_config(result: &Value) -> SessionConfig {
                 description: choice.description.clone(),
             })
             .collect();
+        !self.available_modes.is_empty()
     }
-    config
 }
 
 /// Text of a content block, `None` for non-text blocks.

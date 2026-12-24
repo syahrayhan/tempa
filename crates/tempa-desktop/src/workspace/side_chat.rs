@@ -442,6 +442,11 @@ impl Workspace {
                 chat.native = Some(session_id);
                 chat.send_pending();
             }
+            AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
+                let config = chat.config.get_or_insert_default();
+                config.config_options = config_options;
+                config.adopt_mode_option();
+            }
             AgentEvent::ModeUpdated { mode_id, .. } => {
                 if let Some(config) = &mut chat.config {
                     config.current_mode_id = Some(mode_id);

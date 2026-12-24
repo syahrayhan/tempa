@@ -460,6 +460,48 @@ fn modes_offered_as_a_config_option_are_read_and_switched_there() {
     conn.shutdown();
 }
 
+#[cfg(unix)]
+#[test]
+fn modes_first_offered_after_the_session_started_are_switched_there() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let update = serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "s",
+        "update": {"sessionUpdate": "config_option_update", "configOptions": option("yolo")}}});
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; echo '{update}'; read -r a; \
+         case $a in *set_config_option*'\"approval\"'*) echo '{}';; esac; cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(2, serde_json::json!({"sessionId": "s"})),
+        answer(3, serde_json::json!({"configOptions": option("ask")})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    let mode = || loop {
+        if let AgentEvent::ModeUpdated { mode_id, .. } = events.recv_blocking().unwrap() {
+            break mode_id;
+        }
+    };
+    conn.new_session(dir.path().into()).unwrap();
+    assert_eq!(mode(), "yolo");
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(mode(), "ask");
+    conn.shutdown();
+}
+
 /// An agent that answers success and stays where it was has not switched.
 #[cfg(unix)]
 #[test]
