@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::git::{Git, absolute, run_command_with_timeout};
+use crate::git::{Git, absolute, run_with_input};
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
@@ -47,6 +47,9 @@ pub struct PullRequestInfo {
     pub head_branch: String,
     /// Target branch.
     pub base_branch: String,
+    /// Full SHA of the head commit; empty when the host did not send it.
+    #[serde(default)]
+    pub head_sha: String,
 }
 
 /// Classifies a remote URL (`https://`, `ssh://` or scp-like `git@host:path`) by its host name.
@@ -103,6 +106,14 @@ pub(crate) fn num_field(v: &Value, key: &str) -> Result<u64> {
         .ok_or_else(|| Error::Parse(format!("field `{key}` is not a number")))
 }
 
+/// A string field, empty when it is missing or `null`.
+pub(crate) fn opt_str(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
 pub(crate) fn parse_json(json: &str) -> Result<Value> {
     serde_json::from_str(json).map_err(|e| Error::Parse(format!("invalid PR json: {e}")))
 }
@@ -122,6 +133,7 @@ pub(crate) fn github_pr_from_value(v: &Value) -> Result<PullRequestInfo> {
         is_draft: v.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
         head_branch: str_field(v, "headRefName")?,
         base_branch: str_field(v, "baseRefName")?,
+        head_sha: opt_str(v, "headRefOid"),
     })
 }
 
@@ -130,7 +142,7 @@ pub fn parse_gitlab_mr(json: &str) -> Result<PullRequestInfo> {
     gitlab_mr_from_value(&parse_json(json)?)
 }
 
-fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
+pub(crate) fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
     let title = str_field(v, "title")?;
     let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
     let is_draft = flag("draft")
@@ -150,6 +162,7 @@ fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
         is_draft,
         head_branch: str_field(v, "source_branch")?,
         base_branch: str_field(v, "target_branch")?,
+        head_sha: opt_str(v, "sha"),
     })
 }
 
@@ -199,7 +212,10 @@ pub fn parse_github_pr_checks(json: &str) -> Result<Vec<PrCheck>> {
 }
 
 /// Time limit for one `gh` / `glab` call.
-const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Most bytes one `gh` / `glab` call may print.
+const CLI_OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct CliOutput {
     pub(crate) code: Option<i32>,
@@ -214,6 +230,18 @@ pub(crate) fn run_cli_with_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
+    run_cli_input(dir, program, args, None, timeout)
+}
+
+/// [`run_cli_with_timeout`] that writes `input` to the program's stdin, so that bodies never
+/// show up in the argument list.
+pub(crate) fn run_cli_input(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    input: Option<String>,
+    timeout: Duration,
+) -> Result<Option<CliOutput>> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -226,7 +254,11 @@ pub(crate) fn run_cli_with_timeout(
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         cmd.env_remove(var);
     }
-    match run_command_with_timeout(&mut cmd, timeout) {
+    let input = input.map(String::into_bytes);
+    match run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT) {
+        Ok(o) if o.stdout.len() as u64 > CLI_OUTPUT_LIMIT => Err(Error::Parse(format!(
+            "`{program}` printed more than {CLI_OUTPUT_LIMIT} bytes"
+        ))),
         Ok(o) => Ok(Some(CliOutput {
             code: o.status.code(),
             stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
@@ -265,7 +297,7 @@ pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
                 "pr",
                 "view",
                 "--json",
-                "number,title,url,state,isDraft,headRefName,baseRefName",
+                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
             ],
             &["no pull requests found"],
         ),
@@ -341,7 +373,7 @@ pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
                 "--limit",
                 &limit_arg,
                 "--json",
-                "number,title,url,state,isDraft,headRefName,baseRefName",
+                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
             ],
         ),
         PrHost::GitLab => (
@@ -453,39 +485,10 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
     if body.trim().is_empty() {
         return Err(Error::InvalidInput("empty comment body".to_string()));
     }
-    let n = number.to_string();
-    run_pr_action(
-        dir,
-        ["pr", "comment", &n, &format!("--body={body}")].map(String::from),
-        ["mr", "note", &n, &format!("--message={body}")].map(String::from),
-    )
-}
-
-/// Squash-merges pull request `number` (GitHub) or merges merge request `number` (GitLab).
-///
-/// # Errors
-/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
-/// (for example failing checks or merge conflicts).
-pub fn merge_pr(dir: &Path, number: u64) -> Result<String> {
-    let n = number.to_string();
-    run_pr_action(
-        dir,
-        ["pr", "merge", &n, "--squash"].map(String::from),
-        ["mr", "merge", &n, "--yes"].map(String::from),
-    )
-}
-
-/// Marks draft pull request / merge request `number` as ready for review.
-///
-/// # Errors
-/// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails.
-pub fn mark_pr_ready(dir: &Path, number: u64) -> Result<String> {
-    let n = number.to_string();
-    run_pr_action(
-        dir,
-        ["pr", "ready", &n].map(String::from),
-        ["mr", "update", &n, "--ready"].map(String::from),
-    )
+    let dir = absolute(dir)?;
+    let call = crate::pr_actions::comment_command(detect_pr_host(&dir), number, body)?;
+    let out = crate::pr_actions::run_call(&dir, &call)?;
+    Ok([out.stdout, out.stderr].join("\n").trim().to_string())
 }
 
 /// The PR / MR number at the end of a web URL such as `https://github.com/o/r/pull/12` or

@@ -1,8 +1,9 @@
 mod common;
 
 use tempa_git::{
-    Error, PrHost, checkout_pr, create_pr, current_pr, detect_pr_host, list_open_prs, merge_pr,
-    parse_github_pr, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
+    Error, PrAction, PrHost, RepoId, checkout_pr, create_pr, current_pr, detect_pr_host,
+    list_open_prs, parse_github_pr, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
+    pr_detail, run_pr_change,
 };
 
 #[test]
@@ -102,5 +103,13 @@ fn comment_and_merge_need_supported_host() {
         pr_comment(&t.root, 1, "  "),
         Err(Error::InvalidInput(m)) if m.contains("empty")
     ));
-    assert!(matches!(merge_pr(&t.root, 1), Err(Error::InvalidInput(_))));
+    assert!(matches!(pr_detail(&t.root, 1), Err(Error::InvalidInput(_))));
+    let repository = RepoId::from_pr_url("https://github.com/o/r/pull/1").unwrap();
+    let unpinned = PrAction::Approve {
+        head: String::new(),
+    };
+    assert!(matches!(
+        run_pr_change(&t.root, &repository, 1, &unpinned),
+        Err(Error::InvalidInput(_))
+    ));
 }
