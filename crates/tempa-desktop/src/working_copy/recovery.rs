@@ -219,6 +219,18 @@ mod tests {
     }
 
     #[test]
+    fn listing_reads_only_the_line_that_names_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        // Reading the whole entry as text would fail on these bytes.
+        std::fs::write(
+            dir.path().join("1.txt"),
+            b"{\"root\":\"/r\",\"path\":\"p\"}\n\xff",
+        )
+        .unwrap();
+        assert_eq!(list(dir.path()).len(), 1);
+    }
+
+    #[test]
     fn lists_what_is_kept_even_for_a_file_that_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let key = FileKey {
