@@ -23,6 +23,9 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     models
 }
 
+mod plan_hold;
+use plan_hold::{mode_switch, request_mode};
+
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
@@ -34,6 +37,8 @@ type TurnInput = (
     Vec<(String, String)>,
     Vec<PromptBlock>,
     Vec<tempa_acp::McpServerSpec>,
+    // A command that waits for the session to confirm plan mode.
+    bool,
 );
 
 impl Workspace {
@@ -268,29 +273,18 @@ impl Workspace {
             Vec::new()
         };
         let interaction_mode = self.interaction_mode;
-        // Whether the agent will enforce planning itself.
-        let native_plan = match self.live.get(&key) {
-            // A running session counts only once it says it is planning.
-            Some(live) if native_alive => {
-                let on = live.session_config.as_ref().is_some_and(in_plan_mode);
-                if !on
-                    && interaction_mode == InteractionMode::Plan
-                    && let (Some(native), Some(config)) = (&live.native, &live.session_config)
-                    && let Some(mode) = acp_mode_for(self.runtime_mode, interaction_mode, config)
-                {
-                    // Ask again; a failure shows when the message is sent.
-                    let _ = live.connection.set_mode(native, &mode);
-                }
-                on
-            }
-            // A new session is put in plan mode before its first prompt.
-            // Before the agent has said it has one, only Claude is known to.
-            live => live
-                .and_then(|live| live.session_config.as_ref())
-                .or_else(|| self.known_configs.get(&key))
-                .or_else(|| self.known_configs.get(&catalog_scope(&choice)))
-                .map_or(choice.provider == "claude-code", has_plan_mode),
-        };
+        // A running session that is not planning is asked again. A command also
+        // waits for the answer, see `plan_hold`.
+        if native_alive
+            && interaction_mode == InteractionMode::Plan
+            && let Some(live) = self.live.get_mut(&key)
+            && let Some(native) = live.native.clone()
+            && let Some(config) = &live.session_config
+            && let Some(mode) = mode_switch(self.runtime_mode, interaction_mode, config)
+        {
+            // A failure shows when the message is sent.
+            let _ = request_mode(live, &native, mode);
+        }
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
@@ -330,15 +324,10 @@ impl Workspace {
                     } else {
                         (message, false)
                     };
+                    let planning = interaction_mode == InteractionMode::Plan;
+                    let guarded =
+                        command && planning && agent_commands::blocked_in_plan_mode(&draft);
                     let draft = if command {
-                        let planning = interaction_mode == InteractionMode::Plan;
-                        if planning && !native_plan && agent_commands::blocked_in_plan_mode(&draft)
-                        {
-                            return Err(tempa_engine::Error::Invalid(
-                                "Plan mode is on and this agent has no plan mode of its own, so the command was not sent. Turn plan mode off to run it."
-                                    .into(),
-                            ));
-                        }
                         context = context.as_agent_command();
                         if planning {
                             context = context.with_downgrade_prefix(PLAN_PREFIX);
@@ -392,13 +381,15 @@ impl Workspace {
                     } else {
                         Default::default()
                     };
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp))
+                    // A command that carries history goes as an ordinary message.
+                    let held = guarded && plan.prompt_text.starts_with(['/', '$']);
+                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp, held))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks, bound_quota, mcp)) => {
+                    Ok((plan, connection, blocks, bound_quota, mcp, held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -406,7 +397,7 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks, mcp.servers),
+                            (model, options, blocks, mcp.servers, held),
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
@@ -422,7 +413,14 @@ impl Workspace {
                             {
                                 live.quota = Some(bound);
                             }
-                            live.submitted_draft = editable;
+                            // A held command must be able to come back.
+                            live.submitted_draft = editable.or_else(|| {
+                                held.then(|| ComposerDraft {
+                                    text,
+                                    ..ComposerDraft::default()
+                                })
+                            });
+                            this.ask_for_plan(&key, cx);
                         }
                     }
                     Err(error) => {
@@ -461,7 +459,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp): TurnInput,
+        (model, options, images, mcp, held): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -513,6 +511,7 @@ impl Workspace {
                         recorder: None,
                         stop_requested: false,
                         pending_prompt: None,
+                        held_for_plan: false,
                         submitted_draft: None,
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
@@ -594,8 +593,16 @@ impl Workspace {
             self.reload_projects();
             return false;
         };
+        live.held_for_plan = held;
+        let planning = live.session_config.as_ref().is_some_and(in_plan_mode);
         let sent = match (&live.native, plan.needs_new_native_session) {
+            (Some(_), false) if held && !planning => {
+                live.pending_prompt = Some(plan.prompt_text.clone());
+                live.pending_images = images;
+                Ok(())
+            }
             (Some(native), false) => {
+                live.held_for_plan = false;
                 let result = send_prompt(&live.connection, native, &plan.prompt_text, &images);
                 if result.is_ok()
                     && let Some(recorder) = live.recorder.as_mut()
@@ -682,11 +689,12 @@ impl Workspace {
                 }
                 _ => {}
             }
-            if let Some(config) = &live.session_config
-                && let Some(mode) = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
-                && config.current_mode_id.as_deref() != Some(mode.as_str())
-            {
-                let _ = live.connection.set_mode(session_id, mode);
+            let switch = live
+                .session_config
+                .as_ref()
+                .and_then(|c| mode_switch(self.runtime_mode, self.interaction_mode, c));
+            if let Some(mode) = switch {
+                let _ = request_mode(live, session_id, mode);
             }
             // Only options this agent reported: a preset id it doesn't know
             // (OpenCode has no `agent` or `variant`) is refused with an error.
@@ -717,28 +725,13 @@ impl Workspace {
         let mut unsent = None;
         let mut remembered = None;
         match &event {
-            AgentEvent::SessionStarted { session_id } => {
-                let images = std::mem::take(&mut live.pending_images);
-                if let Some(prompt) = live.pending_prompt.take() {
-                    match send_prompt(&live.connection, session_id, &prompt, &images) {
-                        Ok(()) => {
-                            if let Some(recorder) = live.recorder.as_mut() {
-                                recorder.prompt_dispatched(session_id);
-                            }
-                        }
-                        Err(error) => {
-                            unsent = live.submitted_draft.take();
-                            notice = Some(format!("Couldn't reach the agent: {error}"));
-                            if let Some(recorder) = live.recorder.as_mut() {
-                                recorder.finish_if_needed();
-                                finished = true;
-                            }
-                        }
-                    }
-                }
-            }
             // The session never started, so no result will follow this error.
-            AgentEvent::Error { .. } if live.pending_prompt.take().is_some() => {
+            AgentEvent::Error { .. }
+                if live.native.is_none() && live.pending_prompt.take().is_some() =>
+            {
+                if std::mem::take(&mut live.held_for_plan) {
+                    notice = Some(plan_hold::ENDED.into());
+                }
                 unsent = live.submitted_draft.take();
                 if let Some(recorder) = live.recorder.as_mut() {
                     recorder.finish_if_needed();
@@ -754,12 +747,10 @@ impl Workspace {
                         .connection
                         .set_config_option(session_id, "model", model);
                 }
-                if let Some(mode) = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
-                    && config.current_mode_id.as_deref() != Some(mode.as_str())
-                {
-                    let _ = live.connection.set_mode(session_id, mode);
-                }
                 live.session_config = Some(config.clone());
+                if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config) {
+                    let _ = request_mode(live, session_id, mode);
+                }
                 remembered = Some(config.clone());
             }
             AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
@@ -767,7 +758,14 @@ impl Workspace {
                     config.config_options = config_options.clone();
                 }
             }
-            AgentEvent::ModeUpdated { mode_id, .. } => {
+            AgentEvent::ModeUpdated {
+                session_id,
+                mode_id,
+            } if live
+                .native
+                .as_ref()
+                .is_none_or(|native| native == session_id) =>
+            {
                 if let Some(config) = &mut live.session_config {
                     config.current_mode_id = Some(mode_id.clone());
                 }
@@ -839,8 +837,16 @@ impl Workspace {
                 unsent = live.submitted_draft.take();
             }
             AgentEvent::Exited { .. } => {
-                if live.pending_prompt.is_some() {
+                if live.pending_prompt.take().is_some() {
                     unsent = live.submitted_draft.take();
+                }
+                if std::mem::take(&mut live.held_for_plan) {
+                    let reason = if live.stop_requested {
+                        plan_hold::STOPPED
+                    } else {
+                        plan_hold::ENDED
+                    };
+                    notice = Some(reason.into());
                 }
                 if let Some(recorder) = live.recorder.as_mut() {
                     recorder.finish_if_needed();
@@ -848,6 +854,46 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+        // The prompt goes once the session exists. A command sent in plan mode
+        // also waits until the session says it is planning.
+        let mut refused = None;
+        if let Some(session_id) = live.native.clone()
+            && live.pending_prompt.is_some()
+        {
+            let gate = if live.held_for_plan {
+                plan_hold::plan_gate(
+                    self.interaction_mode == InteractionMode::Plan,
+                    live.session_config.as_ref(),
+                    &event,
+                )
+            } else {
+                Some(Ok(()))
+            };
+            match gate {
+                None => {}
+                Some(Err(reason)) => refused = Some(reason),
+                Some(Ok(())) => {
+                    live.held_for_plan = false;
+                    let prompt = live.pending_prompt.take().unwrap_or_default();
+                    let images = std::mem::take(&mut live.pending_images);
+                    match send_prompt(&live.connection, &session_id, &prompt, &images) {
+                        Ok(()) => {
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.prompt_dispatched(&session_id);
+                            }
+                        }
+                        Err(error) => {
+                            unsent = live.submitted_draft.take();
+                            notice = Some(format!("Couldn't reach the agent: {error}"));
+                            if let Some(recorder) = live.recorder.as_mut() {
+                                recorder.finish_if_needed();
+                                finished = true;
+                            }
+                        }
+                    }
+                }
+            }
         }
         // Agent shutdown after the person's own Stop is not a failure alert.
         let notification = (!live.stop_requested)
@@ -868,14 +914,7 @@ impl Workspace {
             self.live.remove(key);
         }
         if let Some(draft) = unsent {
-            let handle = self.window_handle;
-            let entity = cx.entity();
-            let id = thread_id.clone();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    entity.update(cx, |this, cx| this.recover_draft(&id, draft, window, cx))
-                });
-            });
+            self.recover_draft_later(thread_id.clone(), draft, cx);
         }
         if let Some(config) = remembered {
             self.remember_config(key, &config);
@@ -885,6 +924,11 @@ impl Workspace {
         }
         if !in_turn {
             if let AgentEvent::Error { message } = &event {
+                // A second refusal must not hide why a command was not sent.
+                let told = self.notice.as_deref() == Some(plan_hold::NOT_SWITCHED);
+                if told && plan_hold::is_mode_failure(message) {
+                    return;
+                }
                 self.notice = Some(message.clone().into());
                 cx.notify();
             } else if matches!(
@@ -968,6 +1012,9 @@ impl Workspace {
             self.reload_projects();
         }
         cx.notify();
+        if let Some(reason) = refused {
+            self.drop_held_command(key, reason, cx);
+        }
     }
 
     /// Posts an automatic system notification without changing in-app state.
@@ -1021,9 +1068,13 @@ impl Workspace {
 
     /// Cancels the open thread's running turn.
     pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let Some(key) = &open.running else { return };
-        if let Some(live) = self.live.get_mut(key) {
+        let Some(key) = self.open.as_ref().and_then(|open| open.running.clone()) else {
+            return;
+        };
+        // Nothing was sent yet, so there is nothing to cancel.
+        self.drop_held_command(&key, plan_hold::STOPPED, cx);
+        let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
+        if running && let Some(live) = self.live.get_mut(&key) {
             match &live.native {
                 Some(native) => match live.connection.cancel(native) {
                     Ok(()) => live.stop_requested = true,
@@ -1416,6 +1467,11 @@ impl Workspace {
 
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
+        if mode != InteractionMode::Plan
+            && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
+        {
+            self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
+        }
         self.persist_modes();
         self.push_mode_to_live();
         cx.notify();
@@ -1435,16 +1491,18 @@ impl Workspace {
 
     /// Asks the live agent to switch to the mode the two selectors imply.
     pub(super) fn push_mode_to_live(&mut self) {
-        let Some(live) = self.active_live() else {
+        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
             return;
         };
-        let (Some(native), Some(config)) = (&live.native, &live.session_config) else {
+        let Some(live) = self.live.get_mut(&live_key(&open.thread.id, choice)) else {
             return;
         };
-        let result = acp_mode_for(self.runtime_mode, self.interaction_mode, config)
-            .filter(|mode| config.current_mode_id.as_deref() != Some(mode.as_str()))
-            .map(|mode| live.connection.set_mode(native, mode));
-        if let Some(Err(error)) = result {
+        let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
+            return;
+        };
+        if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config)
+            && let Err(error) = request_mode(live, &native, mode)
+        {
             self.fail("The agent couldn't switch mode now", error);
         }
     }

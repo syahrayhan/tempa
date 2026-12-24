@@ -164,6 +164,8 @@ struct Live {
     stop_requested: bool,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
+    /// The pending prompt is a command that waits for plan mode to be confirmed.
+    held_for_plan: bool,
     /// Editable input kept until the agent completes or rejects this prompt.
     submitted_draft: Option<ComposerDraft>,
     /// Images sent along with `pending_prompt`.
