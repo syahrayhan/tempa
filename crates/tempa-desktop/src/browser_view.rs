@@ -41,7 +41,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, BrowserAppearance, local_endpoint, normalize_address};
+use tempa_engine::{AppSettings, BrowserAppearance, address_or_search, local_endpoint};
 #[cfg(target_os = "macos")]
 use {
     std::path::PathBuf,
@@ -174,6 +174,8 @@ pub struct BrowserView {
     /// The address last handed to the page.
     #[cfg(target_os = "macos")]
     requested: Option<String>,
+    /// Where the address bar sends text that is not an address.
+    search_url: String,
     /// The color scheme pages are told to prefer.
     appearance: BrowserAppearance,
     /// The one last handed to the page.
@@ -213,15 +215,14 @@ impl EventEmitter<BrowserEvent> for BrowserView {}
 impl BrowserView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         keys::install_bindings(cx);
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Address, such as localhost:3000"));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
         let subscription = cx.subscribe_in(
             &address,
             window,
             |this, input, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    let typed = normalize_address(&input.read(cx).value());
-                    if !typed.is_empty() {
+                    let typed = address_or_search(&input.read(cx).value(), &this.search_url);
+                    if let Some(typed) = typed {
                         this.navigate(typed.clone(), cx);
                         cx.emit(BrowserEvent::Navigated(typed));
                     }
@@ -243,6 +244,7 @@ impl BrowserView {
             page: None,
             #[cfg(target_os = "macos")]
             requested: None,
+            search_url: AppSettings::default().search_url_template().to_owned(),
             appearance: BrowserAppearance::System,
             #[cfg(target_os = "macos")]
             applied_appearance: None,
@@ -315,6 +317,9 @@ impl BrowserView {
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
+        }
+        if self.search_url != settings.search_url_template() {
+            self.search_url = settings.search_url_template().to_owned();
         }
         if self.appearance != settings.browser_appearance {
             self.appearance = settings.browser_appearance;

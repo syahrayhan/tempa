@@ -154,7 +154,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane page zoom appearance color scheme light dark system",
+                "browser pane page zoom appearance color scheme light dark system search engine address bar",
             ),
             Self::Diagnostics => (
                 SettingsTab::About,
@@ -251,6 +251,7 @@ impl Group {
             Self::Browser => compare! {
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",
+                browser_search_engine => "Search engine",
             },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.

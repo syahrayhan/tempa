@@ -2,13 +2,19 @@
 
 use gpui_kit::component::{
     Sizable as _,
+    input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use gpui_kit::{AnyElement, Context, IntoElement as _, SharedString, px};
-use tempa_engine::{AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance};
+use gpui_kit::{
+    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
+};
+use tempa_engine::{
+    AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance, BrowserSearchEngine, is_search_template,
+};
 
 use super::{Group, Look, Sections, SettingsView, card, section_with_action, setting_row};
 use crate::motion::Button;
+use crate::theme;
 
 impl SettingsView {
     pub(super) fn render_browser_tab(&self, cx: &mut Context<Self>) -> Sections {
@@ -35,7 +41,18 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.browser_appearance = v),
             cx,
         );
-        let rows = vec![
+        let engine = self.choice(
+            "browser-search-engine",
+            "Search engine",
+            BrowserSearchEngine::ALL
+                .iter()
+                .map(|&value| (value.label().into(), value))
+                .collect(),
+            s.browser_search_engine,
+            |s, v| s.browser_search_engine = v,
+            cx,
+        );
+        let mut rows = vec![
             setting_row(
                 &look,
                 "Default browser zoom",
@@ -51,7 +68,34 @@ impl SettingsView {
                 ),
                 appearance,
             ),
+            setting_row(
+                &look,
+                "Search engine",
+                Some(
+                    "What the address bar searches when you type something that isn't a URL."
+                        .into(),
+                ),
+                engine,
+            ),
         ];
+        if s.browser_search_engine == BrowserSearchEngine::Custom {
+            let note = if is_search_template(s.browser_search_url.trim()) {
+                "Use %s where the search terms go."
+            } else {
+                "Enter an http or https URL containing %s. Searches use DuckDuckGo until then."
+            };
+            let url = div().w(px(260.)).child(
+                Input::new(&self.browser_search_url)
+                    .aria_label("Custom search URL")
+                    .h(theme::layout::input_h()),
+            );
+            rows.push(setting_row(
+                &look,
+                "Custom search URL",
+                Some(note.into()),
+                url,
+            ));
+        }
         vec![(
             Group::Browser,
             section_with_action(&look, Group::Browser.title(), None, card(&look, rows)),

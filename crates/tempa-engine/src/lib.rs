@@ -81,7 +81,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
-pub use browser::{BROWSER_ZOOM_LEVELS, step_zoom};
+pub use browser::{BROWSER_ZOOM_LEVELS, address_or_search, is_search_template, step_zoom};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{
@@ -124,10 +124,10 @@ pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
-    AppSettings, BrowserAppearance, CustomProviderConfig, CustomThemeColors, DiffLayout,
-    InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS,
-    WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
+    AppSettings, BrowserAppearance, BrowserSearchEngine, CustomProviderConfig, CustomThemeColors,
+    DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride,
+    QuitShortcut, RuntimeMode, SendShortcut, SettleMark, SidebarDensity, StreamingMode,
+    WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
     workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};

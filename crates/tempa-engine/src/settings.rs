@@ -197,6 +197,20 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// What the address bar searches with when the input is not an address.
+    BrowserSearchEngine {
+        #[default]
+        DuckDuckGo => ("duckduckgo", "DuckDuckGo"),
+        Google => ("google", "Google"),
+        Bing => ("bing", "Bing"),
+        Brave => ("brave", "Brave Search"),
+        Kagi => ("kagi", "Kagi"),
+        Ecosia => ("ecosia", "Ecosia"),
+        Custom => ("custom", "Custom"),
+    }
+}
+
+settings_enum! {
     /// The color scheme the browser pane tells pages to prefer.
     BrowserAppearance {
         #[default]
@@ -416,6 +430,28 @@ pub fn merge_settings(
 }
 
 impl AppSettings {
+    /// The search URL for the chosen engine, `%s` standing for the query. An
+    /// unusable custom URL falls back to DuckDuckGo.
+    pub fn search_url_template(&self) -> &str {
+        const DUCKDUCKGO: &str = "https://duckduckgo.com/?q=%s";
+        match self.browser_search_engine {
+            BrowserSearchEngine::DuckDuckGo => DUCKDUCKGO,
+            BrowserSearchEngine::Google => "https://www.google.com/search?q=%s",
+            BrowserSearchEngine::Bing => "https://www.bing.com/search?q=%s",
+            BrowserSearchEngine::Brave => "https://search.brave.com/search?q=%s",
+            BrowserSearchEngine::Kagi => "https://kagi.com/search?q=%s",
+            BrowserSearchEngine::Ecosia => "https://www.ecosia.org/search?q=%s",
+            BrowserSearchEngine::Custom => {
+                let custom = self.browser_search_url.trim();
+                if crate::browser::is_search_template(custom) {
+                    custom
+                } else {
+                    DUCKDUCKGO
+                }
+            }
+        }
+    }
+
     /// The chosen terminal shell, when it names an installed executable.
     pub fn terminal_shell_program(&self) -> Option<PathBuf> {
         let name = self.terminal_shell.trim();
@@ -454,6 +490,10 @@ pub struct AppSettings {
     /// Page zoom in percent the browser pane starts with.
     pub browser_zoom: u16,
     pub browser_appearance: BrowserAppearance,
+    pub browser_search_engine: BrowserSearchEngine,
+    /// The template for [`BrowserSearchEngine::Custom`], `%s` standing for
+    /// the query. Kept when another engine is chosen.
+    pub browser_search_url: String,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -548,6 +588,8 @@ impl Default for AppSettings {
             terminal_shell: String::new(),
             browser_zoom: 100,
             browser_appearance: BrowserAppearance::default(),
+            browser_search_engine: BrowserSearchEngine::default(),
+            browser_search_url: String::new(),
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
