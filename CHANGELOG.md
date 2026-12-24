@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The up arrow in an empty message brings back what you sent before in this chat, and the down arrow goes on to newer messages.
 - System, Light and Dark appearance, with a separate theme for light and dark, and new palettes: Orchid, Grove, Ocean, Ember and Iris.
 - Theme cards, a theme editor, import of T3 Code and VS Code themes, and JSON export. Custom themes and appearance modes are in the command palette too.
 - A background image behind the conversation, and separate interface, prompt, code and terminal fonts with word wrap.
@@ -58,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
 - Changing a project's folder restarts its chats and repairs worktrees that were moved with it.
 - Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
