@@ -201,6 +201,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Also covers a chat whose folder is being changed.
+        if self.preparing.contains(&target.thread_id) {
+            self.notice = Some("This chat is busy. Try again in a moment.".into());
+            cx.notify();
+            return false;
+        }
         if !self.check_folder(&target.thread_id, &target.workdir) {
             self.notice = Some(
                 "Workspace folder missing. Restore it or choose another before sending.".into(),

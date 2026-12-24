@@ -27,6 +27,13 @@ pub(super) struct CloneJob {
     state: CloneState,
 }
 
+/// The window's workspace owns its jobs, so closing it cancels its clones.
+impl Drop for CloneJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Workspace {
     /// Clones `url` into `destination` while the app stays usable.
     pub(super) fn start_clone(&mut self, url: String, destination: String, cx: &mut Context<Self>) {
@@ -205,6 +212,24 @@ impl Workspace {
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn closing_the_window_cancels_its_clones(cx: &mut TestAppContext) {
+        let into = tempfile::tempdir().unwrap();
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let to = into.path().join("copy").to_string_lossy().into_owned();
+        let cancel = cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.start_clone("/nowhere/at/all".into(), to, cx);
+                view.clones[0].cancel.clone()
+            })
+        });
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(owner);
+        cx.update(|_| {});
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    }
 
     #[gpui_kit::test]
     fn a_clone_ends_in_a_card_that_opens_the_project(cx: &mut TestAppContext) {

@@ -200,6 +200,75 @@ mod tests {
         assert!(engine.create_new_project("  ", None).is_err());
     }
 
+    /// A `gh` that records its calls and adds `remote` as origin.
+    #[cfg(unix)]
+    fn fake_gh(tools: &Path, remote: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let gh = tools.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}/calls'\ngit remote add origin '{}'\n",
+                tools.display(),
+                remote.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        gh.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_pushes_to_the_new_repository_not_the_tracked_one() {
+        let data = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let [other, new] = ["other.git", "new.git"].map(|name| {
+            git(tools.path(), &["init", "-q", "--bare", name]);
+            tools.path().join(name)
+        });
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let made = engine.create_new_project("harbor", None).unwrap();
+        let folder = PathBuf::from(&made.project.root_path);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &folder,
+            &["remote", "add", "other", &other.to_string_lossy()],
+        );
+        git(&folder, &["push", "-q", "-u", "other", "HEAD"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "second"]);
+
+        let gh = fake_gh(tools.path(), &new);
+        tempa_git::publish_repository(&folder, "harbor", true, &gh).unwrap();
+        let log = |remote: &Path| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(remote)
+                .args(["log", "--all", "--format=%s"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert!(log(&new).contains("second"));
+        assert!(!log(&other).contains("second"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_a_detached_head_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let made = engine.create_new_project("harbor", None).unwrap();
+        let folder = PathBuf::from(&made.project.root_path);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&folder, &["checkout", "-q", "--detach"]);
+
+        let gh = fake_gh(tools.path(), &tools.path().join("new.git"));
+        assert!(tempa_git::publish_repository(&folder, "harbor", true, &gh).is_err());
+        assert!(!tools.path().join("calls").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn publishing_uses_the_gh_program_and_never_replaces_origin() {

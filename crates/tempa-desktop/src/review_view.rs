@@ -2573,6 +2573,7 @@ index 444..0000000
             reference: "refs/tempa/checkpoints/1".into(),
             label: " before refactor ".into(),
             created_at_ms: 0,
+            folder: None,
         };
         assert_eq!(
             checkpoint_label(&cp, 3_600_000),

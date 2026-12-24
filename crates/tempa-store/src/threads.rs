@@ -176,6 +176,10 @@ impl Store {
                 "DELETE FROM kv WHERE key = ?1",
                 [format!("thread_folder.{id}")],
             )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key = ?1",
+                [format!("thread_moved.{id}")],
+            )?;
             let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
         })

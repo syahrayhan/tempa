@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::git::{Git, LONG_TIMEOUT, NETWORK_TIMEOUT, head_sha};
 use crate::pr::{cli_failed, run_cli_with_timeout};
-use crate::{Error, Result, push_branch};
+use crate::{Error, Result};
 
 /// `git init` in `dir`, on the user's `init.defaultBranch`, else `main`.
 pub fn init_repository(dir: &Path) -> Result<()> {
@@ -95,6 +95,15 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
             "Make a first commit before publishing.".into(),
         ));
     }
+    let head = Git::new(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .allow_exit(1)
+        .run()?;
+    if head.code != 0 {
+        return Err(Error::InvalidInput(
+            "Check out a branch before publishing.".into(),
+        ));
+    }
+    let branch = head.text();
     let visibility = if private { "--private" } else { "--public" };
     let args = [
         "repo",
@@ -113,7 +122,13 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
     if out.code != Some(0) {
         return Err(cli_failed("gh", "repo create", &out));
     }
-    push_branch(dir).map_err(|error| {
+    // Not `push_branch`: a branch that already tracks another remote would go
+    // there and leave the new repository empty.
+    let pushed = Git::new(dir, ["push", "--porcelain", "-u", "origin"])
+        .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
+        .timeout(NETWORK_TIMEOUT)
+        .run();
+    pushed.map_err(|error| {
         Error::InvalidInput(format!(
             "Created {name} and added it as origin, but the push failed. Fix the problem, then push again. {}",
             crate::clone::redact(&error.to_string())

@@ -119,21 +119,26 @@ impl Engine {
     }
 
     /// The linked repositories as `thread` sees them: the worktree made for
-    /// it when there is one, otherwise the repository's main checkout.
+    /// it when there is one, otherwise the repository's main checkout. A chat
+    /// in a worktree never gets the checkout of a repository that was only
+    /// discovered: nothing asked for it to be changed from there.
     pub fn thread_repos(&self, thread: &Thread) -> Result<Vec<ThreadRepo>> {
         let repos = self.linked_repos(&thread.project_id)?;
         Ok(repos
             .into_iter()
-            .map(|repo| {
+            .filter_map(|repo| {
                 let own = thread
                     .worktree_path
                     .as_deref()
                     .map(|main| linked_worktree_dir(Path::new(main), &repo.name))
                     .filter(|dir| dir.is_dir());
-                ThreadRepo {
+                if own.is_none() && repo.discovered && thread.worktree_path.is_some() {
+                    return None;
+                }
+                Some(ThreadRepo {
                     path: own.unwrap_or_else(|| PathBuf::from(&repo.root_path)),
                     name: repo.name,
-                }
+                })
             })
             .collect())
     }

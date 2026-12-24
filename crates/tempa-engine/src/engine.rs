@@ -20,6 +20,8 @@ pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
     /// Root for data owned by the engine; worktrees live below it.
     pub(crate) data_dir: PathBuf,
+    /// Whether `data_dir` is outside any repository, asked of git once.
+    pub(crate) scratch_available: OnceLock<bool>,
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
@@ -270,6 +272,7 @@ impl Engine {
                 account_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
+                scratch_available: OnceLock::new(),
                 builtin_mcp: Mutex::new(None),
             }),
         }

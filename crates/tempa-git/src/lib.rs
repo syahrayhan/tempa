@@ -76,7 +76,7 @@ pub use pr_detail::{
     checks_state, pr_detail, primary_control,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
-pub use repo::{Repo, Worktree};
+pub use repo::{Repo, Worktree, repair_worktrees};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,

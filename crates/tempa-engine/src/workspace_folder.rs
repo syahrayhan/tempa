@@ -1,13 +1,22 @@
 //! Changing where a chat works: moving it to another project or to none, and
 //! finding it a folder again when its own is gone.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use tempa_core::{Project, ProjectId, Thread, ThreadId, ThreadStatus};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::repos::linked_worktree_dir;
 use crate::rewind::is_thread_checkpoint;
+
+/// Set once a chat's folder has changed: a checkpoint that does not say where
+/// it was taken can't be trusted from then on. `tempa-store` drops it with the
+/// chat.
+pub(crate) fn moved_key(thread_id: &ThreadId) -> String {
+    format!("thread_moved.{thread_id}")
+}
 
 /// The folder a user picked, resolved.
 fn chosen_folder(path: &Path) -> Result<PathBuf> {
@@ -23,6 +32,13 @@ fn chosen_folder(path: &Path) -> Result<PathBuf> {
     Ok(folder)
 }
 
+fn is_busy(thread: &Thread) -> bool {
+    matches!(
+        thread.status,
+        ThreadStatus::Running | ThreadStatus::NeedsApproval
+    )
+}
+
 impl Engine {
     /// Whether the chat works in its project's own folder, not in a worktree
     /// or a folder of its own.
@@ -31,8 +47,28 @@ impl Engine {
         Ok(thread.worktree_path.is_none() && self.thread_folder(thread_id)?.is_none())
     }
 
-    /// Points a project, and every chat that uses its folder, at `path`.
-    pub fn change_project_folder(&self, project_id: &ProjectId, path: &Path) -> Result<()> {
+    /// The project's chats that work in its own folder.
+    pub fn project_folder_chats(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
+        let mut chats = Vec::new();
+        for thread in self.inner.store.list_threads(project_id)? {
+            if thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none() {
+                chats.push(thread);
+            }
+        }
+        Ok(chats)
+    }
+
+    /// Points a project, and every chat that uses its folder, at `path`, and
+    /// reconnects the worktrees of a repository that was moved there. Returns
+    /// what could not be reconnected. Runs git, so call it off the UI thread.
+    ///
+    /// # Errors
+    /// While one of those chats runs a turn, or another project has the folder.
+    pub fn change_project_folder(
+        &self,
+        project_id: &ProjectId,
+        path: &Path,
+    ) -> Result<Option<String>> {
         let folder = chosen_folder(path)?.to_string_lossy().into_owned();
         let mut project = self.project_of(project_id)?;
         if self
@@ -44,8 +80,75 @@ impl Engine {
                 "Another project already uses that folder.".into(),
             ));
         }
+        let chats = self.project_folder_chats(project_id)?;
+        if chats.iter().any(is_busy) {
+            return Err(Error::Invalid(
+                "Stop the agents in this project before changing its folder.".into(),
+            ));
+        }
         project.root_path = folder;
-        Ok(self.inner.store.upsert_project(&project)?)
+        self.inner.store.upsert_project(&project)?;
+        for chat in &chats {
+            self.restart_sessions(&chat.id)?;
+        }
+        self.repair_worktrees(&project)
+    }
+
+    /// A moved repository's worktrees still point at its old path, and so do
+    /// those of the repositories inside it.
+    fn repair_worktrees(&self, project: &Project) -> Result<Option<String>> {
+        let found = self.scan_repositories(&project.id);
+        if let Err(error) = found.and_then(|found| self.apply_discovered(&project.id, &found)) {
+            log::warn!("couldn't look for repositories: {error}");
+        }
+        let mains: BTreeSet<PathBuf> = self
+            .inner
+            .store
+            .list_threads(&project.id)?
+            .into_iter()
+            .filter_map(|thread| thread.worktree_path.map(PathBuf::from))
+            .collect();
+        let mut repos = vec![(
+            PathBuf::from(&project.root_path),
+            mains.iter().cloned().collect::<Vec<_>>(),
+        )];
+        for repo in self.linked_repos(&project.id)? {
+            let dirs = mains
+                .iter()
+                .map(|main| linked_worktree_dir(main, &repo.name))
+                .collect();
+            repos.push((PathBuf::from(repo.root_path), dirs));
+        }
+        let mut failed = Vec::new();
+        for (root, mut dirs) in repos {
+            dirs.retain(|dir| dir.is_dir());
+            if !dirs.is_empty()
+                && let Err(error) = tempa_git::repair_worktrees(&root, &dirs)
+            {
+                failed.push(error.to_string());
+            }
+        }
+        Ok((!failed.is_empty()).then(|| {
+            format!(
+                "The project folder changed, but its worktrees could not be repaired: {}",
+                failed.join("; ")
+            )
+        }))
+    }
+
+    /// Drops the chat's run checkpoints: they are of a folder it is leaving.
+    /// Their refs live in the project's repository, so they go even when the
+    /// chat's worktree is gone.
+    fn forget_checkpoints(&self, thread: &Thread) -> Result<()> {
+        let dir = match self.workdir(thread) {
+            Ok(dir) if dir.is_dir() => dir,
+            _ => PathBuf::from(self.project_of(&thread.project_id)?.root_path),
+        };
+        // Not a repository: there are no checkpoints.
+        let _ = tempa_git::prune_checkpoints_where(&dir, 0, |c| {
+            is_thread_checkpoint(&c.label, &thread.id)
+        });
+        Ok(())
     }
 
     /// Gives one chat a folder of the user's choice in place of the one it
@@ -53,6 +156,7 @@ impl Engine {
     pub fn choose_chat_folder(&self, thread_id: &ThreadId, path: &Path) -> Result<()> {
         let folder = chosen_folder(path)?;
         let thread = self.idle_thread(thread_id)?;
+        self.forget_checkpoints(&thread)?;
         let store = &self.inner.store;
         store.move_thread(thread_id, &thread.project_id)?;
         self.set_thread_folder(thread_id, Some(&folder))?;
@@ -73,10 +177,7 @@ impl Engine {
 
     fn idle_thread(&self, thread_id: &ThreadId) -> Result<Thread> {
         let thread = self.thread_of(thread_id)?;
-        if matches!(
-            thread.status,
-            ThreadStatus::Running | ThreadStatus::NeedsApproval
-        ) {
+        if is_busy(&thread) {
             return Err(Error::Invalid(
                 "Stop the agent before moving this chat.".into(),
             ));
@@ -91,6 +192,7 @@ impl Engine {
             session.drop_native();
             store.upsert_session(&session)?;
         }
+        store.set_setting(&moved_key(thread_id), "1")?;
         Ok(())
     }
 
@@ -116,14 +218,7 @@ impl Engine {
             None
         };
         self.end_spotlight_of(&thread)?;
-        // A rewind must not put the old folder's files into the new one.
-        if self.is_repo(&thread)
-            && let Ok(workdir) = self.workdir(&thread)
-        {
-            let _ = tempa_git::prune_checkpoints_where(&workdir, 0, |c| {
-                is_thread_checkpoint(&c.label, thread_id)
-            });
-        }
+        self.forget_checkpoints(&thread)?;
         let store = &self.inner.store;
         store.move_thread(thread_id, &project.id)?;
         self.set_thread_folder(thread_id, folder.as_deref())?;

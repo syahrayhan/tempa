@@ -169,32 +169,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let running = self
-            .live
-            .values()
-            .any(|live| live.thread_id == *thread_id && live.recorder.is_some());
-        if running || self.preparing.contains(thread_id) {
-            self.notice = Some("Stop the agent before moving this chat.".into());
-            cx.notify();
-            return;
-        }
-        match self.engine.move_thread(thread_id, target.as_ref()) {
-            Ok(_) => {
-                // The agent process still sits in the old folder.
-                self.live.retain(|_, live| live.thread_id != *thread_id);
-                self.reload_projects();
-                if self
-                    .open
-                    .as_ref()
-                    .is_some_and(|o| o.thread.id == *thread_id)
-                {
-                    self.open_thread(thread_id, window, cx);
-                }
-                self.notice = Some("Thread workspace updated.".into());
-            }
-            Err(error) => self.fail("Could not change the workspace", error),
-        }
-        cx.notify();
+        let id = thread_id.clone();
+        let change = move |engine: &Engine| engine.move_thread(&id, target.as_ref()).map(|_| None);
+        self.change_folder(vec![thread_id.clone()], change, window, cx);
     }
 }
 
@@ -223,8 +200,12 @@ mod tests {
             window.click("move-thread", app);
             window.render_frame(app);
             assert!(!window.has_active_dialog(app));
+            // Git runs off the UI thread, and no turn starts meanwhile.
+            assert!(owner.read(app).preparing.contains(&chats[0]));
         })
         .unwrap();
+        cx.run_until_parked();
+        assert!(owner.read_with(cx, |owner, _| owner.preparing.is_empty()));
         owner.read_with(cx, |owner, _| {
             let entry = owner
                 .projects

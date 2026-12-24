@@ -57,37 +57,87 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let changed = match replace {
-                    Replace::Project => this.engine.change_project_folder(&project, &path),
-                    Replace::Chat => this.engine.choose_chat_folder(&thread, &path),
-                };
-                this.after_folder_change(&thread, changed, window, cx);
+            let _ = this.update_in(cx, |this, window, cx| match replace {
+                Replace::Project => match this.engine.project_folder_chats(&project) {
+                    Ok(chats) => {
+                        let chats = chats.into_iter().map(|chat| chat.id).collect();
+                        let change =
+                            move |engine: &Engine| engine.change_project_folder(&project, &path);
+                        this.change_folder(chats, change, window, cx);
+                    }
+                    Err(error) => this.fail("Could not change the workspace", error),
+                },
+                Replace::Chat => {
+                    let chats = vec![thread.clone()];
+                    let change = move |engine: &Engine| {
+                        engine.choose_chat_folder(&thread, &path).map(|()| None)
+                    };
+                    this.change_folder(chats, change, window, cx);
+                }
             });
         })
         .detach();
     }
 
+    /// Changes where `chats` work, off the UI thread. They stay busy meanwhile,
+    /// so no turn starts, and one that is running a turn refuses the change.
+    /// `change` returns a warning to show.
+    pub(super) fn change_folder(
+        &mut self,
+        chats: Vec<ThreadId>,
+        change: impl FnOnce(&Engine) -> tempa_engine::Result<Option<String>> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = chats.iter().any(|id| {
+            self.preparing.contains(id)
+                || self
+                    .live
+                    .values()
+                    .any(|live| live.thread_id == *id && live.recorder.is_some())
+        });
+        if busy {
+            self.notice = Some("Stop the agent before moving this chat.".into());
+            cx.notify();
+            return;
+        }
+        self.preparing.extend(chats.iter().cloned());
+        let engine = self.engine.clone();
+        // Started here, so it finishes even if the window closes.
+        let job = cx.background_spawn(async move { change(&engine) });
+        cx.spawn_in(window, async move |this, cx| {
+            let changed = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for id in &chats {
+                    this.preparing.remove(id);
+                }
+                this.after_folder_change(&chats, changed, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn after_folder_change(
         &mut self,
-        thread_id: &ThreadId,
-        changed: tempa_engine::Result<()>,
+        chats: &[ThreadId],
+        changed: tempa_engine::Result<Option<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match changed {
-            Ok(()) => {
-                // The agent process still points at the old folder.
-                self.live.retain(|_, live| live.thread_id != *thread_id);
+            Ok(warning) => {
+                // Agent processes still sit in the old folder.
+                self.live.retain(|_, live| !chats.contains(&live.thread_id));
+                self.drop_side_chats(|id| chats.contains(id));
                 self.reload_projects();
-                if self
-                    .open
-                    .as_ref()
-                    .is_some_and(|o| o.thread.id == *thread_id)
+                if let Some(open) = self.open.as_ref().map(|o| o.thread.id.clone())
+                    && chats.contains(&open)
                 {
-                    self.open_thread(thread_id, window, cx);
+                    self.open_thread(&open, window, cx);
                 }
-                self.notice = Some("Thread workspace updated.".into());
+                self.notice =
+                    Some(warning.map_or_else(|| "Thread workspace updated.".into(), Into::into));
             }
             Err(error) => self.fail("Could not change the workspace", error),
         }
@@ -160,8 +210,11 @@ impl Workspace {
                                 .xsmall()
                                 .label("Continue without project")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let changed = this.engine.continue_without_project(&thread);
-                                    this.after_folder_change(&thread, changed, window, cx);
+                                    let id = thread.clone();
+                                    let change = move |engine: &Engine| {
+                                        engine.continue_without_project(&id).map(|()| None)
+                                    };
+                                    this.change_folder(vec![thread.clone()], change, window, cx);
                                 })),
                         )
                     })
