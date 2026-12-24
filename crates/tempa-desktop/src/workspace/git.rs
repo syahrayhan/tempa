@@ -50,11 +50,34 @@ impl Workspace {
         .detach();
     }
 
+    /// Takes `workdir` for a step that rewrites its files, or says why it cannot. Free it
+    /// with [`release_git`].
+    pub(super) fn claim_folder(
+        &mut self,
+        workdir: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let taken = self.git_busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(workdir.to_path_buf())
+        });
+        if !taken {
+            self.notice = Some(ANOTHER_GIT_STEP.into());
+            cx.notify();
+        }
+        taken
+    }
+
     pub(super) fn checkout(&mut self, branch: String, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
+        let workdir = open.workdir.clone();
         let revision = self.revision;
+        if !self.claim_folder(&workdir, cx) {
+            return;
+        }
+        let busy = self.git_busy.clone();
         self.notice = Some(format!("Switching to {branch}…").into());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -63,6 +86,7 @@ impl Workspace {
                     engine.checkout_branch(&thread_id, &branch).map(|_| branch)
                 })
                 .await;
+            release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(branch) => {

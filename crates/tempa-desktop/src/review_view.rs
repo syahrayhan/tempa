@@ -75,7 +75,7 @@ pub(crate) fn release_git<C: AppContext>(busy: &GitBusy, worktree: &Path, cx: &m
     });
 }
 
-const ANOTHER_GIT_STEP: &str = "Another git step is running in this folder.";
+pub(crate) const ANOTHER_GIT_STEP: &str = "Another git step is running in this folder.";
 
 /// Registers the review's own shortcuts at application startup.
 pub(crate) fn init(cx: &mut App) {

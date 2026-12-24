@@ -219,6 +219,55 @@ fn a_setting_is_not_saved_over_settings_that_cannot_be_read(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn files_are_not_rewritten_while_git_works_in_the_folder(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let branch = || {
+        let repo = tempa_git::Repo::discover(chats.repo.path()).unwrap();
+        repo.current_branch().unwrap().unwrap()
+    };
+    tempa_git::create_branch(chats.repo.path(), "other", None).unwrap();
+    tempa_git::checkout_branch(chats.repo.path(), "feature").unwrap();
+    let project = chats.engine.projects().unwrap().remove(0);
+    let tree = chats
+        .engine
+        .create_thread(&project.id, "Tree", Isolation::Worktree)
+        .unwrap()
+        .id;
+    let (window, ws) = open_workspace(&chats, cx);
+    let busy = ws.read_with(cx, |ws, _| ws.git_busy.clone());
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            let mut refused = |ws: &mut Workspace, what: &str| {
+                let notice = ws.notice.take().unwrap_or_default();
+                assert_eq!(notice, ANOTHER_GIT_STEP, "{what}");
+            };
+            for (thread, step) in [(&tree, "update"), (&chats.a, "rewind and checkout")] {
+                ws.open_thread(thread, window, cx);
+                let workdir = ws.open.as_ref().unwrap().workdir.clone();
+                busy.update(cx, |busy, _| busy.insert(workdir));
+                if step == "update" {
+                    ws.update_from_base(window, cx);
+                    refused(ws, step);
+                } else {
+                    ws.rewind_to(&ItemId::generate(), true, window, cx);
+                    refused(ws, "rewind");
+                    ws.checkout("other".into(), cx);
+                    refused(ws, "checkout");
+                }
+                busy.update(cx, |busy, _| busy.clear());
+            }
+            // A free folder is taken for as long as the checkout runs.
+            ws.checkout("other".into(), cx);
+            assert!(busy.read(cx).contains(&ws.open.as_ref().unwrap().workdir));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(branch(), "other");
+    busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
+}
+
+#[gpui_kit::test]
 fn closing_the_window_asks_while_something_would_be_lost(cx: &mut TestAppContext) {
     let chats = two_chats();
     let (window, ws) = open_workspace(&chats, cx);
