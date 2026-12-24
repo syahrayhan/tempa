@@ -226,15 +226,23 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let Some(shell) = shell {
+        // The project's choice wins over the app-wide "Terminal shell".
+        let program = shell
+            .map(|shell| shell.executable().to_string())
+            .or_else(|| {
+                let path = self.settings.terminal_shell_program()?;
+                Some(path.to_string_lossy().into_owned())
+            });
+        if let Some(program) = &program {
             env.retain(|(name, _)| name != "SHELL");
-            env.push(("SHELL".into(), shell.executable().into()));
+            env.push(("SHELL".into(), program.clone()));
         }
-        let view = cx.new(|cx| match shell {
-            Some(shell) => TerminalView::with_command_env(
+        let view = cx.new(|cx| match &program {
+            Some(program) => TerminalView::with_command_env(
                 cwd.clone(),
-                shell.executable(),
-                &["-l"],
+                program,
+                // PowerShell and cmd do not take a login flag.
+                if cfg!(windows) { &[] } else { &["-l"] },
                 env,
                 Vec::new(),
                 window,
@@ -1120,5 +1128,34 @@ mod terminal_tab_tests {
             assert_eq!(active(app), 1);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn new_terminals_run_the_chosen_shell(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            entity.update(app, |view, cx| {
+                view.settings.terminal_shell = "/bin/sh".into();
+                view.toggle_terminal(window, cx);
+            });
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let terminal = cx.read(|app| owner.unwrap().read(app).active_terminal_view().cloned());
+        let terminal = terminal.unwrap();
+        cx.read(|app| terminal.read(app).send_text("echo \"<$SHELL>\"\n"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !cx.read(|app| terminal.read(app).recent_text(100).contains("</bin/sh>")) {
+            assert!(std::time::Instant::now() < deadline, "wrong shell");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

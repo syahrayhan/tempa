@@ -48,7 +48,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications & System",
-                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut",
+                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut terminal shell",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -221,6 +221,7 @@ impl Group {
                 notification_sound => "Notification sound",
                 power_profile => "Power profile",
                 quit_shortcut => "Quit shortcut",
+                terminal_shell => "Terminal shell",
             },
             Self::Theme => {
                 compare! { dark_mode => "Light or dark mode", theme_preset => "Theme preset" }

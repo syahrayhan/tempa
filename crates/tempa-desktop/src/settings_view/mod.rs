@@ -478,6 +478,9 @@ pub struct SettingsView {
     color_text: Entity<InputState>,
     // Threads
     title_instructions: Entity<InputState>,
+    /// "Terminal shell", saved as it is typed.
+    terminal_shell: Entity<InputState>,
+    _terminal_shell_changed: Subscription,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp_name: Entity<InputState>,
@@ -611,6 +614,17 @@ impl SettingsView {
                 }
             },
         );
+        let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
+        let terminal_shell_changed = cx.subscribe_in(
+            &terminal_shell,
+            window,
+            |this, input, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    let shell = read_text(input, cx);
+                    this.set(cx, |s| s.terminal_shell = shell);
+                }
+            },
+        );
         let title_instructions = new_input(
             window,
             cx,
@@ -707,6 +721,8 @@ impl SettingsView {
             color_accent,
             color_text,
             title_instructions,
+            terminal_shell,
+            _terminal_shell_changed: terminal_shell_changed,
             permission_rules,
             mcp_name,
             mcp_command,

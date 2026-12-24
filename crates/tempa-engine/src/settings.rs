@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use tempa_acp::AgentLaunch;
 use tempa_core::ProjectId;
 
@@ -404,6 +405,16 @@ pub fn merge_settings(
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| current.clone())
 }
 
+impl AppSettings {
+    /// The chosen terminal shell, when it names an installed executable.
+    pub fn terminal_shell_program(&self) -> Option<PathBuf> {
+        let name = self.terminal_shell.trim();
+        (!name.is_empty())
+            .then(|| tempa_acp::resolve_program_nowait(name))
+            .flatten()
+    }
+}
+
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
 /// falls back to its default, so older saved JSON still loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +436,10 @@ pub struct AppSettings {
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
     pub quit_shortcut: QuitShortcut,
+    /// Executable name or full path of the shell for new terminals, without
+    /// arguments. Blank, or not found, uses the login shell. A project's own
+    /// shell choice wins.
+    pub terminal_shell: String,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -516,6 +531,7 @@ impl Default for AppSettings {
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
             quit_shortcut: QuitShortcut::default(),
+            terminal_shell: String::new(),
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
@@ -1587,5 +1603,22 @@ mod tests {
         s.desktop_notifications = false;
         engine.save_settings(&s).unwrap();
         engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_shell_is_used_only_when_it_is_installed() {
+        let with = |name: &str| AppSettings {
+            terminal_shell: name.into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(with("  ").terminal_shell_program(), None);
+        assert_eq!(
+            with(" /bin/sh ").terminal_shell_program(),
+            Some("/bin/sh".into())
+        );
+        assert!(with("sh").terminal_shell_program().is_some());
+        // Arguments are not part of the setting.
+        assert_eq!(with("/bin/sh -c ls").terminal_shell_program(), None);
     }
 }
