@@ -1197,12 +1197,14 @@ impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
-        let controls = Controls::new(
+        let mut controls = Controls::new(
             self.preparing_open(),
             open.running.is_some(),
             self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
+        // Comments alone are a message.
+        controls.has_draft |= !self.review_comments.read(cx).is_empty();
         let busy = controls.primary != Primary::Send;
         let account_missing = self.blocked_named_scope.is_some();
         let choice = (!account_missing)
@@ -1511,6 +1513,7 @@ impl Workspace {
                 this.child(attachments)
             })
             .children(self.render_reply_draft(cx))
+            .children(self.render_comment_chips(cx))
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(panel)
             })

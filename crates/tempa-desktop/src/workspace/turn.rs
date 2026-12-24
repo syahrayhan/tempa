@@ -62,7 +62,7 @@ impl Workspace {
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.current_draft(cx);
-        if draft.text.trim().is_empty()
+        if (draft.text.trim().is_empty() && draft.comments.is_empty())
             || self.preparing_open()
             || !self.check_reply_draft(&draft, cx)
         {

@@ -16,6 +16,7 @@ impl Workspace {
                 cx,
             );
             review.set_repositories(repositories, cx);
+            review.set_pending_comments(self.review_comments.clone(), cx);
         });
         let subscription = cx.subscribe_in(
             &review,
@@ -34,18 +35,10 @@ impl Workspace {
                         let (comparison_id, thread_id) = (comparison_id.clone(), thread_id.clone());
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
-                    ReviewEvent::SendReviewComments(formatted) => {
+                    ReviewEvent::SendReviewComments => {
                         this.panel = Panel::Chat;
-                        let current = this.composer.read(cx).value().to_string();
-                        let text = if current.trim().is_empty() {
-                            formatted.clone()
-                        } else {
-                            format!("{current}\n\n{formatted}")
-                        };
-                        this.composer.update(cx, |state, cx| {
-                            state.set_value(text, window, cx);
-                            state.focus(window, cx);
-                        });
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
                     }
                 }
                 cx.notify();

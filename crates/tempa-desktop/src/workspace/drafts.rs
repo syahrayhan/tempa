@@ -14,6 +14,9 @@ pub(super) struct ComposerDraft {
     pub(super) attachment_origins: composer_attachments::AttachmentOrigins,
     pub(super) references: Vec<references::ChatReference>,
     pub(super) reply: Option<reply::ReplyDraft>,
+    // shortcut: kept in memory only, like files and references; save them with the text if
+    // losing comments on quit bothers people.
+    pub(super) comments: Vec<crate::review_comment::ReviewComment>,
 }
 
 impl ComposerDraft {
@@ -22,13 +25,15 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.references.is_empty()
             && self.reply.is_none()
+            && self.comments.is_empty()
     }
 
     pub(super) fn prompt(&self) -> String {
-        references::with_references(
+        let prompt = references::with_references(
             with_attachments(self.text.trim(), &self.files),
             &self.references,
-        )
+        );
+        crate::review_comment::with_comments(prompt, &self.comments)
     }
 }
 
@@ -141,6 +146,7 @@ impl Workspace {
             || !self.attached_files.is_empty()
             || !self.attached_references.is_empty()
             || self.reply_draft.is_some()
+            || !self.review_comments.read(cx).is_empty()
     }
 
     pub(super) fn current_draft(&self, cx: &App) -> ComposerDraft {
@@ -149,6 +155,7 @@ impl Workspace {
             files: self.attached_files.clone(),
             attachment_origins: self.attachment_origins.clone(),
             references: self.attached_references.clone(),
+            comments: self.review_comments.read(cx).clone(),
             reply: self.reply_draft.clone().filter(|reply| {
                 self.open
                     .as_ref()
@@ -162,6 +169,10 @@ impl Workspace {
         self.attachment_origins.clear();
         self.attached_references.clear();
         self.reply_draft = None;
+        self.review_comments.update(cx, |list, cx| {
+            list.clear();
+            cx.notify();
+        });
         self.reference_picker = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -171,8 +182,12 @@ impl Workspace {
 
     /// No window update is necessary: the caller immediately replaces the editor
     /// or closes the last chat.
-    pub(super) fn park_open_draft(&mut self, cx: &App) {
+    pub(super) fn park_open_draft(&mut self, cx: &mut App) {
         self.flush_composer_draft(cx);
+        let comments = self.review_comments.update(cx, |list, cx| {
+            cx.notify();
+            std::mem::take(list)
+        });
         let Some(open) = &self.open else { return };
         let draft = ComposerDraft {
             text: self.composer.read(cx).value().to_string(),
@@ -183,6 +198,7 @@ impl Workspace {
                 .reply_draft
                 .take()
                 .filter(|reply| reply.thread == open.thread.id),
+            comments,
         };
         if !draft.is_empty() {
             self.drafts.insert(open.thread.id.clone(), draft);
@@ -256,6 +272,10 @@ impl Workspace {
             self.open
                 .as_ref()
                 .is_some_and(|open| open.thread.id == reply.thread)
+        });
+        self.review_comments.update(cx, |list, cx| {
+            *list = draft.comments;
+            cx.notify();
         });
         self.reference_picker = None;
         self.composer.update(cx, |editor, cx| {

@@ -26,6 +26,10 @@ impl QueuedPrompt {
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
+            .or_else(|| {
+                let first = self.draft.comments.first()?;
+                Some(first.text.as_str())
+            })
             .unwrap_or("")
     }
 }
@@ -187,7 +191,7 @@ impl Workspace {
             return;
         }
         let Some(open) = &self.open else { return };
-        if draft.text.trim().is_empty() || open.running.is_none() {
+        if (draft.text.trim().is_empty() && draft.comments.is_empty()) || open.running.is_none() {
             return;
         }
         let id = self.queue.push_draft(open.thread.id.clone(), draft);
@@ -434,6 +438,24 @@ mod tests {
         assert_eq!(item.preview(), "retry this");
         queue.put_back(item);
         assert_eq!(queue.remove(id).unwrap().draft, draft);
+    }
+
+    #[test]
+    fn comments_alone_make_a_queued_message() {
+        let comment =
+            crate::review_comment::ReviewComment::on_file("src/a.rs", "one", 1, 1, "Rename this")
+                .unwrap();
+        let item = QueuedPrompt {
+            id: 1,
+            thread_id: ThreadId::generate(),
+            draft: ComposerDraft {
+                comments: vec![comment],
+                ..ComposerDraft::default()
+            },
+        };
+        assert!(!item.draft.is_empty());
+        assert_eq!(item.preview(), "Rename this");
+        assert!(item.draft.prompt().starts_with("<review_comment "));
     }
 
     #[test]

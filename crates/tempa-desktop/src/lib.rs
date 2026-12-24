@@ -15,6 +15,7 @@ mod notifications;
 pub mod onboarding;
 pub mod pr_view;
 pub mod preview_view;
+mod review_comment;
 pub mod review_view;
 pub mod settings_view;
 pub mod terminal_view;

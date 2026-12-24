@@ -1,0 +1,346 @@
+//! A comment on selected lines of a diff or a file. It waits as a chip in the composer and
+//! travels to the agent as a `<review_comment>` block.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui_kit::Entity;
+use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+use tempa_git::{DiffLineKind, Hunk};
+
+/// The comments of the open chat's unsent message, shared by the composer, the review pane and
+/// the file viewer.
+pub(crate) type PendingComments = Entity<Vec<ReviewComment>>;
+
+/// What every comment placeholder says.
+pub(crate) const PLACEHOLDER: &str = "Add a comment\u{2026}";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewComment {
+    pub id: u64,
+    /// Where the lines were read, for example `commit:<sha>` or `file:<path>`.
+    pub section_id: String,
+    pub section_title: String,
+    /// Repository-relative path.
+    pub path: String,
+    /// The side and number of the last selected line, under which the comment shows. A comment
+    /// on a file has no side.
+    pub side: Option<DiffSide>,
+    pub last_line: usize,
+    /// Zero-based, within the file's diff rows or the file's lines.
+    pub start_index: usize,
+    pub end_index: usize,
+    pub range_label: String,
+    pub fence_language: String,
+    pub quote: String,
+    pub text: String,
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl ReviewComment {
+    /// A comment on lines `first..=last` (one-based) of a file's text.
+    pub(crate) fn on_file(
+        path: &str,
+        content: &str,
+        first: usize,
+        last: usize,
+        text: &str,
+    ) -> Option<Self> {
+        let lines: Vec<&str> = content.split('\n').collect();
+        let first = first.clamp(1, lines.len());
+        let last = last.clamp(first, lines.len());
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let name = Path::new(path)
+            .file_name()
+            .map_or(path.into(), |name| name.to_string_lossy());
+        let fence_language = match name.rsplit_once('.') {
+            Some(("", dotfile)) => dotfile.to_string(),
+            Some((_, extension)) if !extension.is_empty() => extension.to_string(),
+            _ => "text".to_string(),
+        };
+        Some(Self {
+            id: next_id(),
+            section_id: format!("file:{path}"),
+            section_title: "File comment".to_string(),
+            path: path.to_string(),
+            side: None,
+            last_line: last,
+            start_index: first - 1,
+            end_index: last - 1,
+            range_label: if first == last {
+                format!("L{first}")
+            } else {
+                format!("L{first} to L{last}")
+            },
+            fence_language,
+            quote: lines[first - 1..last]
+                .iter()
+                .map(|line| line.trim_end_matches('\r'))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text: text.to_string(),
+        })
+    }
+
+    /// A comment on the diff lines of `range`, quoting them from the file's `hunks`. `None`
+    /// when the range is not in the diff or the text is blank.
+    pub(crate) fn on_diff(
+        section_id: String,
+        section_title: String,
+        hunks: &[Hunk],
+        range: &DiffLineRange,
+        text: &str,
+    ) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let rows = diff_rows(hunks);
+        let find = |side: DiffSide, line: usize| {
+            rows.iter().position(|row| match side {
+                DiffSide::Original => row.old == Some(line),
+                DiffSide::Modified => row.new == Some(line),
+            })
+        };
+        let from = find(range.side(), range.start())?;
+        let to = find(range.end_side(), range.end())?;
+        let (start_index, end_index) = (from.min(to), from.max(to));
+        let selected = &rows[start_index..=end_index];
+        let (side, last_line) = if from <= to {
+            (range.end_side(), range.end())
+        } else {
+            (range.side(), range.start())
+        };
+        Some(Self {
+            id: next_id(),
+            section_id,
+            section_title,
+            path: range.path().to_string(),
+            side: Some(side),
+            last_line,
+            start_index,
+            end_index,
+            range_label: range_label(selected),
+            fence_language: "diff".to_string(),
+            quote: excerpt(selected),
+            text: text.to_string(),
+        })
+    }
+
+    /// The composer chip: the file name and the lines.
+    pub(crate) fn chip_label(&self) -> String {
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        format!("{name} {}", self.range_label)
+    }
+
+    fn block(&self) -> String {
+        let longest = self
+            .quote
+            .split(|c| c != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(3.max(longest + 1));
+        format!(
+            "<review_comment sectionId=\"{}\" sectionTitle=\"{}\" filePath=\"{}\" \
+             startIndex=\"{}\" endIndex=\"{}\" rangeLabel=\"{}\">\n{}\n{fence}{}\n{}\n{fence}\n\
+             </review_comment>",
+            attribute(&self.section_id),
+            attribute(&self.section_title),
+            attribute(&self.path),
+            self.start_index,
+            self.end_index,
+            attribute(&self.range_label),
+            self.text,
+            self.fence_language,
+            self.quote,
+        )
+    }
+}
+
+/// `prompt` followed by one block per comment, so they all go in one message.
+pub(crate) fn with_comments(prompt: String, comments: &[ReviewComment]) -> String {
+    if comments.is_empty() {
+        return prompt;
+    }
+    let blocks = comments
+        .iter()
+        .map(ReviewComment::block)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    match prompt.trim() {
+        "" => blocks,
+        prompt => format!("{prompt}\n\n{blocks}"),
+    }
+}
+
+fn attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+struct Row<'a> {
+    hunk: usize,
+    kind: DiffLineKind,
+    old: Option<usize>,
+    new: Option<usize>,
+    /// The number this row has, or the next one, on each side.
+    old_at: usize,
+    new_at: usize,
+    text: &'a str,
+}
+
+fn diff_rows(hunks: &[Hunk]) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    for (index, hunk) in hunks.iter().enumerate() {
+        // An empty side names the line before the change.
+        let mut old_at = hunk.old_start as usize + usize::from(hunk.old_lines == 0);
+        let mut new_at = hunk.new_start as usize + usize::from(hunk.new_lines == 0);
+        for line in &hunk.lines {
+            let in_old = line.kind != DiffLineKind::Add;
+            let in_new = line.kind != DiffLineKind::Remove;
+            rows.push(Row {
+                hunk: index,
+                kind: line.kind,
+                old: in_old.then_some(old_at),
+                new: in_new.then_some(new_at),
+                old_at,
+                new_at,
+                text: &line.text,
+            });
+            old_at += usize::from(in_old);
+            new_at += usize::from(in_new);
+        }
+    }
+    rows
+}
+
+fn marker(kind: DiffLineKind) -> &'static str {
+    match kind {
+        DiffLineKind::Add => "+",
+        DiffLineKind::Remove => "-",
+        DiffLineKind::Context => " ",
+    }
+}
+
+/// The selected rows as a unified diff, with a header per hunk so line numbers survive.
+fn excerpt(rows: &[Row]) -> String {
+    let mut out = Vec::new();
+    for run in rows.chunk_by(|a, b| a.hunk == b.hunk) {
+        let range = |at: usize, count: usize| {
+            format!(
+                "{},{count}",
+                if count == 0 { at.saturating_sub(1) } else { at }
+            )
+        };
+        out.push(format!(
+            "@@ -{} +{} @@",
+            range(
+                run[0].old_at,
+                run.iter().filter(|r| r.old.is_some()).count()
+            ),
+            range(
+                run[0].new_at,
+                run.iter().filter(|r| r.new.is_some()).count()
+            ),
+        ));
+        out.extend(
+            run.iter()
+                .map(|row| format!("{}{}", marker(row.kind), row.text)),
+        );
+    }
+    out.join("\n")
+}
+
+fn range_label(rows: &[Row]) -> String {
+    let number = |row: &Row| row.new.or(row.old);
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return "line".to_string();
+    };
+    match (number(first), number(last)) {
+        (Some(a), Some(b)) if a <= b => {
+            let sign = if rows.iter().all(|row| row.kind == first.kind) {
+                marker(first.kind).trim()
+            } else {
+                ""
+            };
+            if a == b {
+                format!("{sign}{a}")
+            } else {
+                format!("{sign}{a} to {sign}{b}")
+            }
+        }
+        _ if rows.len() == 1 => "line".to_string(),
+        _ => format!("{} lines", rows.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hunks() -> Vec<Hunk> {
+        tempa_git::parse_patch(
+            "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+             @@ -1,3 +1,4 @@\n one\n-two\n+2\n+```\n three\n",
+        )
+        .remove(0)
+        .hunks
+    }
+
+    #[test]
+    fn a_diff_comment_quotes_the_selected_rows() {
+        let range = DiffLineRange::new("src/a.rs", DiffSide::Original, 2, 3)
+            .with_end_side(DiffSide::Modified);
+        let comment = ReviewComment::on_diff(
+            "uncommitted".into(),
+            "Uncommitted".into(),
+            &hunks(),
+            &range,
+            "  why \"2\"?  ",
+        )
+        .unwrap();
+        assert_eq!(comment.range_label, "2 to 3");
+        assert_eq!(comment.chip_label(), "a.rs 2 to 3");
+        assert_eq!(
+            with_comments("Look".into(), &[comment]),
+            "Look\n\n<review_comment sectionId=\"uncommitted\" sectionTitle=\"Uncommitted\" \
+             filePath=\"src/a.rs\" startIndex=\"1\" endIndex=\"3\" rangeLabel=\"2 to 3\">\n\
+             why \"2\"?\n````diff\n@@ -2,1 +2,2 @@\n-two\n+2\n+```\n````\n</review_comment>"
+        );
+    }
+
+    #[test]
+    fn added_lines_are_marked_and_a_backwards_selection_is_put_in_order() {
+        let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 3, 2);
+        let comment =
+            ReviewComment::on_diff("s".into(), "S".into(), &hunks(), &range, "x").unwrap();
+        assert_eq!(comment.range_label, "+2 to +3");
+        assert_eq!(
+            (comment.side, comment.last_line),
+            (Some(DiffSide::Modified), 3)
+        );
+        let outside = DiffLineRange::new("src/a.rs", DiffSide::Modified, 99, 99);
+        assert!(ReviewComment::on_diff("s".into(), "S".into(), &hunks(), &outside, "x").is_none());
+    }
+
+    #[test]
+    fn a_file_comment_quotes_its_lines() {
+        let comment = ReviewComment::on_file("dir/.env", "a\r\nb\r\nc", 2, 9, "hi").unwrap();
+        assert_eq!(comment.range_label, "L2 to L3");
+        assert_eq!(comment.fence_language, "env");
+        assert_eq!(comment.quote, "b\nc");
+        assert_eq!(with_comments(String::new(), &[comment]).lines().count(), 7);
+        assert!(ReviewComment::on_file("a.rs", "a", 1, 1, "  ").is_none());
+    }
+}

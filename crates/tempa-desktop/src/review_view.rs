@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
     button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
-    diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState},
+    diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState},
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
@@ -34,8 +34,10 @@ use gpui_kit::{
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
+use crate::review_comment::{PLACEHOLDER, PendingComments};
 use crate::theme::{self, Palette};
 
+mod comments;
 mod edit;
 mod find;
 
@@ -51,9 +53,8 @@ pub enum ReviewEvent {
     Closed,
     /// A hunk or a whole file was reverted on disk, or an edited file was saved.
     ChangesReverted,
-    /// The user asked to send the collected review comments to the agent. Carries the
-    /// comments formatted as Markdown.
-    SendReviewComments(String),
+    /// The user asked to go to the composer and send the pending comments.
+    SendReviewComments,
     /// The user asked to review another candidate of the comparison.
     ShowCandidate(ThreadId),
     /// The user picked a candidate's result as the comparison's winner.
@@ -83,15 +84,6 @@ pub struct CompareStrip {
     pub current: ThreadId,
     pub winner: Option<ThreadId>,
     pub entries: Vec<CompareEntry>,
-}
-
-/// A note the user left on a changed file during review.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ReviewComment {
-    id: usize,
-    /// Repository-relative path of the file the note is about.
-    path: String,
-    text: String,
 }
 
 /// What the file list and the diffs compare the working tree against.
@@ -181,10 +173,11 @@ pub struct ReviewView {
     committing: bool,
     /// Outcome of the last commit or push: `(is_error, text)`.
     commit_status: Option<(bool, SharedString)>,
-    /// Review notes not yet sent to the agent, in the order they were added.
-    comments: Vec<ReviewComment>,
-    next_comment_id: usize,
-    /// Text of the note being typed for the selected file.
+    /// The unsent comments, shared with the composer.
+    comments: PendingComments,
+    comments_observer: Subscription,
+    /// The lines the comment box is open under.
+    commenting: Option<DiffLineRange>,
     comment_input: Entity<InputState>,
     /// Filter box above the changed-files list.
     filter_input: Entity<InputState>,
@@ -232,9 +225,9 @@ impl ReviewView {
     pub fn new(worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified));
         let commit_message = cx.new(|cx| InputState::new(window, cx).placeholder("Commit message"));
-        let comment_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Add a review comment on this file\u{2026}")
-        });
+        let comments: PendingComments = cx.new(|_| Vec::new());
+        let comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
+        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
         let filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter changed files\u{2026}"));
         let files_focus = cx.focus_handle().tab_stop(true);
@@ -253,9 +246,9 @@ impl ReviewView {
             cx.subscribe_in(
                 &comment_input,
                 window,
-                |this, _, event: &InputEvent, window, cx| {
+                |this, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.add_comment(window, cx);
+                        this.submit_comment(cx);
                     }
                 },
             ),
@@ -295,8 +288,9 @@ impl ReviewView {
             commit_message,
             committing: false,
             commit_status: None,
-            comments: Vec::new(),
-            next_comment_id: 0,
+            comments,
+            comments_observer,
+            commenting: None,
             comment_input,
             filter_input,
             filter_query: String::new(),
@@ -341,7 +335,7 @@ impl ReviewView {
         self.clear_diff(cx);
         self.committing = false;
         self.commit_status = None;
-        self.comments.clear();
+        self.commenting = None;
         self.reset_editor();
         self._git_task = Task::ready(());
         self.load_changes(cx);
@@ -468,6 +462,7 @@ impl ReviewView {
             return;
         }
         self.scope = scope;
+        self.commenting = None;
         self.reset_editor();
         self.phase = Phase::Loading;
         self.changes = Arc::default();
@@ -678,39 +673,6 @@ impl ReviewView {
             })
             .map(|(ix, _)| ix)
             .collect()
-    }
-
-    /// Saves the typed note against the selected file.
-    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.selected.clone() else {
-            return;
-        };
-        let text = self.comment_input.read(cx).value().trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let id = self.next_comment_id;
-        self.next_comment_id += 1;
-        self.comments.push(ReviewComment { id, path, text });
-        self.comment_input
-            .update(cx, |state, cx| state.set_value("", window, cx));
-        cx.notify();
-    }
-
-    fn delete_comment(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.comments.retain(|comment| comment.id != id);
-        cx.notify();
-    }
-
-    /// Hands every note to the owner as Markdown and empties the list.
-    fn send_comments(&mut self, cx: &mut Context<Self>) {
-        if self.comments.is_empty() {
-            return;
-        }
-        let message = format_review_comments(&self.comments);
-        self.comments.clear();
-        cx.emit(ReviewEvent::SendReviewComments(message));
-        cx.notify();
     }
 
     fn selected_change(&self) -> Option<&FileChange> {
@@ -1156,8 +1118,8 @@ impl ReviewView {
                 )
             })
             .child(div().flex_1())
-            .when(!self.comments.is_empty(), |this| {
-                let n = self.comments.len();
+            .when(!self.comments.read(cx).is_empty(), |this| {
+                let n = self.comments.read(cx).len();
                 this.child(
                     Button::new("review-send-comments")
                         .primary()
@@ -1166,8 +1128,10 @@ impl ReviewView {
                             "Send {n} {} to agent",
                             if n == 1 { "comment" } else { "comments" }
                         ))
-                        .tooltip("Send every review comment to the agent as one message")
-                        .on_click(cx.listener(|this, _, _, cx| this.send_comments(cx))),
+                        .tooltip("Go to the message box, where the comments wait")
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::SendReviewComments)),
+                        ),
                 )
             })
             .child(
@@ -1687,86 +1651,6 @@ impl ReviewView {
     }
 
     /// Notes for the selected file plus the box to add one, under the diff.
-    fn render_comment_bar(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let notes: Vec<&ReviewComment> = self
-            .comments
-            .iter()
-            .filter(|comment| comment.path == path)
-            .collect();
-        v_flex()
-            .flex_none()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .when(!notes.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .id("review-comment-list")
-                        .max_h(px(132.))
-                        .overflow_y_scroll()
-                        .px_4()
-                        .pt_3()
-                        .gap_2()
-                        .children(notes.into_iter().map(|comment| {
-                            let id = comment.id;
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .bg(cx.theme().muted)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_sm()
-                                        .child(comment.text.clone()),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "review-comment-delete-{id}"
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .accessibility_label("Delete comment")
-                                    .tooltip("Delete comment")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_comment(id, cx)
-                                    })),
-                                )
-                        })),
-                )
-            })
-            .child(
-                h_flex()
-                    .items_center()
-                    .px_4()
-                    .py_3()
-                    .gap_2p5()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.comment_input)
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("review-add-comment")
-                            .outline()
-                            .small()
-                            .label("Add note")
-                            .tooltip("Save a note on this file; send all notes from the header")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.add_comment(window, cx)),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
     fn render_path_bar(&self, change: &FileChange, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let hunks = self.hunks.get(&change.path).cloned().unwrap_or_default();
@@ -1927,10 +1811,10 @@ impl ReviewView {
                     }),
             )
         } else {
-            Diff::new(&self.diff)
+            let diff = Diff::new(&self.diff)
                 .line_number(true)
-                .span_highlights(self.find_highlights(cx))
-                .into_any_element()
+                .span_highlights(self.find_highlights(cx));
+            self.with_comment_boxes(diff, cx).into_any_element()
         };
         v_flex()
             .size_full()
@@ -1939,7 +1823,6 @@ impl ReviewView {
             .child(self.render_path_bar(&change, cx))
             .children(self.render_find_bar(cx))
             .child(div().flex_1().min_h_0().min_w_0().child(body))
-            .child(self.render_comment_bar(&change.path, cx))
             .into_any_element()
     }
 }
@@ -2236,19 +2119,6 @@ fn is_test_path(path: &str) -> bool {
 }
 
 /// Formats review notes as the Markdown message sent to the agent.
-fn format_review_comments(comments: &[ReviewComment]) -> String {
-    let mut out = String::from("Review comments:");
-    for comment in comments {
-        // Keep a multi-line note inside its list item.
-        out.push_str(&format!(
-            "\n- `{}`: {}",
-            comment.path,
-            comment.text.trim().replace('\n', "\n  ")
-        ));
-    }
-    out
-}
-
 fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -2503,6 +2373,7 @@ fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::diff::DiffSide;
 
     #[gpui_kit::test]
     fn compound_review_mode_keeps_pointer_and_keyboard_selection(
@@ -2642,6 +2513,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_line_comment_waits_until_it_is_sent(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        let (window, view) = open_review(repo.path(), cx);
+        view.update(cx, |review, cx| {
+            review.set_scope(DiffScope::Branch("main".to_string()), cx);
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |review, cx| {
+                    let range = DiffLineRange::new("a.txt", DiffSide::Modified, 1, 2);
+                    review.start_comment(range, window, cx);
+                    review
+                        .comment_input
+                        .update(cx, |input, cx| input.set_value("Why two?", window, cx));
+                    review.submit_comment(cx);
+                });
+            })
+            .unwrap();
+        view.read_with(cx, |review, cx| {
+            let comments = review.comments.read(cx);
+            assert_eq!(comments.len(), 1);
+            assert_eq!(comments[0].chip_label(), "a.txt +1 to +2");
+            assert_eq!(comments[0].section_id, "branch");
+            assert_eq!(comments[0].quote, "@@ -0,0 +1,2 @@\n+one\n+two");
+            assert!(review.commenting.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
     fn find_in_diff_counts_matches_across_files_and_walks_them(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         let repo = feature_repo();
@@ -2722,26 +2623,6 @@ mod tests {
         ] {
             assert!(!is_test_path(path), "{path}");
         }
-    }
-
-    #[test]
-    fn formats_review_comments_as_markdown() {
-        let comments = vec![
-            ReviewComment {
-                id: 0,
-                path: "src/a.rs".into(),
-                text: " rename this ".into(),
-            },
-            ReviewComment {
-                id: 1,
-                path: "src/b.rs".into(),
-                text: "line one\nline two".into(),
-            },
-        ];
-        assert_eq!(
-            format_review_comments(&comments),
-            "Review comments:\n- `src/a.rs`: rename this\n- `src/b.rs`: line one\n  line two"
-        );
     }
 
     const SINCE_PATCH: &str = "diff --git a/a.txt b/a.txt

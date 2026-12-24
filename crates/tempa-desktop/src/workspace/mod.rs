@@ -480,6 +480,8 @@ pub struct Workspace {
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
+    /// Line comments of the unsent message.
+    review_comments: crate::review_comment::PendingComments,
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
@@ -576,6 +578,7 @@ mod reply;
 mod repos;
 mod resume;
 mod review;
+mod review_comments;
 mod rewind;
 mod scripts;
 mod scroll;
@@ -902,6 +905,11 @@ impl Workspace {
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
+            review_comments: {
+                let comments = cx.new(|_| Vec::new());
+                cx.observe(&comments, |_, _, cx| cx.notify()).detach();
+                comments
+            },
             find_input,
             thread_find: None,
             reference_picker: None,
