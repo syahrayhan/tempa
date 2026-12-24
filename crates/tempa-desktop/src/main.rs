@@ -166,6 +166,7 @@ fn main() {
         .detach();
         motion_preference::install(settings.always_reduce_motion, cx);
         workspace::init_with_settings(&settings, cx);
+        workspace::stop_devices_on_quit(engine.clone(), cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx, _| {

@@ -769,7 +769,7 @@ impl Workspace {
                             PopupMenuItem::new("Devices").disabled(!has_open).on_click(
                                 move |_, window, cx| {
                                     let _ = devices.update(cx, |this, cx| {
-                                        this.open_surface(Surface::Device, window, cx)
+                                        this.open_surface(Surface::Device(0), window, cx)
                                     });
                                 },
                             ),
