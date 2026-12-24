@@ -57,6 +57,7 @@ impl Engine {
             updated_at: now,
         };
         store.insert_thread(&child)?;
+        self.set_thread_folder(&child.id, self.thread_folder(&parent.id)?.as_deref())?;
         if let Some(item_id) = &up_to
             && let Err(error) = store.copy_items_for_fork(&parent.id, item_id, &child.id)
         {

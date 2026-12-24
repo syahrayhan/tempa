@@ -97,16 +97,26 @@ impl Workspace {
         // A workflow is its own generated prompt, not an implicit send of
         // the quote selected for an ordinary reply.
         let reply = self.reply_draft.take();
+        // Pending review comments belong to the user's next message, not to this one.
+        let comments = self
+            .review_comments
+            .update(cx, |list, _| std::mem::take(list));
         self.composer
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.send(window, cx);
         self.reply_draft = reply;
+        self.review_comments.update(cx, |list, cx| {
+            *list = comments;
+            cx.notify();
+        });
         cx.notify();
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.current_draft(cx);
-        if draft.text.trim().is_empty()
+        let mut draft = self.current_draft(cx);
+        // A comment still being typed stays in its box.
+        draft.boxes.clear();
+        if (draft.text.trim().is_empty() && draft.comments.is_empty())
             || self.preparing_open()
             || !self.check_reply_draft(&draft, cx)
         {
@@ -218,6 +228,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Also covers a chat whose folder is being changed.
+        if self.preparing.contains(&target.thread_id) {
+            self.notice = Some("This chat is busy. Try again in a moment.".into());
+            cx.notify();
+            return false;
+        }
+        if !self.check_folder(&target.thread_id, &target.workdir) {
+            self.notice = Some(
+                "Workspace folder missing. Restore it or choose another before sending.".into(),
+            );
+            cx.notify();
+            return false;
+        }
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -1011,6 +1034,9 @@ impl Workspace {
             .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
             .flatten()
             .and_then(NoticeKind::from_outcome);
+        let finished_turn = finished
+            .then(|| live.recorder.as_ref().map(TurnRecorder::run_ordinal))
+            .flatten();
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
@@ -1112,6 +1138,9 @@ impl Workspace {
                 self.notify_thread(&thread_id, kind, what, cx);
             }
             self.mark_unseen(&thread_id);
+            if let Some(ordinal) = finished_turn {
+                self.open_changes_after_turn(&thread_id, ordinal, cx);
+            }
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }

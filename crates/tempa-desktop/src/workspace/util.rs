@@ -306,6 +306,8 @@ pub(super) fn project_order(keys: &[ProjectKey], order: ProjectOrder) -> Vec<usi
         ProjectOrder::Name => ix.sort_by(|&a, &b| keys[a].name.cmp(&keys[b].name)),
         ProjectOrder::Recent => ix.sort_by_key(|&i| std::cmp::Reverse(keys[i].last_used)),
     }
+    // Pinned folders stay above the others and archived ones go below.
+    ix.sort_by_key(|&i| (keys[i].meta.archived, !keys[i].meta.pinned));
     ix
 }
 
@@ -543,6 +545,18 @@ static LOCAL_OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 /// The machine's UTC offset in milliseconds, UTC until it was read.
 pub(super) fn local_offset_ms() -> i64 {
     LOCAL_OFFSET.get().copied().unwrap_or_default()
+}
+
+/// The local time of day of `at` (milliseconds since 1970) as `3:07 PM`.
+pub(crate) fn local_clock(at: i64) -> String {
+    clock_label(at, local_offset_ms())
+}
+
+fn clock_label(at: i64, offset_ms: i64) -> String {
+    let minutes = (at + offset_ms).div_euclid(60_000).rem_euclid(24 * 60);
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
 }
 
 /// Asks the system for the UTC offset once. Starts a process, so call it off
@@ -894,6 +908,15 @@ mod tests {
             account: None,
             needs_account: false,
         }
+    }
+
+    #[test]
+    fn the_clock_follows_the_machine_offset() {
+        let hour = 3_600_000;
+        assert_eq!(clock_label(0, 0), "12:00 AM");
+        assert_eq!(clock_label(8 * hour + 7 * 60_000, 7 * hour), "3:07 PM");
+        assert_eq!(clock_label(0, -hour), "11:00 PM");
+        assert_eq!(clock_label(12 * hour, 0), "12:00 PM");
     }
 
     #[test]
@@ -1268,11 +1291,15 @@ mod tests {
             name: name.into(),
             created_at,
             last_used,
+            meta: Default::default(),
         };
-        let keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
+        let mut keys = [key("beta", 1, 50), key("alpha", 3, 10), key("gamma", 2, 90)];
         assert_eq!(project_order(&keys, ProjectOrder::Oldest), [0, 2, 1]);
         assert_eq!(project_order(&keys, ProjectOrder::Name), [1, 0, 2]);
         assert_eq!(project_order(&keys, ProjectOrder::Recent), [2, 0, 1]);
+        keys[2].meta.archived = true;
+        keys[1].meta.pinned = true;
+        assert_eq!(project_order(&keys, ProjectOrder::Oldest), [1, 0, 2]);
     }
 
     #[test]

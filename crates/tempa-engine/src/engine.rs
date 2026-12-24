@@ -21,6 +21,8 @@ pub(crate) struct Inner {
     pub(crate) store: Arc<Store>,
     /// Root for data owned by the engine; worktrees live below it.
     pub(crate) data_dir: PathBuf,
+    /// Whether `data_dir` is outside any repository, asked of git once.
+    pub(crate) scratch_available: OnceLock<bool>,
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
@@ -286,6 +288,7 @@ impl Engine {
                 secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
+                scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
                 secrets,
                 builtin_mcp: Mutex::new(None),
@@ -379,6 +382,8 @@ impl Engine {
             .into_iter()
             .find(|p| p.root_path == root_path)
         {
+            // Adding the folder again brings an archived project back.
+            self.set_project_archived(&existing.id, false)?;
             return Ok(existing);
         }
         let name = root
@@ -392,6 +397,13 @@ impl Engine {
             created_at: now_ms(),
         };
         self.inner.store.upsert_project(&project)?;
+        // So the first chat already covers the repositories inside.
+        if let Err(error) = self
+            .scan_repositories(&project.id)
+            .and_then(|found| self.apply_discovered(&project.id, &found))
+        {
+            log::warn!("couldn't look for repositories: {error}");
+        }
         Ok(project)
     }
 
@@ -405,6 +417,7 @@ impl Engine {
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         if self.inner.store.delete_project(project_id)? {
+            self.forget_project_meta(project_id)?;
             Ok(())
         } else {
             Err(Error::not_found("project", project_id))
@@ -784,6 +797,26 @@ impl Engine {
             return Ok(Vec::new());
         }
         Ok(tempa_git::list_checkpoints(&dir)?)
+    }
+
+    /// Whether files changed since the thread's turn `ordinal` started. The turn is named
+    /// by the caller, so a turn that starts meanwhile cannot stand in for it.
+    pub fn last_turn_changed(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+        ordinal: u32,
+    ) -> Result<bool> {
+        let dir = self.workdir_of(thread_id)?;
+        let label = crate::rewind::run_checkpoint_label(thread_id, ordinal);
+        let Some(start) = self
+            .checkpoints(thread_id)?
+            .into_iter()
+            .rev()
+            .find(|c| c.label == label)
+        else {
+            return Ok(false);
+        };
+        Ok(!tempa_git::diff_since_checkpoint(&dir, &start.id)?.is_empty())
     }
 
     /// Makes the thread's work tree match the checkpoint `id`, removing files

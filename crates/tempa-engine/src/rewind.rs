@@ -40,7 +40,7 @@ impl Engine {
     ///
     /// With `restore_files` the work tree also goes back to the checkpoint
     /// taken before that message. When there is no such checkpoint (not a
-    /// repository, or an older or pruned one) the chat is rewound anyway and
+    /// repository, an older or pruned one, or one of another folder) the chat is rewound anyway and
     /// [`Rewind::files_restored`] says so.
     ///
     /// Fails when the thread is busy or the item is not one of its user
@@ -78,10 +78,16 @@ impl Engine {
         if restore_files && self.is_repo(&thread) {
             let workdir = self.workdir(&thread)?;
             let label = run_checkpoint_label(&thread.id, ordinal);
+            let unmoved = store
+                .get_setting(&crate::workspace_folder::moved_key(&thread.id))?
+                .is_none();
             let checkpoint = tempa_git::list_checkpoints(&workdir)
                 .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
                 .into_iter()
-                .filter(|checkpoint| checkpoint.label == label)
+                // One taken in another folder would overwrite this one with it.
+                .filter(|checkpoint| {
+                    checkpoint.label == label && checkpoint.taken_in(&workdir).unwrap_or(unmoved)
+                })
                 .max_by_key(|checkpoint| checkpoint.created_at_ms);
             if let Some(checkpoint) = checkpoint {
                 tempa_git::restore_checkpoint(&workdir, &checkpoint.id).map_err(|error| {
@@ -115,5 +121,40 @@ impl Engine {
             runs_removed,
             files_restored,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, Isolation};
+
+    #[test]
+    fn a_later_turn_does_not_stand_in_for_the_one_that_ended() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let checkpoint = |ordinal| {
+            tempa_git::create_checkpoint(repo.path(), &run_checkpoint_label(&thread, ordinal))
+                .unwrap();
+        };
+        checkpoint(1);
+        std::fs::write(repo.path().join("a.txt"), "turn one").unwrap();
+        // The next turn started before anyone asked about the first.
+        checkpoint(2);
+        assert!(engine.last_turn_changed(&thread, 1).unwrap());
+        assert!(!engine.last_turn_changed(&thread, 2).unwrap());
     }
 }

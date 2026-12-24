@@ -40,6 +40,7 @@ mod compare;
 mod conflicts;
 mod demo;
 pub mod diagnostics;
+mod discover;
 mod engine;
 mod error;
 pub mod file_log;
@@ -57,6 +58,8 @@ mod permission_modes;
 mod permission_rules;
 mod preview;
 mod project_defaults;
+mod project_meta;
+mod projects;
 mod provider_instance;
 mod provider_usage;
 mod recorder;
@@ -67,6 +70,7 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod schedule;
+mod scratch;
 mod secrets;
 mod settings;
 mod sha256;
@@ -85,6 +89,7 @@ mod threads;
 mod tool_approvals;
 mod tour;
 mod turn;
+mod workspace_folder;
 mod worktree_setup;
 
 pub use mcp_config::{McpLaunch, replaced_by};
@@ -133,6 +138,8 @@ pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
+pub use project_meta::{ProjectIcon, ProjectMeta};
+pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
@@ -146,12 +153,13 @@ pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
+pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, SidebarDensity,
-    StreamingMode, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
-    normalize_trigger, workflows_matching,
+    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, InteractionMode,
+    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
+    SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
+    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};

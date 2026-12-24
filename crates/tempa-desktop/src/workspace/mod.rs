@@ -59,10 +59,14 @@ use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
-use crate::review_view::{ReviewEvent, ReviewView};
+use crate::review_comment::{CommentBox, PendingComments};
+use crate::review_view::{
+    ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
+};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
+use crate::working_copy::{Recovery, init_recovery, save_pending};
 
 use right_panel::Surface;
 pub(crate) use shortcuts::{
@@ -71,12 +75,14 @@ pub(crate) use shortcuts::{
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
     NextThread, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
+pub(crate) use util::local_clock;
 
 gpui_kit::actions!(
     tempa,
     [
         ToggleTerminal,
         NewChat,
+        NewScratchChat,
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
@@ -127,6 +133,8 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    clone_jobs::init(cx);
+    crate::review_view::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -147,6 +155,9 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
+    meta: tempa_engine::ProjectMeta,
+    /// The "No project" entry.
+    scratch: bool,
 }
 
 /// A running agent process and the turn it is working on, if any.
@@ -295,6 +306,13 @@ enum Panel {
 
 /// Only the new supported named providers get the strict disconnected
 /// binding behavior; legacy Antigravity retains its current picker flow.
+fn both_notices(first: Option<SharedString>, second: Option<SharedString>) -> Option<SharedString> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}").into()),
+        (first, second) => first.or(second),
+    }
+}
+
 fn guarded_named_scope(scope: &str) -> bool {
     scope.split_once('@').is_some_and(|(provider, id)| {
         !id.is_empty() && tempa_engine::supported_named_provider(provider)
@@ -491,6 +509,11 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// The chat whose folder was last found missing.
+    missing_folder: Option<ThreadId>,
+    /// Projects whose folder is being looked through for repositories.
+    scanning: HashSet<ProjectId>,
+    clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -536,6 +559,11 @@ pub struct Workspace {
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
+    /// Line comments of the unsent message.
+    review_comments: PendingComments,
+    /// The comment being typed on a diff, and the one on a file.
+    diff_box: Entity<CommentBox>,
+    file_box: Entity<CommentBox>,
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
@@ -572,6 +600,8 @@ pub struct Workspace {
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
     publishing: HashSet<ThreadId>,
+    /// Folders with a git step running, shared with the review views.
+    git_busy: GitBusy,
     /// Plans (by the user message that asked for them) whose approval card
     /// was put away with Keep planning.
     plans_dismissed: HashSet<ItemId>,
@@ -608,6 +638,7 @@ pub struct Workspace {
 }
 
 mod account_quota;
+mod add_project;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
@@ -616,10 +647,13 @@ mod board;
 mod browser;
 mod checks;
 mod ci;
+mod clone_jobs;
+mod close_guard;
 mod compare;
 mod composer_attachments;
 mod conflicts;
 mod cross_review;
+mod discover;
 mod drafts;
 mod drag;
 mod focus;
@@ -632,12 +666,18 @@ mod interrupted;
 mod markers;
 mod mentions;
 mod merged;
+mod missing_folder;
+mod move_project;
 mod multitask;
 mod needs_you;
 mod open_in;
 mod panels;
 mod plan;
+mod proactive;
+mod project_actions;
 mod project_defaults;
+mod project_icon;
+mod publish_repository;
 mod queue;
 mod references;
 mod render;
@@ -645,8 +685,10 @@ mod reply;
 mod repos;
 mod resume;
 mod review;
+mod review_comments;
 mod rewind;
 mod right_panel;
+mod scratch;
 mod scripts;
 mod scroll;
 mod ship;
@@ -662,6 +704,8 @@ mod threads;
 mod transcript;
 mod turn;
 mod undo;
+#[cfg(test)]
+mod unsaved_tests;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -687,6 +731,7 @@ struct ProjectKey {
     name: String,
     created_at: i64,
     last_used: i64,
+    meta: tempa_engine::ProjectMeta,
 }
 
 impl Workspace {
@@ -722,7 +767,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (mut settings, startup_notice) = match engine.settings() {
+        let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -735,7 +780,29 @@ impl Workspace {
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
+        init_recovery(data_dir.join("recovery"), cx);
+        Self::guard_close(window, cx);
+        let startup_notice = both_notices(
+            settings_error.clone(),
+            cx.global::<Recovery>().notice.clone(),
+        );
         let subscriptions = vec![
+            cx.observe_global::<Recovery>(move |this, cx| {
+                let Some(recovery) = cx.global::<Recovery>().notice.clone() else {
+                    return;
+                };
+                // The settings problem stays beside it while it is still showing.
+                let shown = settings_error.clone().filter(|error| {
+                    this.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.starts_with(error.as_ref()))
+                });
+                let notice = both_notices(shown, Some(recovery));
+                if this.notice != notice {
+                    this.notice = notice;
+                    cx.notify();
+                }
+            }),
             cx.on_app_quit(|this, cx| {
                 this.flush_composer_draft(cx);
                 std::future::ready(())
@@ -879,6 +946,21 @@ impl Workspace {
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = default_agent_ix(&settings, &agents);
+        let review_comments: PendingComments = cx.new(|_| Vec::new());
+        let diff_box = CommentBox::new(review_comments.clone(), window, cx);
+        let file_box = CommentBox::new(review_comments.clone(), window, cx);
+        // Comments travel with the composer draft, so a change saves it.
+        cx.observe(&review_comments, |this, _, cx| {
+            this.schedule_composer_draft_save(cx);
+            cx.notify();
+        })
+        .detach();
+        for comment_box in [&diff_box, &file_box] {
+            cx.observe(comment_box, |this, _, cx| {
+                this.schedule_composer_draft_save(cx)
+            })
+            .detach();
+        }
         let mut this = Self {
             engine,
             data_dir,
@@ -957,6 +1039,9 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            missing_folder: None,
+            scanning: HashSet::new(),
+            clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
@@ -984,6 +1069,9 @@ impl Workspace {
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
+            review_comments,
+            diff_box,
+            file_box,
             find_input,
             thread_find: None,
             reference_picker: None,
@@ -1003,6 +1091,11 @@ impl Workspace {
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
+            git_busy: {
+                let busy = git_busy(cx);
+                cx.observe(&busy, |_, _, cx| cx.notify()).detach();
+                busy
+            },
             plans_dismissed: HashSet::new(),
             splits_handled: HashSet::new(),
             checks: HashMap::new(),
@@ -1087,13 +1180,18 @@ impl Workspace {
                     .map(|project| {
                         let threads = self.engine.threads(&project.id).unwrap_or_default();
                         let repos = self.engine.linked_repos(&project.id).unwrap_or_default();
+                        let meta = self.engine.project_meta(&project.id).unwrap_or_default();
                         ProjectEntry {
+                            scratch: self.engine.is_scratch_project(&project),
                             project,
                             threads,
                             repos,
+                            meta,
                         }
                     })
                     .collect();
+                // Pinned projects come first in every picker.
+                self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
                 if self.panel == Panel::Board {
                     self.refresh_board_failures();
@@ -1161,6 +1259,8 @@ impl Workspace {
             .engine
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
+        self.check_folder(&view.thread.id, &workdir);
+        self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self
             .live
