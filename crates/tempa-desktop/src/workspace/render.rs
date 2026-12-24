@@ -18,6 +18,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
+/// The right panel leaves the chat at least this much room.
+const CHAT_MIN_W: Pixels = px(300.);
 /// How tall the commands and files offered over the composer may get.
 const MENU_MAX_H: f32 = 288.;
 
@@ -1675,6 +1677,17 @@ impl Render for Workspace {
         };
         let terminal = self.render_terminal(cx);
         let right_dock = self.render_right_dock(window, cx);
+        // A panel that starts hidden comes back at its smallest size, so these
+        // two join the layout only when they first open.
+        let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
+        let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
+        let sidebar_w = match self.columns.read(cx).sizes().first() {
+            _ if !self.sidebar_open => px(0.),
+            Some(width) => *width,
+            None => theme::layout::sidebar_w(),
+        };
+        let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
+            .max(theme::layout::right_dock_min_w());
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()
@@ -1727,6 +1740,12 @@ impl Render for Workspace {
                     this.toggle_terminal(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
+                this.cycle_terminal_tab(1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
+                this.cycle_terminal_tab(-1, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
@@ -1781,6 +1800,7 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .child(
                         h_resizable("tempa-layout")
+                            .with_state(&self.columns)
                             .child(
                                 resizable_panel()
                                     .visible(self.sidebar_open)
@@ -1793,7 +1813,7 @@ impl Render for Workspace {
                                     .child(sidebar_frame.present(sidebar)),
                             )
                             .child(
-                                resizable_panel().size_range(px(300.)..px(8000.)).child(
+                                resizable_panel().size_range(CHAT_MIN_W..px(8000.)).child(
                                     v_flex()
                                         .size_full()
                                         .min_w_0()
@@ -1810,6 +1830,7 @@ impl Render for Workspace {
                                         .child(
                                             div().flex_1().min_h_0().child(
                                                 v_resizable("tempa-terminal-split")
+                                                    .with_state(&self.rows)
                                                     .child(
                                                         resizable_panel()
                                                             .size_range(px(160.)..px(8000.))
@@ -1824,45 +1845,47 @@ impl Render for Workspace {
                                                                     ),
                                                             ),
                                                     )
-                                                    .child(
-                                                        resizable_panel()
-                                                            .visible(terminal.is_some())
-                                                            .size(px(240.))
-                                                            .size_range(px(140.)..px(560.))
-                                                            .children(terminal.map(|body| {
-                                                                div()
-                                                                    .size_full()
-                                                                    .track_focus(
-                                                                        &self.areas.terminal,
-                                                                    )
-                                                                    .child(
-                                                                        terminal_frame
-                                                                            .present(body),
-                                                                    )
-                                                            })),
-                                                    ),
+                                                    .when(terminal_mounted, |rows| {
+                                                        rows.child(
+                                                            resizable_panel()
+                                                                .visible(terminal.is_some())
+                                                                .size(px(280.))
+                                                                .size_range(px(140.)..px(560.))
+                                                                .children(terminal.map(|body| {
+                                                                    div()
+                                                                        .size_full()
+                                                                        .track_focus(
+                                                                            &self.areas.terminal,
+                                                                        )
+                                                                        .child(
+                                                                            terminal_frame
+                                                                                .present(body),
+                                                                        )
+                                                                })),
+                                                        )
+                                                    }),
                                             ),
                                         ),
                                 ),
                             )
-                            .child(
-                                resizable_panel()
-                                    .visible(right_dock.is_some())
-                                    .size(theme::layout::right_dock_w())
-                                    .fixed()
-                                    .size_range(
-                                        theme::layout::right_dock_min_w()
-                                            ..theme::layout::right_dock_max_w(),
-                                    )
-                                    .children(right_dock.map(|body| {
-                                        let area = div().size_full().track_focus(&self.areas.dock);
-                                        if browser {
-                                            area.child(body)
-                                        } else {
-                                            area.child(dock_frame.present(body))
-                                        }
-                                    })),
-                            ),
+                            .when(dock_mounted, |columns| {
+                                columns.child(
+                                    resizable_panel()
+                                        .visible(right_dock.is_some())
+                                        .size(theme::layout::right_dock_w().min(dock_max_w))
+                                        .fixed()
+                                        .size_range(theme::layout::right_dock_min_w()..dock_max_w)
+                                        .children(right_dock.map(|body| {
+                                            let area =
+                                                div().size_full().track_focus(&self.areas.dock);
+                                            if browser {
+                                                area.child(body)
+                                            } else {
+                                                area.child(dock_frame.present(body))
+                                            }
+                                        })),
+                                )
+                            }),
                     )
                     .children(sidebar_frame.seam(Edge::Right, accent))
                     .children(terminal_frame.seam(Edge::Top, accent))

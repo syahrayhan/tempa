@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, build_screen, recent_lines};
+use crate::screen::{Screen, all_text, build_screen, recent_lines};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -302,6 +302,20 @@ impl Terminal {
         for (key, value) in &config.env {
             cmd.env(key, value);
         }
+        // fish 4.1+ can wait 10 s at startup for a reply to its terminal query.
+        // Skip it unless the user already chose `query-term` or `no-query-term`.
+        let fish = cmd
+            .get_env("fish_features")
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if !fish.contains("query-term") {
+            let fish = if fish.is_empty() {
+                "no-query-term".to_string()
+            } else {
+                format!("{fish},no-query-term")
+            };
+            cmd.env("fish_features", fish);
+        }
 
         let mut child = pair
             .slave
@@ -459,6 +473,11 @@ impl Terminal {
         lock(&self.inner.term).mode().contains(TermMode::APP_CURSOR)
     }
 
+    /// Whether a full-screen program holds the alternate screen.
+    pub fn alternate_screen(&self) -> bool {
+        lock(&self.inner.term).mode().contains(TermMode::ALT_SCREEN)
+    }
+
     /// Copies the screen for drawing, scrolled `scroll_offset` lines back into
     /// history (0 is the live screen; larger values are clamped to the
     /// available history, see [`Screen::total_scrollback`]).
@@ -475,6 +494,12 @@ impl Terminal {
     /// oldest first, without trailing spaces or trailing empty lines.
     pub fn recent_text(&self, max_lines: usize) -> String {
         recent_lines(&lock(&self.inner.term), max_lines).join("\n")
+    }
+
+    /// Everything retained, scrollback included, with soft-wrapped lines
+    /// joined as they were printed.
+    pub fn all_text(&self) -> String {
+        all_text(&lock(&self.inner.term))
     }
 
     /// The visible screen as plain text: rows joined by `\n`, without

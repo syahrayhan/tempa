@@ -231,6 +231,25 @@ pub(crate) fn recent_lines<T: EventListener>(term: &Term<T>, max: usize) -> Vec<
     lines.split_off(start)
 }
 
+/// All retained history and screen as plain text, with soft-wrapped rows
+/// joined, without trailing spaces or trailing empty lines.
+pub(crate) fn all_text<T: EventListener>(term: &Term<T>) -> String {
+    let grid = term.grid();
+    let cols = term.columns();
+    let mut text = String::new();
+    for line in -(term.history_size() as i32)..term.screen_lines() as i32 {
+        let row = build_row(&grid[Line(line)], cols);
+        if row.wrapped {
+            text.push_str(&row.text());
+        } else {
+            text.push_str(row.text().trim_end());
+            text.push('\n');
+        }
+    }
+    text.truncate(text.trim_end_matches('\n').len());
+    text
+}
+
 /// Copies the visible part of the grid, scrolled `scroll_offset` lines into
 /// history (clamped to the available history).
 pub(crate) fn build_screen<T: EventListener>(

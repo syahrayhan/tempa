@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
+- Choose a terminal shell in Settings; fish no longer waits on its terminal query.
+- Browser: find on page, page zoom, page appearance, search from the address bar, and viewport presets.
+- Choose where chat and terminal links open with "Open links in".
+- Annotate a region of your local preview and attach it to the chat.
 - Keyboard shortcuts for jumping between threads, back and forward, stopping a turn, themes, appearance, reopening panels and copying pull request links.
 - Snooze chats until a chosen time, and undo sidebar actions for five seconds.
 - Drag chats to reorder or move them, and drop files on a chat to attach them.

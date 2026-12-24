@@ -19,6 +19,7 @@ pub(super) enum Group {
     Login,
     Threads,
     Sidebar,
+    Browser,
     Keybindings,
     Git,
     Titles,
@@ -48,7 +49,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications & System",
-                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut",
+                "desktop notification completed approval failed background focus sound power profile battery performance quit shortcut terminal shell",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -150,6 +151,11 @@ impl Group {
                 "App Information",
                 "tempa version setup wizard onboarding system",
             ),
+            Self::Browser => (
+                SettingsTab::Browser,
+                "Browsing",
+                "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+            ),
             Self::Diagnostics => (
                 SettingsTab::About,
                 "Diagnostics & Privacy",
@@ -185,6 +191,7 @@ impl Group {
         Self::Login,
         Self::Threads,
         Self::Sidebar,
+        Self::Browser,
         Self::Keybindings,
         Self::Git,
         Self::Titles,
@@ -221,6 +228,7 @@ impl Group {
                 notification_sound => "Notification sound",
                 power_profile => "Power profile",
                 quit_shortcut => "Quit shortcut",
+                terminal_shell => "Terminal shell",
             },
             Self::Theme => {
                 compare! { dark_mode => "Light or dark mode", theme_preset => "Theme preset" }
@@ -239,6 +247,13 @@ impl Group {
                 working_section => "Working section",
                 project_folders => "Group chats by project",
                 auto_settle_days => "Settle quiet chats",
+            },
+            Self::Browser => compare! {
+                browser_link_target => "Open links in",
+                browser_viewport => "Default browser viewport",
+                browser_zoom => "Default browser zoom",
+                browser_appearance => "Default browser appearance",
+                browser_search_engine => "Search engine",
             },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
