@@ -112,8 +112,17 @@ impl SettingsView {
 
     /// Picks a provider that has what a search result leads to.
     pub(in crate::settings_view) fn reveal_provider(&mut self, found: Found) {
+        let hidden = !self.settings.hidden_skills.is_empty();
         let fits = |agent: &AgentChoice| match found.group {
-            Group::Runtime if found.title == "Auto-compact window" => agent.id == "claude-code",
+            Group::Runtime => {
+                let compact = agent.id == "claude-code";
+                let skills = hidden && !agent.offline;
+                match found.title {
+                    "Auto-compact window" => compact,
+                    "Hidden skills" => skills,
+                    _ => compact || skills,
+                }
+            }
             Group::Overrides if found.title == "Command" => {
                 !agent.offline && !self.is_builtin(agent)
             }
@@ -122,29 +131,30 @@ impl SettingsView {
                 self.is_builtin(agent) && !is_managed_provider(&agent.id)
             }
             Group::Accounts => supports_accounts(&agent.id),
+            // Every provider has a status.
+            Group::Providers => true,
             _ => !agent.offline,
         };
-        let id = match found.group {
-            Group::Custom | Group::Registry => Some(ADD.to_owned()),
+        let in_detail = match found.group {
+            Group::Custom | Group::Registry => return self.page.pick(ADD.to_owned()),
+            // "Status" is a row of a provider; the section's own name is not.
+            Group::Providers => found.title != found.group.title(),
             Group::Accounts
             | Group::Overrides
             | Group::Environment
             | Group::Models
-            | Group::Runtime => {
-                let shown = self.shown_id();
-                if self.agents.iter().any(|a| a.id == shown && fits(a)) {
-                    None
-                } else {
-                    self.listed()
-                        .into_iter()
-                        .find(|a| fits(a))
-                        .map(|a| a.id.clone())
-                }
-            }
-            _ => None,
+            | Group::Runtime => true,
+            _ => false,
         };
-        if let Some(id) = id {
-            self.page.pick(id);
+        let shown = self.shown_id();
+        if !in_detail || self.agents.iter().any(|a| a.id == shown && fits(a)) {
+            return;
+        }
+        let other = self.listed().into_iter().find(|a| fits(a));
+        match other.map(|a| a.id.clone()) {
+            Some(id) => self.page.pick(id),
+            // Nothing has it: the top.
+            None => self.page.detail_scroll = ScrollHandle::new(),
         }
     }
 
@@ -1183,6 +1193,35 @@ mod tests {
         settle(window, cx);
         frame(window, cx, |w, _| {
             assert!(w.find("compact-window-save").visible());
+        });
+    }
+
+    fn show(
+        view: &Entity<SettingsView>,
+        id: &str,
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|app| view.update(app, |this, cx| this.show_provider(id, cx)));
+        frame(window, cx, |_, _| {});
+    }
+
+    #[gpui_kit::test]
+    fn a_result_picks_a_provider_that_has_its_section(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        show(&view, "codex", window, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                this.open_group(Group::Runtime, w, cx);
+                assert_eq!(this.shown_id(), "claude-code");
+                this.show_provider(ADD, cx);
+                let status = Found {
+                    group: Group::Providers,
+                    title: "Status",
+                };
+                this.open_found(status, w, cx);
+                assert_ne!(this.shown_id(), ADD);
+            });
         });
     }
 
