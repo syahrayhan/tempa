@@ -201,7 +201,7 @@ fn the_terminal_login_reads_limits_with_the_variables_set_in_settings() {
     let row = crate::EnvVar {
         name: "CLAUDE_CONFIG_DIR".into(),
         value: "/set/in/settings".into(),
-        sensitive: false,
+        ..Default::default()
     };
     engine.set_provider_env("claude-code", vec![row]).unwrap();
     let seen = temp.path().join("seen");

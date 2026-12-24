@@ -1116,7 +1116,7 @@ mod tests {
                 let folder = tempa_engine::EnvVar {
                     name: "CLAUDE_CONFIG_DIR".into(),
                     value: "/work".into(),
-                    sensitive: false,
+                    ..Default::default()
                 };
                 settings
                     .provider_env

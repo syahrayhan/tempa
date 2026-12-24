@@ -447,7 +447,7 @@ mod tests {
         let row = crate::EnvVar {
             name: "CLAUDE_CONFIG_DIR".into(),
             value: dir.path().join("claude").display().to_string(),
-            sensitive: false,
+            ..Default::default()
         };
         engine
             .update_settings(|settings| {
