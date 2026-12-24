@@ -1678,13 +1678,21 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn set_runtime_mode(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
-        self.runtime_mode = mode;
+    pub(in crate::workspace) fn set_runtime_mode(
+        &mut self,
+        mode: RuntimeMode,
+        cx: &mut Context<Self>,
+    ) {
+        // Saved first: what runs answers from the saved mode, so the selector
+        // must not show another.
         if let Some(open) = &self.open
             && let Err(error) = self.engine.set_chat_runtime_mode(&open.thread.id, mode)
         {
             self.fail("Couldn't save the chat's permissions", error);
+            cx.notify();
+            return;
         }
+        self.runtime_mode = mode;
         self.push_mode_to_live();
         cx.notify();
     }

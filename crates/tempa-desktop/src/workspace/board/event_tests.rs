@@ -481,6 +481,44 @@ fn an_opencode_without_the_asking_rules_gets_no_prompt_below_full_access(
 }
 
 #[gpui_kit::test]
+fn a_mode_that_cannot_be_saved_is_not_shown(cx: &mut gpui_kit::TestAppContext) {
+    use tempa_engine::RuntimeMode::{ApprovalRequired, FullAccess};
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Modes", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, w, app| {
+        owner.update(app, |ws, cx| {
+            ws.open_thread(&t.id, w, cx);
+            rusqlite::Connection::open(data.path().join("tempa.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_mode BEFORE INSERT ON kv
+                     WHEN NEW.key LIKE 'chat_mode:%' BEGIN SELECT RAISE(ABORT, 'full'); END;",
+                )
+                .unwrap();
+            ws.set_runtime_mode(FullAccess, cx);
+            assert_eq!(ws.runtime_mode, ApprovalRequired);
+            assert_eq!(engine.chat_runtime_mode(&t.id), ApprovalRequired);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
     use serde_json::{Value, json};
     use tempa_engine::RuntimeMode::{ApprovalRequired, AutoAcceptEdits, FullAccess};
