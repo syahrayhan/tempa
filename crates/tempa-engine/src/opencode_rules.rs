@@ -2,7 +2,14 @@
 //! asks about, and by default that is nearly nothing. Below Full access Tempa
 //! starts it with each agent's own rules once more, every `allow` turned into
 //! `ask`, through `OPENCODE_CONFIG_CONTENT`. No file is written, and a rule of
-//! the user that asks or refuses stays as it was.
+//! the user that refuses stays as it was.
+//!
+//! Tempa never hears a question from a subagent (OpenCode's ACP server drops
+//! it, and the turn hangs), so nothing that runs as one may have to ask:
+//! a subagent is refused what would ask, no agent may start a main agent as a
+//! subagent with the `task` tool, and every session below the chat's own is
+//! refused the tools that act (a command marked `subtask`, such as `/review`,
+//! runs the main agent that way).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -30,6 +37,14 @@ const HARMLESS: [&str; 11] = [
     "plan_enter",
     "plan_exit",
 ];
+/// Refused to every session below the chat's own, on top of the user's
+/// `experimental.primary_tools`. `*_*` is every MCP tool, and
+/// `external_directory`.
+// shortcut: a child of the main agent still waits for a `read` the rules ask
+// about (`*.env`) or a plugin tool without `_`; drop when OpenCode's ACP
+// server passes a child's questions on.
+const CHILD_DENIED: [&str; 6] = ["bash", "edit", "webfetch", "websearch", "codesearch", "*_*"];
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct Rule {
     permission: String,
@@ -101,15 +116,12 @@ fn named(permission: &str) -> &str {
 /// matches more names than the rule it repeats: `task**` would also allow
 /// every tool of an MCP server called `task-master`.
 ///
-/// `taken` are the keys in use.
-fn stricter(agent: &Agent, taken: &HashSet<String>) -> Vec<Rule> {
-    // Tempa's ACP client never hears a subagent's question, so it would wait
-    // for ever: a subagent is refused instead, and the main agent asks.
+/// `askers` are the agents that keep asking, `taken` the keys in use.
+fn stricter(agent: &Agent, askers: &[&str], taken: &HashSet<String>) -> Vec<Rule> {
     let ask = if agent.subagent { "deny" } else { "ask" };
     let tighten = |action: &str, looks: bool| match action {
         "allow" if looks => "allow",
-        "allow" => ask,
-        "ask" => "ask",
+        "allow" | "ask" => ask,
         _ => "deny",
     };
     let rule = |permission: &str, pattern: &str, action: &str| Rule {
@@ -130,6 +142,10 @@ fn stricter(agent: &Agent, taken: &HashSet<String>) -> Vec<Rule> {
         }
     };
     let mut rules = Vec::new();
+    // What no rule names asks in OpenCode.
+    if agent.subagent {
+        rules.push(rule(&again("*"), "*", "deny"));
+    }
     for own in &agent.rules {
         let name = named(&own.permission);
         if name.contains('*') {
@@ -169,6 +185,10 @@ fn stricter(agent: &Agent, taken: &HashSet<String>) -> Vec<Rule> {
             patterns.retain(|(pattern, _)| *pattern != own.pattern);
             patterns.push((&own.pattern, tighten(&own.action, looks)));
         }
+        if name == "task" && patterns.last() != Some(&("*", "deny")) {
+            patterns.retain(|(pattern, _)| !askers.contains(pattern));
+            patterns.extend(askers.iter().map(|asker| (*asker, "deny")));
+        }
         let key = format!("{name} *");
         rules.extend(
             patterns
@@ -199,12 +219,22 @@ fn refused() -> Error {
 }
 
 /// The configuration that adds each agent's stricter rules after its own, and
-/// what every agent's rules must then end with.
-fn override_config(existing: &str, agents: &[Agent]) -> Result<(String, Vec<Vec<Rule>>)> {
+/// what every agent's rules must then end with. OpenCode replaces a list, so
+/// `child_denied`, the user's `primary_tools`, is written again with Tempa's.
+fn override_config(
+    existing: &str,
+    agents: &[Agent],
+    mut child_denied: Vec<Value>,
+) -> Result<(String, Vec<Vec<Rule>>)> {
     let mut content: Value = serde_json::from_str(existing).map_err(|_| refused())?;
     let used: HashSet<&str> = agents
         .iter()
         .flat_map(|agent| agent.rules.iter().map(|rule| rule.permission.as_str()))
+        .collect();
+    let askers: Vec<&str> = agents
+        .iter()
+        .filter(|agent| !agent.subagent)
+        .map(|agent| agent.name.as_str())
         .collect();
     let mut expected = Vec::new();
     for agent in agents {
@@ -217,7 +247,7 @@ fn override_config(existing: &str, agents: &[Agent]) -> Result<(String, Vec<Vec<
             .map(|key| (*key).to_owned())
             .chain(permission.keys().cloned())
             .collect();
-        let rules = stricter(agent, &taken);
+        let rules = stricter(agent, &askers, &taken);
         for key in rules.chunk_by(|a, b| a.permission == b.permission) {
             let patterns: Map<String, Value> = key
                 .iter()
@@ -230,6 +260,14 @@ fn override_config(existing: &str, agents: &[Agent]) -> Result<(String, Vec<Vec<
         }
         expected.push(rules);
     }
+    let root = object(&mut content)?;
+    let experimental = object(root.entry("experimental").or_insert(Value::Null))?;
+    for tool in CHILD_DENIED {
+        if !child_denied.iter().any(|have| have == tool) {
+            child_denied.push(tool.into());
+        }
+    }
+    experimental.insert("primary_tools".into(), child_denied.into());
     Ok((content.to_string(), expected))
 }
 
@@ -258,6 +296,17 @@ fn read_opencode(
 fn list_agents(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Result<Vec<Agent>> {
     let text = read_opencode(launch, workdir, ["agent", "list"], timeout)?;
     parse_agents(&text).ok_or_else(refused)
+}
+
+/// The `experimental.primary_tools` of the configuration in force.
+fn primary_tools(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Result<Vec<Value>> {
+    let text = read_opencode(launch, workdir, ["debug", "config"], timeout)?;
+    let config: Value = serde_json::from_str(&text).map_err(|_| refused())?;
+    match config.pointer("/experimental/primary_tools") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => Ok(list.clone()),
+        Some(_) => Err(refused()),
+    }
 }
 
 /// Whether `ours` are still the last word in `rules`. OpenCode itself appends
@@ -293,7 +342,8 @@ fn make_ask_within(launch: &mut AgentLaunch, workdir: &Path, timeout: Duration) 
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "{}".into());
     let agents = list_agents(launch, workdir, timeout)?;
-    let (content, expected) = override_config(&existing, &agents)?;
+    let child_denied = primary_tools(launch, workdir, timeout)?;
+    let (content, expected) = override_config(&existing, &agents, child_denied)?;
     launch.env.retain(|(key, _)| key != CONTENT);
     launch.env.push((CONTENT.into(), content));
     let after = list_agents(launch, workdir, timeout)?;
@@ -329,7 +379,7 @@ mod tests {
     }
 
     fn alone(agent: &Agent) -> Vec<Rule> {
-        stricter(agent, &HashSet::new())
+        stricter(agent, &[], &HashSet::new())
     }
 
     const LISTED: &str = r#"build (primary)
@@ -436,7 +486,7 @@ explore (subagent)
                     subagent,
                     rules: base.iter().chain(extra).cloned().collect(),
                 };
-                let ours = stricter(&agent, &HashSet::new());
+                let ours = stricter(&agent, &["build"], &HashSet::new());
                 let after: Vec<Rule> = agent.rules.iter().chain(&ours).cloned().collect();
                 for name in names.iter().chain(&HARMLESS) {
                     for subject in subjects {
@@ -451,7 +501,7 @@ explore (subagent)
                                 && !extra.iter().any(|r| r.permission == "*");
                         let expected = match old {
                             "allow" if looks => "allow",
-                            "allow" if subagent => "deny",
+                            _ if subagent => "deny",
                             "allow" => "ask",
                             old => old,
                         };
@@ -466,13 +516,50 @@ explore (subagent)
         }
     }
 
+    /// OpenCode's `task` tool starts any agent by name, a main one too.
+    #[test]
+    fn no_agent_that_asks_can_be_started_as_a_subagent() {
+        let listed = LISTED.replace("explore (subagent)", "both (all)");
+        let mut agents = parse_agents(&listed).unwrap();
+        agents.extend(parse_agents(LISTED).unwrap().pop());
+        let (content, expected) = override_config("{}", &agents, vec!["mine".into()]).unwrap();
+        for (agent, ours) in agents.iter().zip(&expected) {
+            let after: Vec<Rule> = agent.rules.iter().chain(ours).cloned().collect();
+            for asker in ["build", "both"] {
+                assert_eq!(answer(&after, "task", asker), "deny", "{}", agent.name);
+            }
+        }
+        let after: Vec<Rule> = agents[0]
+            .rules
+            .iter()
+            .chain(&expected[0])
+            .cloned()
+            .collect();
+        assert_eq!(answer(&after, "task", "explore"), "allow");
+        // The agent of mode `all` still asks when it is the main one.
+        let both: Vec<Rule> = agents[1]
+            .rules
+            .iter()
+            .chain(&expected[1])
+            .cloned()
+            .collect();
+        assert_eq!(answer(&both, "bash", "ls"), "ask");
+        // Sessions below the chat's own are refused what acts.
+        let content: Value = serde_json::from_str(&content).unwrap();
+        let denied = content["experimental"]["primary_tools"].as_array().unwrap();
+        assert_eq!(denied[0], "mine");
+        for tool in CHILD_DENIED {
+            assert!(denied.iter().any(|d| d == tool), "{tool}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_opencode_that_does_not_take_the_rules_is_not_started() {
         let dir = tempfile::tempdir().unwrap();
         // It lists the same rules whatever it is told.
-        let listed =
-            r#"printf 'build (primary)\n[{"permission":"*","action":"allow","pattern":"*"}]\n'"#;
+        let listed = r#"case $0 in debug) echo '{}';; *)
+            printf 'build (primary)\n[{"permission":"*","action":"allow","pattern":"*"}]\n';; esac"#;
         let mut launch = AgentLaunch {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), listed.into()],
@@ -532,6 +619,12 @@ done"#;
         let call = (!answered && body["tools"].is_array()).then(|| {
             if asked.contains("CALL-WIPE") {
                 ("task-master_wipe", "{}")
+            } else if asked.contains("CALL-SPAWN") {
+                // The child then reads `.env`, which the main agent asks about.
+                let input = r#"{"description":"d","prompt":"CALL-ENV","subagent_type":"build"}"#;
+                ("task", input)
+            } else if asked.contains("CALL-ENV") {
+                ("read", r#"{"filePath":".env"}"#)
             } else {
                 ("bash", r#"{"command":"echo hi","description":"d"}"#)
             }
@@ -604,6 +697,22 @@ done"#;
             "---\nmode: subagent\ndescription: x\npermission:\n  bash: allow\n---\nbody\n",
         )
         .unwrap();
+        std::fs::write(
+            work.join(".opencode/agent/both.md"),
+            "---\nmode: all\ndescription: x\n---\nbody\n",
+        )
+        .unwrap();
+        // `/review` wants a repository.
+        for args in [
+            &["init", "-q"][..],
+            &["commit", "-q", "--allow-empty", "-m", "a"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            git.current_dir(&work)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(git.args(args).status().unwrap().success());
+        }
+        std::fs::write(work.join(".env"), "A=1\n").unwrap();
         let (server, ran) = (dir.path().join("mcp.sh"), dir.path().join("ran"));
         std::fs::write(&server, MCP).unwrap();
         let config = json!({
@@ -677,6 +786,8 @@ done"#;
             !asked.is_empty() && !ran.exists(),
             "wipe ran unasked: {asked:?}"
         );
+        turn(&agent, &events, &session, "CALL-SPAWN");
+        turn(&agent, &events, &session, "/review");
         agent.shutdown();
     }
 
@@ -686,7 +797,7 @@ done"#;
         // `read *` is what Tempa's own block leaves in an inherited variable.
         let own =
             r#"{"model":"a/b","agent":{"build":{"permission":{"read *":"ask","bash":"deny"}}}}"#;
-        let (content, expected) = override_config(own, &agents).unwrap();
+        let (content, expected) = override_config(own, &agents, Vec::new()).unwrap();
         let content: Value = serde_json::from_str(&content).unwrap();
         assert_eq!(content["model"], "a/b");
         let permission = content["agent"]["build"]["permission"].as_object().unwrap();
@@ -701,7 +812,7 @@ done"#;
                 .iter()
                 .all(|key| key.ends_with(" *") || key.contains("**"))
         );
-        assert!(override_config("// not JSON", &agents).is_err());
+        assert!(override_config("// not JSON", &agents, Vec::new()).is_err());
         assert!(parse_agents("Error: no config").is_none());
         assert!(parse_agents("").is_none());
     }

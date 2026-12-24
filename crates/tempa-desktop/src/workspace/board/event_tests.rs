@@ -480,6 +480,50 @@ fn an_opencode_without_the_asking_rules_gets_no_prompt_below_full_access(
     .unwrap();
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_opencode_that_asks_says_what_its_subagents_are_refused(cx: &mut gpui_kit::TestAppContext) {
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "OpenCode", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, _, app| {
+        owner.update(app, |ws, cx| {
+            for asks_first in [false, true] {
+                let options = tempa_acp::ClientOptions {
+                    asks_first,
+                    ..Default::default()
+                };
+                let live = listening("opencode", &t.id, dir.path(), options);
+                ws.live.insert("key".into(), live);
+                ws.notice = None;
+                let started = AgentEvent::SessionStarted {
+                    session_id: "offline-session".into(),
+                };
+                ws.on_agent_event("key", 1, started, cx);
+                let said = ws.notice.as_deref().unwrap_or_default();
+                assert_eq!(said.contains("subagents"), asks_first, "{said}");
+                ws.live.remove("key").unwrap().connection.shutdown();
+            }
+        });
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn a_mode_that_cannot_be_saved_is_not_shown(cx: &mut gpui_kit::TestAppContext) {
     use tempa_engine::RuntimeMode::{ApprovalRequired, FullAccess};

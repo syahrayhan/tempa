@@ -817,6 +817,9 @@ impl Workspace {
         let mut unsent = None;
         let mut remembered = None;
         match &event {
+            AgentEvent::SessionStarted { .. } if live.connection.asks_first() => {
+                notice = Some(plan_hold::SUBAGENTS_REFUSED.into());
+            }
             // The session never started, so no result will follow this error.
             AgentEvent::Error { .. }
                 if live.native.is_none() && live.pending_prompt.take().is_some() =>

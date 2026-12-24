@@ -14,6 +14,10 @@ pub(super) const STOPPED: &str =
 pub(super) const ENDED: &str =
     "The agent ended before it confirmed plan mode, so the command was not sent.";
 
+/// Said as an OpenCode that asks starts: what its rules refuse, and why.
+pub(super) const SUBAGENTS_REFUSED: &str = "Below Full access, Tempa can't show questions from \
+    OpenCode's subagents, so what they would ask about is refused.";
+
 /// How the reason starts when a prompt is kept from an agent's looser mode.
 pub(super) const NOT_SENT: &str = "Not sent:";
 
