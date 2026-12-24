@@ -30,6 +30,8 @@ pub(crate) struct Inner {
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
+    /// Made on first use: helper processes must not touch the device hub.
+    pub(crate) devices: OnceLock<Arc<crate::Devices>>,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -271,6 +273,7 @@ impl Engine {
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
+                devices: OnceLock::new(),
             }),
         }
     }
@@ -948,6 +951,14 @@ impl Engine {
     // ---- storage -----------------------------------------------------------
 
     /// The directory that holds the database and the worktrees.
+    /// The device hub of this data folder, shared by the panel and Settings.
+    pub fn devices(&self) -> Arc<crate::Devices> {
+        self.inner
+            .devices
+            .get_or_init(|| Arc::new(crate::Devices::new(&self.inner.data_dir)))
+            .clone()
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.inner.data_dir
     }

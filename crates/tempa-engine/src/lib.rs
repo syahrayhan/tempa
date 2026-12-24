@@ -39,6 +39,7 @@ mod ci_fix;
 mod compare;
 mod conflicts;
 mod demo;
+mod devices;
 pub mod diagnostics;
 mod engine;
 mod error;
@@ -95,6 +96,10 @@ pub use compare::{
     MIN_COMPARE_AGENTS,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
+pub use devices::{
+    AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
+    HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
+};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
