@@ -1,0 +1,649 @@
+//! The list above the composer that completes a `/` command or an `@` file:
+//! the word at the caret decides what it offers, arrow keys and the pointer
+//! move through it, Enter or Tab picks, Escape puts it away.
+
+use std::ops::Range;
+
+use super::*;
+use gpui_kit::{
+    Bounds, MouseMoveEvent, Role,
+    base::TestSupportExt as _,
+    component::{
+        ElementExt as _,
+        input::{Enter, Escape, IndentInline, MoveDown, MoveUp},
+    },
+    relative, rems,
+};
+
+/// How far the list goes in from the composer's sides.
+const INSET: f32 = 22.;
+/// How far it reaches behind the composer, so the two read as one piece.
+const OVERLAP: f32 = 17.;
+const MAX_H: f32 = 288.;
+/// Most files and folders offered at once.
+const PATH_ROWS: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TriggerKind {
+    Slash,
+    Path,
+}
+
+/// The word at the caret that asks for suggestions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Trigger {
+    pub(super) kind: TriggerKind,
+    /// What follows the `/` or `@`, up to the caret.
+    pub(super) query: String,
+    /// The word up to the caret, in bytes.
+    pub(super) range: Range<usize>,
+}
+
+/// The trigger in `text` with the caret at byte `caret`.
+pub(super) fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
+    let before = text.get(..caret)?;
+    let start = before
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace())
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    if let Some(query) = before[start..].strip_prefix('/') {
+        // A second slash anywhere in the word makes it a path.
+        let word = text[start + 1..].split(char::is_whitespace).next()?;
+        return (!word.contains(['/', '\\'])).then(|| Trigger {
+            kind: TriggerKind::Slash,
+            query: query.to_owned(),
+            range: start..caret,
+        });
+    }
+    let (at, query) = mentions::mention_query(before)?;
+    Some(Trigger {
+        kind: TriggerKind::Path,
+        query: query.to_owned(),
+        range: at..caret,
+    })
+}
+
+/// How well a command fits what was typed after the `/`, lower is better: its
+/// name first, then its description, then the letters in order.
+fn score(name: &str, description: &str, query: &str) -> Option<usize> {
+    let place = |text: &str, base: usize| {
+        let at = text.find(query)?;
+        let word_start = !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+        let tier = match (at, word_start) {
+            (0, _) if text.len() == query.len() => 0,
+            (0, _) => 1,
+            (_, true) => 2,
+            (_, false) => 3,
+        };
+        Some(base + tier)
+    };
+    let (name, description) = (name.to_lowercase(), description.to_lowercase());
+    place(&name, 0)
+        .or_else(|| place(&description, 10))
+        .or_else(|| mentions::is_subsequence(query, &name).then_some(20))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pick {
+    Command(SlashCommand),
+    /// A saved workflow's slash name and its prompt.
+    Workflow(String, String),
+    Path(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Suggestion {
+    label: String,
+    description: String,
+    pick: Pick,
+}
+
+impl Suggestion {
+    fn id(&self) -> SharedString {
+        match &self.pick {
+            Pick::Command(command) => format!("slash-{}", command.name()),
+            Pick::Workflow(slash, _) => format!("workflow-{slash}"),
+            Pick::Path(path) => format!("mention-{path}"),
+        }
+        .into()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SuggestionMenu {
+    /// The highlighted row and the word it was highlighted for. Typing goes
+    /// back to the first row.
+    active: Option<(Trigger, usize)>,
+    /// Where the word starts whose list was put away.
+    pub(super) dismissed: Option<usize>,
+    scroll: ScrollHandle,
+    /// Where the composer is on screen.
+    composer: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+impl Workspace {
+    /// The word at the caret, unless its list was put away or turned off.
+    fn suggestion_trigger(&self, cx: &App) -> Option<Trigger> {
+        let composer = self.composer.read(cx);
+        let trigger = trigger_at(composer.value().as_ref(), composer.cursor())?;
+        let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu;
+        (!hidden && self.suggestion_menu.dismissed != Some(trigger.range.start)).then_some(trigger)
+    }
+
+    fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
+        let query = trigger.query.to_lowercase();
+        if trigger.kind == TriggerKind::Path {
+            return self
+                .path_matches(&query)
+                .into_iter()
+                .map(|path| {
+                    let (parent, name) = path
+                        .trim_end_matches('/')
+                        .rsplit_once('/')
+                        .unwrap_or(("", path.trim_end_matches('/')));
+                    Suggestion {
+                        label: name.to_owned(),
+                        description: parent.to_owned(),
+                        pick: Pick::Path(path.clone()),
+                    }
+                })
+                .collect();
+        }
+        let workflows: Vec<Suggestion> = self
+            .settings
+            .workflows
+            .iter()
+            .filter_map(|workflow| {
+                let slash = workflow.slash()?;
+                Some(Suggestion {
+                    label: slash.clone(),
+                    description: format!("Workflow: {}", workflow.name),
+                    pick: Pick::Workflow(slash, workflow.expand("")),
+                })
+            })
+            .collect();
+        // A workflow with a built-in's name replaces it, as on Enter.
+        let commands = SlashCommand::ALL
+            .into_iter()
+            .filter(|command| !workflows.iter().any(|w| w.label == command.name()))
+            .map(|command| Suggestion {
+                label: command.name().to_owned(),
+                description: command.description().to_owned(),
+                pick: Pick::Command(command),
+            });
+        // Only the model picker works in the middle of a message.
+        let at_start = self.composer.read(cx).value()[..trigger.range.start]
+            .trim()
+            .is_empty();
+        let mut rows: Vec<(usize, Suggestion)> = commands
+            .chain(workflows.iter().cloned())
+            .filter(|row| at_start || row.pick == Pick::Command(SlashCommand::Model))
+            .filter_map(|row| Some((score(&row.label[1..], &row.description, &query)?, row)))
+            .collect();
+        if !query.is_empty() {
+            rows.sort_by_key(|(score, _)| *score);
+        }
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// The files and folders matching `query`, folders with a `/` at the end.
+    fn path_matches(&self, query: &str) -> Vec<String> {
+        match (&self.open, &self.mention_files) {
+            (Some(open), Some((dir, files))) if *dir == open.workdir => {
+                mentions::rank_paths(files, query, PATH_ROWS)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn active_suggestion(&self, trigger: &Trigger, rows: usize) -> usize {
+        self.suggestion_menu
+            .active
+            .as_ref()
+            .filter(|(at, ix)| at == trigger && *ix < rows)
+            .map_or(0, |(_, ix)| *ix)
+    }
+
+    /// Follows the text: a new `@` word lists the files again, and a list
+    /// that was put away comes back with the next word.
+    pub(super) fn composer_word_changed(&mut self, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx);
+        let trigger = trigger_at(composer.value().as_ref(), composer.cursor());
+        if trigger.as_ref().map(|t| t.range.start) != self.suggestion_menu.dismissed {
+            self.suggestion_menu.dismissed = None;
+        }
+        if let Some(trigger) = trigger
+            && trigger.kind == TriggerKind::Path
+        {
+            self.load_mention_files(trigger.query.is_empty(), cx);
+        }
+        self.suggestion_menu.scroll.scroll_to_item(0);
+    }
+
+    fn move_suggestion(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let Some(trigger) = self.suggestion_trigger(cx) else {
+            return false;
+        };
+        let rows = self.suggestions(&trigger, cx).len();
+        if rows == 0 {
+            return false;
+        }
+        let step = if back { rows - 1 } else { 1 };
+        let next = (self.active_suggestion(&trigger, rows) + step) % rows;
+        self.suggestion_menu.active = Some((trigger, next));
+        self.suggestion_menu.scroll.scroll_to_item(next);
+        cx.notify();
+        true
+    }
+
+    /// Picks the highlighted row. False when no list is open.
+    fn pick_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(trigger) = self.suggestion_trigger(cx) else {
+            return false;
+        };
+        let mut rows = self.suggestions(&trigger, cx);
+        if rows.is_empty() {
+            return false;
+        }
+        let row = rows.swap_remove(self.active_suggestion(&trigger, rows.len()));
+        self.pick_suggestion(row.pick, window, cx);
+        true
+    }
+
+    fn pick_suggestion(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(trigger) = self.suggestion_trigger(cx) else {
+            return;
+        };
+        // Text around the word stays: the command is only written out, and
+        // Enter runs it with that text.
+        let alone = self.composer.read(cx).value().trim().len() == trigger.range.len();
+        let written = match pick {
+            Pick::Command(SlashCommand::Model) => {
+                self.replace_composer_word(trigger.range, "", window, cx);
+                return self.open_model_menu(cx);
+            }
+            Pick::Command(command) if alone && !command.needs_text() => {
+                return self.run_slash(command, "", window, cx);
+            }
+            Pick::Workflow(_, prompt) if alone => {
+                return self.run_workflow_here(prompt, window, cx);
+            }
+            Pick::Command(command) => command.name().to_owned(),
+            Pick::Workflow(slash, _) => slash,
+            Pick::Path(path) => mention_ref(&path),
+        };
+        self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
+    }
+
+    /// Replaces `range` of the message and leaves the caret behind it.
+    fn replace_composer_word(
+        &mut self,
+        mut range: Range<usize>,
+        with: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // No double space in front of text that is already there.
+        if with.ends_with(' ') && self.composer.read(cx).value()[range.end..].starts_with(' ') {
+            range.end += 1;
+        }
+        self.composer.update(cx, |state, cx| {
+            state.set_selected_range(range, cx);
+            state.replace(with.to_owned(), window, cx);
+            state.focus(window, cx);
+        });
+        self.schedule_composer_draft_save(cx);
+        cx.notify();
+    }
+
+    fn dismiss_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(trigger) = self.suggestion_trigger(cx) else {
+            return false;
+        };
+        self.suggestion_menu.dismissed = Some(trigger.range.start);
+        cx.notify();
+        true
+    }
+
+    /// Puts the list above `composer` and gives it the keys it needs.
+    pub(super) fn with_suggestions(
+        &self,
+        composer: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let place = self.suggestion_menu.composer.clone();
+        let typing = |this: &Self, cx: &App| !this.composer.read(cx).is_composing();
+        div()
+            .relative()
+            .w_full()
+            .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                if typing(this, cx) && this.move_suggestion(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                if typing(this, cx) && this.move_suggestion(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                if typing(this, cx) && this.pick_active_suggestion(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, enter: &Enter, window, cx| {
+                if typing(this, cx)
+                    && !enter.shift
+                    && !enter.secondary
+                    && this.pick_active_suggestion(window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                if typing(this, cx) && this.dismiss_suggestions(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(self.render_suggestions(cx))
+            .child(composer)
+    }
+
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let trigger = self.suggestion_trigger(cx)?;
+        let rows = self.suggestions(&trigger, cx);
+        let muted = cx.theme().muted_foreground;
+        let (label, empty) = match trigger.kind {
+            TriggerKind::Slash => ("Commands", "No matching command."),
+            TriggerKind::Path if self.mention_loading.is_some() => {
+                ("Files and folders", "Searching workspace files...")
+            }
+            TriggerKind::Path => ("Files and folders", "No matching files or folders."),
+        };
+        let active = self.active_suggestion(&trigger, rows.len());
+        let body = if rows.is_empty() {
+            div()
+                .px_5()
+                .pt(px(14.))
+                .pb(px(11.))
+                .text_xs()
+                .text_color(muted)
+                .child(empty)
+                .into_any_element()
+        } else {
+            let rows = rows.into_iter().enumerate().map(|(ix, row)| {
+                let trigger = trigger.clone();
+                let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if ix != active {
+                        this.suggestion_menu.active = Some((trigger.clone(), ix));
+                        cx.notify();
+                    }
+                });
+                self.suggestion_row(row, ix == active, highlight, cx)
+            });
+            v_flex()
+                .id("suggestion-list")
+                .role(Role::ListBox)
+                .aria_label(label)
+                .max_h(px(MAX_H))
+                .overflow_y_scroll()
+                .track_scroll(&self.suggestion_menu.scroll)
+                .p_2()
+                .children(rows)
+                .into_any_element()
+        };
+        let composer = self.suggestion_menu.composer.clone();
+        Some(
+            v_flex()
+                .id("composer-suggestions")
+                .test_support()
+                .absolute()
+                .bottom(relative(1.))
+                .left(px(INSET))
+                .right(px(INSET))
+                .mb(px(-OVERLAP))
+                .pb(px(OVERLAP))
+                .occlude()
+                .rounded_t(px(16.))
+                .border_1()
+                .border_b_0()
+                .border_color(cx.theme().input)
+                .bg(theme::palette(cx).surface)
+                .shadow_lg()
+                // The caret stays in the message.
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_mouse_down_out(cx.listener(
+                    move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                        if !composer.get().contains(&event.position) {
+                            this.dismiss_suggestions(cx);
+                        }
+                    },
+                ))
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    fn suggestion_row(
+        &self,
+        row: Suggestion,
+        active: bool,
+        highlight: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let icon = match &row.pick {
+            Pick::Path(path) if path.ends_with('/') => Some(IconName::Folder),
+            Pick::Path(_) => Some(IconName::File),
+            _ => None,
+        };
+        let pick = row.pick.clone();
+        h_flex()
+            .id(row.id())
+            .test_support()
+            .role(Role::ListBoxOption)
+            .aria_selected(active)
+            .aria_label(format!("{} {}", row.label, row.description))
+            .flex_none()
+            .min_h(px(28.))
+            .gap_2()
+            .px_2()
+            .py(px(6.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .on_mouse_move(highlight)
+            .when(active, |row| {
+                row.bg(cx.theme().accent)
+                    .text_color(cx.theme().accent_foreground)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick_suggestion(pick.clone(), window, cx)
+            }))
+            .children(icon.map(|icon| Icon::new(icon).size(px(16.)).flex_none().text_color(muted)))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.45))
+                    .truncate()
+                    .text_size(rems(0.75))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(row.label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(0.75))
+                    .text_color(muted)
+                    .child(row.description),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    fn at_end(text: &str) -> Option<Trigger> {
+        trigger_at(text, text.len())
+    }
+
+    #[test]
+    fn the_word_at_the_caret_asks_for_suggestions() {
+        let trigger = |kind, query: &str, range| {
+            Some(Trigger {
+                kind,
+                query: query.into(),
+                range,
+            })
+        };
+        assert_eq!(at_end("/pl"), trigger(TriggerKind::Slash, "pl", 0..3));
+        assert_eq!(at_end("see /mo"), trigger(TriggerKind::Slash, "mo", 4..7));
+        assert_eq!(
+            trigger_at("@src then", 4),
+            trigger(TriggerKind::Path, "src", 0..4)
+        );
+        assert_eq!(at_end("(@src"), trigger(TriggerKind::Path, "src", 1..5));
+        // A path, a finished word, an address and a line that is already named.
+        for text in ["/usr/bin", "/plan ", "a@b", "@main.rs:12", "plain", ""] {
+            assert_eq!(at_end(text), None, "{text}");
+        }
+        // The rest of the word counts, also behind the caret.
+        assert_eq!(trigger_at("/usr/bin", 4), None);
+    }
+
+    #[test]
+    fn a_name_beats_a_description_and_letters_in_order() {
+        let rank = |name, description| score(name, description, "re");
+        let ranked = [
+            rank("re", ""),
+            rank("review", ""),
+            rank("cross-review", ""),
+            rank("spread", ""),
+            rank("plan", "review it"),
+            rank("rename-x", "").map(|_| 0).and(rank("rxe", "")),
+        ];
+        assert!(ranked.iter().all(Option::is_some));
+        assert!(ranked.is_sorted_by(|a, b| a < b), "{ranked:?}");
+        assert_eq!(rank("plan", "ask"), None);
+    }
+
+    /// Types `text` into the composer of a window with one chat.
+    fn typed(
+        cx: &mut TestAppContext,
+        text: &str,
+    ) -> (Entity<Workspace>, AnyWindowHandle, [tempfile::TempDir; 2]) {
+        let (view, window, _, dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.composer.update(cx, |state, cx| state.focus(w, cx))
+            });
+            w.render_frame(app);
+            w.input(text, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| w.render_frame(app))
+            .unwrap();
+        (view, window, dirs)
+    }
+
+    #[gpui_kit::test]
+    fn arrows_move_enter_picks_and_escape_puts_the_list_away(cx: &mut TestAppContext) {
+        let (view, window, _dirs) = typed(cx, "/re");
+        let press = |key: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                w.press(key, app);
+                w.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+        };
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap()
+        };
+        let selected = |id: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, _| w.find(id).selected() == Some(true))
+                .unwrap()
+        };
+        let shown = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, _| {
+                w.try_find("composer-suggestions").is_some()
+            })
+            .unwrap()
+        };
+        // Review, Remember and Rename start with it, in the order of the list.
+        assert!(selected("slash-/review", cx));
+        press("down", cx);
+        assert!(selected("slash-/remember", cx));
+        press("up", cx);
+        press("up", cx);
+        assert!(!selected("slash-/review", cx), "it goes round");
+        press("escape", cx);
+        assert!(!shown(cx));
+        // It stays away for this word only.
+        cx.update_window(window, |_, w, app| w.input("m", app))
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx);
+        assert!(!shown(cx));
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| view.clear_composer(w, cx));
+            w.input("/rem", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(cx);
+        assert!(shown(cx));
+        // A command that wants text is written out; its text comes next.
+        press("tab", cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.composer.read(cx).value().as_ref(), "/remember ");
+            assert_eq!(view.composer.read(cx).cursor(), "/remember ".len());
+        });
+        assert!(!shown(cx));
+    }
+
+    #[gpui_kit::test]
+    fn picking_never_drops_text_around_the_word(cx: &mut TestAppContext) {
+        let (view, window, _dirs) = typed(cx, "fix the bug");
+        let caret_and_pick = |text: &str, caret: usize, cx: &mut TestAppContext| -> String {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |view, cx| {
+                    view.composer.update(cx, |state, cx| {
+                        state.set_value(text.to_owned(), w, cx);
+                        state.set_selected_range(caret..caret, cx);
+                    });
+                    assert!(view.pick_active_suggestion(w, cx), "{text}");
+                    view.composer.read(cx).value().to_string()
+                })
+            })
+            .unwrap()
+        };
+        assert_eq!(caret_and_pick("/pla fix it", 4, cx), "/plan fix it");
+        view.update(cx, |view, _| {
+            let dir = view.open.as_ref().unwrap().workdir.clone();
+            let files = vec!["src/main.rs".to_string(), "src/".to_string()];
+            view.mention_files = Some((dir, Rc::new(files)));
+        });
+        assert_eq!(
+            caret_and_pick("look at @mai and fix", 12, cx),
+            "look at @src/main.rs and fix"
+        );
+        assert_eq!(caret_and_pick("in @sr", 6, cx), "in @src/ ");
+        // In the middle of a message only the model picker opens.
+        assert_eq!(caret_and_pick("fix /mod now", 8, cx), "fix  now");
+        assert!(view.read_with(cx, |view, _| view.model_menu_open));
+    }
+}

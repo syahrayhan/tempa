@@ -163,6 +163,7 @@ impl Workspace {
         self.attached_references.clear();
         self.reply_draft = None;
         self.reference_picker = None;
+        self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.flush_composer_draft(cx);
@@ -258,6 +259,7 @@ impl Workspace {
                 .is_some_and(|open| open.thread.id == reply.thread)
         });
         self.reference_picker = None;
+        self.suggestion_menu.dismissed = None;
         self.composer.update(cx, |editor, cx| {
             editor.set_value(draft.text, window, cx);
             if focus {

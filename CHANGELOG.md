@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
 - Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab first, then the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.

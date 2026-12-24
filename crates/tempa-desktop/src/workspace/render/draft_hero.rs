@@ -158,11 +158,7 @@ impl Workspace {
 
     /// The question over the composer of a blank chat. It fills the space
     /// down to where the composer starts; suggestions float over it.
-    pub(super) fn render_draft_hero(
-        &self,
-        open: &OpenThread,
-        suggestions: Vec<AnyElement>,
-    ) -> AnyElement {
+    pub(super) fn render_draft_hero(&self, open: &OpenThread) -> AnyElement {
         let width = f32::from(self.chat_area.get() - self.details_inset());
         // Zero before the first layout; wide windows are the common case.
         let one_line = width <= 0. || width >= ONE_LINE_W;
@@ -237,19 +233,6 @@ impl Workspace {
                     .child(ask("What should we build?").text_size(px(24.)))
                     .child(div().max_w_full().child(picker))
                     .into_any_element()
-            })
-            .when(!suggestions.is_empty(), |hero| {
-                hero.child(
-                    v_flex()
-                        .absolute()
-                        .top_0()
-                        .bottom(px(LIFT + 10.))
-                        .left_0()
-                        .right_0()
-                        .px_6()
-                        .justify_end()
-                        .children(suggestions),
-                )
             })
             .into_any_element()
     }

@@ -98,7 +98,7 @@ impl Workspace {
     }
 
     /// Opens the picker with every agent's kept model list at hand.
-    pub(super) fn open_model_menu(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn open_model_menu(&mut self, cx: &mut Context<Self>) {
         for ix in self.pickable_agents() {
             self.load_kept_models(ix);
         }

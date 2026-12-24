@@ -5,8 +5,6 @@ use super::*;
 
 /// Most files kept from one listing; keeps a huge repository responsive.
 const MAX_LISTED: usize = 20_000;
-/// Rows the suggestion menu shows.
-pub(super) const MENTION_ROWS: usize = 8;
 
 /// The `@` word being typed at the end of `text`: its byte offset and what
 /// follows the `@`. `None` unless the `@` starts a word (so an email address
@@ -16,9 +14,13 @@ pub(super) fn mention_query(text: &str) -> Option<(usize, &str)> {
     let starts_word = text[..at]
         .chars()
         .next_back()
-        .is_none_or(char::is_whitespace);
+        .is_none_or(|c| c.is_whitespace() || c == '(');
     let query = &text[at + 1..];
-    (starts_word && !query.contains(char::is_whitespace) && !query.contains('"'))
+    // `@table.rs:26` names its line already; there is nothing left to look for.
+    let names_a_line = query
+        .split_once(':')
+        .is_some_and(|(_, line)| line.starts_with(|c: char| c.is_ascii_digit()));
+    (starts_word && !names_a_line && !query.contains(char::is_whitespace) && !query.contains('"'))
         .then_some((at, query))
 }
 
@@ -31,7 +33,10 @@ pub(super) fn rank_paths(paths: &[String], query: &str, limit: usize) -> Vec<Str
         .iter()
         .filter_map(|path| {
             let lower = path.to_lowercase();
-            let name_start = lower.rfind('/').map_or(0, |slash| slash + 1);
+            let name_start = lower
+                .trim_end_matches('/')
+                .rfind('/')
+                .map_or(0, |slash| slash + 1);
             let tier = if needle.is_empty() {
                 0
             } else if let Some(at) = lower[name_start..].find(&needle) {
@@ -54,13 +59,14 @@ pub(super) fn rank_paths(paths: &[String], query: &str, limit: usize) -> Vec<Str
         .collect()
 }
 
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
+pub(super) fn is_subsequence(needle: &str, haystack: &str) -> bool {
     let mut letters = haystack.chars();
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// The checkout's files as git sees them: tracked plus untracked ones that
-/// aren't ignored. Empty outside a git checkout.
+/// The checkout's files as git sees them, tracked plus untracked ones that
+/// aren't ignored, then their folders, each with a `/` at the end. Empty
+/// outside a git checkout.
 pub(super) fn list_project_files(workdir: &std::path::Path) -> Vec<String> {
     let output = std::process::Command::new("git")
         .args([
@@ -87,6 +93,14 @@ pub(super) fn list_project_files(workdir: &std::path::Path) -> Vec<String> {
     files.sort();
     files.dedup();
     files.truncate(MAX_LISTED);
+    let folders: std::collections::BTreeSet<String> = files
+        .iter()
+        .flat_map(|file| {
+            file.match_indices('/')
+                .map(|(slash, _)| file[..=slash].into())
+        })
+        .collect();
+    files.extend(folders);
     files
 }
 
@@ -98,15 +112,15 @@ pub(super) fn pasted_image_path(dir: &std::path::Path, stamp: i64, n: usize, ext
 
 impl Workspace {
     /// Starts listing the open checkout's files for `@` suggestions, once
-    /// per checkout.
-    pub(super) fn load_mention_files(&mut self, cx: &mut Context<Self>) {
+    /// per checkout unless asked to list `again`.
+    pub(super) fn load_mention_files(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let fresh = self
             .mention_files
             .as_ref()
             .is_some_and(|(dir, _)| *dir == workdir);
-        if fresh || self.mention_loading.as_ref() == Some(&workdir) {
+        if (fresh && !again) || self.mention_loading.as_ref() == Some(&workdir) {
             return;
         }
         self.mention_loading = Some(workdir.clone());
@@ -126,40 +140,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// The files the `@` word at the end of the composer matches, when one
-    /// is being typed.
-    pub(super) fn mention_matches(&self, cx: &App) -> Option<Vec<String>> {
-        let open = self.open.as_ref()?;
-        let (dir, files) = self.mention_files.as_ref()?;
-        if *dir != open.workdir {
-            return None;
-        }
-        let text = self.composer.read(cx).value();
-        let (_, query) = mention_query(text.as_ref())?;
-        let matches = rank_paths(files, query, MENTION_ROWS);
-        (!matches.is_empty()).then_some(matches)
-    }
-
-    /// Replaces the `@` word being typed with a mention of `path`.
-    pub(super) fn accept_mention(
-        &mut self,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.composer.read(cx).value().to_string();
-        let Some((at, _)) = mention_query(&text) else {
-            return;
-        };
-        let value = format!("{}{} ", &text[..at], mention_ref(path));
-        self.composer.update(cx, |state, cx| {
-            state.set_value(value, window, cx);
-            state.focus(window, cx);
-        });
-        self.schedule_composer_draft_save(cx);
-        cx.notify();
     }
 
     /// Takes pictures and copied files from a paste as attachments. Returns
@@ -269,8 +249,12 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
         std::fs::create_dir_all(root.join("target")).unwrap();
         std::fs::write(root.join("target/out.bin"), "x").unwrap();
-        std::fs::write(root.join("lib.rs"), "x").unwrap();
-        assert_eq!(list_project_files(root), [".gitignore", "lib.rs"]);
+        std::fs::create_dir_all(root.join("src/ui")).unwrap();
+        std::fs::write(root.join("src/ui/lib.rs"), "x").unwrap();
+        assert_eq!(
+            list_project_files(root),
+            [".gitignore", "src/ui/lib.rs", "src/", "src/ui/"]
+        );
         assert!(list_project_files(&root.join("missing")).is_empty());
     }
 
