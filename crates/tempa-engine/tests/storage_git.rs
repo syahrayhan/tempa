@@ -89,6 +89,42 @@ fn fetch_origin_works_with_a_remote_and_fails_without() {
 }
 
 #[test]
+fn publishing_commits_and_pushes_only_the_branch_it_was_asked_for() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Publish", Isolation::Worktree);
+    let dir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+    let branch = thread.branch.clone().unwrap();
+    let remote = fx._tmp.path().join("remote.git");
+    git(
+        fx._tmp.path(),
+        &["init", "--bare", remote.to_str().unwrap()],
+    );
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    let pushed = || tempa_git::list_branches(&remote).unwrap_or_default().len();
+
+    std::fs::write(dir.join("new.txt"), "work").unwrap();
+    let publish = |branch: &str| fx.engine.publish(&thread.id, branch, Some("Work"), None);
+    assert!(
+        publish("main")
+            .unwrap_err()
+            .to_string()
+            .contains("protected")
+    );
+    let err = publish("another").unwrap_err().to_string();
+    assert!(err.contains("not on `another`"), "{err}");
+    assert_eq!(pushed(), 0);
+    assert_eq!(
+        fx.engine.changes(&thread.id).unwrap().len(),
+        1,
+        "nothing committed"
+    );
+
+    assert_eq!(publish(&branch).unwrap(), None);
+    assert!(fx.engine.changes(&thread.id).unwrap().is_empty());
+    assert_eq!(pushed(), 1);
+}
+
+#[test]
 fn commits_on_a_protected_branch_are_refused() {
     let fx = Fixture::new();
     let thread = fx.thread("Root", Isolation::ProjectRoot);

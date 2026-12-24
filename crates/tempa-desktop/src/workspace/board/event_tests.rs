@@ -69,7 +69,7 @@ fn failed_event_links_to_exact_record_without_sending_queue_or_redirecting_to_ol
                 run_id: None,
                 run_ordinal: 0,
                 session_id: None,
-                kind: ItemKind::AssistantMessage,
+                kind: ItemKind::UserMessage,
                 text: "A later offline message.".repeat(12),
                 detail: None,
                 status: ItemStatus::Completed,

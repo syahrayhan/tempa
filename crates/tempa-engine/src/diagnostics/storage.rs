@@ -64,8 +64,12 @@ impl Slots {
         if file.metadata()?.len().saturating_add(row.len() as u64) > MAX_SLOT_BYTES {
             return Ok(false);
         }
-        file.write_all(&row)?;
-        Ok(true)
+        let written = file.write_all(&row);
+        // Closing isn't enough: a process forked meanwhile still holds the
+        // descriptor until it execs, and the next sample would be dropped.
+        #[cfg(unix)]
+        let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock);
+        written.map(|()| true)
     }
 
     pub(super) fn purge_expired(&self, today: u32) -> io::Result<()> {

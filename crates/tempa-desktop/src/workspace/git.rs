@@ -184,38 +184,77 @@ impl Workspace {
         .detach();
     }
 
-    /// Pushes the branch, then opens a pull request for it.
-    pub(super) fn create_pr(&mut self, cx: &mut Context<Self>) {
+    /// Whether the open chat can start a git step: nothing may be writing to
+    /// its folder, and one step runs at a time.
+    pub(super) fn git_step_blocked(&self, open: &OpenThread) -> bool {
+        self.preparing_open()
+            || self.publishing.contains(&open.thread.id)
+            || self.projects.iter().any(|entry| {
+                entry.project.id == open.project.id
+                    && entry.threads.iter().any(|thread| {
+                        thread.worktree_path == open.thread.worktree_path
+                            && matches!(
+                                thread.status,
+                                ThreadStatus::Running | ThreadStatus::NeedsApproval
+                            )
+                    })
+            })
+    }
+
+    /// Pushes `branch`, after a commit of what is there with `commit`, and
+    /// opens a pull request with `open_pr`. Both are named after the chat.
+    pub(super) fn publish(
+        &mut self,
+        branch: String,
+        commit: bool,
+        open_pr: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
+        if self.git_step_blocked(open) {
+            return;
+        }
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let title = open.thread.title.clone();
         let revision = self.revision;
-        self.notice = Some("Pushing and creating the pull request…".into());
+        self.publishing.insert(thread_id.clone());
+        self.notice = Some("Publishing the branch…".into());
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let id = thread_id.clone();
             let result = cx
                 .background_spawn(async move {
-                    engine.push_branch(&thread_id)?;
-                    engine.create_pr(&thread_id, &title, "", false)
+                    let named = |wanted: bool| wanted.then_some(title.as_str());
+                    engine.publish(&id, &branch, named(commit), named(open_pr))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.publishing.remove(&thread_id);
                 match result {
-                    Ok(url) => {
+                    Ok(Some(url)) => {
                         this.notice = Some(format!("Pull request created: {url}").into());
                         if this.settings.open_pr_in_browser {
                             cx.open_url(&url);
                         }
-                        if this.revision == revision {
-                            this.refresh_side_data(cx);
-                        }
                     }
-                    Err(error) => this.fail("Couldn't create the pull request", error),
+                    Ok(None) => this.notice = Some("Pushed.".into()),
+                    Err(error) => this.fail("Couldn't finish the git step", error),
+                }
+                // An earlier step may have worked even if a later one failed.
+                if this.revision == revision {
+                    this.refresh_side_data(cx);
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+/// Whether the branch has a pull request that can still take its commits.
+pub(super) fn has_open_pr(open: &OpenThread) -> bool {
+    open.current_pr
+        .as_ref()
+        .is_some_and(|pr| pr.state == "OPEN")
 }
