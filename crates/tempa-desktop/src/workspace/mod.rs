@@ -250,6 +250,8 @@ struct OpenThread {
     scripts: Option<tempa_engine::WorktreeScripts>,
     /// Whether `workdir` is inside a Git repository, once looked up.
     repository: Option<bool>,
+    /// Whether the project has other repositories linked, which Changes can show.
+    linked_repositories: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1341,6 +1343,7 @@ impl Workspace {
             running,
             scripts: None,
             repository: None,
+            linked_repositories: false,
         });
         self.restore_view_position();
         if !skip_project_model_probe {
@@ -1391,17 +1394,20 @@ impl Workspace {
         self.load_scripts(cx);
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
-        let thread_id = open.thread.id.clone();
+        let thread = open.thread.clone();
         let project_id = open.project.id.clone();
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository) = cx
+            let (changes, memories, repository, linked) = cx
                 .background_spawn(async move {
                     (
-                        engine.changes(&thread_id).unwrap_or_default(),
+                        engine.changes(&thread.id).unwrap_or_default(),
                         engine.memories(&project_id, &workdir).unwrap_or_default(),
                         tempa_git::Repo::discover(&workdir).is_ok(),
+                        engine
+                            .thread_repos(&thread)
+                            .is_ok_and(|repos| !repos.is_empty()),
                     )
                 })
                 .await;
@@ -1414,6 +1420,7 @@ impl Workspace {
                     // keeps the changes card in view only if the reader is at the end.
                     open.changes = changes.clone();
                     open.repository = Some(repository);
+                    open.linked_repositories = linked;
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

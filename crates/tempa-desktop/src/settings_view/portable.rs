@@ -8,6 +8,18 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use tempa_engine::DiffLayout;
 
+/// The shortcuts of the first version that could export a preset, with their keys then.
+const FIRST_KEYS: [(&str, &str); 9] = [
+    ("chat.new", "mod-n"),
+    ("app.commandPalette", "mod-k"),
+    ("app.settings", "mod-,"),
+    ("view.sidebar", "mod-\\"),
+    ("view.files", "mod-b"),
+    ("view.terminal", "mod-j"),
+    ("view.browser", "mod-shift-b"),
+    ("view.sideChat", "mod-;"),
+    ("view.appearance", "mod-shift-l"),
+];
 const PRESET_MAX_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -84,11 +96,22 @@ impl PortablePreset {
             return Err("The preset contains an unsupported font size or chat width.");
         }
         let keys = crate::keybindings::effective(&preset.keybindings, cx);
-        // It must name the shortcuts that give up their key for its choices.
-        let unnamed_loss = crate::keybindings::SHORTCUTS
+        // An export names the shortcuts that give up their key for its choices. Which
+        // ones do depends on the defaults of the version that wrote it.
+        let named = |defaults: &[(&str, &str)]| {
+            defaults.iter().all(|(id, key)| {
+                preset.keybindings.contains_key(*id)
+                    || !preset
+                        .keybindings
+                        .values()
+                        .any(|chord| chord.as_deref() == Some(key))
+            })
+        };
+        let current: Vec<_> = crate::keybindings::SHORTCUTS
             .iter()
-            .any(|item| keys[item.id].is_none() && !preset.keybindings.contains_key(item.id));
-        if unnamed_loss {
+            .map(|item| (item.id, item.default))
+            .collect();
+        if !named(&current) && !named(&FIRST_KEYS) {
             return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
         }
         for (id, chord) in &preset.keybindings {
@@ -413,6 +436,18 @@ mod tests {
                     PortablePreset::decode(&serde_json::to_string(&invalid_preset).unwrap(), app)
                         .is_err()
                 );
+            }
+            // Older versions had other defaults: `mod-d` was free, `mod-\\` the sidebar's.
+            for (key, gave_up) in [("mod-d", None), ("mod-\\", Some("view.sidebar"))] {
+                let mut older = preset.clone();
+                older
+                    .keybindings
+                    .insert("chat.new".into(), Some(key.into()));
+                older
+                    .keybindings
+                    .extend(gave_up.map(|id| (id.to_owned(), None)));
+                let older = serde_json::to_string(&older).unwrap();
+                assert!(PortablePreset::decode(&older, app).is_ok(), "{key}");
             }
             let mut future = preset.clone();
             future.version = 2;

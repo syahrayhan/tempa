@@ -105,6 +105,11 @@ pub(crate) fn editor_state<T: 'static>(
 }
 
 impl WorkingCopy {
+    /// Whether `text` is what this copy last read from or wrote to the file.
+    pub fn is(&self, text: &str) -> bool {
+        self.disk == text
+    }
+
     pub fn new(file: Document, disk: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = editor_state(&file.key.path, disk.clone(), window, cx);
         let clean = input.read(cx).text().to_string();

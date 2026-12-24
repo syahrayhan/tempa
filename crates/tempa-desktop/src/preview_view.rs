@@ -24,6 +24,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -53,6 +54,8 @@ pub enum PreviewEvent {
     Close,
     /// Insert `@path` into the composer (relative to the root when inside it).
     MentionFile(String),
+    /// Another file was picked in the view itself.
+    Picked(PathBuf),
 }
 
 /// How a file is previewed.
@@ -205,6 +208,8 @@ pub struct PreviewView {
     kind: PreviewKind,
     content: Content,
     file_size: Option<u64>,
+    /// When the file on show had last changed.
+    modified: Option<SystemTime>,
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
     mermaid_source: bool,
@@ -238,6 +243,7 @@ impl PreviewView {
             kind: PreviewKind::Code,
             content: Content::Loading,
             file_size: None,
+            modified: None,
             markdown_source: false,
             mermaid_source: false,
             zoom: None,
@@ -265,6 +271,7 @@ impl PreviewView {
             kind: loaded.kind,
             content: loaded.body,
             file_size: Some(loaded.size),
+            modified: None,
             markdown_source: true,
             mermaid_source: false,
             zoom: None,
@@ -365,9 +372,12 @@ impl PreviewView {
         self.revision += 1;
         let revision = self.revision;
         self._load_task = cx.spawn(async move |this, cx| {
-            let (size, content) = cx.background_spawn(async move { load(&path, kind) }).await;
+            let (modified, (size, content)) = cx
+                .background_spawn(async move { (modified(&path), load(&path, kind)) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
+                    this.modified = modified;
                     this.file_size = Some(size);
                     this.content = content;
                     cx.notify();
@@ -375,6 +385,26 @@ impl PreviewView {
             });
         });
         cx.notify();
+    }
+
+    /// Reads the file again if it changed on disk since it was read.
+    pub(crate) fn reload_if_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let revision = self.revision;
+        cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let now = cx.background_spawn(async move { modified(&file) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that is still running gets the new text by itself.
+                let read = !matches!(this.content, Content::Loading);
+                if this.revision == revision && read && this.modified != now {
+                    this.open_file(path, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -391,7 +421,10 @@ impl PreviewView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.open_file(path, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.open_file(path.clone(), cx);
+                cx.emit(PreviewEvent::Picked(path));
+            });
         })
         .detach();
     }
@@ -1182,6 +1215,12 @@ fn human_size(bytes: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// Reads `path` for `kind`; returns the file size and what to show.
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
 fn load(path: &Path, kind: PreviewKind) -> (u64, Content) {
     let size = match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => meta.len(),
@@ -1749,6 +1788,40 @@ mod tests {
 
     fn kind(name: &str) -> PreviewKind {
         detect_preview_kind(Path::new(name))
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_file_is_read_again(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.txt");
+        std::fs::write(&path, "one").unwrap();
+        let (root, file) = (folder.path().to_path_buf(), path.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        cx.run_until_parked();
+        std::fs::write(&path, "one two").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.file_size, Some(3));
+                view.reload_if_changed(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.file_size, Some(7));
+                let revision = view.revision;
+                view.reload_if_changed(cx);
+                assert_eq!(view.revision, revision);
+            })
+            .unwrap();
     }
 
     #[gpui_kit::test]
