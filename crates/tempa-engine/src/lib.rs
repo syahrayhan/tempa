@@ -81,7 +81,10 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
-pub use browser::{BROWSER_ZOOM_LEVELS, address_or_search, is_search_template, step_zoom};
+pub use browser::{
+    BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
+    ViewportPreset, address_or_search, fit_viewport, is_search_template, step_zoom,
+};
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use compare::{

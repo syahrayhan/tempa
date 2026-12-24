@@ -2,7 +2,153 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use serde::{Deserialize, Serialize};
+
 use crate::preview::normalize_address;
+
+/// Smallest and largest side of a sized viewport, and its largest area.
+pub const VIEWPORT_MIN_SIDE: u16 = 240;
+pub const VIEWPORT_MAX_SIDE: u16 = 3840;
+const VIEWPORT_MAX_AREA: u32 = 3840 * 2160;
+/// Where "Responsive" starts when no size has been chosen yet.
+pub const RESPONSIVE_VIEWPORT: (u16, u16) = (1280, 800);
+
+/// A device whose CSS viewport size can be picked, portrait or as built.
+pub struct ViewportPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub width: u16,
+    pub height: u16,
+}
+
+macro_rules! presets {
+    ($($id:literal $label:literal $width:literal $height:literal)*) => {
+        &[$(ViewportPreset { id: $id, label: $label, width: $width, height: $height }),*]
+    };
+}
+
+/// Chrome DevTools' default devices, in its order.
+pub const VIEWPORT_PRESETS: &[ViewportPreset] = presets! {
+    "iphone-se" "iPhone SE" 375 667
+    "iphone-xr" "iPhone XR" 414 896
+    "iphone-12-pro" "iPhone 12 Pro" 390 844
+    "iphone-14-pro-max" "iPhone 14 Pro Max" 430 932
+    "pixel-7" "Pixel 7" 412 915
+    "samsung-galaxy-s8-plus" "Samsung Galaxy S8+" 360 740
+    "samsung-galaxy-s20-ultra" "Samsung Galaxy S20 Ultra" 412 915
+    "ipad-mini" "iPad Mini" 768 1024
+    "ipad-air" "iPad Air" 820 1180
+    "ipad-pro" "iPad Pro" 1024 1366
+    "surface-pro-7" "Surface Pro 7" 912 1368
+    "surface-duo" "Surface Duo" 540 720
+    "galaxy-z-fold-5" "Galaxy Z Fold 5" 344 882
+    "asus-zenbook-fold" "Asus Zenbook Fold" 853 1280
+    "samsung-galaxy-a51-71" "Samsung Galaxy A51/71" 412 914
+    "nest-hub" "Nest Hub" 1024 600
+    "nest-hub-max" "Nest Hub Max" 1280 800
+};
+
+/// The size pages are laid out at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum BrowserViewport {
+    /// Whatever the pane measures.
+    #[default]
+    Fill,
+    /// A fixed size; `preset` names the device it came from and is empty for
+    /// a size typed by hand.
+    Sized {
+        width: u16,
+        height: u16,
+        #[serde(default)]
+        preset: String,
+    },
+}
+
+/// Whether a viewport of this size can be asked for.
+fn valid_viewport(width: u16, height: u16) -> bool {
+    let side = VIEWPORT_MIN_SIDE..=VIEWPORT_MAX_SIDE;
+    side.contains(&width)
+        && side.contains(&height)
+        && u32::from(width) * u32::from(height) <= VIEWPORT_MAX_AREA
+}
+
+impl BrowserViewport {
+    /// A size typed by hand, when it is in range.
+    pub fn freeform(width: u16, height: u16) -> Option<Self> {
+        valid_viewport(width, height).then(|| Self::Sized {
+            width,
+            height,
+            preset: String::new(),
+        })
+    }
+
+    pub fn preset(id: &str) -> Option<Self> {
+        let preset = VIEWPORT_PRESETS.iter().find(|preset| preset.id == id)?;
+        Some(Self::Sized {
+            width: preset.width,
+            height: preset.height,
+            preset: preset.id.to_owned(),
+        })
+    }
+
+    /// The fixed size, or `None` to fill the pane. A saved size out of range
+    /// fills the pane too.
+    pub fn size(&self) -> Option<(u16, u16)> {
+        match *self {
+            Self::Sized { width, height, .. } if valid_viewport(width, height) => {
+                Some((width, height))
+            }
+            _ => None,
+        }
+    }
+
+    /// The id of the device this size came from.
+    pub fn preset_id(&self) -> Option<&str> {
+        match self {
+            Self::Sized { preset, .. } if !preset.is_empty() => Some(preset),
+            _ => None,
+        }
+    }
+
+    /// The same viewport turned a quarter.
+    pub fn rotated(&self) -> Self {
+        match self.clone() {
+            Self::Sized {
+                width,
+                height,
+                preset,
+            } => Self::Sized {
+                width: height,
+                height: width,
+                preset,
+            },
+            Self::Fill => Self::Fill,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Fill => "Fill panel",
+            Self::Sized { preset, .. } => VIEWPORT_PRESETS
+                .iter()
+                .find(|known| known.id == preset)
+                .map_or("Responsive", |known| known.label),
+        }
+    }
+}
+
+/// Where a `device`-sized viewport goes in an `area` of the pane at `zoom`:
+/// the width and height of the native view, shrunk to fit, and the page zoom
+/// that still lays the page out at the device size.
+pub fn fit_viewport(area: (f32, f32), device: (u16, u16), zoom: f32) -> (f32, f32, f32) {
+    let (width, height) = (f32::from(device.0) * zoom, f32::from(device.1) * zoom);
+    let mut scale = 1f32;
+    if area.0 > 0. && area.1 > 0. {
+        scale = scale.min(area.0 / width).min(area.1 / height);
+    }
+    (width * scale, height * scale, zoom * scale)
+}
 
 /// Page zoom steps in percent.
 pub const BROWSER_ZOOM_LEVELS: [u16; 17] = [
@@ -196,6 +342,39 @@ pub fn address_or_search(input: &str, template: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewport_is_a_preset_a_size_in_range_or_the_pane() {
+        let phone = BrowserViewport::preset("iphone-12-pro").unwrap();
+        assert_eq!(phone.size(), Some((390, 844)));
+        assert_eq!(phone.label(), "iPhone 12 Pro");
+        assert_eq!(phone.rotated().size(), Some((844, 390)));
+        assert_eq!(phone.rotated().preset_id(), Some("iphone-12-pro"));
+        assert_eq!(
+            BrowserViewport::freeform(1280, 800).unwrap().label(),
+            "Responsive"
+        );
+        assert_eq!(BrowserViewport::freeform(239, 800), None);
+        assert_eq!(BrowserViewport::freeform(3840, 3840), None);
+        assert_eq!(BrowserViewport::preset("unknown"), None);
+        assert_eq!(BrowserViewport::Fill.size(), None);
+        let saved: BrowserViewport =
+            serde_json::from_str(r#"{"mode":"sized","width":1,"height":1}"#).unwrap();
+        assert_eq!(saved.size(), None);
+    }
+
+    #[test]
+    fn a_large_viewport_shrinks_and_keeps_its_css_size() {
+        assert_eq!(fit_viewport((800., 900.), (390, 844), 1.), (390., 844., 1.));
+        let (width, height, zoom) = fit_viewport((640., 900.), (1280, 800), 1.);
+        assert_eq!((width, height, zoom), (640., 400., 0.5));
+        assert_eq!((width / zoom, height / zoom), (1280., 800.));
+        // Zoom enlarges the view while the page keeps the device size.
+        assert_eq!(
+            fit_viewport((900., 2000.), (390, 844), 2.),
+            (780., 1688., 2.)
+        );
+    }
 
     #[test]
     fn addresses_open_and_everything_else_searches() {

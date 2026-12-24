@@ -490,6 +490,8 @@ pub struct SettingsView {
     /// "Custom search URL", saved as it is typed.
     browser_search_url: Entity<InputState>,
     _browser_search_url_changed: Subscription,
+    /// Width and height of a sized default browser viewport.
+    browser_size: crate::browser_view::size_fields::SizeFields,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp_name: Entity<InputState>,
@@ -750,6 +752,16 @@ impl SettingsView {
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
             _browser_search_url_changed: browser_search_url_changed,
+            browser_size: crate::browser_view::size_fields::SizeFields::new(
+                window,
+                cx,
+                |this: &mut Self, viewport, cx| {
+                    // Leaving the fields of a preset untouched keeps its name.
+                    if this.settings.browser_viewport.size() != viewport.size() {
+                        this.set(cx, |s| s.browser_viewport = viewport);
+                    }
+                },
+            ),
             permission_rules,
             mcp_name,
             mcp_command,
@@ -1132,6 +1144,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let banners = self.render_banners(cx);
+        if let Some(size) = self.settings.browser_viewport.size() {
+            self.browser_size.sync(size, window, cx);
+        }
         if self.sign_in_only {
             return v_flex()
                 .w_full()

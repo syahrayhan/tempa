@@ -494,6 +494,7 @@ pub struct AppSettings {
     /// The template for [`BrowserSearchEngine::Custom`], `%s` standing for
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
+    pub browser_viewport: crate::browser::BrowserViewport,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -590,6 +591,7 @@ impl Default for AppSettings {
             browser_appearance: BrowserAppearance::default(),
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
+            browser_viewport: Default::default(),
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,

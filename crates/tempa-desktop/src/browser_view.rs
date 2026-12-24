@@ -17,13 +17,17 @@ mod find;
 mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
+pub(crate) mod size_fields;
+mod viewport;
 #[cfg(target_os = "macos")]
 mod visual_review;
 #[cfg(target_os = "macos")]
 use element_context::ElementPick;
 
 use crate::motion::Button;
+use std::cell::Cell;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
@@ -41,7 +45,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, BrowserAppearance, address_or_search, local_endpoint};
+use tempa_engine::{
+    AppSettings, BrowserAppearance, BrowserViewport, address_or_search, local_endpoint,
+};
 #[cfg(target_os = "macos")]
 use {
     std::path::PathBuf,
@@ -202,9 +208,17 @@ pub struct BrowserView {
     /// Page zoom in percent, and the setting it started from.
     zoom: u16,
     default_zoom: u16,
-    /// The zoom last handed to the page.
+    /// The page zoom last handed to the page.
     #[cfg(target_os = "macos")]
-    applied_zoom: Option<u16>,
+    applied_zoom: Option<f64>,
+    /// The size pages are laid out at, and the setting it started from.
+    viewport: BrowserViewport,
+    default_viewport: BrowserViewport,
+    /// What the page has room for, measured while painting.
+    area: Rc<Cell<(f32, f32)>>,
+    size_fields: size_fields::SizeFields,
+    /// The device list is open.
+    picking_device: bool,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -267,6 +281,11 @@ impl BrowserView {
             default_zoom: 100,
             #[cfg(target_os = "macos")]
             applied_zoom: None,
+            viewport: BrowserViewport::Fill,
+            default_viewport: BrowserViewport::Fill,
+            area: Rc::default(),
+            size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
+            picking_device: false,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -317,6 +336,10 @@ impl BrowserView {
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
+        }
+        if self.default_viewport != settings.browser_viewport {
+            self.default_viewport = settings.browser_viewport.clone();
+            self.set_viewport(settings.browser_viewport.clone(), cx);
         }
         if self.search_url != settings.search_url_template() {
             self.search_url = settings.search_url_template().to_owned();
@@ -547,9 +570,10 @@ impl BrowserView {
             }
             self.requested = self.url.clone();
         }
-        if self.applied_zoom != Some(self.zoom) {
-            self.applied_zoom = Some(self.zoom);
-            if let Err(error) = page.read(cx).set_zoom(f64::from(self.zoom) / 100.) {
+        let zoom = self.page_zoom();
+        if self.applied_zoom != Some(zoom) {
+            self.applied_zoom = Some(zoom);
+            if let Err(error) = page.read(cx).set_zoom(zoom) {
                 log::debug!("browser pane zoom: {error}");
             }
         }
@@ -627,7 +651,21 @@ impl BrowserView {
                 )
             })
             .when(embedded, |this| {
+                let shown = self.viewport.size().is_some();
                 this.child(
+                    Button::new("browser-device-toggle")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Smartphone)
+                        .toggled(shown)
+                        .accessibility_label(if shown {
+                            "Hide device toolbar"
+                        } else {
+                            "Show device toolbar"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_device_toolbar(cx))),
+                )
+                .child(
                     Button::new("browser-find")
                         .ghost()
                         .xsmall()
@@ -855,8 +893,9 @@ impl Render for BrowserView {
         } else {
             self.render_element_picker(cx)
         };
+        let device_toolbar = self.render_device_toolbar(window, cx);
         let body = match page {
-            Some(page) => div().size_full().child(page).into_any_element(),
+            Some(page) => self.frame_page(page, cx),
             None => self.render_placeholder(cx),
         };
         #[cfg(target_os = "macos")]
@@ -867,7 +906,11 @@ impl Render for BrowserView {
             .bg(cx.theme().background)
             .track_focus(&self.focus_handle)
             .key_context(keys::KEY_CONTEXT);
-        let pane = self.pane_actions(pane, cx).child(toolbar).children(errors);
+        let pane = self
+            .pane_actions(pane, cx)
+            .child(toolbar)
+            .children(errors)
+            .children(device_toolbar);
         #[cfg(target_os = "macos")]
         let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]
