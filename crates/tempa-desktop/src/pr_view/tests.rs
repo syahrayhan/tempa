@@ -3,8 +3,13 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
-use tempa_git::{CheckStatus, DetailCheck, DraftComment, PrDiff, PrNote, PrThread, RepoId};
+use gpui_kit::{
+    TestAppContext, WindowHandle, base::Root, size,
+    test::{TestEventExt as _, TestWindowExt as _},
+};
+use tempa_git::{
+    CheckStatus, DetailCheck, DraftComment, PrDiff, PrNote, PrThread, RepoId, Verdict,
+};
 
 use super::*;
 
@@ -992,4 +997,76 @@ fn a_late_diff_never_shows_on_another_pull_request(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert!(matches!(view.code.load, Load::Loading));
     });
+}
+
+/// The box of the composer, which is opened for it, with `text` typed in it.
+fn composer_input(
+    view: &Entity<PrView>,
+    review: bool,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TextareaState> {
+    view.update(cx, |view, cx| {
+        view.reading.composer_open = true;
+        view.reading.review_mode = review;
+        cx.notify();
+    });
+    window.render_frame(cx);
+    let field = if review {
+        drafts::Field::Summary
+    } else {
+        drafts::Field::Comment
+    };
+    let input = shared_of(view, cx).read(cx).existing(&field).unwrap();
+    input.update(cx, |state, cx| {
+        state.set_value(text.to_string(), window, cx)
+    });
+    input
+}
+
+/// Presses Cmd/Ctrl+Enter in `input`, held down or not, and lets everything that follows from
+/// it happen. The box takes the focus in the same step: the popover takes it back otherwise.
+fn submit_key(
+    window: WindowHandle<Root>,
+    cx: &mut TestAppContext,
+    input: &Entity<TextareaState>,
+    is_held: bool,
+) {
+    update(window, cx, |window, app| {
+        input.update(app, |state, cx| state.focus(window, cx));
+        window.render_frame(app);
+        window.key_down("secondary-enter", is_held, app);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_held_submit_key_neither_approves_nor_posts(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let mut input = None;
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, _| shared.verdict = Verdict::Approve);
+        input = Some(composer_input(&view, true, "", window, app));
+    });
+    let summary = input.take().unwrap();
+    submit_key(window, cx, &summary, false);
+    view.read_with(cx, |view, _| assert!(view.confirm.any()));
+    submit_key(window, cx, &summary, true);
+    view.read_with(cx, |view, _| {
+        // Still waiting for the second press, and nothing was asked of the host.
+        assert!(view.confirm.any());
+        assert!(view.status.is_none());
+    });
+    // A comment is not sent by a repeat either.
+    update(window, cx, |window, app| {
+        input = Some(composer_input(&view, false, "Looks good", window, app));
+    });
+    let comment = input.take().unwrap();
+    submit_key(window, cx, &comment, true);
+    view.read_with(cx, |view, _| assert!(view.status.is_none()));
+    submit_key(window, cx, &comment, false);
+    // There is no worktree to run it in, which the failure says.
+    view.read_with(cx, |view, _| assert!(view.status.is_some()));
 }

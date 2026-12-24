@@ -438,7 +438,7 @@ impl PrView {
             cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter {
                     secondary: true, ..
-                } => this.submit_line_box(number, cx),
+                } if !super::drafts::key_held(cx) => this.submit_line_box(number, cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             });

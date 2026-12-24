@@ -761,7 +761,7 @@ impl PrView {
         let shared = drafts::shared(&key, &self.engine, cx);
         let changed = cx.observe(&shared, |_, _, cx| cx.notify());
         let submit = cx.subscribe(&shared, move |this, shared, event: &drafts::Submit, cx| {
-            if shared.read(cx).owner != Some(cx.entity_id()) {
+            if drafts::key_held(cx) || shared.read(cx).owner != Some(cx.entity_id()) {
                 return;
             }
             match &event.0 {
@@ -1308,6 +1308,7 @@ impl Render for PrView {
         };
         v_flex()
             .id("pr-view")
+            .capture_key_down(|event, _, cx| drafts::set_key_held(event.is_held, cx))
             .size_full()
             .min_w_0()
             .min_h_0()

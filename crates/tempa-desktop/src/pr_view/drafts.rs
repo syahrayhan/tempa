@@ -60,6 +60,22 @@ struct Registry(HashMap<String, Entity<Shared>>);
 
 impl Global for Registry {}
 
+/// Whether the key being handled is an auto-repeat of one that is held down.
+#[derive(Default)]
+struct KeyHeld(bool);
+
+impl Global for KeyHeld {}
+
+/// Told by the column before the box it was pressed in reports it.
+pub(super) fn set_key_held(held: bool, cx: &mut App) {
+    cx.set_global(KeyHeld(held));
+}
+
+/// A held Cmd/Ctrl+Enter must not count as a second press, or send anything twice.
+pub(super) fn key_held(cx: &App) -> bool {
+    cx.try_global::<KeyHeld>().is_some_and(|held| held.0)
+}
+
 /// The shared state under `key`, read from the store the first time.
 pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared> {
     if let Some(found) = cx.default_global::<Registry>().0.get(key) {
