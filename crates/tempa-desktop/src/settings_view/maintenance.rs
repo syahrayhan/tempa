@@ -46,7 +46,7 @@ impl SettingsView {
                 &look,
                 "continue-interrupted-turns",
                 "Continue threads after restarts",
-                "At launch, carry on turns that stopped because Tempa closed.",
+                "At launch, carry on turns that stopped because Tempa closed. After three restarts in a row without finishing, or with a permission question open, a thread waits for you.",
                 s.continue_interrupted_turns,
                 |s, v| s.continue_interrupted_turns = v,
                 cx,

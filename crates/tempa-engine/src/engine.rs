@@ -171,6 +171,7 @@ impl Engine {
                 ) {
                     continue;
                 }
+                let awaiting_approval = thread.status == ThreadStatus::NeedsApproval;
                 let now = now_ms();
                 let mut latest: Option<crate::InterruptedTurn> = None;
                 for run in store.list_runs(&thread.id)? {
@@ -201,6 +202,8 @@ impl Engine {
                                 model,
                                 // When the run began, to pick the latest; set below.
                                 interrupted_at: run.started_at,
+                                recoveries: 0,
+                                awaiting_approval,
                             });
                         }
                         // Items the dead run left streaming can never complete.
@@ -233,6 +236,7 @@ impl Engine {
                 }
                 if let Some(mut turn) = latest {
                     turn.interrupted_at = now;
+                    turn.recoveries = self.count_recovery(&thread.id)?;
                     self.remember_interrupted_turn(&turn)?;
                 }
                 thread.status = ThreadStatus::Idle;

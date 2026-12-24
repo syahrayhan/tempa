@@ -789,6 +789,9 @@ impl TurnRecorder {
         {
             log::warn!("could not finish run {}: {error}", self.run.id);
         }
+        if status != RunStatus::Interrupted {
+            self.engine.forget_recoveries(&self.run.thread_id);
+        }
         self.run.status = status;
         self.pending_permission = None;
         self.finished = true;
