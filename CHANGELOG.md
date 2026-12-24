@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
+- "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
 - Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
 - Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
@@ -68,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
+- Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
+- Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.
 - Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
@@ -86,6 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
+- Agents can no longer write files through Tempa without asking.
+- Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
+- Permission rules now see commands that agents report late.
 - Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
 - Publishing pushes to the new repository also when the branch follows another remote or a tag has the branch's name.
 - Moving a chat and "Turn into project" no longer freeze the window, and closing the window stops running clones.
