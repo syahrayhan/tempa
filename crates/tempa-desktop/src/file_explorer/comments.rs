@@ -186,10 +186,10 @@ impl FileExplorerView {
                 )
             })
             .collect();
-        let open = self.box_in_view(cx)
-            && self
-                .open_box(cx)
-                .is_some_and(|anchor| line.is_none_or(|line| anchor.last_line == line));
+        // The cheap check first: this runs once per previewed line.
+        let open = self.open_box(cx).is_some_and(|anchor| {
+            anchor.path == rel && line.is_none_or(|line| anchor.last_line == line)
+        }) && self.box_in_view(cx);
         if open {
             boxes.push(self.new_box(cx));
         }

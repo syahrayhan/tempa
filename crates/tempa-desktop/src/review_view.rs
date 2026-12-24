@@ -3260,4 +3260,23 @@ index 444..0000000
             assert!(review.diff.read(cx).is_file_collapsed("b.txt"));
         });
     }
+
+    #[gpui_kit::test]
+    fn quitting_keeps_a_conflicted_edit_in_a_recovery_file(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let (repo, _, view) = editing_review(cx);
+        cx.update(|cx| crate::working_copy::init_recovery(data.path().into(), cx));
+        std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
+        view.update(cx, |review, cx| review.save_edit(cx));
+        cx.run_until_parked();
+        cx.quit();
+        let kept: Vec<_> = std::fs::read_dir(data.path()).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        let text = std::fs::read_to_string(kept[0].path()).unwrap();
+        assert!(text.ends_with("\ntyped changed\n"), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+            "theirs\n"
+        );
+    }
 }
