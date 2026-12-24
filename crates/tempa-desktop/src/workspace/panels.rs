@@ -3,26 +3,34 @@
 use super::*;
 
 impl Workspace {
-    /// Opens the changes, read again.
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((review, _)) = &self.review {
-            review.update(cx, |view, cx| view.refresh(cx));
-        }
         self.open_surface(Surface::Diff, window, cx);
     }
 
+    /// The changes, read again.
     pub(super) fn ensure_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review.is_some() {
-            return;
+        if let Some((review, _)) = &self.review {
+            return review.update(cx, |view, cx| view.refresh(cx));
         }
         let Some(open) = &self.open else { return };
-        let review = cx.new(|cx| ReviewView::new(open.workdir.clone(), window, cx));
-        let mode = diff_mode_for(self.settings.default_diff_layout);
+        let workdir = open.workdir.clone();
+        self.reviews
+            .retain(|(_, view)| view.read(cx).holds_state(cx));
+        let review = match self.reviews.iter().find(|(dir, _)| *dir == workdir) {
+            Some((_, view)) => {
+                view.update(cx, |review, cx| review.refresh(cx));
+                view.clone()
+            }
+            None => {
+                let view = cx.new(|cx| ReviewView::new(workdir.clone(), window, cx));
+                let mode = diff_mode_for(self.settings.default_diff_layout);
+                view.update(cx, |review, cx| review.set_diff_mode(mode, cx));
+                self.reviews.push((workdir, view.clone()));
+                view
+            }
+        };
         let repositories = self.review_repositories();
-        review.update(cx, |review, cx| {
-            review.set_diff_mode(mode, cx);
-            review.set_repositories(repositories, cx);
-        });
+        review.update(cx, |review, cx| review.set_repositories(repositories, cx));
         let subscription = cx.subscribe_in(
             &review,
             window,
@@ -76,21 +84,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The pull requests, read again.
     pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pr_view.is_some() {
-            return;
+        if let Some((view, _)) = &self.pr_view {
+            return view.update(cx, |view, cx| view.refresh(cx));
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
         let auto_fix = self.auto_fix_state();
         let auto_send = self.auto_send_state();
         let ship = self.ship_status();
-        let view = cx.new(|cx| {
-            let mut view = PrView::new(workdir, window, cx);
+        self.pull_requests
+            .retain(|(_, view)| view.read(cx).holds_state(cx));
+        let view = match self.pull_requests.iter().find(|(dir, _)| *dir == workdir) {
+            Some((_, view)) => {
+                view.update(cx, |view, cx| view.refresh(cx));
+                view.clone()
+            }
+            None => {
+                let view = cx.new(|cx| PrView::new(workdir.clone(), window, cx));
+                self.pull_requests.push((workdir, view.clone()));
+                view
+            }
+        };
+        view.update(cx, |view, cx| {
             view.set_auto_fix(auto_fix, cx);
             view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
-            view
         });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
@@ -144,7 +164,8 @@ impl Workspace {
         self.device_view = Some((view, subscription));
     }
 
-    /// Opens the rich file preview, on `file` when given.
+    /// Opens the rich file preview, on `file` when given. Without a file to
+    /// show, opens the files to pick one from.
     pub(super) fn open_preview(
         &mut self,
         file: Option<PathBuf>,
@@ -154,15 +175,20 @@ impl Workspace {
         if self.open.is_none() {
             return;
         }
-        if file.is_some() || self.preview_view.is_none() {
-            self.show_file(file, window, cx);
+        let Some(tabs) = self.tabs_mut() else { return };
+        if file.is_some() {
+            tabs.file = file;
+            self.preview_view = None;
+        } else if tabs.file.is_none() {
+            return self.open_surface(Surface::Files, window, cx);
         }
         self.open_surface(Surface::Preview, window, cx);
     }
 
     pub(super) fn ensure_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview_view.is_none() {
-            self.show_file(None, window, cx);
+            let file = self.tabs_mut().and_then(|tabs| tabs.file.clone());
+            self.show_file(file, window, cx);
         }
     }
 
@@ -334,7 +360,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_open {
+        if self.terminal_open && !self.chat_covered(window) {
             self.terminal_open = false;
             self.focus_content(window, cx);
         } else {
@@ -351,6 +377,7 @@ impl Workspace {
         self.terminal_open = self.surface() != Some(Surface::Terminal);
         if self.terminal_open {
             self.close_surface(Surface::Terminal, window, cx);
+            self.uncover_chat(window, cx);
         }
         self.ensure_terminal(window, cx);
         self.focus_terminal(window, cx);
@@ -889,7 +916,9 @@ impl Workspace {
     }
 
     pub(super) fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_some() && self.panel == Panel::Chat {
+        if self.chat_covered(window) {
+            self.areas.dock.focus(window, cx);
+        } else if self.open.is_some() && self.panel == Panel::Chat {
             self.composer
                 .update(cx, |state, cx| state.focus(window, cx));
         } else {

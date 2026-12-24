@@ -217,8 +217,15 @@ impl Workspace {
         })
     }
 
-    /// Points the pane at the open worktree's page: the one the user chose
-    /// there, else its own app.
+    /// The open worktree's page: the one the user chose there, else its own app.
+    pub(super) fn browser_target(&self, cx: &App) -> Option<String> {
+        self.browser_urls
+            .get(&self.terminal_dir())
+            .cloned()
+            .or_else(|| self.browser_auto_url(cx))
+    }
+
+    /// Points the pane at the open worktree's page.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
         if self.surface() != Some(Surface::Browser) {
             return;
@@ -231,24 +238,20 @@ impl Workspace {
             let scope = self.local_preview_scope(cx);
             view.update(cx, |view, cx| view.set_preview_scope(scope, cx));
         }
-        let dir = self.terminal_dir();
-        let target = self
-            .browser_urls
-            .get(&dir)
-            .cloned()
-            .or_else(|| self.browser_auto_url(cx));
-        let Some(target) = target else { return };
+        let Some(target) = self.browser_target(cx) else {
+            return;
+        };
         if view.read(cx).url() != Some(target.as_str()) {
             view.update(cx, |view, cx| view.navigate(target, cx));
         }
     }
 
     /// The native page draws above everything in its bounds, so it is hidden
-    /// while the pane is closed or the command palette or a menu of the panel is up.
+    /// while the pane is closed or the command palette, a dialog or a menu of the panel is up.
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
         let shown = self.surface() == Some(Surface::Browser)
             && self.palette.is_none()
-            && !self.right.menu_is_open();
+            && !self.right.covers_browser();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);

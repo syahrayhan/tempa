@@ -270,6 +270,18 @@ impl PrView {
         self.load(cx);
     }
 
+    /// Whether dropping this view would lose something the user typed or a step it runs.
+    pub(crate) fn holds_state(&self, cx: &App) -> bool {
+        self.creating
+            || self.commenting
+            || self.merging.is_some()
+            || self.checking_out.is_some()
+            || !self.comment_input.read(cx).value().is_empty()
+            || (self.form_open
+                && !(self.title_input.read(cx).value().is_empty()
+                    && self.body_input.read(cx).value().is_empty()))
+    }
+
     /// Reads the PR list, the current branch's PR and its checks again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(cx);

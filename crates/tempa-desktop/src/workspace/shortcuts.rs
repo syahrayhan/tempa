@@ -39,8 +39,9 @@ gpui_kit::actions!(
 pub(super) struct KeyState {
     /// The main modifier is held, so sidebar rows show their jump numbers.
     pub(super) jump_hints: bool,
-    /// Closed panel tabs, newest last, with the chat they were open beside.
-    pub(super) closed: Vec<(ThreadId, Surface)>,
+    /// Closed panel tabs, newest last, with the chat they were open beside
+    /// and the file of a file's tab.
+    pub(super) closed: Vec<(ThreadId, Surface, Option<PathBuf>)>,
 }
 
 /// The next or previous item of `len`, wrapping around; `None` when empty.
@@ -162,6 +163,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.set_jump_hints(Modifiers::default(), window, cx)
             }),
+            cx.on_focus_lost(window, Self::restore_focus),
         ]);
         self.match_system_appearance(window, cx);
     }
@@ -255,6 +257,8 @@ impl Workspace {
             && self.palette.is_none()
             && !self.model_menu_open
             && self.thread_find.is_none()
+            // There Escape puts the panel away first.
+            && !self.right_panel_floats(window)
         {
             self.stop(cx);
         } else {
@@ -364,13 +368,18 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         let thread = open.thread.id.clone();
-        while let Some(ix) = self.keys.closed.iter().rposition(|(id, _)| *id == thread) {
-            let (_, tab) = self.keys.closed.remove(ix);
+        while let Some(ix) = self.keys.closed.iter().rposition(|(id, ..)| *id == thread) {
+            let (_, tab, file) = self.keys.closed.remove(ix);
             // Already on screen again; try the one closed before it.
-            if self.surface() != Some(tab) {
-                self.open_surface(tab, window, cx);
-                break;
+            if self.surface() == Some(tab) {
+                continue;
             }
+            if tab == Surface::Preview {
+                self.open_preview(file, window, cx);
+            } else if self.offer_surface(tab, cx) {
+                self.open_surface(tab, window, cx);
+            }
+            break;
         }
     }
 }

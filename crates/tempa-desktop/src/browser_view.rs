@@ -319,13 +319,6 @@ impl BrowserView {
     }
 
     /// The page shown or waited for.
-    /// The site on show, to name the pane by.
-    pub(crate) fn title(&self) -> Option<SharedString> {
-        let rest = self.url.as_deref()?.split_once("://")?.1;
-        let host = rest.split(['/', '?', '#']).next()?;
-        (!host.is_empty()).then(|| host.to_owned().into())
-    }
-
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
     }
@@ -995,6 +988,12 @@ async fn listen(
             break;
         }
     }
+}
+
+/// The site of `url`, to name the pane by.
+pub(crate) fn host(url: &str) -> Option<SharedString> {
+    let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_owned().into())
 }
 
 /// The text of an error the page reported over IPC, if the message is one.

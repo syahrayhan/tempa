@@ -4,7 +4,7 @@
 use super::*;
 use crate::motion::FadeIn as _;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{kbd::Kbd, menu::PopupMenu, tooltip::Tooltip};
+use gpui_kit::component::{WindowExt as _, kbd::Kbd, menu::PopupMenu, tooltip::Tooltip};
 use gpui_kit::{
     ClickEvent, DismissEvent, Div, FocusHandle, KeyDownEvent, MouseDownEvent, anchored, deferred,
 };
@@ -97,6 +97,8 @@ pub(super) struct Tabs {
     all: Vec<Surface>,
     active: Option<Surface>,
     maximized: bool,
+    /// The file of the [`Surface::Preview`] tab.
+    pub(super) file: Option<PathBuf>,
 }
 
 impl Tabs {
@@ -145,7 +147,11 @@ impl Tabs {
 /// A menu of the panel, drawn by the workspace because the browser's native
 /// page would cover one the kit opens itself.
 struct OpenMenu {
+    /// The chat it was opened for; it goes when another one comes on screen.
+    thread: ThreadId,
     menu: Entity<PopupMenu>,
+    /// Typing a surface's letter opens it.
+    letters: bool,
     at: gpui_kit::Point<Pixels>,
     _dismissed: Subscription,
 }
@@ -158,6 +164,10 @@ pub(super) struct RightPanel {
     /// The list of surfaces shown while the panel has no tab.
     launcher: FocusHandle,
     highlighted: Option<usize>,
+    /// Of each surface's tab, by [`Surface`].
+    tab_focus: [FocusHandle; Surface::SideChat as usize + 1],
+    /// A dialog is open, as of the last frame.
+    dialog: bool,
 }
 
 impl RightPanel {
@@ -168,11 +178,14 @@ impl RightPanel {
             strip: ScrollHandle::new(),
             launcher: cx.focus_handle(),
             highlighted: None,
+            tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            dialog: false,
         }
     }
 
-    pub(super) fn menu_is_open(&self) -> bool {
-        self.menu.is_some()
+    /// Whether something of ours is drawn where the browser's page may be.
+    pub(super) fn covers_browser(&self) -> bool {
+        self.menu.is_some() || self.dialog
     }
 }
 
@@ -208,7 +221,7 @@ impl Workspace {
             .filter(|tabs| tabs.open)
     }
 
-    fn tabs_mut(&mut self) -> Option<&mut Tabs> {
+    pub(super) fn tabs_mut(&mut self) -> Option<&mut Tabs> {
         let id = &self.open.as_ref()?.thread.id;
         Some(self.right.tabs.entry(id.clone()).or_default())
     }
@@ -239,7 +252,7 @@ impl Workspace {
                 .any(|thread| thread.parent_thread_id.as_ref() == Some(&open.thread.id))
         };
         match surface {
-            Surface::Diff | Surface::PullRequest if !open.workdir.join(".git").exists() => {
+            Surface::Diff | Surface::PullRequest if open.repository == Some(false) => {
                 Some("Available for Git repositories.")
             }
             Surface::Subagents if open.thread.parent_thread_id.is_none() && !children() => {
@@ -269,6 +282,9 @@ impl Workspace {
             // The tab button can take focus before this activation runs. Do
             // not depend on the old input still being the focused element.
             self.focus_content(window, cx);
+        }
+        if self.chat_covered(window) {
+            self.areas.dock.focus(window, cx);
         }
         self.ensure_surface(window, cx);
         match surface {
@@ -312,8 +328,30 @@ impl Workspace {
     ) {
         if self.surface() == Some(surface) {
             self.close_right_panel(window, cx);
-        } else {
+        } else if self.offer_surface(surface, cx) {
             self.open_surface(surface, window, cx);
+        }
+    }
+
+    /// Whether `surface` can be opened; says why when it can't.
+    pub(super) fn offer_surface(&mut self, surface: Surface, cx: &mut Context<Self>) -> bool {
+        let Some(reason) = self.surface_unavailable(surface) else {
+            return true;
+        };
+        self.notice = Some(format!("Can't open {}. {reason}", surface.label()).into());
+        cx.notify();
+        false
+    }
+
+    /// The shortcut of `surface`, which leaves other pages alone.
+    pub(super) fn surface_key(
+        &mut self,
+        surface: Surface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel == Panel::Chat && !self.behind_palette(cx) {
+            self.toggle_surface(surface, window, cx);
         }
     }
 
@@ -352,7 +390,9 @@ impl Workspace {
         }
         tabs.retain(keep);
         let now = tabs.active;
-        // Unlike the files, which may hold unsaved edits, these start afresh.
+        let file = tabs.file.clone();
+        // These start afresh, except that `reviews` and `pull_requests` keep
+        // the views holding text the user typed.
         for tab in &closed {
             match tab {
                 Surface::Diff => self.review = None,
@@ -362,9 +402,10 @@ impl Workspace {
                 _ => {}
             }
         }
-        self.keys
-            .closed
-            .extend(closed.into_iter().map(|tab| (thread.clone(), tab)));
+        self.keys.closed.extend(closed.into_iter().map(|tab| {
+            let file = file.clone().filter(|_| tab == Surface::Preview);
+            (thread.clone(), tab, file)
+        }));
         self.ensure_surface(window, cx);
         if was != now {
             self.focus_content(window, cx);
@@ -395,6 +436,9 @@ impl Workspace {
         tabs.open = true;
         let empty = tabs.active.is_none();
         self.right.highlighted = None;
+        if self.chat_covered(window) {
+            self.areas.dock.focus(window, cx);
+        }
         self.ensure_surface(window, cx);
         if empty {
             self.right.launcher.focus(window, cx);
@@ -402,19 +446,22 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_panel_size(&mut self, cx: &mut Context<Self>) {
-        if self.right_panel_shown()
-            && let Some(tabs) = self.tabs_mut()
-        {
-            tabs.maximized = !tabs.maximized;
-            cx.notify();
+    pub(super) fn toggle_panel_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.right_panel_shown() {
+            return;
         }
+        let Some(tabs) = self.tabs_mut() else { return };
+        tabs.maximized = !tabs.maximized;
+        if self.chat_covered(window) && !self.areas.dock.contains_focused(window, cx) {
+            self.areas.dock.focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// Makes room for the message box when the panel covers it.
     pub(super) fn uncover_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.right_panel_maximized() {
-            self.toggle_panel_size(cx);
+            self.toggle_panel_size(window, cx);
         }
         if self.right_panel_floats(window) {
             self.close_right_panel(window, cx);
@@ -423,6 +470,9 @@ impl Workspace {
 
     /// Closes the tab on show; without one, closes the window.
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.behind_palette(cx) {
+            return;
+        }
         match self.surface() {
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
@@ -437,15 +487,40 @@ impl Workspace {
 
     /// Whether the panel lies over the chat, for want of room beside it.
     pub(super) fn right_panel_floats(&self, window: &Window) -> bool {
-        window.viewport_size().width < px(INLINE_MIN_W) && !self.right_panel_maximized()
+        window.viewport_size().width < px(INLINE_MIN_W)
+            && self.right_panel_shown()
+            && !self.right_panel_maximized()
+    }
+
+    /// Whether the panel hides the chat, so nothing there may have the focus.
+    pub(super) fn chat_covered(&self, window: &Window) -> bool {
+        self.right_panel_maximized() || self.right_panel_floats(window)
+    }
+
+    /// Before each frame: drops a menu whose chat or panel left the screen,
+    /// and notes whether a dialog covers the browser's native page.
+    pub(super) fn settle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .open
+            .as_ref()
+            .filter(|_| self.right_panel_shown())
+            .map(|open| &open.thread.id);
+        let stale = self
+            .right
+            .menu
+            .as_ref()
+            .is_some_and(|menu| Some(&menu.thread) != shown);
+        if stale {
+            self.right.menu = None;
+        }
+        self.right.dialog = window.has_active_dialog(cx);
     }
 
     fn surface_title(&self, surface: Surface, cx: &App) -> SharedString {
         let named = match surface {
             Surface::Browser => self
-                .browser
-                .as_ref()
-                .and_then(|(view, _)| view.read(cx).title()),
+                .browser_target(cx)
+                .and_then(|url| crate::browser_view::host(&url)),
             Surface::Preview => self
                 .preview_view
                 .as_ref()
@@ -461,8 +536,10 @@ impl Workspace {
     }
 
     /// The panel with its tabs, or `None` while it is closed.
+    /// `notice` is for a panel that covers the chat, where it is shown otherwise.
     pub(super) fn render_right_panel(
         &self,
+        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -528,7 +605,7 @@ impl Workspace {
                 .selected(maximized)
                 .accessibility_label(size_label)
                 .tooltip_with_action(size_label, &TogglePanelSize, Some(KEY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel_size(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_panel_size(window, cx))),
             )
             .children(self.panel_toggles(cx));
         Some(
@@ -547,6 +624,7 @@ impl Workspace {
                     header,
                     window,
                 ))
+                .children(notice)
                 .child(
                     div()
                         .flex_1()
@@ -590,6 +668,8 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("panel-tabs")
+                    .role(gpui_kit::Role::TabList)
+                    .aria_label("Panel tabs")
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
@@ -632,7 +712,7 @@ impl Workspace {
         let title = self.surface_title(tab, cx);
         let active = tabs.active == Some(tab);
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));
-        let line = theme.primary;
+        let (line, ring) = (theme.primary, theme.ring);
         let (accent, foreground) = (theme.accent, theme.foreground);
         let dragged = DraggedTab {
             surface: tab,
@@ -645,12 +725,19 @@ impl Workspace {
             .role(gpui_kit::Role::Tab)
             .aria_label(title.clone())
             .aria_selected(active)
+            .track_focus(&self.right.tab_focus[tab as usize])
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.tab_key(tab, event, window, cx)
+            }))
             .relative()
             .flex_none()
             .h(px(24.))
             .max_w(px(144.))
-            .pl(px(6.))
-            .pr_2()
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+            .pl(px(5.))
+            .pr(px(7.))
             .gap_1()
             .items_center()
             .rounded(px(6.))
@@ -709,7 +796,12 @@ impl Workspace {
                     .when(tab == Surface::Preview, |this| this.italic())
                     .child(title),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.open_surface(tab, window, cx)))
+            // Else the title bar behind takes a drag or a double click as its own.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_surface(tab, window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| this.close_surface(tab, window, cx)),
@@ -730,6 +822,48 @@ impl Workspace {
             }))
     }
 
+    /// The keys of a focused tab: the arrows, Home and End move between the
+    /// tabs, Delete closes, and Shift+F10 opens the menu.
+    fn tab_key(
+        &mut self,
+        tab: Surface,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(all) = self.shown_tabs().map(|tabs| tabs.all.clone()) else {
+            return;
+        };
+        let Some(ix) = all.iter().position(|other| *other == tab) else {
+            return;
+        };
+        let (key, len) = (&event.keystroke, all.len());
+        let to = match key.key.as_str() {
+            "f10" if key.modifiers.shift => {
+                let strip = &self.right.strip;
+                let at = strip.bounds_for_item(ix).unwrap_or_default().bottom_left();
+                self.open_tab_menu(tab, at + strip.offset(), window, cx);
+                return cx.stop_propagation();
+            }
+            _ if key.modifiers.modified() => return,
+            "left" => (ix + len - 1) % len,
+            "right" => (ix + 1) % len,
+            "home" => 0,
+            "end" => len - 1,
+            "delete" | "backspace" => {
+                self.close_surface(tab, window, cx);
+                if let Some(next) = self.surface() {
+                    self.right.tab_focus[next as usize].focus(window, cx);
+                }
+                return cx.stop_propagation();
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.open_surface(all[to], window, cx);
+        self.right.tab_focus[all[to] as usize].focus(window, cx);
+    }
+
     /// The surfaces to open, while the panel has no tab.
     fn render_launcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -743,7 +877,7 @@ impl Workspace {
             .id("surface-launcher")
             .test_support()
             .track_focus(&self.right.launcher)
-            .role(gpui_kit::Role::Group)
+            .role(gpui_kit::Role::ListBox)
             .aria_label("Open a surface")
             .on_key_down(cx.listener(Self::launcher_key))
             .size_full()
@@ -772,8 +906,12 @@ impl Workspace {
                         let row = h_flex()
                             .id(SharedString::from(format!("surface-{}", surface.id())))
                             .test_support()
-                            .role(gpui_kit::Role::Button)
+                            .role(gpui_kit::Role::ListBoxOption)
                             .aria_label(surface.label())
+                            .aria_selected(highlighted == Some(surface))
+                            .when(highlighted == Some(surface), |row| {
+                                row.aria_active_descendant()
+                            })
                             .h(px(32.))
                             .px_2p5()
                             .gap_2p5()
@@ -786,6 +924,7 @@ impl Workspace {
                         match reason {
                             Some(reason) => row
                                 .opacity(0.5)
+                                .aria_description(reason)
                                 .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx)),
                             None => row
                                 .cursor_pointer()
@@ -849,31 +988,38 @@ impl Workspace {
     /// Shows `build`'s menu at `at` until it is dismissed.
     fn open_panel_menu(
         &mut self,
+        letters: bool,
         at: gpui_kit::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
         build: impl FnOnce(PopupMenu) -> PopupMenu + 'static,
     ) {
+        let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
         let before = window.focused(cx);
         let menu = PopupMenu::build(window, cx, |menu, _, _| build(menu));
         menu.focus_handle(cx).focus(window, cx);
         let dismissed = cx.subscribe_in(
             &menu,
             window,
-            move |this, _, _: &DismissEvent, window, cx| {
+            move |this, menu, _: &DismissEvent, window, cx| {
                 this.right.menu = None;
                 this.sync_browser_visibility(cx);
                 // An item that focused something else keeps it.
-                if window.focused(cx).is_none()
-                    && let Some(before) = &before
-                {
-                    before.focus(window, cx);
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    match before.as_ref().filter(|before| before.is_rendered(window)) {
+                        Some(before) => before.focus(window, cx),
+                        None => this.focus_content(window, cx),
+                    }
                 }
                 cx.notify();
             },
         );
         self.right.menu = Some(OpenMenu {
+            thread,
             menu,
+            letters,
             at,
             _dismissed: dismissed,
         });
@@ -889,7 +1035,7 @@ impl Workspace {
     ) {
         let owner = cx.entity().downgrade();
         let items = Surface::OFFERED.map(|surface| (surface, self.surface_unavailable(surface)));
-        self.open_panel_menu(at, window, cx, move |menu| {
+        self.open_panel_menu(true, at, window, cx, move |menu| {
             items.into_iter().fold(menu, |menu, (surface, reason)| {
                 let owner = owner.clone();
                 menu.item(
@@ -915,6 +1061,9 @@ impl Workspace {
 
     /// The menu for a new tab, under the strip. For the shortcut.
     pub(super) fn new_panel_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.behind_palette(cx) {
+            return;
+        }
         match self.shown_tabs() {
             None => self.toggle_right_panel(window, cx),
             Some(tabs) if tabs.active.is_none() => self.right.launcher.focus(window, cx),
@@ -950,7 +1099,7 @@ impl Workspace {
                 });
             })
         };
-        self.open_panel_menu(at, window, cx, move |menu| {
+        self.open_panel_menu(false, at, window, cx, move |menu| {
             menu.item(item("Close", Rc::new(move |other| other != tab)))
                 .item(item("Close others", Rc::new(move |other| other == tab)).disabled(alone))
                 .item(
@@ -966,8 +1115,10 @@ impl Workspace {
 
     /// The open menu of the panel, over everything else.
     pub(super) fn render_panel_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let OpenMenu { menu, at, .. } = self.right.menu.as_ref()?;
-        let menu = menu.clone();
+        let OpenMenu {
+            menu, at, letters, ..
+        } = self.right.menu.as_ref()?;
+        let (menu, letters) = (menu.clone(), *letters);
         Some(
             deferred(
                 anchored()
@@ -977,10 +1128,11 @@ impl Workspace {
                         div()
                             .occlude()
                             .capture_key_down(cx.listener(
-                                |this, event: &KeyDownEvent, window, cx| {
-                                    if let Some(surface) = this.surface_for_key(event) {
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if letters && let Some(surface) = this.surface_for_key(event) {
                                         cx.stop_propagation();
                                         this.right.menu = None;
+                                        this.areas.dock.focus(window, cx);
                                         this.open_surface(surface, window, cx);
                                     }
                                 },
@@ -1030,6 +1182,13 @@ impl Workspace {
                     .bg(cx.theme().background)
                     .shadow_lg()
                     .track_focus(&self.areas.dock)
+                    // What has the focus in the sheet sees the key first.
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.close_right_panel(window, cx);
+                        }
+                    }))
                     .child(panel)
                     .reveal("right-panel-sheet"),
             )
@@ -1049,6 +1208,7 @@ mod tests {
             all: all.to_vec(),
             active: Some(active),
             maximized: true,
+            file: None,
         }
     }
 
@@ -1096,12 +1256,194 @@ mod tests {
             assert_eq!(owner.read(app).surface(), Some(Surface::Files));
             assert!(window.try_find("panel-tab-files").is_some());
 
-            // Not a Git repository, so its diff is not offered.
-            assert!(owner.read(app).surface_unavailable(Surface::Diff).is_some());
             owner.update(app, |view, cx| view.open_thread(&ids[1], window, cx));
             assert!(!owner.read(app).right_panel_shown());
             owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx));
             assert_eq!(owner.read(app).surface(), Some(Surface::Files));
+        })
+        .unwrap();
+    }
+
+    /// `cmd-w` on macOS, `ctrl-w` elsewhere.
+    fn main_key(key: &str) -> String {
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        format!("{main}-{key}")
+    }
+
+    #[gpui_kit::test]
+    fn typed_text_outlives_its_tab_and_a_visit_to_another_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let message = |app: &App| {
+            let view = owner.read(app).review.as_ref().unwrap().0.read(app);
+            view.commit_message().read(app).value().to_string()
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Diff, window, cx);
+                let review = view.review.as_ref().unwrap().0.clone();
+                let input = review.read(cx).commit_message().clone();
+                input.update(cx, |state, cx| {
+                    state.set_value("Half a thought", window, cx)
+                });
+                view.close_surface(Surface::Diff, window, cx);
+                assert!(view.review.is_none());
+                view.open_surface(Surface::Diff, window, cx);
+            });
+            assert_eq!(message(app), "Half a thought");
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+                view.open_thread(&ids[0], window, cx);
+            });
+            assert_eq!(message(app), "Half a thought");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_file_tab_comes_back_with_its_file(cx: &mut TestAppContext) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
+        let file = dirs[1].path().join("notes.md");
+        std::fs::write(&file, "Hello").unwrap();
+        let title = |app: &App| owner.read(app).surface_title(Surface::Preview, app);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_preview(Some(file.clone()), window, cx);
+                view.open_thread(&ids[1], window, cx);
+                view.open_thread(&ids[0], window, cx);
+            });
+            assert_eq!(title(app), "notes.md");
+            owner.update(app, |view, cx| {
+                view.close_surface(Surface::Preview, window, cx)
+            });
+            window.render_frame(app);
+            window.press(&main_key("shift-t"), app);
+            window.render_frame(app);
+            assert_eq!(title(app), "notes.md");
+        })
+        .unwrap();
+    }
+
+    /// The next shortcut has to work after whatever had the focus went away.
+    #[gpui_kit::test]
+    fn shortcuts_keep_working_as_the_panel_changes(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.run_until_parked();
+        let mut press = |key: &str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let view = owner.read(app);
+                (view.surface(), view.right_panel_maximized())
+            })
+            .unwrap()
+        };
+        use Surface::*;
+        // From the composer to the launcher, and from there to a surface.
+        assert_eq!(press(&main_key("alt-b")), (None, false));
+        assert_eq!(press("f"), (Some(Files), false));
+        assert_eq!(press(&main_key("t")), (Some(Files), false));
+        assert_eq!(press("m"), (Some(Device), false));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device), true));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device), false));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device), true));
+        // Escape puts the menu away and gives the focus back.
+        press(&main_key("t"));
+        press("escape");
+        assert_eq!(press(&main_key("alt-e")), (Some(Device), false));
+    }
+
+    #[gpui_kit::test]
+    fn tabs_take_the_pointer_and_the_keyboard(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        use Surface::*;
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                for surface in [Files, Device, Subagents] {
+                    view.open_surface(surface, window, cx);
+                }
+            });
+            window.render_frame(app);
+            // The title bar behind the tabs would move the window instead.
+            window.drag_to("panel-tab-files", "panel-tab-subagents", app);
+            window.render_frame(app);
+            let order = |app: &App| owner.read(app).shown_tabs().unwrap().all.clone();
+            assert_eq!(order(app), [Device, Subagents, Files]);
+            window.click("panel-tab-device", app);
+            window.render_frame(app);
+            assert_eq!(owner.read(app).surface(), Some(Device));
+
+            let focus = owner.read(app).right.tab_focus[Device as usize].clone();
+            focus.focus(window, app);
+            window.render_frame(app);
+            window.press("left", app);
+            window.render_frame(app);
+            assert_eq!(owner.read(app).surface(), Some(Files));
+            window.press("right", app);
+            window.render_frame(app);
+            assert_eq!(owner.read(app).surface(), Some(Device));
+            window.press("delete", app);
+            window.render_frame(app);
+            assert_eq!(order(app), [Subagents, Files]);
+            window.press("shift-f10", app);
+            window.render_frame(app);
+            assert!(owner.read(app).right.menu.is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_goes_with_its_chat_and_the_palette_keeps_the_tabs(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx);
+                view.open_thread(&ids[1], window, cx);
+                view.open_surface(Surface::Files, window, cx);
+                view.open_thread(&ids[0], window, cx);
+                view.new_panel_tab(window, cx);
+                assert!(view.right.menu.is_some());
+                view.open_thread(&ids[1], window, cx);
+            });
+            window.render_frame(app);
+            assert!(owner.read(app).right.menu.is_none());
+            owner.update(app, |view, cx| view.open_command_palette(window, cx));
+            window.render_frame(app);
+            window.press(&main_key("w"), app);
+            window.press(&main_key("t"), app);
+            window.render_frame(app);
+            assert_eq!(owner.read(app).surface(), Some(Surface::Files));
+            assert!(owner.read(app).right.menu.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_covered_chat_still_shows_what_belongs_to_it(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx);
+                view.toggle_panel_size(window, cx);
+                // Not a Git repository, which the notice says.
+                view.toggle_surface(Surface::Diff, window, cx);
+                assert_eq!(view.surface(), Some(Surface::Files));
+            });
+            window.render_frame(app);
+            assert!(window.try_find("notice-brand").is_some());
+            owner.update(app, |view, cx| view.toggle_terminal(window, cx));
+            assert!(owner.read(app).terminal_open);
+            assert!(!owner.read(app).right_panel_maximized());
         })
         .unwrap();
     }
@@ -1133,7 +1475,14 @@ mod tests {
             });
             window.render_frame(app);
             assert!(window.try_find("right-panel-backdrop").is_some());
-            owner.update(app, |view, cx| view.toggle_panel_size(cx));
+            window.press("escape", app);
+            window.render_frame(app);
+            assert!(!owner.read(app).right_panel_shown());
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+            owner.update(app, |view, cx| view.toggle_panel_size(window, cx));
             window.render_frame(app);
             assert!(window.try_find("right-panel-backdrop").is_none());
             assert!(window.try_find("right-panel").is_some());

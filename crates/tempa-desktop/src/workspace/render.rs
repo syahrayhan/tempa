@@ -1503,6 +1503,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
+        self.settle_right_panel(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
@@ -1570,7 +1571,13 @@ impl Render for Workspace {
             .flatten();
         // The panel is a column beside the chat, takes the chat's place, or
         // lies over it in a narrow window.
-        let mut panel = self.render_right_panel(window, cx);
+        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
+        let mut notice = self
+            .notice
+            .clone()
+            .map(|notice| self.render_notice(notice, &notice_frame, cx));
+        let mut panel =
+            self.render_right_panel(notice.take_if(|_| self.chat_covered(window)), window, cx);
         let maximized = panel.take_if(|_| self.right_panel_maximized());
         let floating = panel
             .take_if(|_| self.right_panel_floats(window))
@@ -1615,7 +1622,6 @@ impl Render for Workspace {
             window,
             cx,
         );
-        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
         // Track permission by request, outside the virtual list. Scrolling a
         // request back into view or receiving stream deltas cannot replay it.
         let permission = self.open.as_ref().and_then(|open| {
@@ -1638,9 +1644,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(main_header)
-                .when_some(self.notice.clone(), |this, notice| {
-                    this.child(self.render_notice(notice, &notice_frame, cx))
-                })
+                .children(notice)
                 .child(
                     div().flex_1().min_h_0().child(
                         v_resizable("tempa-terminal-split")
@@ -1696,11 +1700,11 @@ impl Render for Workspace {
                 this.toggle_appearance(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleFileExplorer, window, cx| {
-                this.toggle_file_explorer(window, cx)
+                this.surface_key(Surface::Files, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
+                this.surface_key(Surface::Browser, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
                 if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
                     this.open_thread_find(window, cx);
@@ -1726,11 +1730,17 @@ impl Render for Workspace {
                 cx.listener(|this, _: &NewPanelTab, window, cx| this.new_panel_tab(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
-                this.toggle_right_panel(window, cx)
+                if !this.behind_palette(cx) {
+                    this.toggle_right_panel(window, cx)
+                }
             }))
-            .on_action(cx.listener(|this, _: &TogglePanelSize, _, cx| this.toggle_panel_size(cx)))
+            .on_action(cx.listener(|this, _: &TogglePanelSize, window, cx| {
+                if !this.behind_palette(cx) {
+                    this.toggle_panel_size(window, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleDiff, window, cx| {
-                this.toggle_surface(Surface::Diff, window, cx)
+                this.surface_key(Surface::Diff, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| {
                 if this.panel == Panel::Chat && this.open.is_some() {
@@ -1745,11 +1755,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusPreviousArea, window, cx| {
                 this.cycle_area(false, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &ToggleSideChat, window, cx| {
-                    this.toggle_side_chat(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                this.surface_key(Surface::SideChat, window, cx)
+            }))
             .map(|root| self.on_shortcuts(root, cx))
             .child(
                 div()

@@ -84,6 +84,13 @@ impl PortablePreset {
             return Err("The preset contains an unsupported font size or chat width.");
         }
         let keys = crate::keybindings::effective(&preset.keybindings, cx);
+        // It must name the shortcuts that give up their key for its choices.
+        let unnamed_loss = crate::keybindings::SHORTCUTS
+            .iter()
+            .any(|item| keys[item.id].is_none() && !preset.keybindings.contains_key(item.id));
+        if unnamed_loss {
+            return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
+        }
         for (id, chord) in &preset.keybindings {
             let Some(&effective) = keys.get(id.as_str()) else {
                 return Err("The preset contains an unknown shortcut action.");

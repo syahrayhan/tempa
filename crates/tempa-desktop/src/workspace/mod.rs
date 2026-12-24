@@ -245,6 +245,8 @@ struct OpenThread {
     /// Setup and run scripts from `tempa.json` with their environment;
     /// `None` until loaded.
     scripts: Option<tempa_engine::WorktreeScripts>,
+    /// Whether `workdir` is inside a Git repository, once looked up.
+    repository: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,6 +374,9 @@ pub struct Workspace {
     hovered_marker: Option<ItemId>,
     marker_wheel: markers::MarkerWheel,
     review: Option<(Entity<ReviewView>, Subscription)>,
+    /// Review views by the chat folder they were opened from, kept past a chat
+    /// switch or a closed tab while they hold something the user typed.
+    reviews: Vec<(PathBuf, Entity<ReviewView>)>,
     settings_view: Option<(Entity<SettingsView>, Subscription)>,
     palette: Option<(
         Entity<CommandPaletteView>,
@@ -383,6 +388,8 @@ pub struct Workspace {
     focus_handle: gpui_kit::FocusHandle,
     onboarding: Option<(Entity<OnboardingView>, Subscription)>,
     pr_view: Option<(Entity<PrView>, Subscription)>,
+    /// Pull request views, kept as `reviews` are.
+    pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
@@ -862,11 +869,13 @@ impl Workspace {
             hovered_marker: None,
             marker_wheel: markers::MarkerWheel::default(),
             review: None,
+            reviews: Vec::new(),
             settings_view: None,
             palette: None,
             onboarding: None,
             focus_handle: cx.focus_handle(),
             pr_view: None,
+            pull_requests: Vec::new(),
             device_view: None,
             preview_view: None,
             browser: None,
@@ -1264,6 +1273,7 @@ impl Workspace {
             permission,
             running,
             scripts: None,
+            repository: None,
         });
         self.restore_view_position();
         if !skip_project_model_probe {
@@ -1319,11 +1329,12 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories) = cx
+            let (changes, memories, repository) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread_id).unwrap_or_default(),
                         engine.memories(&project_id, &workdir).unwrap_or_default(),
+                        tempa_git::Repo::discover(&workdir).is_ok(),
                     )
                 })
                 .await;
@@ -1335,6 +1346,7 @@ impl Workspace {
                     // The virtual footer is remeasured when visible; tail-follow
                     // keeps the changes card in view only if the reader is at the end.
                     open.changes = changes.clone();
+                    open.repository = Some(repository);
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

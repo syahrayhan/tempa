@@ -386,6 +386,8 @@ const MAC_RESERVED: &[&str] = &[
 ];
 
 const TERMINAL_CONTEXT: &str = "TempaTerminal";
+/// End of input, and swapping two letters.
+const SHELL_KEYS: [&str; 2] = ["mod-d", "mod-t"];
 
 fn has_context(binding: &KeyBinding, name: &str) -> bool {
     matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(id)) if id.as_ref() == name)
@@ -461,8 +463,9 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
 }
 
 /// Resolves a persisted map defensively, without letting an invalid hand edit or a
-/// new upstream default create two actions on the same shortcut. Preserve known
-/// defaults, then drop conflicting customizations back to their own defaults.
+/// new upstream default create two actions on the same shortcut. Customizations that
+/// conflict with each other go back to their own defaults. A default gives way to a
+/// customization, so a shortcut added by an update never takes a chosen key.
 pub(crate) fn effective<'a>(
     overrides: &'a Overrides,
     cx: &App,
@@ -482,26 +485,27 @@ pub(crate) fn effective<'a>(
             (item.id, chord)
         })
         .collect();
-    loop {
-        let conflicts: Vec<_> = SHORTCUTS
+    // The actions whose key a customization of another action also uses.
+    let taken = |keys: &BTreeMap<_, Option<&str>>, custom: bool| -> Vec<&Shortcut> {
+        let customized = |item: &&Shortcut| keys[item.id].is_some_and(|key| key != item.default);
+        SHORTCUTS
             .iter()
+            .filter(|item| customized(item) == custom && keys[item.id].is_some())
             .filter(|item| {
-                let Some(key) = keys[item.id] else {
-                    return false;
-                };
-                key != item.default
-                    && keys
-                        .iter()
-                        .any(|(&id, &other)| id != item.id && other == Some(key))
+                SHORTCUTS
+                    .iter()
+                    .filter(customized)
+                    .any(|other| other.id != item.id && keys[other.id] == keys[item.id])
             })
-            .collect();
-        if conflicts.is_empty() {
-            return keys;
-        }
-        for item in conflicts {
-            keys.insert(item.id, Some(item.default));
-        }
+            .collect()
+    };
+    for item in taken(&keys, true) {
+        keys.insert(item.id, Some(item.default));
     }
+    for item in taken(&keys, false) {
+        keys.insert(item.id, None);
+    }
+    keys
 }
 
 pub(crate) fn validate(
@@ -557,8 +561,10 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
             bindings.push(binding);
         }
         // On Ctrl platforms a remap could consume readline, shell or editor keys
-        // that a terminal handles as raw input. Only mask our changed action there.
-        if cfg!(not(target_os = "macos")) && chord != item.default {
+        // that a terminal handles as raw input. Only mask our changed action there,
+        // and the defaults a shell can't do without.
+        if cfg!(not(target_os = "macos")) && (chord != item.default || SHELL_KEYS.contains(&chord))
+        {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }
     }
@@ -631,6 +637,17 @@ mod tests {
         defaults.sort_unstable();
         defaults.dedup();
         assert_eq!(defaults.len(), SHORTCUTS.len());
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_key_beats_the_default_of_a_newer_shortcut(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            let chosen = Overrides::from([("chat.new".into(), Some("mod-t".into()))]);
+            let keys = effective(&chosen, app);
+            assert_eq!(keys["chat.new"], Some("mod-t"));
+            assert_eq!(keys["rightPanel.new"], None);
+            assert_eq!(keys["diff.toggle"], Some("mod-d"));
+        });
     }
 
     #[gpui_kit::test]

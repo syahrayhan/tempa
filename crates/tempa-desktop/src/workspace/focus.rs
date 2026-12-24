@@ -2,7 +2,7 @@
 //! areas, and the focus of the sidebar's list.
 
 use super::*;
-use gpui_kit::{FocusHandle, ScrollHandle};
+use gpui_kit::{FocusHandle, ScrollHandle, component::WindowExt as _};
 use std::cell::RefCell;
 
 /// A part of the window that F6 moves to, in the order it visits them.
@@ -94,13 +94,27 @@ impl Workspace {
         .any(|handle| handle.is_focused(window))
     }
 
-    fn area_shown(&self, area: Area) -> bool {
+    fn area_shown(&self, area: Area, window: &Window) -> bool {
         match area {
             Area::Sidebar => self.sidebar_open,
+            Area::Dock => self.right_panel_shown(),
+            _ if self.chat_covered(window) => false,
             Area::Conversation => true,
             Area::Composer => self.panel == Panel::Chat && self.open.is_some(),
-            Area::Dock => self.right_panel_shown(),
             Area::Terminal => self.terminal_open && self.active_terminal_view().is_some(),
+        }
+    }
+
+    /// Gives the focus a place when the control holding it left the screen:
+    /// without one, no shortcut would reach the window.
+    pub(super) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The kit looks after its own.
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            return;
+        }
+        match window.focus_lost_restore_target(cx) {
+            Some(near) if near != self.focus_handle => near.focus(window, cx),
+            _ => self.focus_content(window, cx),
         }
     }
 
@@ -121,7 +135,8 @@ impl Workspace {
         [Composer, Sidebar, Dock, Terminal, Conversation]
             .into_iter()
             .find(|area| {
-                self.area_shown(*area) && self.area_handle(*area, cx).contains_focused(window, cx)
+                self.area_shown(*area, window)
+                    && self.area_handle(*area, cx).contains_focused(window, cx)
             })
     }
 
@@ -138,7 +153,7 @@ impl Workspace {
         use Area::*;
         let areas: Vec<Area> = [Sidebar, Conversation, Composer, Dock, Terminal]
             .into_iter()
-            .filter(|area| self.area_shown(*area))
+            .filter(|area| self.area_shown(*area, window))
             .collect();
         let from = self.focused_area(window, cx);
         if let Some(from) = from {

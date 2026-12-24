@@ -705,6 +705,7 @@ impl Workspace {
                     Ok(()) => {
                         this.thread_removed(&thread_id, window, cx);
                         if delete {
+                            this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
                         } else if let Some(before) = before {
@@ -750,7 +751,6 @@ impl Workspace {
             }
         }
         self.drop_side_chats(|gone| gone == thread_id);
-        self.drop_right_panels(|gone| gone == thread_id);
         self.drop_split(|gone| gone == thread_id);
         self.reload_projects();
         if self
