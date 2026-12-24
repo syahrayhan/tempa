@@ -134,22 +134,23 @@ enum GitAction {
     Push,
 }
 
-/// Runs `action` and says whether it left a new commit behind.
+/// Runs `action` and says whether it left a new commit behind; `None` when a commit is there
+/// that may not be this one.
 fn run_git_action(
     worktree: &Path,
     action: GitAction,
     message: &str,
-) -> (bool, Result<String, String>) {
+) -> (Option<bool>, Result<String, String>) {
     let text = |error: tempa_git::Error| error.to_string();
     if action == GitAction::Push {
-        return (false, tempa_git::push_branch(worktree).map_err(text));
+        return (Some(false), tempa_git::push_branch(worktree).map_err(text));
     }
     if let Ok(repo) = tempa_git::Repo::discover(worktree)
         && let Ok(Some(branch)) = repo.current_branch()
         && tempa_git::is_protected_branch(&branch)
     {
         return (
-            false,
+            Some(false),
             Err(format!(
                 "Refusing to commit directly to protected branch `{branch}`. Switch to a feature branch first."
             )),
@@ -162,10 +163,11 @@ fn run_git_action(
     };
     match commit {
         Ok(_) if action == GitAction::CommitAndPush => {
-            (true, tempa_git::push_branch(worktree).map_err(text))
+            (Some(true), tempa_git::push_branch(worktree).map_err(text))
         }
-        Ok(sha) => (true, Ok(sha)),
-        Err(error) => (false, Err(text(error))),
+        Ok(sha) => (Some(true), Ok(sha)),
+        Err(error @ tempa_git::Error::UnprovenCommit { .. }) => (None, Err(text(error))),
+        Err(error) => (Some(false), Err(text(error))),
     }
 }
 
@@ -1006,7 +1008,7 @@ impl ReviewView {
             };
             let submitted = message.clone();
             let (committed, result) = match saved {
-                Err(error) => (false, Err(error)),
+                Err(error) => (Some(false), Err(error)),
                 Ok(()) => {
                     cx.background_spawn(async move {
                         tempa_git::cancellable(cancel, || {
@@ -1017,6 +1019,8 @@ impl ReviewView {
                 }
             };
             release_git(&busy, &claimed, cx);
+            let unproven = committed.is_none();
+            let committed = committed == Some(true);
             // Only what was committed leaves the box: more may have been typed since.
             if committed {
                 let _ = window.update(cx, |_, window, cx| {
@@ -1054,7 +1058,7 @@ impl ReviewView {
                         };
                         (false, text.into())
                     }
-                    Err(_) if stop.load(Ordering::Relaxed) => (
+                    Err(_) if stop.load(Ordering::Relaxed) && !unproven => (
                         false,
                         if committed {
                             "Push cancelled. The commit is kept.".into()
@@ -2342,6 +2346,61 @@ index 444..0000000
         );
         view.read_with(cx, |review, cx| {
             assert_eq!(review.commit_message.read(cx).value(), "The next one");
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_stopped_commit_that_may_have_landed_is_not_called_cancelled(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = feature_repo();
+        for (name, body) in [
+            ("commit-msg", "echo reworded > \"$1\""),
+            ("post-commit", "touch .git/hook-ran\nexec sleep 30"),
+        ] {
+            let hook = repo.path().join(".git/hooks").join(name);
+            std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git_out(repo.path(), &["config", "core.hooksPath", ".git/hooks"]);
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (window, view) = open_review(repo.path(), cx);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |review, cx| {
+                review
+                    .commit_message
+                    .update(cx, |input, cx| input.set_value("Change", w, cx));
+                review.run_git(GitAction::CommitAll, w, cx);
+            });
+        })
+        .unwrap();
+        let cancel = view.read_with(cx, |review, _| review.git_cancel.clone());
+        let marker = repo.path().join(".git/hook-ran");
+        let stopper = std::thread::spawn(move || {
+            for _ in 0..1000 {
+                if marker.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cancel.store(true, Ordering::Relaxed);
+        });
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+        stopper.join().unwrap();
+        view.read_with(cx, |review, cx| {
+            let (_, text) = review.commit_status.clone().unwrap();
+            assert!(
+                text.starts_with("Stopped. A new commit is on this branch"),
+                "{text}"
+            );
+            assert_eq!(review.commit_message.read(cx).value(), "Change");
         });
     }
 
