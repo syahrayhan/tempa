@@ -454,6 +454,10 @@ impl Workspace {
         }
         tabs.retain(keep);
         let now = tabs.active;
+        if now.is_none() {
+            // Its last tab is gone, so there is nothing to slide out.
+            self.motion.dock = Default::default();
+        }
         let file = tabs.file.clone();
         // These start afresh, except that `reviews` and `pull_requests` keep
         // the views holding text the user typed.

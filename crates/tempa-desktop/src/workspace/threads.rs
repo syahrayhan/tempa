@@ -549,13 +549,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.save_sidebar(cx);
-        self.sidebar_open = !self.sidebar_open;
-        self.save_sidebar(cx);
-        cx.notify();
-    }
-
     pub(super) fn toggle_project_collapsed(
         &mut self,
         project_id: &ProjectId,

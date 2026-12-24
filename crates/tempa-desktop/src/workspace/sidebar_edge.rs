@@ -49,9 +49,44 @@ pub(super) fn max_width(window: &Window) -> Pixels {
 }
 
 impl Workspace {
+    /// How wide the sidebar is on screen: a window that shrank squeezes it
+    /// without changing the width it goes back to.
+    pub(super) fn sidebar_on_screen(&self, window: &Window, cx: &App) -> Pixels {
+        match self.columns.read(cx).sizes().first() {
+            _ if !self.sidebar_open => px(0.),
+            Some(width) => (*width).min(max_width(window)),
+            None => theme::layout::sidebar_w(),
+        }
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_sidebar(cx);
+        self.show_sidebar(!self.sidebar_open, window, cx);
+        // The key wins over a drag that still goes on.
+        self.sidebar_drag = false;
+        self.save_sidebar(cx);
+    }
+
+    fn show_sidebar(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A sidebar on its way out must not take what the user types.
+        if !open && self.focused_area(window, cx) == Some(focus::Area::Sidebar) {
+            self.focus_content(window, cx);
+        }
+        self.sidebar_open = open;
+        cx.notify();
+    }
+
+    /// Ends a drag, also one whose release never came.
+    fn end_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.sidebar_drag) {
+            self.save_sidebar(cx);
+        }
+    }
+
     pub(super) fn save_sidebar(&mut self, cx: &mut Context<Self>) {
-        // A hidden sidebar measures zero; its last width stays.
+        // A hidden sidebar has no width of its own; its last one stays.
         if let Some(&width) = self.columns.read(cx).sizes().first()
+            && self.sidebar_open
             && width > px(0.)
         {
             self.sidebar_width = width;
@@ -69,8 +104,12 @@ impl Workspace {
     fn drag_sidebar_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let open = x >= theme::layout::sidebar_min_w() * HIDE_SHARE;
         if self.sidebar_open != open {
-            self.sidebar_open = open;
-            cx.notify();
+            if !open {
+                // It was dragged through its smallest width, and comes back so.
+                self.sidebar_width = theme::layout::sidebar_min_w();
+                self.sidebar_unplaced = true;
+            }
+            self.show_sidebar(open, window, cx);
         } else if open && !self.columns.read(cx).is_resizing() {
             // Hiding the column ended the kit's own drag; go on with it here.
             let width = x.clamp(theme::layout::sidebar_min_w(), max_width(window));
@@ -103,13 +142,15 @@ impl Workspace {
                 window.on_mouse_event({
                     let this = this.clone();
                     move |event: &MouseDownEvent, phase, window, cx| {
-                        if !phase.capture()
-                            || event.button != MouseButton::Left
-                            || !edge.is_hovered(window)
-                        {
+                        if !phase.capture() || event.button != MouseButton::Left {
                             return;
                         }
+                        let on_edge = edge.is_hovered(window);
                         let _ = this.update(cx, |this, cx| {
+                            this.end_sidebar_drag(cx);
+                            if !on_edge {
+                                return;
+                            }
                             this.sidebar_drag = this.sidebar_open;
                             if this.sidebar_open && event.click_count == 2 {
                                 let width = theme::layout::sidebar_w();
@@ -127,8 +168,9 @@ impl Workspace {
                             return;
                         }
                         let _ = this.update(cx, |this, cx| {
-                            if this.sidebar_drag && event.pressed_button == Some(MouseButton::Left)
-                            {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                this.end_sidebar_drag(cx);
+                            } else if this.sidebar_drag {
                                 this.drag_sidebar_to(event.position.x, window, cx);
                             }
                         });
@@ -138,11 +180,7 @@ impl Workspace {
                     if !phase.capture() {
                         return;
                     }
-                    let _ = this.update(cx, |this, cx| {
-                        if std::mem::take(&mut this.sidebar_drag) {
-                            this.save_sidebar(cx);
-                        }
-                    });
+                    let _ = this.update(cx, |this, cx| this.end_sidebar_drag(cx));
                 });
             },
         )
@@ -183,9 +221,9 @@ impl Workspace {
                                 cx.stop_propagation();
                             }),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if !this.sidebar_open {
-                                this.toggle_sidebar(cx)
+                                this.toggle_sidebar(window, cx)
                             }
                         }))
                         .child(
@@ -211,68 +249,80 @@ mod tests {
         test::TestWindowExt as _,
     };
 
-    /// Presses at `from`, moves through `path` and lets go, a frame for each.
-    fn drag(cx: &mut TestAppContext, window: AnyWindowHandle, from: f32, path: &[f32]) {
-        let at = |x: f32| point(px(x), px(390.));
+    fn at(x: f32) -> gpui_kit::Point<Pixels> {
+        point(px(x), px(390.))
+    }
+
+    fn press(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32) {
+        let position = at(x);
+        let hover = MouseMoveEvent {
+            position,
+            ..Default::default()
+        };
+        let down = MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
-            let position = at(from);
-            window.dispatch_event(
-                MouseMoveEvent {
-                    position,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                app,
-            );
-            window.dispatch_event(
-                MouseDownEvent {
-                    position,
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                app,
-            );
-            for &x in path {
-                window.dispatch_event(
-                    MouseMoveEvent {
-                        position: at(x),
-                        pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
-                    }
-                    .to_platform_input(),
-                    app,
-                );
+            window.dispatch_event(hover.to_platform_input(), app);
+            window.dispatch_event(down.to_platform_input(), app);
+        })
+        .unwrap();
+    }
+
+    /// Moves with the button held through `path`, a frame for each step.
+    fn pull(cx: &mut TestAppContext, window: AnyWindowHandle, path: &[f32]) {
+        for &x in path {
+            let held = MouseMoveEvent {
+                position: at(x),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            };
+            cx.update_window(window, |_, window, app| {
+                window.dispatch_event(held.to_platform_input(), app);
                 window.render_frame(app);
-            }
-            window.dispatch_event(
-                MouseUpEvent {
-                    position: at(*path.last().unwrap()),
-                    button: MouseButton::Left,
-                    click_count: 1,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                app,
-            );
+            })
+            .unwrap();
+        }
+    }
+
+    fn release(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32) {
+        let up = MouseUpEvent {
+            position: at(x),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(up.to_platform_input(), app);
             window.render_frame(app);
         })
         .unwrap();
         cx.run_until_parked();
     }
 
+    fn drag(cx: &mut TestAppContext, window: AnyWindowHandle, from: f32, path: &[f32]) {
+        press(cx, window, from);
+        pull(cx, window, path);
+        release(cx, window, *path.last().unwrap());
+    }
+
+    /// Whether the sidebar is open, how wide it is, and what is remembered.
+    fn state(cx: &mut TestAppContext, owner: &Entity<Workspace>) -> (bool, Pixels, SavedSidebar) {
+        cx.update(|app| {
+            let this = owner.read(app);
+            let width = this.columns.read(app).sizes()[0];
+            (this.sidebar_open, width, SavedSidebar::load(&this.engine))
+        })
+    }
+
     #[gpui_kit::test]
     fn dragging_the_edge_hides_the_sidebar_and_its_handle_brings_it_back(cx: &mut TestAppContext) {
         let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
-        let state = |cx: &mut TestAppContext| {
-            cx.update(|app| {
-                let this = owner.read(app);
-                let width = this.columns.read(app).sizes()[0];
-                (this.sidebar_open, width, SavedSidebar::load(&this.engine))
-            })
-        };
+        let state = |cx: &mut TestAppContext| state(cx, &owner);
 
         drag(cx, window, 256., &[280., 300.]);
         let (open, width, saved) = state(cx);
@@ -294,7 +344,13 @@ mod tests {
             window.click("show-sidebar", app);
         })
         .unwrap();
-        assert!(state(cx).0, "a click on the handle");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| window.render_frame(app))
+            .unwrap();
+        let (open, width, saved) = state(cx);
+        assert!(open, "a click on the handle");
+        assert_eq!(width, theme::layout::sidebar_min_w());
+        assert_eq!(px(saved.width), width, "a restart shows the same");
 
         cx.update_window(window, |_, window, app| window.click("toggle-sidebar", app))
             .unwrap();
@@ -330,7 +386,7 @@ mod tests {
                 this.columns = saved.columns(cx);
             });
             window.render_frame(app);
-            owner.update(app, |this, cx| this.toggle_sidebar(cx));
+            owner.update(app, |this, cx| this.toggle_sidebar(window, cx));
             window.render_frame(app);
             window.render_frame(app);
         })
@@ -339,5 +395,83 @@ mod tests {
             let this = owner.read(app);
             assert_eq!(this.columns.read(app).sizes()[0], px(300.));
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_sidebar_wider_than_the_window_allows_is_dragged_where_it_is_drawn(
+        cx: &mut TestAppContext,
+    ) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        let wide = SavedSidebar {
+            open: true,
+            width: 900.,
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.sidebar_width = px(wide.width);
+                this.columns = wide.columns(cx);
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        let drawn = 1200. - MAIN_MIN_W.as_f32();
+
+        drag(cx, window, drawn, &[450., 390.]);
+        let (open, width, saved) = state(cx, &owner);
+        assert!(open);
+        assert_eq!(width, px(390.));
+        assert_eq!(saved.width, 390., "the new width is remembered");
+
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| this.columns = wide.columns(cx));
+        })
+        .unwrap();
+        drag(cx, window, drawn, &[300., 20.]);
+        assert!(!state(cx, &owner).0, "it can still be dragged away");
+    }
+
+    #[gpui_kit::test]
+    fn the_key_ends_a_drag_and_so_does_a_lost_release(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        press(cx, window, 256.);
+        pull(cx, window, &[270.]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| this.toggle_sidebar(window, cx));
+            window.render_frame(app);
+        })
+        .unwrap();
+        pull(cx, window, &[271.]);
+        assert!(!state(cx, &owner).0, "the key's answer stays");
+        release(cx, window, 271.);
+
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| this.toggle_sidebar(window, cx));
+            window.render_frame(app);
+        })
+        .unwrap();
+        let edge = state(cx, &owner).1.as_f32();
+        press(cx, window, edge);
+        pull(cx, window, &[230., 20.]);
+        assert!(!state(cx, &owner).0);
+        // No release came. The next press in the chat is about something else.
+        press(cx, window, 700.);
+        pull(cx, window, &[720.]);
+        let (open, _, saved) = state(cx, &owner);
+        assert!(!open && !saved.open);
+    }
+
+    #[gpui_kit::test]
+    fn hiding_the_sidebar_hands_its_focus_to_the_chat(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            owner.update(app, |this, cx| {
+                this.areas.sidebar.focus(window, cx);
+                assert_eq!(this.focused_area(window, cx), Some(focus::Area::Sidebar));
+                this.toggle_sidebar(window, cx);
+                assert_eq!(this.focused_area(window, cx), Some(focus::Area::Composer));
+            });
+        })
+        .unwrap();
     }
 }
