@@ -177,3 +177,15 @@ fn a_squash_merged_pull_request_counts_when_it_ends_at_the_worktrees_commit() {
     assert_eq!(report.entries[0].outcome, CleanupOutcome::Removed);
     assert!(!dir.exists());
 }
+
+#[test]
+fn a_removed_worktree_says_which_branch_alone_keeps_its_commits() {
+    let fx = Fixture::new();
+    let (thread, dir) = worktree(&fx, "Note");
+    assert_eq!(fx.engine.local_only_branch(&thread.id).unwrap(), None);
+    git(&dir, &["commit", "-qm", "only here", "--allow-empty"]);
+    assert_eq!(
+        fx.engine.local_only_branch(&thread.id).unwrap(),
+        thread.branch
+    );
+}

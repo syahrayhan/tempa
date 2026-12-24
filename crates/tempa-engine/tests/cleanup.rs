@@ -265,3 +265,46 @@ fn unchanged_worktrees_go_only_once_their_chat_is_settled_or_archived() {
     assert!(!done.exists());
     assert!(open.exists(), "a chat that has not committed yet");
 }
+
+#[test]
+fn captures_a_draft_or_queued_message_holds_are_kept() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Draft", Isolation::ProjectRoot);
+    let shots = fx.engine.data_dir().join("screenshots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let (draft, queued, loose) = (
+        shots.join("device-1.png"),
+        shots.join("device-2.png"),
+        shots.join("device-3.png"),
+    );
+    for shot in [&draft, &queued, &loose] {
+        std::fs::write(shot, "png").unwrap();
+    }
+    rules(
+        &fx,
+        CleanupRules {
+            artifacts_after_days: Some(7),
+            ..Default::default()
+        },
+    );
+    let mut settings = fx.engine.settings().unwrap();
+    settings.recover_composer_drafts = true;
+    fx.engine.save_settings(&settings).unwrap();
+    fx.engine
+        .store()
+        .save_composer_draft(
+            &thread.id,
+            &tempa_store::SavedComposerDraft {
+                text: format!("look at @{}", draft.display()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // The app names the files attached to unsent and queued messages.
+    fx.engine
+        .storage_cleanup(std::slice::from_ref(&queued), now_ms() + 8 * 86_400_000)
+        .unwrap();
+    assert!(draft.exists(), "an unsent draft holds it");
+    assert!(queued.exists(), "an attachment holds it");
+    assert!(!loose.exists());
+}

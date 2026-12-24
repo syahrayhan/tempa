@@ -93,6 +93,15 @@ struct RowStatus {
     color: gpui_kit::Hsla,
 }
 
+/// What to say when removing `id`'s worktree leaves commits only on its local
+/// branch. Blocking: it runs git.
+pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<String> {
+    let branch = engine.local_only_branch(id).ok().flatten()?;
+    Some(format!(
+        "Some commits are not pushed: they stay only on the local branch {branch}."
+    ))
+}
+
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
 fn working_label(elapsed_ms: i64) -> String {
     let seconds = elapsed_ms.max(0) / 1000;
@@ -1460,16 +1469,53 @@ impl Workspace {
             return;
         }
         let owner = owner.clone();
+        // What a delete would leave behind is asked of git first, off the UI
+        // thread.
+        let engine = delete
+            .then(|| owner.upgrade().map(|this| this.read(cx).engine.clone()))
+            .flatten();
+        let worktree = engine.filter(|engine| {
+            engine
+                .store()
+                .get_thread(&id)
+                .is_ok_and(|thread| thread.is_some_and(|t| t.worktree_path.is_some()))
+        });
+        let Some(engine) = worktree else {
+            Self::confirm_remove(owner, id, delete, None, window, cx);
+            return;
+        };
+        let asked = id.clone();
+        let note = cx.background_spawn(async move { local_only_note(&engine, &asked) });
+        window
+            .spawn(cx, async move |cx| {
+                let note = note.await;
+                let _ = cx
+                    .update(|window, cx| Self::confirm_remove(owner, id, delete, note, window, cx));
+            })
+            .detach();
+    }
+
+    fn confirm_remove(
+        owner: WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
+                let mut description = "This permanently deletes the thread history. A clean \
+                    worktree is removed; a worktree with uncommitted changes stays on disk."
+                    .to_owned();
+                if let Some(note) = &note {
+                    description = format!("{description} {note}");
+                }
                 alert
                     .title("Delete thread?")
-                    .description(
-                        "This permanently deletes the thread history. A clean worktree is \
-                         removed; a worktree with uncommitted changes stays on disk.",
-                    )
+                    .description(description)
                     .ok_text("Delete")
                     .ok_variant(ButtonVariant::Danger)
             } else {

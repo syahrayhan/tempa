@@ -576,6 +576,25 @@ impl Engine {
         }
     }
 
+    /// The branch that alone keeps commits of `thread_id`'s worktree, when
+    /// some are neither pushed nor in the default branch. Blocking: runs git.
+    pub fn local_only_branch(&self, thread_id: &ThreadId) -> Result<Option<String>> {
+        let thread = self.thread_of(thread_id)?;
+        let Some(dir) = thread.worktree_path.as_deref().map(Path::new) else {
+            return Ok(None);
+        };
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let repo = tempa_git::Repo::discover(dir)?;
+        let project = self.project_of(&thread.project_id)?;
+        let default = tempa_git::Repo::discover(&project.root_path)?.default_branch()?;
+        let safe = tempa_git::worktree_safety(dir, &default)?.commits_are_safe();
+        Ok((!safe)
+            .then(|| repo.current_branch().ok().flatten().or(thread.branch))
+            .flatten())
+    }
+
     /// Whether the next message can make `thread_id`'s missing worktree again.
     /// Cheap enough for the UI thread.
     pub fn restorable_worktree(&self, thread_id: &ThreadId) -> bool {

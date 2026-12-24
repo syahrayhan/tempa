@@ -233,9 +233,17 @@ mod tests {
             owner.update(app, |owner, cx| {
                 owner.open_thread(&shown.id, window, cx);
                 // What still has something to send is in use.
-                owner.queue.push(waiting.id.clone(), "later".into());
+                owner.queue.push_draft(
+                    waiting.id.clone(),
+                    ComposerDraft {
+                        text: "later".into(),
+                        files: vec!["/shots/device-1.png".into()],
+                        ..ComposerDraft::default()
+                    },
+                );
                 let in_use = owner.folders_in_use(cx);
                 assert!(in_use.contains(&PathBuf::from(waiting.worktree_path.clone().unwrap())));
+                assert!(in_use.contains(&PathBuf::from("/shots/device-1.png")));
 
                 // A removal holds the folder: no terminal and no turn starts.
                 let claim = owner.engine.claim_removal(std::slice::from_ref(&folder));

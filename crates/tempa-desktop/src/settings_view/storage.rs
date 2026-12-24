@@ -162,7 +162,7 @@ impl SettingsView {
             setting_row(
                 look,
                 "Delete old browser artifacts",
-                Some("Delete saved browser and device captures after this many days.".into()),
+                Some("Delete saved browser and device captures after this many days. Older messages no longer show those pictures.".into()),
                 artifacts,
             ),
             setting_row(
