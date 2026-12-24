@@ -199,7 +199,13 @@ impl Workspace {
             self.reload_open_thread();
         }
         self.notify_thread(id, NoticeKind::Other, "got a message that was not sent", cx);
-        self.notice = Some(format!("\u{201c}{}\u{201d}: {reason}", thread.title).into());
+        // Without draft recovery the message in the composer is only in memory.
+        let kept = if self.settings.recover_composer_drafts {
+            ""
+        } else {
+            " Turn on Recover unsent drafts in Settings to keep the message after Tempa closes."
+        };
+        self.notice = Some(format!("\u{201c}{}\u{201d}: {reason}{kept}", thread.title).into());
     }
 
     /// The usable agent an asking agent named, by provider or label: "claude"
@@ -262,6 +268,7 @@ mod tests {
                 );
                 let notice = ws.notice.clone().unwrap();
                 assert!(notice.contains("above the Supervised limit"), "{notice}");
+                assert!(notice.contains("Turn on Recover unsent drafts"), "{notice}");
                 let items = &ws.open.as_ref().unwrap().items;
                 assert!(items.iter().any(|item| item.text.contains("did not send")));
             });
@@ -318,6 +325,8 @@ mod tests {
                 for request in requests {
                     ws.run_agent_request(request, None, w, cx);
                 }
+                let notice = ws.notice.clone().unwrap();
+                assert!(!notice.contains("Recover unsent drafts"), "{notice}");
             });
         })
         .unwrap();
