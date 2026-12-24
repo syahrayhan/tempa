@@ -65,6 +65,8 @@ impl Engine {
         choice: &AgentChoice,
         launch: &mut AgentLaunch,
     ) -> Result<()> {
+        // So a save can't replace the entries between reading rows and values.
+        let _secrets = self.secrets_write();
         let settings = self.settings().unwrap_or_default();
         // What a named account relies on, before anything else is added: what
         // points at its folder, and the fixed deny list.
@@ -153,9 +155,9 @@ impl Engine {
     }
 
     /// Deletes the saved secrets of `provider` but keeps their rows, so it
-    /// won't start until each value is entered again.
+    /// won't start until each value is entered again. The caller holds
+    /// [`Engine::secrets_write`].
     pub(crate) fn forget_provider_secrets(&self, provider: &str) -> Result<()> {
-        let _secrets = self.secrets_write();
         if let Some(rows) = self.settings()?.provider_env.get(provider) {
             self.drop_secrets(&scope(provider), rows, &[]);
         }

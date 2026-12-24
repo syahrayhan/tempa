@@ -316,6 +316,8 @@ impl Engine {
         &self,
         resolve: &dyn Fn(&BTreeSet<String>) -> HashMap<String, String>,
     ) -> McpLaunch {
+        // So a save can't replace the entries between reading rows and values.
+        let secrets = self.secrets_write();
         let Ok(settings) = self.settings() else {
             return McpLaunch::default();
         };
@@ -326,6 +328,8 @@ impl Engine {
             .filter(|m| m.enabled)
             .map(|server| (&server.name, self.mcp_spec(server)))
             .collect();
+        // Reading the login shell below can be slow.
+        drop(secrets);
         let mut names = BTreeSet::new();
         for spec in loaded.iter().filter_map(|(_, spec)| spec.as_ref().ok()) {
             referenced(spec, &mut names);

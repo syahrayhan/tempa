@@ -875,6 +875,9 @@ impl Engine {
     /// given to the old program.
     pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
         let id = provider.id.clone();
+        // Held until the old secrets are gone, so no start pairs them with the
+        // new program.
+        let _secrets = self.secrets_write();
         let moved = self.update_custom_providers(|list| {
             let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) else {
                 list.push(provider);
