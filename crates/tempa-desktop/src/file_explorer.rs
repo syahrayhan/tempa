@@ -102,6 +102,10 @@ pub struct FileExplorerView {
     /// The tree laid out as rows, until something in it changes.
     flat: Option<tree::FlatRows>,
     tree_scroll: UniformListScrollHandle,
+    /// The tree is one tab stop; the arrows move `cursor` in it.
+    tree_focus: FocusHandle,
+    /// The row the keyboard is on.
+    cursor: Option<String>,
     /// The row to scroll to once its folder is listed.
     reveal: Option<String>,
     filter: Entity<InputState>,
@@ -193,6 +197,8 @@ impl FileExplorerView {
             listings: HashMap::new(),
             flat: None,
             tree_scroll: UniformListScrollHandle::new(),
+            tree_focus: cx.focus_handle().tab_stop(true),
+            cursor: None,
             reveal: None,
             filter,
             query: String::new(),
@@ -243,6 +249,7 @@ impl FileExplorerView {
         }
         self.changes = change_map(&changes);
         self.reveal = None;
+        self.cursor = None;
         self.matches.clear();
         self.rows_changed();
         self.selected = None;
@@ -373,6 +380,17 @@ impl FileExplorerView {
         // After the owner has shown the tab: that may move the focus itself.
         cx.defer_in(window, |this, window, cx| this.take_focus(window, cx));
         cx.notify();
+    }
+
+    /// Enter or Space on a file of the tree: it opens and the keyboard stays in the tree.
+    fn open_from_tree(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_file(rel, window, cx);
+        cx.emit(FileExplorerEvent::Open {
+            rel: rel.to_string(),
+            kept: false,
+        });
+        // Showing the tab may move the focus, in a panel that covers the chat.
+        cx.defer_in(window, |this, window, cx| this.tree_focus.focus(window, cx));
     }
 
     /// The user asked for the file on show by hand: its text takes the keyboard. Nothing

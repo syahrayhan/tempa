@@ -3,7 +3,7 @@
 
 use super::*;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::{MouseButton, Role, WeakEntity, uniform_list};
+use gpui_kit::{KeyDownEvent, MouseButton, Role, ScrollStrategy, WeakEntity, uniform_list};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -489,7 +489,74 @@ impl FileExplorerView {
         (flat.rows.clone(), flat.all_open)
     }
 
-    fn render_row(&self, row: &Row, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// Where the keyboard is among `rows`: its own row, else the open file's, else the first.
+    fn cursor_row(&self, rows: &[Row]) -> usize {
+        let at = |rel: &Option<String>| {
+            let rel = rel.as_deref()?;
+            rows.iter().position(|row| row.entry.rel == rel)
+        };
+        at(&self.cursor).or_else(|| at(&self.selected)).unwrap_or(0)
+    }
+
+    /// The keys of the focused tree, as in T3 Code's.
+    fn tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let (rows, _) = self.flat_rows();
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = self.cursor_row(&rows);
+        let row = &rows[at];
+        // The matches of a search are all open and stay so.
+        let shuts = row.entry.is_dir && self.query.trim().is_empty();
+        let to = match event.keystroke.key.as_str() {
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            "right" if shuts && !row.open => {
+                self.toggle_folder(&row.chain, cx);
+                at
+            }
+            "right" => (at + 1).min(last),
+            "left" if shuts && row.open => {
+                self.toggle_folder(&row.chain, cx);
+                at
+            }
+            "left" => rows[..at]
+                .iter()
+                .rposition(|above| above.depth < row.depth)
+                .unwrap_or(at),
+            "enter" | "space" => {
+                if row.entry.is_dir {
+                    self.toggle_folder(&row.chain, cx);
+                } else {
+                    self.open_from_tree(&row.entry.rel, window, cx);
+                }
+                at
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.cursor = Some(rows[to].entry.rel.clone());
+        let strategy = if to > at {
+            ScrollStrategy::Bottom
+        } else {
+            ScrollStrategy::Top
+        };
+        self.tree_scroll.scroll_to_item(to, strategy);
+        cx.notify();
+    }
+
+    fn render_row(
+        &self,
+        row: &Row,
+        cursor: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entry = &row.entry;
         let rel = entry.rel.clone();
         let selected = self.selected.as_deref() == Some(rel.as_str());
@@ -504,13 +571,21 @@ impl FileExplorerView {
         };
         let chain = row.chain.clone();
         let menu = self.row_menu(entry, cx.entity().downgrade());
-        let foreground = cx.theme().foreground;
+        let (foreground, ring) = (cx.theme().foreground, cx.theme().ring);
         h_flex()
             .id(SharedString::from(format!("file-row-{rel}")))
             .test_support()
             .role(Role::TreeItem)
             .aria_label(row.label.clone())
             .aria_selected(selected)
+            .when(is_dir, |this| this.aria_expanded(row.open))
+            .when(cursor, |this| this.aria_active_descendant())
+            .border_1()
+            .border_color(if cursor {
+                ring
+            } else {
+                gpui_kit::transparent_black()
+            })
             .h(px(ROW_H))
             .w_full()
             .gap_1p5()
@@ -571,6 +646,7 @@ impl FileExplorerView {
                 )
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.cursor = Some(rel.clone());
                 if is_dir {
                     this.toggle_folder(&chain, cx);
                 } else {
@@ -656,8 +732,7 @@ impl FileExplorerView {
         if let Some(rel) = self.reveal.as_ref()
             && let Some(ix) = rows.iter().position(|row| &row.entry.rel == rel)
         {
-            self.tree_scroll
-                .scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Center);
             self.reveal = None;
         }
         let root_listing = self.listings.get("");
@@ -775,19 +850,35 @@ impl FileExplorerView {
                 this.child(note("No matching files.".to_string()))
             })
             .child(
-                div().flex_1().min_h_0().px_1().child(
-                    uniform_list(
-                        "file-tree",
-                        count,
-                        cx.processor(move |this, range: Range<usize>, _, cx| {
-                            range
-                                .map(|ix| this.render_row(&rows[ix], palette, cx))
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .track_scroll(&self.tree_scroll)
-                    .size_full(),
-                ),
+                div()
+                    .id("file-tree-keys")
+                    .role(Role::Tree)
+                    .aria_label(format!("{project} files"))
+                    .track_focus(&self.tree_focus)
+                    .on_key_down(cx.listener(Self::tree_key))
+                    .flex_1()
+                    .min_h_0()
+                    .px_1()
+                    .child(
+                        uniform_list(
+                            "file-tree",
+                            count,
+                            cx.processor(move |this, range: Range<usize>, window, cx| {
+                                let cursor = this
+                                    .tree_focus
+                                    .is_focused(window)
+                                    .then(|| this.cursor_row(&rows));
+                                range
+                                    .map(|ix| {
+                                        let cursor = cursor == Some(ix);
+                                        this.render_row(&rows[ix], cursor, palette, cx)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.tree_scroll)
+                        .size_full(),
+                    ),
             )
             .into_any_element()
     }
@@ -929,6 +1020,69 @@ mod tests {
         })
         .unwrap();
         assert!(FLATTENED.get() > laid_out);
+    }
+
+    #[gpui_kit::test]
+    fn the_tree_is_one_tab_stop_with_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use std::cell::RefCell;
+        let dir = folder(&["sub/a.rs", "sub/b.rs", "c.txt"]);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = opened.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &FileExplorerEvent, _| {
+                if let FileExplorerEvent::Open { rel, kept } = event {
+                    log.borrow_mut().push((rel.clone(), *kept));
+                }
+            })
+        });
+        cx.run_until_parked();
+        let mut press = |key: &str| {
+            cx.update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                let shown = |id: &'static str| window.try_find(id).is_some();
+                (shown("file-row-sub/a.rs"), shown("file-crumbs"))
+            })
+            .unwrap()
+        };
+        // Tab goes through the subheader to the tree.
+        let reached = (0..8).any(|_| {
+            press("tab");
+            press("right").0
+        });
+        assert!(reached, "the first row, a folder, opens with Right");
+        assert!(!press("left").0, "and shuts with Left");
+        assert!(press("enter").0, "Enter opens a folder");
+        press("right");
+        assert!(opened.borrow().is_empty(), "moving opens nothing");
+        press("space");
+        assert_eq!(*opened.borrow(), [("sub/a.rs".to_string(), false)]);
+        // The keyboard is still in the tree.
+        press("down");
+        press("enter");
+        assert_eq!(opened.borrow().last().unwrap().0, "sub/b.rs");
+        press("end");
+        press("enter");
+        assert_eq!(opened.borrow().last().unwrap().0, "c.txt");
+        press("home");
+        press("down");
+        press("left");
+        assert!(!press("left").0, "Left goes to the parent, then shuts it");
     }
 
     #[test]
