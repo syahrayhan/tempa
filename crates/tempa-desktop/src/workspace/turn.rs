@@ -25,6 +25,8 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod account_tests;
+#[cfg(test)]
+mod prompt_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
 type TurnInput = (
@@ -266,14 +268,29 @@ impl Workspace {
             Vec::new()
         };
         let interaction_mode = self.interaction_mode;
-        // Whether the agent can enforce planning itself. Before it has said,
-        // only Claude is known to.
-        let native_plan = self
-            .live
-            .get(&key)
-            .and_then(|live| live.session_config.as_ref())
-            .or_else(|| self.known_configs.get(&key))
-            .map_or(choice.provider == "claude-code", has_plan_mode);
+        // Whether the agent will enforce planning itself.
+        let native_plan = match self.live.get(&key) {
+            // A running session counts only once it says it is planning.
+            Some(live) if native_alive => {
+                let on = live.session_config.as_ref().is_some_and(in_plan_mode);
+                if !on
+                    && interaction_mode == InteractionMode::Plan
+                    && let (Some(native), Some(config)) = (&live.native, &live.session_config)
+                    && let Some(mode) = acp_mode_for(self.runtime_mode, interaction_mode, config)
+                {
+                    // Ask again; a failure shows when the message is sent.
+                    let _ = live.connection.set_mode(native, &mode);
+                }
+                on
+            }
+            // A new session is put in plan mode before its first prompt.
+            // Before the agent has said it has one, only Claude is known to.
+            live => live
+                .and_then(|live| live.session_config.as_ref())
+                .or_else(|| self.known_configs.get(&key))
+                .or_else(|| self.known_configs.get(&catalog_scope(&choice)))
+                .map_or(choice.provider == "claude-code", has_plan_mode),
+        };
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
@@ -328,7 +345,7 @@ impl Workspace {
                         }
                         draft
                     } else {
-                        with_plan_prefix(&draft, interaction_mode)
+                        with_plan_prefix(&as_plain_message(typed, draft), interaction_mode)
                     };
                     let mut native_alive = native_alive;
                     let bound_quota = needs_connection

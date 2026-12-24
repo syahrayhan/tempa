@@ -70,10 +70,29 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
     }
 }
 
+/// `text` nobody typed never starts like a command: agents read a leading `/`
+/// or `$` as one.
+pub(super) fn as_plain_message(typed: bool, text: String) -> String {
+    if !typed && text.trim_start().starts_with(['/', '$']) {
+        format!("Message from another agent:\n{text}")
+    } else {
+        text
+    }
+}
+
+fn is_plan_mode(mode: &tempa_acp::ModeOption) -> bool {
+    mode.id.to_lowercase().contains("plan") || mode.name.to_lowercase().contains("plan")
+}
+
 /// Whether the agent has a plan mode of its own.
 pub(super) fn has_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(is_plan_mode)
+}
+
+/// Whether the session says it is in its plan mode now.
+pub(super) fn in_plan_mode(config: &SessionConfig) -> bool {
     config.available_modes.iter().any(|mode| {
-        mode.id.to_lowercase().contains("plan") || mode.name.to_lowercase().contains("plan")
+        is_plan_mode(mode) && config.current_mode_id.as_deref() == Some(mode.id.as_str())
     })
 }
 
