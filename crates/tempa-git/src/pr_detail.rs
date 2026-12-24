@@ -200,6 +200,8 @@ pub struct PrDetail {
     pub mergeable: Mergeability,
     pub behind_base: bool,
     pub checks: Vec<DetailCheck>,
+    /// The host has more checks than `checks` was made from.
+    pub checks_truncated: bool,
     /// Oldest first.
     pub commits: Vec<PrCommit>,
     /// The host has more commits than `commits` holds (the newest 100).
@@ -238,8 +240,9 @@ pub fn checks_state(checks: &[DetailCheck]) -> Option<ChecksState> {
     }
 }
 
-/// The status line over a list of checks, for example `3 of 5 running · 1 failed`.
-pub fn check_summary(checks: &[DetailCheck]) -> String {
+/// The status line over a list of checks, for example `3 of 5 running · 1 failed`. A list the
+/// host cut (`truncated`) is never called all passed.
+pub fn check_summary(checks: &[DetailCheck], truncated: bool) -> String {
     let total = checks.len();
     if total == 0 {
         return "No checks reported".to_string();
@@ -263,11 +266,17 @@ pub fn check_summary(checks: &[DetailCheck]) -> String {
             format!("{failed} failed")
         });
     }
+    let cut = format!("showing the first {total} checks");
     if !parts.is_empty() {
+        if truncated {
+            parts.push(cut);
+        }
         return parts.join(" · ");
     }
     let passed = count(&[CheckStatus::Success]);
-    if passed == total {
+    if truncated {
+        format!("Showing the first {total} checks")
+    } else if passed == total {
         "All checks passed".to_string()
     } else {
         format!("{passed} of {total} passing")
@@ -367,7 +376,7 @@ const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number
     latestReviews(first: 100) { nodes { state author { login } commit { oid } } } \
     commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
     authors(first: 1) { nodes { name user { login } } } } } } \
-    head: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { nodes { \
+    head: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { totalCount nodes { \
     ... on CheckRun { detailsUrl checkSuite { workflowRun { event } } } } } } } } } } } }";
 
 fn github_check(v: &Value) -> CheckStatus {
@@ -397,6 +406,14 @@ fn check_events(pr: &Value) -> HashMap<String, String> {
             Some((some_str(run, "detailsUrl")?, event.to_string()))
         })
         .collect()
+}
+
+/// How many checks the head commit has, however many of them were read.
+fn check_total(pr: &Value) -> u64 {
+    nodes(pr, "head")
+        .filter_map(|head| head.pointer("/commit/statusCheckRollup/contexts/totalCount"))
+        .filter_map(Value::as_u64)
+        .sum()
 }
 
 /// `statusCheckRollup` entries, check runs and commit statuses alike. Of the runs that share a
@@ -549,6 +566,7 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
         },
         behind_base: merge_state == "BEHIND",
         checks: github_checks(&v, &check_events(pr)),
+        checks_truncated: check_total(pr) > array(&v, "statusCheckRollup").count() as u64,
         commits_truncated: total_commits > commits.len() as u64,
         commits,
         auto_merge: v.get("autoMergeRequest").filter(|a| !a.is_null()).map(|a| {
@@ -632,6 +650,8 @@ struct GitLabAnswers<'a> {
     more_commits: Option<&'a str>,
     approvals: &'a str,
     jobs: Option<&'a str>,
+    /// The second page of jobs, read when the first is full.
+    more_jobs: Option<&'a str>,
 }
 
 fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
@@ -705,6 +725,10 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         Some(page) => !json_array(page)?.is_empty(),
         None => false,
     };
+    let checks_truncated = match raw.more_jobs {
+        Some(page) => !json_array(page)?.is_empty(),
+        None => false,
+    };
     Ok(PrDetail {
         state,
         repository,
@@ -750,6 +774,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         }),
         can_auto_merge: checks_state(&checks) == Some(ChecksState::Pending),
         checks,
+        checks_truncated,
         commits,
         commits_truncated,
         merge_methods,
@@ -807,15 +832,22 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
             let repo = RepoId::from_pr_url(&url)
                 .ok_or_else(|| Error::Parse(format!("unexpected merge request url: {url}")))?;
             let api = |path: &str| read("glab", &["api", "--hostname", &repo.domain, path]);
-            let project = format!("projects/{}", crate::pr_actions::encode(&repo.path, false));
+            let project = format!("projects/{}", crate::pr_actions::encode(&repo.path));
             let base = format!("{project}/merge_requests/{number}");
-            let jobs = match mr.get("head_pipeline").filter(|p| !p.is_null()) {
+            let pipeline_jobs = match mr.get("head_pipeline").filter(|p| !p.is_null()) {
                 Some(pipeline) => {
                     let id = num_field(pipeline, "id")?;
                     let of = num_field(pipeline, "project_id")?;
-                    api(&format!("projects/{of}/pipelines/{id}/jobs?per_page=100")).ok()
+                    Some(format!("projects/{of}/pipelines/{id}/jobs?per_page=100"))
                 }
                 None => None,
+            };
+            let jobs = pipeline_jobs.as_deref().and_then(|path| api(path).ok());
+            let more_jobs = match (&pipeline_jobs, &jobs) {
+                (Some(path), Some(first)) if json_array(first)?.len() >= 100 => {
+                    Some(api(&format!("{path}&page=2"))?)
+                }
+                _ => None,
             };
             // Newest first, so a full first page is the last 100.
             let commits = api(&format!("{base}/commits?per_page=100"))?;
@@ -832,6 +864,7 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
                 more_commits: more_commits.as_deref(),
                 approvals: &api(&format!("{base}/approvals"))?,
                 jobs: jobs.as_deref(),
+                more_jobs: more_jobs.as_deref(),
             })
         }
         _ => Err(Error::InvalidInput(

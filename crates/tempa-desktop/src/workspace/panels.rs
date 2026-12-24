@@ -91,6 +91,21 @@ impl Workspace {
         self.refresh_compare_strip(cx);
     }
 
+    /// Appends `text` to what is typed in the chat's composer and focuses it. Nothing is sent.
+    fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.uncover_chat(window, cx);
+        let current = self.composer.read(cx).value().to_string();
+        let text = if current.trim().is_empty() {
+            text.to_string()
+        } else {
+            format!("{current}\n\n{text}")
+        };
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.focus(window, cx);
+        });
+    }
+
     /// Toggles the page with the pull requests of the open chat's repository.
     pub(super) fn open_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Prs {
@@ -99,8 +114,8 @@ impl Workspace {
             if self.open.is_none() {
                 return;
             }
-            self.ensure_prs(window, cx);
             self.panel = Panel::Prs;
+            self.ensure_prs(window, cx);
         }
         self.ensure_surface(window, cx);
         cx.notify();
@@ -108,8 +123,16 @@ impl Workspace {
 
     /// The pull requests, read again.
     pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = if self.panel == Panel::Prs {
+            PrLayout::Page
+        } else {
+            PrLayout::Panel
+        };
         if let Some((view, _)) = &self.pr_view {
-            return view.update(cx, |view, cx| view.refresh(cx));
+            return view.update(cx, |view, cx| {
+                view.set_layout(layout, cx);
+                view.refresh(cx);
+            });
         }
         let Some(open) = &self.open else { return };
         let workdir = open.workdir.clone();
@@ -120,11 +143,15 @@ impl Workspace {
             .retain(|(_, view)| view.read(cx).holds_state(cx));
         let view = match self.pull_requests.iter().find(|(dir, _)| *dir == workdir) {
             Some((_, view)) => {
-                view.update(cx, |view, cx| view.refresh(cx));
+                view.update(cx, |view, cx| {
+                    view.set_layout(layout, cx);
+                    view.refresh(cx);
+                });
                 view.clone()
             }
             None => {
-                let view = cx.new(|cx| PrView::new(workdir.clone(), window, cx));
+                let engine = self.engine.clone();
+                let view = cx.new(|cx| PrView::new(engine, workdir.clone(), layout, window, cx));
                 self.pull_requests.push((workdir, view.clone()));
                 view
             }
@@ -154,6 +181,15 @@ impl Workspace {
                     PrViewEvent::StartFromIssue(issue) => {
                         this.start_from_issue(issue.clone(), window, cx)
                     }
+                    PrViewEvent::AddToChat(text) => {
+                        if this.panel == Panel::Prs {
+                            this.open_prs(window, cx);
+                        }
+                        this.add_to_composer(text, window, cx);
+                    }
+                    PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
+                    PrViewEvent::OpenPage => {}
+                    PrViewEvent::Changed(_) => this.refresh_side_data(cx),
                 }
                 cx.notify();
             });
@@ -583,8 +619,13 @@ impl Workspace {
                         this.composer_scopes = composer_scopes(&this.engine, &this.agents);
                         this.panel = Panel::Chat;
                     }
-                    SettingsEvent::AccountStatusChanged => {
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                    SettingsEvent::UsageAccessChanged => {
+                        if let Err(error) = this.sync_usage_access(cx) {
+                            this.fail("Couldn't read usage settings", error);
+                        }
+                    }
+                    SettingsEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
@@ -637,7 +678,11 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        // The caller's copy may predate an answer given on the Usage page.
+        let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
+        self.settings.usage = usage;
+        self.provider_env_changed(cx);
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.
@@ -659,6 +704,7 @@ impl Workspace {
         // A sign-in, removal, or replacement invalidates old account readings and
         // any profile handle captured by a turn still being prepared.
         self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
+        self.forget_limits(None);
         for live in self.live.values_mut() {
             live.quota = None;
             live.connection.forget_account_quota();
@@ -743,6 +789,9 @@ impl Workspace {
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();
+                    }
+                    OnboardingEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                 }
                 cx.notify();

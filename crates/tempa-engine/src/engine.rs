@@ -47,6 +47,8 @@ pub(crate) struct Inner {
     pub(crate) agent_writers: AtomicBool,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
+    /// Throwaway homes `agy` reads its limits in.
+    pub(crate) agy: crate::provider_usage::AgyHomes,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -301,6 +303,7 @@ impl Engine {
                 writer_clis: Mutex::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
+                agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
     }

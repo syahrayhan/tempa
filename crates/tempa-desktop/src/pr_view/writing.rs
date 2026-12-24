@@ -80,10 +80,10 @@ impl PrView {
                             .update(cx, |state, cx| state.set_value(body, window, cx));
                     }
                     Ok(_) => {
-                        this.status =
-                            Some((false, "You typed meanwhile, so your text was kept.".into()));
+                        let kept = "You typed meanwhile, so your text was kept.".into();
+                        this.status = Some((None, false, kept));
                     }
-                    Err(error) => this.status = Some((true, error.into())),
+                    Err(error) => this.status = Some((None, true, error.into())),
                 }
                 cx.notify();
             });

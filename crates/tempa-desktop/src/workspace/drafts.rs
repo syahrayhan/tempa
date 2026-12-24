@@ -205,6 +205,7 @@ impl Workspace {
             cx.notify();
         });
         self.reference_picker = None;
+        self.suggestion_menu.reset();
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.flush_composer_draft(cx);
@@ -324,6 +325,7 @@ impl Workspace {
             });
         }
         self.reference_picker = None;
+        self.suggestion_menu.reset();
         self.composer.update(cx, |editor, cx| {
             editor.set_value(draft.text, window, cx);
             if focus {

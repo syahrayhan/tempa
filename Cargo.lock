@@ -8020,6 +8020,7 @@ dependencies = [
  "async-channel",
  "jiff 1.1.1",
  "log",
+ "rusqlite",
  "rustix",
  "security-framework",
  "serde",

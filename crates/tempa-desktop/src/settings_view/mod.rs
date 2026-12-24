@@ -18,9 +18,11 @@ mod provider_instance;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
+pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod tabs;
+mod usage_access;
 mod writing;
 
 use crate::motion::Button;
@@ -53,6 +55,22 @@ type Sections = Vec<(Group, AnyElement)>;
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
+/// What happened to a sign-in.
+#[derive(Clone, Debug)]
+pub enum AccountStatus {
+    /// A sign-in or sign-out started or ended. `None`: a shell, which can
+    /// reach any agent.
+    Acted(Option<String>),
+    /// What a probe of one sign-in found.
+    Probed {
+        provider: String,
+        key: String,
+        status: AuthStatus,
+        /// The user asked for this check: "Refresh" or "Check status".
+        asked: bool,
+    },
+}
+
 /// Events emitted by [`SettingsView`].
 #[derive(Clone, Debug)]
 pub enum SettingsEvent {
@@ -63,8 +81,11 @@ pub enum SettingsEvent {
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
-    /// A scoped sign-in probe changed which profiles the composer can offer.
-    AccountStatusChanged,
+    /// A sign-in moved or was probed: the profiles the composer can offer and
+    /// the limits shown may be out of date.
+    AccountStatusChanged(AccountStatus),
+    /// Which agents' usage may be read changed.
+    UsageAccessChanged,
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
@@ -443,8 +464,12 @@ pub struct SettingsView {
     auth_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently being probed.
     probing: HashSet<String>,
+    /// Of those, the ones the user asked for.
+    asked: HashSet<String>,
     /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
+    /// The variables each status in `auth` was asked with, without their secrets.
+    probed_vars: HashMap<String, Vec<tempa_engine::EnvVar>>,
     /// Tempa's own accounts per managed provider id.
     accounts: HashMap<String, Vec<ProviderAccount>>,
     /// Auth key of the account whose removal awaits confirmation.
@@ -506,6 +531,8 @@ pub struct SettingsView {
     show_quick_auth: bool,
     show_overrides: bool,
     show_add_custom_provider: bool,
+    /// A new provider being saved.
+    adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -701,7 +728,9 @@ impl SettingsView {
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
+            asked: HashSet::new(),
             confirm_signout: None,
+            probed_vars: HashMap::new(),
             accounts: HashMap::new(),
             confirm_remove: None,
             auth_terminal_target: None,
@@ -747,6 +776,7 @@ impl SettingsView {
             show_quick_auth: false,
             show_overrides: false,
             show_add_custom_provider: false,
+            adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
             show_unavailable_agents: false,

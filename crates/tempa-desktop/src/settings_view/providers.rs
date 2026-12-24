@@ -33,8 +33,8 @@ use tempa_engine::{
 };
 
 use super::{
-    AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input,
-    disclosure, labeled_field, read_text, section_with_action,
+    AccountStatus, AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView,
+    card, clear_input, disclosure, labeled_field, read_text, section_with_action,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -86,6 +86,12 @@ fn auth_key(provider: &str, account: Option<&str>) -> String {
     }
 }
 
+fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
+    cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Acted(
+        provider.map(str::to_owned),
+    )));
+}
+
 /// The program to resolve for `preset`'s vendor CLI. A binary override replaces
 /// it, except for adapter presets (`npx`): the override then replaces the
 /// adapter, not the CLI.
@@ -96,12 +102,76 @@ fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) ->
     }
 }
 
+/// What the user set for the agent, which its terminal login runs with; a Tempa
+/// account gets none of it. Blocks: the Keychain may ask first.
+fn login_vars(
+    engine: &tempa_engine::Engine,
+    target: &AuthTarget,
+) -> Result<Vec<(String, String)>, &'static str> {
+    if target.account.is_some() {
+        return Ok(Vec::new());
+    }
+    engine
+        .provider_env(&target.provider)
+        .map_err(|_| "the variables set for this agent can't be read")
+}
+
+enum SignOut {
+    Done,
+    /// The CLI asks questions: it needs a terminal, with these variables.
+    Interactive(Vec<(String, String)>),
+    /// Not done: the variables are not the ones whose status was on screen.
+    OtherLogin,
+    Failed(String),
+}
+
+/// Signs `target` out, if its variables are still `shown`. Blocks: run it off
+/// the UI thread.
+fn sign_out_job(
+    engine: &tempa_engine::Engine,
+    target: &AuthTarget,
+    cli: &Path,
+    shown: &[tempa_engine::EnvVar],
+) -> SignOut {
+    let vars = match login_vars(engine, target) {
+        Ok(vars) => vars,
+        Err(reason) => return SignOut::Failed(reason.to_owned()),
+    };
+    if target.account.is_none() {
+        let settings = match engine.settings() {
+            Ok(settings) => settings,
+            Err(error) => return SignOut::Failed(error.to_string()),
+        };
+        let now = settings.provider_env.get(&target.provider);
+        if now.map_or(&[][..], Vec::as_slice) != shown {
+            return SignOut::OtherLogin;
+        }
+    }
+    match logout(&target.provider, cli, &target.profile(), &vars) {
+        Ok(()) => SignOut::Done,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => SignOut::Interactive(vars),
+        Err(e) => SignOut::Failed(e.to_string()),
+    }
+}
+
 /// Resolves the CLI and asks it for the status of `target`'s account. Blocks:
 /// run it off the UI thread.
-fn probe(preset: &AgentPreset, binary_override: Option<&str>, target: &AuthTarget) -> AuthProbe {
+fn probe(
+    engine: &tempa_engine::Engine,
+    preset: &AgentPreset,
+    binary_override: Option<&str>,
+    target: &AuthTarget,
+) -> AuthProbe {
     let cli = resolve_program(cli_program(preset, binary_override));
     let status = match &cli {
-        Some(cli) => tempa_acp::status(&preset.id, cli, &target.profile(), STATUS_TIMEOUT),
+        Some(cli) => match login_vars(engine, target) {
+            Ok(vars) => {
+                tempa_acp::status(&preset.id, cli, &target.profile(), &vars, STATUS_TIMEOUT)
+            }
+            Err(reason) => AuthStatus::Unknown {
+                reason: reason.to_owned(),
+            },
+        },
         None => AuthStatus::Unknown {
             reason: "the CLI is not installed".to_owned(),
         },
@@ -154,7 +224,7 @@ fn remove_confirm_label(status: Option<&AuthStatus>) -> &'static str {
 
 /// Extracts a connected email address from a signed-in status detail, e.g.
 /// `"me@x.dev"` or `"me@x.dev (Google OAuth)"`.
-fn extract_email(status: &AuthStatus) -> Option<String> {
+pub(crate) fn extract_email(status: &AuthStatus) -> Option<String> {
     let AuthStatus::SignedIn {
         detail: Some(detail),
     } = status
@@ -257,28 +327,41 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
-        match self.engine.add_custom_provider(provider) {
-            Ok(_) => {
-                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
-                self.refresh_agents();
-                for input in [
-                    self.new_label.clone(),
-                    self.new_program.clone(),
-                    self.new_model.clone(),
-                ] {
-                    clear_input(&input, window, cx);
+        // Off the UI thread: it waits for the Keychain when that is busy.
+        let engine = self.engine.clone();
+        self.adding_provider = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { engine.add_custom_provider(provider) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.adding_provider = None;
+                match result {
+                    Ok(_) => this.custom_provider_added(window, cx),
+                    Err(error) => {
+                        this.notice = Some(format!("Couldn't save provider: {error}").into());
+                    }
                 }
-                self.new_args
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                self.notice = None;
-                self.show_add_custom_provider = false;
-                cx.emit(SettingsEvent::ProvidersChanged);
-            }
-            Err(error) => {
-                self.notice = Some(format!("Couldn't save provider: {error}").into());
-            }
-        }
+                cx.notify();
+            });
+        }));
         cx.notify();
+    }
+
+    fn custom_provider_added(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_providers = self.engine.custom_providers().unwrap_or_default();
+        self.refresh_agents();
+        for input in [
+            self.new_label.clone(),
+            self.new_program.clone(),
+            self.new_model.clone(),
+        ] {
+            clear_input(&input, window, cx);
+        }
+        self.new_args
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.notice = None;
+        self.show_add_custom_provider = false;
+        cx.emit(SettingsEvent::ProvidersChanged);
     }
 
     fn remove_custom_provider(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -420,8 +503,15 @@ impl SettingsView {
         }
     }
 
+    /// Marks the running probes of the keys `of` accepts as asked for by the
+    /// user.
+    fn mark_asked(&mut self, of: impl Fn(&str) -> bool) {
+        let asked = self.probing.iter().filter(|key| of(key)).cloned();
+        self.asked.extend(asked);
+    }
+
     /// Re-reads the account status of every account of provider `id`.
-    fn probe_provider(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn probe_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         if is_managed_provider(id) {
             // Also resolves the CLI, which "Add account" needs before any
             // account exists.
@@ -477,8 +567,19 @@ impl SettingsView {
         self.usage.close_if(&key);
         let insert_key = key.clone();
         self.probing.insert(key.clone());
+        // It was asked about the login that is read again now.
+        if self.confirm_signout.as_deref() == Some(key.as_str()) {
+            self.confirm_signout = None;
+        }
+        let vars = match target.account {
+            Some(_) => None,
+            None => self.settings.provider_env.get(&target.provider).cloned(),
+        };
+        self.probed_vars
+            .insert(key.clone(), vars.unwrap_or_default());
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
+        let provider = target.provider.clone();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
         let override_set = supported_named && self.named_override(&target.provider);
@@ -513,7 +614,7 @@ impl SettingsView {
                                 },
                             };
                         };
-                        let result = probe(&preset, None, &target);
+                        let result = probe(&engine, &preset, None, &target);
                         let _ = engine.record_supported_account_status(
                             &account.provider_id,
                             &account.id,
@@ -521,7 +622,7 @@ impl SettingsView {
                         );
                         result
                     } else {
-                        probe(&preset, binary.as_deref(), &target)
+                        probe(&engine, &preset, binary.as_deref(), &target)
                     }
                 })
                 .await;
@@ -560,9 +661,13 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                 }
-                if supported_named {
-                    cx.emit(SettingsEvent::AccountStatusChanged);
-                }
+                // Limits shown may belong to an earlier login.
+                cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Probed {
+                    provider,
+                    key: insert_key.clone(),
+                    status: result.status.clone(),
+                    asked: this.asked.remove(&insert_key),
+                }));
                 this.auth.insert(insert_key.clone(), result);
                 this.maybe_check_release(&insert_key, cx);
                 cx.notify();
@@ -637,6 +742,34 @@ impl SettingsView {
         }
     }
 
+    /// Opens `command` with the variables of the login it is for, so it acts on
+    /// the account whose status is shown.
+    fn open_cli_terminal(
+        &mut self,
+        target: AuthTarget,
+        command: CliCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target.account.is_some() || !self.settings.provider_env.contains_key(&target.provider) {
+            return self.start_cli_terminal(target, command, window, cx);
+        }
+        let (engine, job) = (self.engine.clone(), target.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let vars = cx
+                .background_spawn(async move { login_vars(&engine, &job) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match vars {
+                Ok(vars) => this.start_cli_terminal(target, command.with_vars(&vars), window, cx),
+                Err(reason) => {
+                    this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Makes `account` the one new connections of its provider run on.
     fn use_account(&mut self, account: &ProviderAccount, cx: &mut Context<Self>) {
         match self
@@ -668,6 +801,7 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
+        emit_acted(Some(&account.provider_id), cx);
         if self
             .auth_terminal_target
             .as_ref()
@@ -691,7 +825,7 @@ impl SettingsView {
                         Ok(())
                     } else {
                         match &cli {
-                            Some(cli) => logout(&job.provider, cli, &job.profile()),
+                            Some(cli) => logout(&job.provider, cli, &job.profile(), &[]),
                             None => Err(std::io::Error::new(
                                 std::io::ErrorKind::NotFound,
                                 "the CLI was not found",
@@ -793,8 +927,9 @@ impl SettingsView {
     }
 
     /// Opens (or replaces) the guided sign-in flow on the vendor CLI `command`,
-    /// run directly without a shell. The raw terminal stays hidden by default.
-    fn open_cli_terminal(
+    /// run directly without a shell. For the terminal login go through
+    /// [`Self::open_cli_terminal`], which adds its variables. The raw terminal stays hidden by default.
+    fn start_cli_terminal(
         &mut self,
         target: AuthTarget,
         command: CliCommand,
@@ -824,6 +959,7 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         self.usage.close_if(&target.key());
+        emit_acted(Some(&target.provider), cx);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let label = self.auth_target_label(&target);
@@ -855,6 +991,7 @@ impl SettingsView {
             }
             let cancelled = auth.cancelling;
             auth._profile_use = None;
+            emit_acted(Some(&probe_target.provider), cx);
             if !cancelled && (!supported || event.0 == Some(0)) {
                 this.probe_target(probe_target.clone(), cx);
             }
@@ -903,6 +1040,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        emit_acted(None, cx);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
@@ -940,31 +1078,52 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
+        emit_acted(Some(&target.provider), cx);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
+        let engine = self.engine.clone();
+        let shown = self.probed_vars.get(&key).cloned().unwrap_or_default();
         let task = cx.spawn_in(window, async move |this, cx| {
             let (job, job_cli) = (target.clone(), cli.clone());
             let result = cx
-                .background_spawn(async move { logout(&job.provider, &job_cli, &job.profile()) })
+                .background_spawn(async move { sign_out_job(&engine, &job, &job_cli, &shown) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
                 match result {
-                    Ok(()) => {
+                    SignOut::Done => {
                         this.status = Some("Signed out.".into());
                         this.notice = None;
+                        emit_acted(Some(&target.provider), cx);
                         this.probe_target(target.clone(), cx);
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                    SignOut::Interactive(vars) => {
                         match logout_command(&target.provider, &cli, &target.profile()) {
-                            Some(command) => {
-                                this.open_cli_terminal(target.clone(), command, window, cx)
-                            }
+                            Some(command) => this.start_cli_terminal(
+                                target.clone(),
+                                command.with_vars(&vars),
+                                window,
+                                cx,
+                            ),
                             None => this.notice = Some("This provider has no sign-out.".into()),
                         }
                     }
-                    Err(e) => this.notice = Some(format!("Couldn't sign out: {e}").into()),
+                    SignOut::OtherLogin => {
+                        this.notice = Some(
+                            "Nobody was signed out: the variables of this agent changed, so it \
+                             may use another login. Check the status, then sign out again."
+                                .into(),
+                        );
+                        if let Ok(saved) = this.engine.settings() {
+                            let vars = saved.provider_env;
+                            this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
+                        }
+                        this.probe_target(target.clone(), cx);
+                    }
+                    SignOut::Failed(e) => {
+                        this.notice = Some(format!("Couldn't sign out: {e}").into())
+                    }
                 }
                 cx.notify();
             });
@@ -1138,7 +1297,7 @@ impl SettingsView {
                     )
                 },
             )
-            .when(can_logout && confirming && !is_signing_out, |row| {
+            .when(can_logout && confirming && !is_probing && !is_signing_out, |row| {
                 let target = target.clone();
                 row.child(
                     Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
@@ -1171,7 +1330,10 @@ impl SettingsView {
                             .icon(IconName::RefreshCw)
                             .accessibility_label("Check status")
                             .on_click(
-                                cx.listener(move |this, _, _, cx| this.probe_provider(&id, cx)),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.probe_provider(&id, cx);
+                                    this.mark_asked(|key| key.split('/').next() == Some(&id));
+                                }),
                             ),
                     )
                 },
@@ -1278,163 +1440,163 @@ impl SettingsView {
             logout_command(&account.provider_id, cli, &target.profile()).is_some()
                 || account.provider_id == "antigravity"
         });
-        let row =
-            h_flex()
-                .flex_wrap()
-                .pl_7()
-                .pr_3p5()
-                .py_2()
-                .gap_2()
-                .items_center()
-                .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .child(div().text_sm().truncate().child(display_name))
-                        .when(managed && active, |row| {
-                            row.child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(look.added.opacity(0.14))
-                                    .text_xs()
-                                    .text_color(look.added)
-                                    .child("Default"),
-                            )
-                        }),
-                )
-                .when(!confirming_any, |row| {
-                    row.child(div().text_xs().text_color(color).child(badge))
-                })
-                .when(
-                    managed && !active && is_signed_in(status) && !confirming_any,
-                    |row| {
-                        let account = account.clone();
+        let row = h_flex()
+            .flex_wrap()
+            .pl_7()
+            .pr_3p5()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().truncate().child(display_name))
+                    .when(managed && active, |row| {
                         row.child(
-                            Button::new(SharedString::from(format!("use-account-{key}")))
-                                .ghost()
-                                .small()
-                                .label("Set default")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.use_account(&account, cx)
-                                })),
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(look.added.opacity(0.14))
+                                .text_xs()
+                                .text_color(look.added)
+                                .child("Default"),
                         )
-                    },
-                )
-                .when_some(
-                    cli.filter(|_| {
-                        !confirming_any
-                            && can_show_sign_in(&account.provider_id, status, is_signing_out)
-                    })
-                    .map(Path::to_path_buf),
-                    |row, cli| {
-                        let target = target.clone();
-                        let label = sign_in_button_label(&account.provider_id, status);
-                        row.child(
-                            Button::new(SharedString::from(format!("account-signin-{key}")))
-                                .outline()
-                                .small()
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.sign_in(target.clone(), &cli, window, cx)
-                                })),
-                        )
-                    },
-                )
-                .when(
-                    can_show_sign_out(can_logout, status, is_probing, is_signing_out)
-                        && !confirming_any,
-                    |row| {
-                        let key = key.clone();
-                        row.child(
-                            Button::new(SharedString::from(format!("account-signout-{key}")))
-                                .ghost()
-                                .small()
-                                .label("Sign out")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.confirm_remove = None;
-                                    this.confirm_signout = Some(key.clone());
-                                    cx.notify();
-                                })),
-                        )
-                    },
-                )
-                .when(confirming_signout && !is_signing_out, |row| {
-                    let target = target.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-signout-confirm-{key}")))
-                            .danger()
-                            .small()
-                            .label("Sign out")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sign_out(target.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("account-signout-cancel-{key}")))
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_signout = None;
-                                cx.notify();
-                            })),
-                    )
-                })
-                .when(!confirming_any && !is_signing_out, |row| {
-                    let key = key.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-remove-{key}")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .accessibility_label("Remove account")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_signout = None;
-                                this.confirm_remove = Some(key.clone());
-                                cx.notify();
-                            })),
-                    )
-                })
-                .when(confirming_remove && !is_signing_out, |row| {
+                    }),
+            )
+            .when(!confirming_any, |row| {
+                row.child(div().text_xs().text_color(color).child(badge))
+            })
+            .when(
+                managed && !active && is_signed_in(status) && !confirming_any,
+                |row| {
                     let account = account.clone();
                     row.child(
-                        Button::new(SharedString::from(format!("account-remove-confirm-{key}")))
-                            .danger()
-                            .small()
-                            .label(remove_confirm_label(status))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_account(account.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("account-remove-cancel-{key}")))
+                        Button::new(SharedString::from(format!("use-account-{key}")))
                             .ghost()
                             .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .label("Set default")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
+                            ),
+                    )
+                },
+            )
+            .when_some(
+                cli.filter(|_| {
+                    !confirming_any
+                        && can_show_sign_in(&account.provider_id, status, is_signing_out)
+                })
+                .map(Path::to_path_buf),
+                |row, cli| {
+                    let target = target.clone();
+                    let label = sign_in_button_label(&account.provider_id, status);
+                    row.child(
+                        Button::new(SharedString::from(format!("account-signin-{key}")))
+                            .outline()
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sign_in(target.clone(), &cli, window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                can_show_sign_out(can_logout, status, is_probing, is_signing_out)
+                    && !confirming_any,
+                |row| {
+                    let key = key.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("account-signout-{key}")))
+                            .ghost()
+                            .small()
+                            .label("Sign out")
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm_remove = None;
+                                this.confirm_signout = Some(key.clone());
                                 cx.notify();
                             })),
                     )
-                })
-                .when(!confirming_any && !is_probing && !is_signing_out, |row| {
-                    let target = target.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-check-{key}")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .accessibility_label("Check status")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.probe_target(target.clone(), cx)
-                            })),
-                    )
-                });
+                },
+            )
+            .when(confirming_signout && !is_signing_out, |row| {
+                let target = target.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-signout-confirm-{key}")))
+                        .danger()
+                        .small()
+                        .label("Sign out")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sign_out(target.clone(), window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("account-signout-cancel-{key}")))
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_signout = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!confirming_any && !is_signing_out, |row| {
+                let key = key.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-remove-{key}")))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .accessibility_label("Remove account")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_signout = None;
+                            this.confirm_remove = Some(key.clone());
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(confirming_remove && !is_signing_out, |row| {
+                let account = account.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-remove-confirm-{key}")))
+                        .danger()
+                        .small()
+                        .label(remove_confirm_label(status))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.remove_account(account.clone(), window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("account-remove-cancel-{key}")))
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_remove = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!confirming_any && !is_probing && !is_signing_out, |row| {
+                let target = target.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-check-{key}")))
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("Check status")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.probe_target(target.clone(), cx);
+                            this.mark_asked(|key| key == target.key());
+                        })),
+                )
+            });
         v_flex().child(row).into_any_element()
     }
 
@@ -1494,6 +1656,7 @@ impl SettingsView {
                 this.confirm_remove = None;
                 this.refresh_agents();
                 this.probe_all_auth(cx);
+                this.mark_asked(|_| true);
                 cx.notify();
             }))
             .into_any_element();
@@ -2110,6 +2273,7 @@ impl SettingsView {
                                             .primary()
                                             .small()
                                             .label("Add")
+                                            .disabled(self.adding_provider.is_some())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_custom_provider(window, cx)
                                             })),
@@ -2120,7 +2284,11 @@ impl SettingsView {
                 .into_any_element(),
         );
 
-        let section_providers = self.render_agents_section(cx);
+        let section_providers = v_flex()
+            .gap_4()
+            .child(self.render_agents_section(cx))
+            .child(self.render_usage_access(cx))
+            .into_any_element();
         vec![
             (Group::Providers, section_providers),
             (
@@ -2150,6 +2318,220 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    // Claude Code is managed, so only its command is looked up.
+    #[gpui_kit::test]
+    fn a_probe_says_whether_the_user_asked_for_it(cx: &mut gpui_kit::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .add_window(|window, cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+        let settings = window.root(cx).unwrap();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|app| {
+            let asked = asked.clone();
+            app.subscribe(&settings, move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::AccountStatusChanged(AccountStatus::Probed {
+                    asked: by_user,
+                    ..
+                }) = event
+                {
+                    asked.borrow_mut().push(*by_user);
+                }
+            })
+        });
+        for by_user in [false, true, false] {
+            cx.update(|app| {
+                settings.update(app, |this, cx| {
+                    this.probe_provider("claude-code", cx);
+                    if by_user {
+                        this.mark_asked(|_| true);
+                    }
+                })
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(*asked.borrow(), [false, true, false]);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn every_probe_and_the_start_of_a_sign_in_report_a_changed_account(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        use std::{cell::Cell, rc::Rc};
+
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::open(data.path()).unwrap();
+        let account = engine.add_provider_account("antigravity", "Work").unwrap();
+        let mut settings = None;
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            settings = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let settings = settings.unwrap();
+        let changes = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|app| {
+            let changes = changes.clone();
+            app.subscribe(&settings, move |_, event: &SettingsEvent, _| {
+                if matches!(event, SettingsEvent::AccountStatusChanged(_)) {
+                    changes.set(changes.get() + 1);
+                }
+            })
+        });
+        // The CLI target of a managed provider only looks its command up.
+        cx.update(|app| {
+            settings.update(app, |this, cx| {
+                let target = this.cli_target("antigravity");
+                this.probe_target(target, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(changes.get(), 1, "after a probe");
+        cx.update_window(frame.into(), |_, window, app| {
+            settings.update(app, |this, cx| {
+                let target = this.account_target(&account).unwrap();
+                let command = CliCommand {
+                    program: PathBuf::from("/bin/sleep"),
+                    args: vec!["20".into()],
+                    env: Vec::new(),
+                    env_remove: Vec::new(),
+                };
+                this.open_cli_terminal(target, command, window, cx);
+            });
+        })
+        .unwrap();
+        assert_eq!(changes.get(), 2, "when a sign-in starts");
+        cx.update(|app| settings.update(app, |this, cx| this.cancel_auth_terminal(cx)));
+    }
+
+    /// A CLI that writes the login it was started for beside itself.
+    #[cfg(unix)]
+    fn cli_that_tells_its_login(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (cli, told) = (dir.join("cli"), dir.join("told"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s %s' \"$LOGIN_HOME\" \"$*\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
+            told.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (cli, told)
+    }
+
+    #[cfg(unix)]
+    fn login_home(value: &str) -> Vec<tempa_engine::EnvVar> {
+        vec![tempa_engine::EnvVar {
+            name: "LOGIN_HOME".into(),
+            value: value.into(),
+            ..Default::default()
+        }]
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_sign_in_button_signs_in_the_login_it_shows(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let (cli, told) = cli_that_tells_its_login(data.path());
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        engine
+            .set_provider_env("opencode", login_home("work"))
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.agents = this.engine.agents();
+                this.agents.retain(|agent| agent.id == "opencode");
+                this.agents[0].available = true;
+                let status = AuthStatus::SignedOut;
+                let cli = Some(cli.clone());
+                this.auth
+                    .insert("opencode".into(), AuthProbe { cli, status });
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("signin-opencode", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..500 {
+            if told.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&told).unwrap_or_default(),
+            "work auth login"
+        );
+        let view = view.unwrap();
+        cx.update(|app| view.update(app, |this, cx| this.cancel_auth_terminal(cx)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signing_out_never_reaches_a_login_that_was_not_shown() {
+        let data = tempfile::tempdir().unwrap();
+        let (cli, told) = cli_that_tells_its_login(data.path());
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        let target = AuthTarget {
+            provider: "codex".into(),
+            account: None,
+            dir: None,
+        };
+        let shown = login_home("work");
+        for rows in [login_home("personal"), Vec::new()] {
+            engine.set_provider_env("codex", rows).unwrap();
+            let result = sign_out_job(&engine, &target, &cli, &shown);
+            assert!(matches!(result, SignOut::OtherLogin));
+        }
+        assert!(!told.exists());
+        engine.set_provider_env("codex", shown.clone()).unwrap();
+        let result = sign_out_job(&engine, &target, &cli, &shown);
+        assert!(matches!(result, SignOut::Done));
+        assert_eq!(std::fs::read_to_string(&told).unwrap(), "work logout");
+    }
+
+    #[gpui_kit::test]
+    fn reading_a_status_again_withdraws_the_question_to_sign_out(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |this, _, cx| {
+                let target = this.cli_target("claude-code");
+                this.confirm_signout = Some("codex".into());
+                this.probe_target(target.clone(), cx);
+                assert_eq!(this.confirm_signout.as_deref(), Some("codex"));
+                this.confirm_signout = Some(target.key());
+                this.probe_target(target, cx);
+                assert_eq!(this.confirm_signout, None);
+            })
+            .unwrap();
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]
@@ -2270,13 +2652,16 @@ mod tests {
                     s.set_value("--profile\nmy work\nacp\n", window, cx)
                 });
                 this.add_custom_provider(window, cx);
-                assert_eq!(
-                    this.custom_providers[0].args,
-                    ["--profile", "my work", "acp"]
-                );
             });
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            assert_eq!(
+                view.read(app).custom_providers[0].args,
+                ["--profile", "my work", "acp"]
+            );
+        });
     }
 
     #[test]

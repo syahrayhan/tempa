@@ -1,0 +1,513 @@
+//! The "Pull requests" page: the repository's open pull requests and issues beside the column.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    list::ListItem,
+    resizable::{h_resizable, resizable_panel},
+    spinner::Spinner,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use tempa_git::PrHost;
+
+use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
+use crate::motion::Button;
+use crate::theme;
+
+/// How many open PRs the left pane asks for.
+const LIST_LIMIT: usize = 30;
+
+/// How many open issues the Issues tab asks for.
+const ISSUE_LIMIT: usize = 50;
+
+/// What the left pane lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListTab {
+    PullRequests,
+    Issues,
+}
+
+/// Short label of the detected host for the header badge.
+fn host_label(host: PrHost) -> &'static str {
+    match host {
+        PrHost::GitHub => "GitHub",
+        PrHost::GitLab => "GitLab",
+        PrHost::Bitbucket => "Bitbucket",
+        PrHost::Forgejo => "Forgejo",
+        PrHost::AzureDevOps => "Azure DevOps",
+        PrHost::Other => "No host",
+    }
+}
+
+/// What the PR list shows when it is empty.
+fn empty_list_hint(host: Option<PrHost>) -> &'static str {
+    match host {
+        Some(h) if !host_supported(h) => super::create::UNSUPPORTED,
+        _ => {
+            "No open pull requests. If you expected some, check that `gh` or `glab` is installed and signed in."
+        }
+    }
+}
+
+impl PrView {
+    pub(super) fn load_list(&mut self, cx: &mut Context<Self>) {
+        if self.tab == ListTab::Issues {
+            self.load_issues(cx);
+        }
+        self.list_revision += 1;
+        let revision = self.list_revision;
+        self.list_loading = true;
+        let dir = self.worktree.clone();
+        self._list_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::list_open_prs(&dir, LIST_LIMIT).map_err(error_text)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.list_revision != revision {
+                    return;
+                }
+                this.list_loading = false;
+                match result {
+                    Ok(prs) => {
+                        this.prs = prs;
+                        this.list_error = None;
+                    }
+                    Err(error) => this.list_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn show_tab(&mut self, tab: ListTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == ListTab::Issues && !self.issues_loaded && !self.issues_loading {
+            self.load_issues(cx);
+        }
+        cx.notify();
+    }
+
+    fn load_issues(&mut self, cx: &mut Context<Self>) {
+        self.issues_revision += 1;
+        let revision = self.issues_revision;
+        self.issues_loading = true;
+        let dir = self.worktree.clone();
+        self._issues_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    tempa_git::list_open_issues(&dir, ISSUE_LIMIT).map_err(error_text)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.issues_revision != revision {
+                    return;
+                }
+                this.issues_loading = false;
+                this.issues_loaded = true;
+                match result {
+                    Ok(issues) => {
+                        this.issues = issues;
+                        this.issues_error = None;
+                    }
+                    Err(error) => this.issues_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// The page: its header, then the list beside `column`.
+    pub(super) fn render_page(&mut self, column: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let form = self.form_open.then(|| {
+            div()
+                .flex_none()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(self.render_form(cx))
+        });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.render_page_header(cx))
+            .children(form)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("pr-panes")
+                        .child(
+                            resizable_panel()
+                                .size(px(300.))
+                                .size_range(px(220.)..px(480.))
+                                .child(self.render_list(cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(360.)..px(4000.))
+                                .child(column),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_page_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        theme::layout::panel_header(cx)
+            .child(
+                Button::new("pr-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("Back to chat")
+                    .tooltip("Back to chat")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::Close))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .child("Pull requests & issues"),
+            )
+            .when_some(self.host, |this, host| {
+                this.child(badge(
+                    host_label(host),
+                    palette.text_secondary,
+                    palette.inset,
+                ))
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("pr-refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("Refresh")
+                    .loading(self.list_loading || self.loading || self.issues_loading)
+                    .tooltip("Reload pull requests, checks and issues")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+            )
+            .child(
+                Button::new("pr-new")
+                    .outline()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("New PR")
+                    .selected(self.form_open)
+                    .tooltip("Open the create pull request form")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.form_open = !this.form_open;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body = match self.tab {
+            ListTab::PullRequests => self.render_pr_rows(cx),
+            ListTab::Issues => self.render_issue_rows(cx),
+        };
+        let tab = self.tab;
+        let issue_label = if self.issues_loaded {
+            format!("Issues ({})", self.issues.len())
+        } else {
+            "Issues".to_string()
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(theme::layout::subbar_h())
+                    .px_3()
+                    .gap_1p5()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("pr-tab-prs")
+                            .ghost()
+                            .xsmall()
+                            .label(format!("Open PRs ({})", self.prs.len()))
+                            .selected(tab == ListTab::PullRequests)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_tab(ListTab::PullRequests, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("pr-tab-issues")
+                            .ghost()
+                            .xsmall()
+                            .label(issue_label)
+                            .selected(tab == ListTab::Issues)
+                            .tooltip("Open issues; start a thread from one")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.show_tab(ListTab::Issues, cx)),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// A centred spinner, error or hint for an empty list.
+    fn render_empty(
+        &self,
+        loading: bool,
+        loading_text: &'static str,
+        error: Option<SharedString>,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let content = if loading {
+            v_flex()
+                .items_center()
+                .gap_3()
+                .child(Spinner::new())
+                .child(div().text_sm().text_color(muted).child(loading_text))
+                .into_any_element()
+        } else if let Some(error) = error {
+            div()
+                .text_sm()
+                .text_center()
+                .text_color(cx.theme().danger)
+                .child(error)
+                .into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .text_center()
+                .text_color(muted)
+                .child(hint)
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .px_4()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_issue_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.issues.is_empty() {
+            let hint = match self.host {
+                Some(h) if !host_supported(h) => {
+                    "Issues are only supported for GitHub and GitLab remotes."
+                }
+                _ => "No open issues.",
+            };
+            return self.render_empty(
+                self.issues_loading,
+                "Loading issues\u{2026}",
+                self.issues_error.clone(),
+                hint,
+                cx,
+            );
+        }
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let border = cx.theme().border;
+        let rows = self.issues.iter().enumerate().map(|(ix, issue)| {
+            let number = issue.number;
+            let url = issue.url.clone();
+            let start = issue.clone();
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .px_3p5()
+                .py_2p5()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(muted)
+                                        .child(format!("#{number}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .truncate()
+                                        .child(issue.title.clone()),
+                                ),
+                        )
+                        .when(!issue.labels.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(muted)
+                                    .child(issue.labels.join(" \u{b7} ")),
+                            )
+                        }),
+                )
+                .child(
+                    Button::new(("issue-start", ix))
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Play)
+                        .label("Start thread")
+                        .tooltip("New thread that works on this issue")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PrViewEvent::StartFromIssue(start.clone()))
+                        })),
+                )
+                .child(
+                    Button::new(("issue-open", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ExternalLink)
+                        .accessibility_label(format!("Open issue #{number} in the browser"))
+                        .tooltip("Open in browser")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+        });
+        v_flex()
+            .id("issue-list")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_pr_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let shown = match self.target {
+            PrTarget::Number(number) => Some(number),
+            PrTarget::Branch => self.shown_number(),
+        };
+        if self.prs.is_empty() {
+            return self.render_empty(
+                self.list_loading,
+                "Loading pull requests\u{2026}",
+                self.list_error.clone(),
+                empty_list_hint(self.host),
+                cx,
+            );
+        }
+        let rows = self.prs.iter().map(|pr| {
+            let number = pr.number;
+            ListItem::new(SharedString::from(format!("pr-row:{number}")))
+                .selected(shown == Some(number))
+                .px_3p5()
+                .py_2p5()
+                .w_full()
+                .min_w_0()
+                .accessibility_label(format!("#{number} {}", pr.title))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show(PrTarget::Number(number), cx);
+                }))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(muted)
+                                        .child(format!("#{number}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .truncate()
+                                        .child(pr.title.clone()),
+                                )
+                                .when(pr.is_draft, |this| {
+                                    this.child(badge(
+                                        "Draft",
+                                        palette.text_secondary,
+                                        palette.inset,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_color(muted)
+                                .child(format!("{} \u{2192} {}", pr.head_branch, pr.base_branch)),
+                        ),
+                )
+        });
+        v_flex()
+            .id("pr-list")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+/// A small rounded label.
+fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .text_xs()
+        .text_color(fg)
+        .bg(bg)
+        .child(text.to_string())
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_labels_and_support() {
+        assert_eq!(host_label(PrHost::AzureDevOps), "Azure DevOps");
+        assert_eq!(host_label(PrHost::GitHub), "GitHub");
+        assert!(host_supported(PrHost::GitLab));
+        assert!(!host_supported(PrHost::Bitbucket));
+        assert!(empty_list_hint(Some(PrHost::Forgejo)).contains("only supported"));
+        assert!(empty_list_hint(Some(PrHost::GitHub)).contains("`gh`"));
+    }
+}

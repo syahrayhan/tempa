@@ -268,6 +268,23 @@ fn files_are_not_rewritten_while_git_works_in_the_folder(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn closing_the_window_asks_about_text_typed_in_the_pull_request_panel(cx: &mut TestAppContext) {
+    let chats = two_chats();
+    let (window, ws) = open_workspace(&chats, cx);
+    cx.update_window(window, |_, window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_thread(&chats.a, window, cx);
+            ws.ensure_prs(window, cx);
+            let view = ws.pr_view.as_ref().unwrap().0.clone();
+            view.update(cx, |view, cx| view.type_title("Half a title", window, cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!gpui_kit::VisualTestContext::from_window(window, cx).simulate_close());
+}
+
+#[gpui_kit::test]
 fn closing_the_window_asks_while_something_would_be_lost(cx: &mut TestAppContext) {
     let chats = two_chats();
     let (window, ws) = open_workspace(&chats, cx);

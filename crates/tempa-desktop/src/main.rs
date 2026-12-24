@@ -111,6 +111,17 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // What an earlier run left: sign-in copies first, then the history of
+    // agents refused since it was read.
+    engine.sweep_sign_in_copies();
+    std::thread::spawn({
+        let engine = engine.clone();
+        move || {
+            if let Err(error) = engine.purge_usage() {
+                log::warn!("removing refused agents' usage history failed: {error}");
+            }
+        }
+    });
     engine.start_local_diagnostics();
     engine.use_agent_writers();
     engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
@@ -146,6 +157,14 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.on_app_quit({
+            let engine = engine.clone();
+            move |_| {
+                engine.stop_usage_reads();
+                std::future::ready(())
+            }
+        })
+        .detach();
         motion_preference::install(settings.always_reduce_motion, cx);
         workspace::init_with_settings(&settings, cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
