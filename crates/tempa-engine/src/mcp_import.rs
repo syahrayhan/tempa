@@ -66,6 +66,7 @@ fn variable(name: &str, value: &str) -> EnvVar {
             String::new()
         },
         sensitive: !keep,
+        keep_saved: false,
     }
 }
 

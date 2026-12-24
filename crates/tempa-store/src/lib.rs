@@ -66,6 +66,9 @@ impl Store {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Freed pages are zeroed: a value later marked sensitive must not stay
+        // readable in the file.
+        conn.pragma_update_and_check(None, "secure_delete", true, |_| Ok(()))?;
         migrate(&mut conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
@@ -77,6 +80,16 @@ impl Store {
     /// poisoned mutex is safe to keep using.
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Moves the write-ahead log into the database and empties it, so replaced
+    /// values don't linger there. Does nothing for the log while another
+    /// process is reading it.
+    pub fn truncate_wal(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            Ok(())
+        })
     }
 
     /// Runs `f` with the connection locked.

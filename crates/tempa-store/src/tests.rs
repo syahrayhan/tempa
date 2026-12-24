@@ -1846,3 +1846,24 @@ fn turning_off_recovery_atomically_clears_only_drafts() {
         Some("retain")
     );
 }
+
+#[test]
+fn a_replaced_value_is_gone_from_the_database_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tempa.db")).unwrap();
+    // Long enough to need overflow pages, which are freed when replaced.
+    let plain = "plain-secret-".repeat(2_000);
+    store.set_setting("k", &plain).unwrap();
+    store.truncate_wal().unwrap();
+    store.set_setting("k", "").unwrap();
+    store.truncate_wal().unwrap();
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let file = entry.unwrap().path();
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            !bytes.windows(13).any(|w| w == b"plain-secret-"),
+            "{}",
+            file.display()
+        );
+    }
+}

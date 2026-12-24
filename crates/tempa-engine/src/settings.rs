@@ -682,6 +682,18 @@ impl Engine {
 
     /// Persists application settings.
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let _write = self.settings_write();
+        self.write_settings(settings)
+    }
+
+    fn settings_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .settings_writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
         if settings.recover_composer_drafts {
@@ -775,10 +787,16 @@ impl Engine {
         self.update_settings(|s| s.onboarding_completed = false)
     }
 
-    fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
+    /// Re-reads the settings, applies `change` and saves them, under one lock
+    /// so no other change is lost. Do slow work before calling, not in `change`.
+    pub(crate) fn update_settings(
+        &self,
+        change: impl FnOnce(&mut AppSettings),
+    ) -> Result<AppSettings> {
+        let _write = self.settings_write();
         let mut settings = self.settings()?;
         change(&mut settings);
-        self.save_settings(&settings)?;
+        self.write_settings(&settings)?;
         Ok(settings)
     }
 
@@ -1400,6 +1418,7 @@ mod tests {
                     name: "TOKEN_FILE".into(),
                     value: "/run/tok".into(),
                     sensitive: false,
+                    keep_saved: false,
                 }],
                 enabled: true,
                 ..McpServerConfig::default()
@@ -1481,6 +1500,7 @@ mod tests {
                 name: "K".into(),
                 value: format!("v-{id}"),
                 sensitive: false,
+                keep_saved: false,
             }],
             enabled,
             ..McpServerConfig::default()

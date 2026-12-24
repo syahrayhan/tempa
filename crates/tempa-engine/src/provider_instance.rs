@@ -30,17 +30,25 @@ impl Engine {
     /// Replaces the environment variables of `provider`. Sensitive values go
     /// to the secret store; an empty sensitive value keeps the saved one.
     pub fn set_provider_env(&self, provider: &str, vars: Vec<EnvVar>) -> Result<AppSettings> {
-        let mut settings = self.settings()?;
-        let old = settings.provider_env.remove(provider).unwrap_or_default();
-        let new = self.store_vars(&scope(provider), VarKind::Env, &old, vars)?;
-        if !new.is_empty() {
-            settings
-                .provider_env
-                .insert(provider.to_owned(), new.clone());
-        }
-        self.save_settings(&settings)?;
+        // The Keychain work comes first: it may wait on a prompt, and settings
+        // changed meanwhile must not be overwritten.
+        let before = self.settings()?.provider_env.remove(provider);
+        let new = self.store_vars(
+            &scope(provider),
+            VarKind::Env,
+            &before.unwrap_or_default(),
+            vars,
+        )?;
+        let mut old = Vec::new();
+        let saved = self.update_settings(|s| {
+            old = s.provider_env.remove(provider).unwrap_or_default();
+            if !new.is_empty() {
+                s.provider_env.insert(provider.to_owned(), new.clone());
+            }
+        })?;
         self.drop_secrets(&scope(provider), &old, &new);
-        Ok(settings)
+        self.forget_old_plain_text(&new);
+        Ok(saved)
     }
 
     /// Adds the user's variables for this agent to a launch that is about to
@@ -85,10 +93,7 @@ impl Engine {
                 "Enter a window from 100,000 to 1,000,000 tokens, or leave it empty.".into(),
             ));
         }
-        let mut settings = self.settings()?;
-        settings.claude_auto_compact_window = window;
-        self.save_settings(&settings)?;
-        Ok(settings)
+        self.update_settings(|s| s.claude_auto_compact_window = window)
     }
 
     /// The token count at which `provider` compacts by itself, when set.
@@ -106,14 +111,13 @@ impl Engine {
                 unique.push(model.to_owned());
             }
         }
-        let mut settings = self.settings()?;
-        if unique.is_empty() {
-            settings.custom_models.remove(provider);
-        } else {
-            settings.custom_models.insert(provider.to_owned(), unique);
-        }
-        self.save_settings(&settings)?;
-        Ok(settings)
+        self.update_settings(|s| {
+            if unique.is_empty() {
+                s.custom_models.remove(provider);
+            } else {
+                s.custom_models.insert(provider.to_owned(), unique);
+            }
+        })
     }
 
     /// Lists the user's own model ids after each agent's.
@@ -157,6 +161,7 @@ mod tests {
             name: name.into(),
             value: value.into(),
             sensitive,
+            keep_saved: false,
         }
     }
 
@@ -205,7 +210,9 @@ mod tests {
         assert!(!launch.args.iter().any(|a| a.contains("sk-very-secret")));
 
         // Saving again with the value left blank keeps it; removing drops it.
-        let rows = engine.settings().unwrap().provider_env["codex"].clone();
+        let mut rows = engine.settings().unwrap().provider_env["codex"].clone();
+        assert!(engine.set_provider_env("codex", rows.clone()).is_err());
+        rows[0].keep_saved = true;
         engine.set_provider_env("codex", rows.clone()).unwrap();
         assert_eq!(
             engine.load_vars("env/codex", &rows).unwrap()[0].1,

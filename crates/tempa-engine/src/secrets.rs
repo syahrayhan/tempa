@@ -26,6 +26,10 @@ pub struct EnvVar {
     /// Empty in the saved settings when `sensitive`.
     pub value: String,
     pub sensitive: bool,
+    /// Set by the form on a row it shows with a saved, hidden value: the blank
+    /// `value` means "keep it". Without this a blank value is refused.
+    #[serde(skip)]
+    pub keep_saved: bool,
 }
 
 /// Settings saved before values could be sensitive hold `[name, value]` pairs.
@@ -49,6 +53,7 @@ impl From<Wire> for EnvVar {
                 name,
                 value,
                 sensitive: false,
+                keep_saved: false,
             },
             Wire::Var {
                 name,
@@ -58,6 +63,7 @@ impl From<Wire> for EnvVar {
                 name,
                 value,
                 sensitive,
+                keep_saved: false,
             },
         }
     }
@@ -217,7 +223,7 @@ impl Engine {
 
     /// Checks `vars`, writes the sensitive values to the secret store and
     /// returns the rows as they may be saved. A sensitive row with an empty
-    /// value keeps what was saved for that name before. Call
+    /// value and `keep_saved` keeps what was saved for that name before. Call
     /// [`Engine::drop_secrets`] once the rows are saved.
     pub(crate) fn store_vars(
         &self,
@@ -230,11 +236,18 @@ impl Engine {
         let kept = |name: &str| old.iter().any(|o| o.sensitive && o.name == name);
         // Refuse everything before writing anything.
         for var in &vars {
-            if var.value.is_empty() && var.sensitive != kept(&var.name) {
+            let blank_is_fine = if var.sensitive {
+                var.keep_saved && kept(&var.name)
+            } else {
+                // A saved secret is not turned into an empty plain value.
+                !kept(&var.name)
+            };
+            if var.value.is_empty() && !blank_is_fine {
                 return Err(Error::Invalid(format!("Enter a value for {}.", var.name)));
             }
         }
         for var in &mut vars {
+            var.keep_saved = false;
             if !var.sensitive {
                 continue;
             }
@@ -247,6 +260,16 @@ impl Engine {
             }
         }
         Ok(vars)
+    }
+
+    /// After a secret was saved: clears the write-ahead log, so a value that
+    /// was plain before does not stay readable there.
+    pub(crate) fn forget_old_plain_text(&self, saved: &[EnvVar]) {
+        if saved.iter().any(|v| v.sensitive)
+            && let Err(error) = self.inner.store.truncate_wal()
+        {
+            log::warn!("clearing the database log failed: {error}");
+        }
     }
 
     /// Removes the secrets of the sensitive rows in `old` that `new` no

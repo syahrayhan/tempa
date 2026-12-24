@@ -11,12 +11,11 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, FoundMcpServer, McpServerConfig, literal_args};
+use tempa_engine::{AppSettings, FoundMcpServer, McpServerConfig, literal_args, replaced_by};
 
 use super::provider_instance::{RowSet, VarRows};
 use super::{
     Group, Look, SettingsView, card, clear_input, labeled_field, read_text, section_with_action,
-    slugify,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -85,7 +84,8 @@ impl SettingsView {
         let name = read_text(&self.mcp.name, cx);
         let remote = self.mcp.transport != Transport::Command;
         McpServerConfig {
-            id: format!("mcp-{}", slugify(&name)),
+            // The engine reuses the id of a server with this name, else makes one.
+            id: String::new(),
             name,
             command: if remote {
                 String::new()
@@ -307,11 +307,8 @@ impl SettingsView {
             .enumerate()
             .map(|(ix, found)| {
                 let server = found.server.clone();
-                let added = self
-                    .settings
-                    .mcp_servers
-                    .iter()
-                    .any(|m| m.name == server.name);
+                // The same rule the save uses to replace a server.
+                let added = replaced_by(&self.settings.mcp_servers, &server.name).is_some();
                 let mut about = found.sources.join(", ");
                 if found.needs_values() {
                     about.push_str(" · enter its values again");
@@ -532,6 +529,7 @@ mod tests {
                         name: "Authorization".into(),
                         value: "Bearer typed".into(),
                         sensitive: true,
+                        keep_saved: false,
                     }],
                     ..McpServerConfig::default()
                 };

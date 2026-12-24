@@ -74,6 +74,30 @@ fn expand(
     Ok(out)
 }
 
+/// The saved server that saving one called `name` replaces.
+pub fn replaced_by<'a>(servers: &'a [McpServerConfig], name: &str) -> Option<&'a McpServerConfig> {
+    let name = name.trim();
+    servers.iter().find(|m| m.name == name)
+}
+
+/// An id no saved server has, readable where the name allows.
+fn new_id(servers: &[McpServerConfig], name: &str) -> String {
+    let slug = name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base = match slug.as_str() {
+        "" => "mcp-server".to_owned(),
+        slug => format!("mcp-{slug}"),
+    };
+    std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|id| !servers.iter().any(|m| &m.id == id))
+        .unwrap_or(base)
+}
+
 /// The variable as the app or the user's login shell has it.
 fn environment(name: &str) -> Option<String> {
     std::env::var(name)
@@ -122,8 +146,32 @@ impl Engine {
             header.sensitive = !is_reference(&header.value);
         }
 
-        let mut settings = self.settings()?;
-        let old = settings.mcp_servers.iter().find(|m| m.id == server.id);
+        // The Keychain work comes first: it may wait on a prompt, and settings
+        // changed meanwhile must not be overwritten.
+        let servers = self.settings()?.mcp_servers;
+        if server.id.is_empty() {
+            server.id = match replaced_by(&servers, &server.name) {
+                Some(same) => same.id.clone(),
+                None => new_id(&servers, &server.name),
+            };
+        }
+        let old = servers.iter().find(|m| m.id == server.id);
+        // A saved secret was entered for one destination; never send it to another.
+        let moved = old.is_some_and(|m| {
+            (&m.url, &m.command, &m.args) != (&server.url, &server.command, &server.args)
+        });
+        if moved
+            && let Some(var) = server
+                .env
+                .iter()
+                .chain(&server.headers)
+                .find(|v| v.keep_saved && v.value.is_empty())
+        {
+            return Err(Error::Invalid(format!(
+                "The URL or command changed. Enter a value for {} again.",
+                var.name
+            )));
+        }
         let old_env = old.map(|m| m.env.clone()).unwrap_or_default();
         let old_headers = old.map(|m| m.headers.clone()).unwrap_or_default();
         let (env_scope, header_scope) = (env_scope(&server.id), header_scope(&server.id));
@@ -131,20 +179,23 @@ impl Engine {
         server.headers =
             self.store_vars(&header_scope, VarKind::Header, &old_headers, server.headers)?;
         let (new_env, new_headers) = (server.env.clone(), server.headers.clone());
-        settings.mcp_servers.retain(|m| m.id != server.id);
-        settings.mcp_servers.push(server);
-        self.save_settings(&settings)?;
+        let settings = self.update_settings(|s| {
+            s.mcp_servers.retain(|m| m.id != server.id);
+            s.mcp_servers.push(server);
+        })?;
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
+        self.forget_old_plain_text(&[new_env, new_headers].concat());
         Ok(settings)
     }
 
     /// Removes the server and its saved secrets.
     pub fn remove_mcp_server(&self, id: &str) -> Result<AppSettings> {
-        let mut settings = self.settings()?;
-        let old = settings.mcp_servers.iter().find(|m| m.id == id).cloned();
-        settings.mcp_servers.retain(|m| m.id != id);
-        self.save_settings(&settings)?;
+        let mut old = None;
+        let settings = self.update_settings(|s| {
+            old = s.mcp_servers.iter().find(|m| m.id == id).cloned();
+            s.mcp_servers.retain(|m| m.id != id);
+        })?;
         if let Some(old) = old {
             self.drop_secrets(&env_scope(id), &old.env, &[]);
             self.drop_secrets(&header_scope(id), &old.headers, &[]);
@@ -227,6 +278,7 @@ mod tests {
             name: name.into(),
             value: value.into(),
             sensitive,
+            keep_saved: false,
         }
     }
 
@@ -310,6 +362,58 @@ mod tests {
         assert_eq!(
             launch.problems,
             ["MCP server broken was left out: environment variable NOPE is not set."]
+        );
+    }
+
+    #[test]
+    fn a_saved_secret_never_follows_a_server_to_a_new_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let mut web = server("web");
+        web.url = "https://good.test/mcp".into();
+        web.headers = vec![var("Authorization", "Bearer very-secret", true)];
+        engine.save_mcp_server(web.clone()).unwrap();
+
+        // A blank value is not "keep", on the same URL or another.
+        web.headers = vec![var("Authorization", "", true)];
+        assert!(engine.save_mcp_server(web.clone()).is_err());
+        web.url = "https://other.test/mcp".into();
+        assert!(engine.save_mcp_server(web.clone()).is_err());
+        // Nor may the form's "keep" cross to another destination.
+        web.headers[0].keep_saved = true;
+        assert!(engine.save_mcp_server(web.clone()).is_err());
+        assert_eq!(
+            engine.mcp_launch().servers[0].url,
+            "https://good.test/mcp"
+        );
+        web.url = "https://good.test/mcp".into();
+        engine.save_mcp_server(web).unwrap();
+        assert_eq!(
+            engine.mcp_launch().servers[0].headers[0].1,
+            "Bearer very-secret"
+        );
+    }
+
+    #[test]
+    fn every_new_server_gets_its_own_id_and_a_known_name_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for name in ["\u{65e5}\u{672c}", "\u{4e2d}\u{6587}", "A b", "a-b", "A b "] {
+            let mut new = server("");
+            new.name = name.into();
+            new.command = "run".into();
+            engine.save_mcp_server(new).unwrap();
+        }
+        let ids: Vec<String> = engine
+            .settings()
+            .unwrap()
+            .mcp_servers
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["mcp-server", "mcp-server-2", "mcp-a-b-2", "mcp-a-b"]
         );
     }
 

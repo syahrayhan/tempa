@@ -21,6 +21,8 @@ pub(super) struct VarRow {
     name: Entity<InputState>,
     value: Entity<InputState>,
     sensitive: bool,
+    /// The row has a saved, hidden value; leaving it blank keeps that.
+    saved: bool,
 }
 
 /// An editable list of environment variables or headers.
@@ -61,6 +63,7 @@ impl VarRow {
             name,
             value,
             sensitive: var.sensitive,
+            saved,
         }
     }
 }
@@ -83,10 +86,14 @@ impl VarRows {
     pub(super) fn read(&self, cx: &App) -> Vec<EnvVar> {
         self.0
             .iter()
-            .map(|row| EnvVar {
-                name: row.name.read(cx).value().trim().to_owned(),
-                value: row.value.read(cx).value().to_string(),
-                sensitive: row.sensitive,
+            .map(|row| {
+                let value = row.value.read(cx).value().to_string();
+                EnvVar {
+                    name: row.name.read(cx).value().trim().to_owned(),
+                    keep_saved: row.saved && value.is_empty(),
+                    value,
+                    sensitive: row.sensitive,
+                }
             })
             .filter(|var| !var.name.is_empty() || !var.value.is_empty())
             .collect()
@@ -210,6 +217,7 @@ impl SettingsView {
                                 name: String::new(),
                                 value: String::new(),
                                 sensitive: true,
+                                keep_saved: false,
                             };
                             let row = VarRow::new(&blank, false, window, cx);
                             this.var_rows(set).0.push(row);
@@ -617,6 +625,7 @@ mod tests {
                     name: "API_KEY".into(),
                     value: "sk-typed".into(),
                     sensitive: true,
+                    keep_saved: false,
                 };
                 this.instance.env = VarRows::new(&[typed], false, window, cx);
                 this.save_instance_env(window, cx);

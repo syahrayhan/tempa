@@ -24,6 +24,8 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
+    /// Serialize settings read-modify-write operations across cloned handles.
+    pub(crate) settings_writes: Mutex<()>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
@@ -277,6 +279,7 @@ impl Engine {
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 account_writes: Mutex::new(()),
+                settings_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 preamble_owed: Mutex::default(),

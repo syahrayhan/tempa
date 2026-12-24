@@ -78,7 +78,7 @@ mod tour;
 mod turn;
 mod worktree_setup;
 
-pub use mcp_config::McpLaunch;
+pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};

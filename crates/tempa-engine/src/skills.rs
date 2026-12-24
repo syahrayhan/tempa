@@ -114,13 +114,12 @@ impl Engine {
     /// Hides a skill from Tempa's pickers, or shows it again. The agent still
     /// has the skill.
     pub fn set_skill_hidden(&self, name: &str, hidden: bool) -> Result<AppSettings> {
-        let mut settings = self.settings()?;
-        settings.hidden_skills.retain(|known| known != name);
-        if hidden {
-            settings.hidden_skills.push(name.to_owned());
-        }
-        self.save_settings(&settings)?;
-        Ok(settings)
+        self.update_settings(|settings| {
+            settings.hidden_skills.retain(|known| known != name);
+            if hidden {
+                settings.hidden_skills.push(name.to_owned());
+            }
+        })
     }
 }
 
