@@ -724,8 +724,9 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !folder {
                         this.open_review(window, cx);
-                        if let Some((review, _)) = &this.review {
-                            review.update(cx, |view, cx| view.show_change(&path, cx));
+                        if let (Some((review, _)), Some(open)) = (&this.review, &this.open) {
+                            review
+                                .update(cx, |view, cx| view.show_change(&open.workdir, &path, cx));
                         }
                         return;
                     }

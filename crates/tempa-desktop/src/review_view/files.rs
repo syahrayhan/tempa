@@ -18,7 +18,7 @@ impl ReviewView {
         self.hide_tests = hide;
         self.install_files(cx);
         self.keep_selection();
-        cx.emit(ReviewEvent::ViewChanged);
+        cx.emit(ReviewEvent::ViewChanged(ViewChange::HideTests(hide)));
         cx.notify();
     }
 
@@ -107,7 +107,7 @@ impl ReviewView {
     }
 
     fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        cx.emit(ReviewEvent::OpenFile(self.worktree.join(path)));
+        cx.emit(ReviewEvent::OpenFile(self.root.join(path)));
     }
 
     fn toggle_file(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -295,6 +295,9 @@ pub(super) fn file_header(
     let focused = view.selected.as_deref() == Some(path.as_str())
         && view.files_focus.is_focused(window)
         && window.last_input_was_keyboard();
+    let whitespace_only = view.ignore_whitespace
+        && file.additions() + file.deletions() == 0
+        && change.additions + change.deletions > 0;
     let (icon, _, color) = status(kind, cx);
     let muted = cx.theme().muted_foreground;
     let (toggle, open) = (owner.clone(), owner.clone());
@@ -331,6 +334,9 @@ pub(super) fn file_header(
         .children(old_path.map(|old| note(format!("renamed from {old}")).truncate()))
         .when(unsaved, |this| this.child(note("Unsaved".into())))
         .when(viewed, |this| this.child(note("Viewed".into())))
+        .when(whitespace_only, |this| {
+            this.child(note("Only whitespace changed".into()))
+        })
         .child(div().flex_1())
         .child(diff_stat(
             file.additions() as u64,
@@ -371,6 +377,7 @@ fn file_menu(
     let busy = view.is_busy(cx);
     let hunks = view.hunks.get(path).cloned().unwrap_or_default();
     let deletes = deletes_on_revert(change.kind);
+    let renamed = change.old_path.is_some();
     // The actions below work on the picked file.
     let act = |run: fn(&mut ReviewView, &mut Window, &mut Context<ReviewView>)| {
         let (owner, path) = (owner.clone(), path.to_string());
@@ -435,12 +442,14 @@ fn file_menu(
                 .disabled(busy)
                 .on_click(act(|this, _, cx| this.stage_selected(false, cx))),
         );
-    if hunks.len() > 1 && !busy {
+    // Git diffs a renamed file by its path as one new file, so its hunks cannot be told apart.
+    if hunks.len() > 1 && !busy && !renamed {
         let (owner, path) = (owner.clone(), path.to_string());
         menu = menu.submenu("Revert hunk", window, cx, move |menu, _, _| {
             let menu = menu.min_w(px(280.)).accessibility_label("Revert hunk");
             hunks.iter().enumerate().fold(menu, |menu, (index, hunk)| {
                 let (owner, path) = (owner.clone(), path.clone());
+                let header = hunk.header.clone();
                 menu.item(
                     PopupMenuItem::new(format!(
                         "{}  +{} \u{2212}{}",
@@ -449,7 +458,7 @@ fn file_menu(
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.selected = Some(path.clone());
-                            this.revert_hunk(index, cx);
+                            this.revert_hunk(index, header.clone(), cx);
                         });
                     }),
                 )

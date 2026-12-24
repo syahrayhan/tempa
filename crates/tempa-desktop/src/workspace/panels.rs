@@ -49,24 +49,24 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &review,
             window,
-            |this, review, event: &ReviewEvent, window, cx| {
+            |this, _, event: &ReviewEvent, window, cx| {
                 match event {
                     ReviewEvent::OpenFile(path) => this.open_file(path, window, cx),
-                    ReviewEvent::ViewChanged => {
-                        let review = review.read(cx);
-                        let view = review.view(this.settings.diff_view);
-                        let layout = match review.diff_mode(cx) {
-                            DiffMode::Split => DiffLayout::Split,
-                            _ => DiffLayout::Unified,
-                        };
-                        this.edit_settings(
-                            |settings| {
-                                settings.diff_view = view;
-                                settings.default_diff_layout = layout;
-                            },
-                            cx,
-                        );
-                    }
+                    // Only what was picked: the rest may have been changed elsewhere since.
+                    &ReviewEvent::ViewChanged(change) => this.edit_settings(
+                        |settings| match change {
+                            ViewChange::Scope(scope) => settings.diff_view.scope = scope,
+                            ViewChange::FileTree(shown) => settings.diff_view.file_tree = shown,
+                            ViewChange::HideTests(hidden) => settings.diff_view.hide_tests = hidden,
+                            ViewChange::Layout(mode) => {
+                                settings.default_diff_layout = match mode {
+                                    DiffMode::Split => DiffLayout::Split,
+                                    _ => DiffLayout::Unified,
+                                }
+                            }
+                        },
+                        cx,
+                    ),
                     ReviewEvent::ChangesReverted => this.refresh_side_data(cx),
                     ReviewEvent::ShowCandidate(thread_id) => {
                         this.show_candidate(&thread_id.clone(), window, cx);

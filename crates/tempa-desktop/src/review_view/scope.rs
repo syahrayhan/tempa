@@ -101,6 +101,8 @@ pub(super) fn turns(checkpoints: &[tempa_git::Checkpoint], thread: &str) -> Vec<
 
 /// One read of a scope: its files and their diffs.
 pub(super) struct ScopeChanges {
+    /// What the files' paths start from; the folder read may be inside the repository.
+    pub(super) root: PathBuf,
     pub(super) shown: Shown,
     pub(super) changes: Vec<FileChange>,
     pub(super) patch: String,
@@ -117,11 +119,14 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    /// Before the first read.
+    /// Before the first read, or after one that failed.
     pub(super) fn nothing(scope: DiffScope) -> Self {
         Self {
+            base: match &scope {
+                DiffScope::Branch(base) => base.clone(),
+                _ => None,
+            },
             scope,
-            base: None,
             turn: None,
         }
     }
@@ -144,6 +149,10 @@ pub(super) fn read_scope(
     scope: &DiffScope,
     ignore_whitespace: bool,
 ) -> Result<ScopeChanges, String> {
+    let root = tempa_git::Repo::discover(worktree)
+        .map_err(|error| error.to_string())?
+        .root()
+        .to_path_buf();
     let turn = match (scope, thread) {
         (DiffScope::LatestTurn | DiffScope::Turn(_), Some(thread)) => {
             let checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
@@ -192,9 +201,20 @@ pub(super) fn read_scope(
         full.clone()
     };
     let parsed = file_diff_from_patch(&patch).map(|mut parsed| {
-        // Reverting numbers the hunks of the full patch, whatever is on screen.
         if ignore_whitespace {
+            // Reverting numbers the hunks of the full patch, whatever is on screen.
             parsed.hunks = hunk_summaries(&full);
+            let shown: HashSet<String> = parsed
+                .files
+                .iter()
+                .map(|file| file.path().to_string())
+                .collect();
+            parsed.files.extend(
+                file_diff_from_patch(&headers_only(&full))
+                    .into_iter()
+                    .flat_map(|headers| headers.files)
+                    .filter(|file| !shown.contains(file.path().as_ref())),
+            );
         }
         parsed
             .files
@@ -202,6 +222,7 @@ pub(super) fn read_scope(
         parsed
     });
     Ok(ScopeChanges {
+        root,
         shown: Shown {
             turn: turn.map(|turn| turn.number),
             scope,
@@ -211,6 +232,22 @@ pub(super) fn read_scope(
         patch,
         diff: parsed,
     })
+}
+
+/// `patch` without its hunks: every changed file, and nothing about its lines.
+fn headers_only(patch: &str) -> String {
+    let mut in_hunk = false;
+    patch
+        .split_inclusive('\n')
+        .filter(|line| {
+            if line.starts_with("diff --git ") {
+                in_hunk = false;
+            } else if line.starts_with("@@ ") {
+                in_hunk = true;
+            }
+            !in_hunk && !line.starts_with("--- ") && !line.starts_with("+++ ")
+        })
+        .collect()
 }
 
 /// What the header's menus list. A failed read just leaves a menu short; the change list
@@ -254,6 +291,10 @@ impl ReviewView {
         if self.thread.as_deref() == Some(thread) {
             return;
         }
+        // The turns on screen are another chat's. An open editor keeps its text.
+        if self.scope.of_a_turn() && self.thread.is_some() {
+            self.clear_changes(cx);
+        }
         self.thread = Some(thread.to_string());
         if matches!(self.scope, DiffScope::Turn(_)) {
             self.scope = DiffScope::Branch(None);
@@ -268,13 +309,25 @@ impl ReviewView {
         }
         self.scope = scope;
         self.reset_editor();
+        self.clear_changes(cx);
+        self.load_changes(cx);
+    }
+
+    /// Takes everything read off the screen, for when it is no answer to what is asked now.
+    pub(super) fn clear_changes(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Loading;
         self.changes = Arc::default();
         self.selected = None;
         self.toggled.clear();
         self.clear_diff(cx);
-        self.load_changes(cx);
-        cx.emit(ReviewEvent::ViewChanged);
+    }
+
+    /// A pick from the scope menu, which other chats open with too.
+    pub(super) fn pick_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        self.set_scope(scope.clone(), cx);
+        if let Some(remember) = scope.to_remember().filter(|_| self.scope == scope) {
+            cx.emit(ReviewEvent::ViewChanged(ViewChange::Scope(remember)));
+        }
     }
 }
 

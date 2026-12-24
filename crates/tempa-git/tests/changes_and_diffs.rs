@@ -355,7 +355,7 @@ fn parse_patch_on_a_real_multi_hunk_diff() {
 #[test]
 fn revert_hunk_reverts_only_the_chosen_hunk() {
     let Some(t) = two_hunk_setup() else { return };
-    revert_hunk(&t.root, "big.txt", 0).unwrap();
+    revert_hunk(&t.root, "big.txt", 0, None).unwrap();
     let content = t.read("big.txt");
     assert!(
         content.contains("\nline 3\n"),
@@ -371,15 +371,43 @@ fn revert_hunk_reverts_only_the_chosen_hunk() {
     assert_eq!(remaining[0].hunks.len(), 1);
 
     assert!(matches!(
-        revert_hunk(&t.root, "big.txt", 1),
+        revert_hunk(&t.root, "big.txt", 1, None),
         Err(Error::HunkNotFound { index: 1, .. })
     ));
-    revert_hunk(&t.root, "big.txt", 0).unwrap();
+    revert_hunk(&t.root, "big.txt", 0, None).unwrap();
     assert_eq!(t.read("big.txt"), numbered("line ", 40));
     assert!(matches!(
-        revert_hunk(&t.root, "big.txt", 0),
+        revert_hunk(&t.root, "big.txt", 0, None),
         Err(Error::HunkNotFound { .. })
     ));
+}
+
+#[test]
+fn revert_hunk_leaves_a_hunk_at_other_lines_alone() {
+    let Some(t) = two_hunk_setup() else { return };
+    let headers = |path: &str| -> Vec<String> {
+        parse_patch(&diff_file(&t.root, path).unwrap())[0]
+            .hunks
+            .iter()
+            .map(|hunk| hunk.header.clone())
+            .collect()
+    };
+    let seen = headers("big.txt");
+    revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])).unwrap();
+    // The second hunk is the first one now, so the number seen before no longer fits.
+    let before = t.read("big.txt");
+    assert!(matches!(
+        revert_hunk(&t.root, "big.txt", 0, Some(&seen[0])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("big.txt"), before);
+    // A renamed file is one new file by its path: taking that back would delete it.
+    std::fs::rename(t.root.join("big.txt"), t.root.join("moved.txt")).unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "moved.txt", 0, Some(&seen[1])),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("moved.txt"), before);
 }
 
 #[test]
@@ -387,7 +415,7 @@ fn revert_hunk_picks_the_second_hunk_and_leaves_the_index_alone() {
     let Some(t) = two_hunk_setup() else { return };
     t.git(&["add", "README.md"]);
     let before = std::fs::read(t.path(".git/index")).unwrap();
-    revert_hunk(&t.root, "big.txt", 1).unwrap();
+    revert_hunk(&t.root, "big.txt", 1, None).unwrap();
     let content = t.read("big.txt");
     assert!(content.contains("LINE THREE") && content.contains("\nline 35\n"));
     assert_eq!(std::fs::read(t.path(".git/index")).unwrap(), before);
@@ -399,7 +427,7 @@ fn revert_hunk_handles_missing_trailing_newline_and_special_names() {
     t.write("odd name é.txt", "a\nb");
     t.commit_all("no newline");
     t.write("odd name é.txt", "a\nc");
-    revert_hunk(&t.root, "odd name é.txt", 0).unwrap();
+    revert_hunk(&t.root, "odd name é.txt", 0, None).unwrap();
     assert_eq!(t.read("odd name é.txt"), "a\nb");
 }
 
@@ -409,11 +437,11 @@ fn revert_hunk_restores_deleted_and_removes_untracked_files() {
     t.write("keep.txt", "k1\nk2\n");
     t.commit_all("keep");
     std::fs::remove_file(t.path("keep.txt")).unwrap();
-    revert_hunk(&t.root, "keep.txt", 0).unwrap();
+    revert_hunk(&t.root, "keep.txt", 0, None).unwrap();
     assert_eq!(t.read("keep.txt"), "k1\nk2\n");
 
     t.write("scratch.txt", "s1\ns2\n");
-    revert_hunk(&t.root, "scratch.txt", 0).unwrap();
+    revert_hunk(&t.root, "scratch.txt", 0, None).unwrap();
     assert!(
         !t.exists("scratch.txt"),
         "reverting a whole new file removes it"

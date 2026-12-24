@@ -41,7 +41,7 @@ impl SearchableListItem for BaseRef {
 pub(super) struct BasePicker {
     menu: Entity<ComboboxState<SearchableVec<BaseRef>>>,
     listed: Vec<BaseRef>,
-    picked: Option<String>,
+    pub(super) picked: Option<String>,
     _changed: Subscription,
 }
 
@@ -59,7 +59,7 @@ impl BasePicker {
                 {
                     // The scope decides what is picked, not the menu: it may refuse.
                     this.base_picker.listed.clear();
-                    this.set_scope(DiffScope::Branch(base.clone()), cx);
+                    this.pick_scope(DiffScope::Branch(base.clone()), cx);
                     cx.notify();
                 }
             },
@@ -70,6 +70,11 @@ impl BasePicker {
             picked: None,
             _changed: changed,
         }
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.listed.clear();
+        self.picked = None;
     }
 }
 
@@ -172,7 +177,8 @@ impl ReviewView {
 
     /// `feature → main`, where the base opens the menu of branches.
     fn render_comparison(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.shown.scope, DiffScope::Branch(_)) || !matches!(self.phase, Phase::Ready)
+        // A base that cannot be read keeps its menu: that is where another one is picked.
+        if !matches!(self.shown.scope, DiffScope::Branch(_)) || matches!(self.phase, Phase::Loading)
         {
             return None;
         }
@@ -332,7 +338,7 @@ impl ReviewView {
                         .selected(on)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_diff_mode(choice, cx);
-                            cx.emit(ReviewEvent::ViewChanged);
+                            cx.emit(ReviewEvent::ViewChanged(ViewChange::Layout(choice)));
                         }))
                 }),
             )
@@ -484,7 +490,8 @@ impl ReviewView {
                             .selected(self.file_tree)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.file_tree = !this.file_tree;
-                                cx.emit(ReviewEvent::ViewChanged);
+                                let shown = ViewChange::FileTree(this.file_tree);
+                                cx.emit(ReviewEvent::ViewChanged(shown));
                                 cx.notify();
                             })),
                         )
@@ -734,7 +741,7 @@ fn scope_menu(
     let pick = |scope: DiffScope| {
         let owner = owner.clone();
         move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            let _ = owner.update(cx, |this, cx| this.set_scope(scope.clone(), cx));
+            let _ = owner.update(cx, |this, cx| this.pick_scope(scope.clone(), cx));
         }
     };
     let mut menu = menu
@@ -770,7 +777,7 @@ fn scope_menu(
                     noted_item(scope.label(), vec![time.into()], false)
                         .checked(current == scope)
                         .on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |this, cx| this.set_scope(scope.clone(), cx));
+                            let _ = owner.update(cx, |this, cx| this.pick_scope(scope.clone(), cx));
                         }),
                 )
             })
@@ -805,7 +812,7 @@ fn scope_menu(
                 )
                 .checked(current == scope)
                 .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.set_scope(scope.clone(), cx));
+                    let _ = owner.update(cx, |this, cx| this.pick_scope(scope.clone(), cx));
                 }),
             )
         });

@@ -33,7 +33,7 @@ use gpui_kit::{
     uniform_list,
 };
 use tempa_core::{ThreadId, ThreadStatus};
-use tempa_engine::DiffView;
+use tempa_engine::{DiffView, DiffViewScope};
 use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
 use crate::change_tree::diff_stat;
@@ -82,14 +82,22 @@ pub(crate) fn init(cx: &mut App) {
     find::init(cx);
 }
 
+/// One way to look at changes that the user picked in the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewChange {
+    Scope(DiffViewScope),
+    FileTree(bool),
+    HideTests(bool),
+    Layout(DiffMode),
+}
+
 /// Events a [`ReviewView`] emits for its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewEvent {
     /// A hunk or a whole file was reverted on disk, or an edited file was saved.
     ChangesReverted,
-    /// The user changed the scope, the layout or what the panel shows, which other chats
-    /// open with.
-    ViewChanged,
+    /// The user picked another way to look at changes, which other chats open with too.
+    ViewChanged(ViewChange),
     /// The user asked to see this file.
     OpenFile(PathBuf),
     /// The user showed or hid the Git actions row.
@@ -198,6 +206,8 @@ struct FileDiff {
 /// A view that lets the user inspect and revert the changes an agent made in a worktree.
 pub struct ReviewView {
     worktree: PathBuf,
+    /// The repository `worktree` is in, which the paths of `changes` start from.
+    root: PathBuf,
     /// The repositories of a multi-repo project, by name, with the checkout
     /// this chat uses in each. Empty for a single repository.
     repositories: Vec<(SharedString, PathBuf)>,
@@ -337,6 +347,7 @@ impl ReviewView {
             .and_then(|marks| marks.as_ref()?.get(&worktree).cloned())
             .unwrap_or_default();
         let mut this = Self {
+            root: worktree.clone(),
             worktree,
             phase: Phase::Loading,
             changes: Arc::default(),
@@ -400,18 +411,16 @@ impl ReviewView {
 
     /// Points the view at another worktree and reads it from scratch.
     pub fn set_worktree(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
+        self.root.clone_from(&worktree);
         self.worktree = worktree;
-        self.phase = Phase::Loading;
-        self.changes = Arc::default();
         self.facts = RepoFacts::default();
         // A base, a turn or a commit belongs to the repository just left.
+        self.base_picker.forget();
         self.scope = DiffScope::remembered(self.scope.to_remember().unwrap_or_default());
         self.shown = Shown::nothing(self.scope.clone());
-        self.selected = None;
         self.reveal = None;
-        self.toggled.clear();
         self.closed_folders.clear();
-        self.clear_diff(cx);
+        self.clear_changes(cx);
         self.committing = false;
         self.commit_status = None;
         self.push_failed = false;
@@ -570,12 +579,21 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Goes to the uncommitted change of `path` once the changes are read.
-    pub(crate) fn show_change(&mut self, path: &str, cx: &mut Context<Self>) {
-        // One turn or commit may not have it; the whole branch does.
-        if !matches!(self.scope, DiffScope::Branch(_)) {
-            self.set_scope(DiffScope::Uncommitted, cx);
+    /// Goes to the uncommitted change of `path` in `worktree` once the changes are read.
+    pub(crate) fn show_change(&mut self, worktree: &Path, path: &str, cx: &mut Context<Self>) {
+        self.switch_repository(worktree.to_path_buf(), cx);
+        if self.worktree != worktree {
+            return;
         }
+        // One turn or commit may not have it; the whole branch does.
+        if !matches!(self.scope, DiffScope::Branch(_) | DiffScope::Uncommitted) {
+            self.set_scope(DiffScope::Uncommitted, cx);
+            if self.scope != DiffScope::Uncommitted {
+                return;
+            }
+        }
+        // Asked for by name, so it shows even where tests are left out.
+        self.hide_tests &= !is_test_path(path);
         self.reveal = Some(path.to_string());
         if !self.refreshing {
             self.load_changes(cx);
@@ -588,19 +606,6 @@ impl ReviewView {
         self.hide_tests = view.hide_tests;
         self.scope = DiffScope::remembered(view.scope);
         self.load_changes(cx);
-    }
-
-    /// What other chats should open with, given what they open with now.
-    pub(crate) fn view(&self, before: DiffView) -> DiffView {
-        DiffView {
-            scope: self.scope.to_remember().unwrap_or(before.scope),
-            file_tree: self.file_tree,
-            hide_tests: self.hide_tests,
-        }
-    }
-
-    pub(crate) fn diff_mode(&self, cx: &App) -> DiffMode {
-        self.diff.read(cx).mode()
     }
 
     /// Shows (or hides, with `None`) the strip comparing the candidates of a best-of-N run.
@@ -678,6 +683,7 @@ impl ReviewView {
                 }
                 self.changes = Arc::new(changes);
                 self.shown = read.shown;
+                self.root = read.root;
                 self.phase = Phase::Ready;
                 match read.diff {
                     Ok(diff) => {
@@ -703,7 +709,10 @@ impl ReviewView {
             Err(error) => match self.phase {
                 // Keep showing what we have; report the failed refresh next to it.
                 Phase::Ready => self.action_error = Some(error.into()),
-                _ => self.phase = Phase::Failed(error.into()),
+                _ => {
+                    self.phase = Phase::Failed(error.into());
+                    self.shown = Shown::nothing(self.scope.clone());
+                }
             },
         }
         cx.notify();
@@ -794,12 +803,14 @@ impl ReviewView {
 
     /// Files viewed and files in the list, for the "3/7 viewed" count.
     fn viewed_progress(&self) -> (usize, usize) {
-        let viewed = self
+        let listed = self
             .changes
             .iter()
-            .filter(|change| is_viewed(&self.viewed, change))
-            .count();
-        (viewed, self.changes.len())
+            .filter(|change| !(self.hide_tests && is_test_path(&change.path)));
+        let viewed = listed
+            .clone()
+            .filter(|change| is_viewed(&self.viewed, change));
+        (viewed.count(), listed.count())
     }
 
     /// Indices into `changes` of the files that pass the path filter and the test toggle.
@@ -821,13 +832,16 @@ impl ReviewView {
         self.changes.iter().find(|change| &change.path == path)
     }
 
-    fn revert_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn revert_hunk(&mut self, index: usize, header: SharedString, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;
         };
         self.run_revert(
-            move |worktree| {
-                tempa_git::revert_hunk(&worktree, &path, index).map_err(|e| e.to_string())
+            move |worktree| match tempa_git::revert_hunk(&worktree, &path, index, Some(&header)) {
+                Err(tempa_git::Error::HunkNotFound { .. }) => {
+                    Err(format!("{path} changed since. Pick the hunk again."))
+                }
+                other => other.map_err(|e| e.to_string()),
             },
             cx,
         );
@@ -1653,7 +1667,7 @@ fn revert_path(worktree: &Path, path: &str, new_file: bool) -> Result<(), String
         .first()
         .map_or(0, |file| file.hunks.len());
     for index in (0..hunk_count).rev() {
-        tempa_git::revert_hunk(worktree, path, index).map_err(|error| error.to_string())?;
+        tempa_git::revert_hunk(worktree, path, index, None).map_err(|error| error.to_string())?;
     }
     if hunk_count > 0 {
         return Ok(());
@@ -1880,7 +1894,10 @@ mod tests {
             });
         }
         // Another chat of the same folder has no turns: its latest one is the branch.
-        view.update(cx, |view, cx| view.set_thread("other", cx));
+        view.update(cx, |view, cx| {
+            view.set_thread("other", cx);
+            assert!(view.changes.is_empty());
+        });
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert_eq!(view.shown.scope, DiffScope::Branch(None));
@@ -1916,9 +1933,9 @@ mod tests {
         .unwrap();
         view.read_with(cx, |view, cx| {
             assert_eq!(view.diff.read(cx).files().len(), 1);
-            let before = DiffView::default();
-            let after = view.view(before);
-            assert!(after.file_tree && after.hide_tests);
+            assert!(view.file_tree && view.hide_tests);
+            // Files left out are not counted as work still to do.
+            assert_eq!(view.viewed_progress(), (0, 1));
         });
     }
 
@@ -1950,6 +1967,126 @@ mod tests {
         cx.run_until_parked();
         assert!(!offers("Stage", cx));
         assert!(offers("Edit", cx));
+    }
+
+    #[gpui_kit::test]
+    fn hunks_of_a_renamed_file_are_not_offered_one_by_one(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        let lines = |edit: &str| -> String {
+            (1..40)
+                .map(|n| match n {
+                    3 | 35 => format!("{edit} {n}\n"),
+                    _ => format!("line {n}\n"),
+                })
+                .collect()
+        };
+        std::fs::write(repo.path().join("old.txt"), lines("line")).unwrap();
+        git_out(repo.path(), &["add", "-A"]);
+        git_out(repo.path(), &["commit", "-qm", "long"]);
+        git_out(repo.path(), &["mv", "old.txt", "new.txt"]);
+        std::fs::write(repo.path().join("new.txt"), lines("edit")).unwrap();
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        view.update(cx, |view, cx| {
+            let renamed = view.changes.iter().find(|c| c.path == "new.txt").unwrap();
+            assert_eq!(renamed.old_path.as_deref(), Some("old.txt"));
+            let hunks = view.hunks["new.txt"].clone();
+            assert_eq!(hunks.len(), 2);
+            // Even asked for, it does not take the whole new file for the hunk.
+            view.selected = Some("new.txt".into());
+            view.revert_hunk(0, hunks[0].header.clone(), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.action_error.is_some()));
+        assert!(repo.path().join("new.txt").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_base_of_one_repository_is_not_asked_of_another(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (first, second) = (feature_repo(), feature_repo());
+        git_out(first.path(), &["branch", "side"]);
+        let (window, view) = open_review(first.path(), cx);
+        let draw = |cx: &mut gpui_kit::TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+        };
+        view.update(cx, |view, cx| {
+            view.set_scope(DiffScope::Branch(Some("side".into())), cx)
+        });
+        draw(cx);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.base_picker.picked.as_deref(), Some("side"));
+            view.set_scope(DiffScope::Uncommitted, cx);
+            view.set_worktree(second.path().into(), cx);
+        });
+        draw(cx);
+        view.read_with(cx, |view, _| assert_eq!(view.base_picker.picked, None));
+        // A base that is gone still leaves the menu to pick another one.
+        view.update(cx, |view, cx| {
+            view.set_scope(DiffScope::Branch(Some("side".into())), cx)
+        });
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.phase, Phase::Failed(_)));
+        });
+        cx.update_window(window, |_, w, _| {
+            assert!(w.try_find("review-base").is_some())
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_file_opens_from_the_root_of_its_repository(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        std::fs::create_dir(repo.path().join("app")).unwrap();
+        std::fs::write(repo.path().join("app/m.rs"), "x\n").unwrap();
+        let (_, view) = open_review(&repo.path().join("app"), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.changes[0].path, "app/m.rs");
+            assert!(view.root.join("app/m.rs").exists());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_change_asked_for_by_name_shows_whatever_is_left_out(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (repo, other) = (feature_repo(), feature_repo());
+        std::fs::create_dir(repo.path().join("tests")).unwrap();
+        std::fs::write(repo.path().join("tests/it.rs"), "x\n").unwrap();
+        std::fs::write(repo.path().join("a.txt"), "  one\ntwo\n").unwrap();
+        let (window, view) = open_review(other.path(), cx);
+        let picks = Rc::new(Cell::new(0));
+        let _sub = cx.update(|app| {
+            let picks = picks.clone();
+            app.subscribe(&view, move |_, event: &ReviewEvent, _| {
+                if matches!(event, ReviewEvent::ViewChanged(_)) {
+                    picks.set(picks.get() + 1);
+                }
+            })
+        });
+        view.update(cx, |view, cx| {
+            view.hide_tests = true;
+            view.scope = DiffScope::LatestTurn;
+            view.show_change(repo.path(), "tests/it.rs", cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.selected.as_deref(), Some("tests/it.rs"));
+            assert_eq!(view.diff.read(cx).files().len(), 2);
+        });
+        // Whitespace is left out by default, but the file still has its place.
+        assert!(view.read_with(cx, |view, _| view.ignore_whitespace));
+        view.update(cx, |view, cx| view.show_change(repo.path(), "a.txt", cx));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            assert!(w.try_find("review-header:a.txt").is_some());
+        })
+        .unwrap();
+        // None of this was the user picking a scope for other chats.
+        assert_eq!(picks.get(), 0);
     }
 
     #[gpui_kit::test]
