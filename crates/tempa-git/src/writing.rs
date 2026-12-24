@@ -110,10 +110,11 @@ fn contents(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// The ids of every content that a secret file had in the history of `HEAD`,
-/// or of a merge under way: it may have moved to another name, or changed since
-/// it was copied. `None` when git cannot say in time.
-fn past_secret_ids(dir: &Path) -> Option<HashSet<String>> {
+/// The ids of every content that a secret file had in the history of `revs`: it
+/// may have moved to another name, or changed since it was copied. `None` when
+/// git cannot say in time.
+fn past_secret_ids(dir: &Path, revs: [&str; 2]) -> Option<HashSet<String>> {
+    let [first, second] = revs;
     let raw = Git::new(
         dir,
         [
@@ -128,8 +129,8 @@ fn past_secret_ids(dir: &Path) -> Option<HashSet<String>> {
             "--ignore-missing",
             "-n",
             PAST_COMMITS,
-            "HEAD",
-            "MERGE_HEAD",
+            first,
+            second,
             "--",
         ],
     )
@@ -138,9 +139,11 @@ fn past_secret_ids(dir: &Path) -> Option<HashSet<String>> {
     .timeout(Duration::from_secs(15))
     .limit(LIST_BYTES)
     .run()
+    .inspect_err(|error| log::warn!("no patch for written text: {error}"))
     .ok()?
     .raw_text();
     if raw.len() as u64 > LIST_BYTES {
+        log::warn!("no patch for written text: the history is too long to search");
         return None;
     }
     let mut ids = HashSet::new();
@@ -160,12 +163,14 @@ fn past_secret_ids(dir: &Path) -> Option<HashSet<String>> {
 
 /// The patch of `args` (a diff selection) over the files that are not secret.
 /// `before` and `after` are git commands that list the files of either side,
-/// `known` one that lists files whose secrets count as well.
+/// `known` one that lists files whose secrets count as well, like those in the
+/// history of `revs`.
 fn patch(
     dir: &Path,
     index: Option<&TempIndex>,
     args: &[&str],
     [before, after, known]: [&[&str]; 3],
+    revs: [&str; 2],
 ) -> Result<String> {
     let git = |args: Vec<&str>| match index {
         Some(index) => index.git(dir, args),
@@ -191,7 +196,7 @@ fn patch(
     let listed = read(diff(&names, &[]))?;
     let (before, after) = (read(git(before.to_vec()))?, read(git(after.to_vec()))?);
     let known = read(git(known.to_vec()))?;
-    let Some(past) = past_secret_ids(dir) else {
+    let Some(past) = past_secret_ids(dir, revs) else {
         return Ok(String::new());
     };
     let secrets: Vec<&str> = contents(&after)
@@ -225,8 +230,9 @@ fn patch(
     // to look at that file too.
     // shortcut: a copy of a secret that git does not track, an edited one that
     // was written over another file or committed before, and one whose secret
-    // is more than `PAST_COMMITS` back are not recognised; compare the lines
-    // with those of every secret file when that matters.
+    // is only on another branch, more than `PAST_COMMITS` back or before the
+    // start of a shallow clone are not recognised; compare the lines with
+    // those of every secret file when that matters.
     let again;
     if !files.is_empty() && !secrets.is_empty() {
         let mut names = names.to_vec();
@@ -282,6 +288,7 @@ pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<Chang
                 &["ls-files", "--stage", "-z"],
                 &["ls-files", "--stage", "-z"],
             ],
+            ["HEAD", "MERGE_HEAD"],
         )?,
     }))
 }
@@ -325,6 +332,7 @@ pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext
             &["ls-tree", "-r", "-z", "HEAD"],
             &["ls-tree", "-r", "-z", base],
         ],
+        ["HEAD", base],
     )?;
     Ok(Some(ChangeContext {
         commits,
@@ -727,6 +735,23 @@ mod tests {
                 range.patch
             );
         }
+    }
+
+    #[test]
+    fn a_secret_that_only_the_base_branch_ever_had_is_left_out() {
+        let dir = repo();
+        let path = dir.path();
+        git(path, &["branch", "work"]);
+        commit(path, &[(".env", "TOKEN=hunter2\n")]);
+        commit(path, &[(".env", "TOKEN=new\n")]);
+        git(path, &["checkout", "-q", "work"]);
+        commit(
+            path,
+            &[("config.txt", "TOKEN=hunter2\n"), ("a.txt", "two\n")],
+        );
+        let range = range_context(path, "main").unwrap().unwrap();
+        assert!(range.patch.contains("+two"));
+        assert!(!range.patch.contains("hunter"), "{}", range.patch);
     }
 
     #[test]
