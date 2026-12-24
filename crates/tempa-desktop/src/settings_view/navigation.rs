@@ -284,7 +284,7 @@ impl Group {
                 "Quit shortcut",
             ],
             Self::Terminal => &["Terminal shell"],
-            Self::Motion => &["Reduced motion"],
+            Self::Motion => &["Reduced motion", "Panel animations"],
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
@@ -467,7 +467,10 @@ impl Group {
                 theme_light => "Light theme",
                 theme_dark => "Dark theme",
             },
-            Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
+            Self::Motion => restore! {
+                always_reduce_motion => "Reduced motion",
+                panel_animation_ms => "Panel animations",
+            },
             Self::Type => restore! {
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",

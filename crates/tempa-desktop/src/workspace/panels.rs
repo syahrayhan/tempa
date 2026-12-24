@@ -974,6 +974,8 @@ impl Workspace {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
                     PaletteEvent::NewChat => this.new_chat(window, cx),
+                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
+                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
                     PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
                     PaletteEvent::MoveThread => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {

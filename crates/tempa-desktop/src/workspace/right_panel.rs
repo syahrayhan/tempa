@@ -625,7 +625,35 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let tabs = self.shown_tabs()?;
+        Some(self.render_tabs(self.shown_tabs()?, notice, window, cx))
+    }
+
+    /// The docked panel as it was, for the moment it takes to slide out. A
+    /// view that lives on elsewhere is left out: one view, one place.
+    pub(super) fn render_leaving_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tabs = self.right.tabs.get(&self.open.as_ref()?.thread.id)?;
+        if tabs.open
+            || matches!(
+                tabs.active,
+                Some(Surface::Browser | Surface::Terminal | Surface::Device(_))
+            )
+        {
+            return None;
+        }
+        Some(self.render_tabs(tabs, None, window, cx))
+    }
+
+    fn render_tabs(
+        &self,
+        tabs: &Tabs,
+        notice: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = |view: Option<AnyElement>| view.unwrap_or_else(|| div().into_any_element());
         let content = match tabs.active {
             None => self.render_launcher(cx),
@@ -689,33 +717,31 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_panel_size(window, cx))),
             )
             .children(self.panel_toggles(cx));
-        Some(
-            v_flex()
-                .id("right-panel")
-                .test_support()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .bg(cx.theme().background)
-                .child(header::column_header(
-                    "right-panel-header",
-                    maximized && !self.sidebar_open,
-                    true,
-                    header,
-                    window,
-                ))
-                .children(notice)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(content),
-                )
-                .into_any_element(),
-        )
+        v_flex()
+            .id("right-panel")
+            .test_support()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .child(header::column_header(
+                "right-panel-header",
+                maximized && !self.sidebar_open,
+                true,
+                header,
+                window,
+            ))
+            .children(notice)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .into_any_element()
     }
 
     fn render_tab_strip(&self, tabs: &Tabs, cx: &mut Context<Self>) -> Div {

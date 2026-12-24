@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
+- Drag the sidebar's edge far enough in to hide it, and bring it back with the handle at the window's edge. Its width and whether it is hidden are remembered.
+- New chat asks which project to use when several are open. `Shift`-click, or `Cmd+Shift+N` (`Ctrl+Shift+N` elsewhere), starts in the current project.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
 - Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
 - A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
