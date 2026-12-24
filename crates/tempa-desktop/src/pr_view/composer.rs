@@ -152,16 +152,25 @@ impl PrView {
                     }));
                 Some(self.disarm_outside(button, armed, cx))
             }
-            PrState::Closed if change => Some(
-                Button::new("pr-comment-reopen")
+            PrState::Closed if change => {
+                let key = ("pr-comment-reopen", Some(PrAction::Reopen));
+                let armed = self.armed(&key);
+                let button = Button::new("pr-comment-reopen")
                     .outline()
                     .xsmall()
-                    .label("Reopen with comment")
+                    .label(if armed {
+                        "Confirm reopen?"
+                    } else {
+                        "Reopen with comment"
+                    })
                     .disabled(busy || empty)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.post(number, Some(PrAction::Reopen), cx)
-                    })),
-            ),
+                        if this.press_once(key.clone(), cx) {
+                            this.post(number, Some(PrAction::Reopen), cx)
+                        }
+                    }));
+                Some(self.disarm_outside(button, armed, cx))
+            }
             _ => None,
         };
         v_flex()

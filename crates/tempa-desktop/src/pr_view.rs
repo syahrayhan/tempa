@@ -820,6 +820,12 @@ impl PrView {
                 PrAction::Approve { .. } if unsure => "The request timed out, so the review may \
                      have been submitted. Check it before you approve again."
                     .to_string(),
+                PrAction::Merge { .. } if unsure => "The request timed out, so the pull request \
+                     may have been merged. Check its state before you merge again."
+                    .to_string(),
+                PrAction::EnableAutoMerge { .. } if unsure => "The request timed out, so \
+                     auto-merge may be on. Check it before you turn it on again."
+                    .to_string(),
                 PrAction::Merge { .. } | PrAction::EnableAutoMerge { .. } => format!(
                     "The host refused the merge. Check that you have write access, that the \
                      checks it requires have passed, and that the branch is not conflicting. \
@@ -852,6 +858,10 @@ impl PrView {
 
     /// First press arms `key`, the second one in time answers `true`.
     fn press(&mut self, key: ConfirmKey, cx: &mut Context<Self>) -> bool {
+        // Meant for what was here before the refresh.
+        if self.reading.main_settling {
+            return false;
+        }
         let run = self.confirm.press(key, Instant::now());
         if !run {
             self._disarm_task = cx.spawn(async move |this, cx| {
@@ -861,6 +871,12 @@ impl PrView {
         }
         cx.notify();
         run
+    }
+
+    /// A press on a control that runs at once, unless a refresh may have put it
+    /// where another one was: then it takes two.
+    fn press_once(&mut self, key: ConfirmKey, cx: &mut Context<Self>) -> bool {
+        !self.reading.main_settling && (!self.reading.main_replaced || self.press(key, cx))
     }
 
     fn armed(&self, key: &ConfirmKey) -> bool {

@@ -386,10 +386,7 @@ impl PrView {
             .disabled(self.busy())
             .when(!self.compact() || armed, |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.reading.main_settling {
-                    return;
-                }
-                if !this.reading.main_replaced || this.press(key.clone(), cx) {
+                if this.press_once(key.clone(), cx) {
                     this.run(PrAction::Ready, cx);
                 }
             }));
@@ -433,7 +430,7 @@ impl PrView {
             .disabled(self.busy())
             .when(!self.compact(), |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.reading.main_settling && this.press(key.clone(), cx) {
+                if this.press(key.clone(), cx) {
                     this.run(action.clone(), cx);
                 }
             }));
@@ -761,14 +758,24 @@ impl PrView {
                     cx,
                 ),
             ),
-            PrState::Closed if change => last.push(
-                Row::new("pr-menu-reopen", "Reopen pull request", IconName::RotateCcw)
-                    .disabled(self.busy())
-                    .render(cx, |this, _, cx| {
-                        this.close_menu(cx);
-                        this.run(PrAction::Reopen, cx);
-                    }),
-            ),
+            PrState::Closed if change => {
+                let key = ("pr-menu-reopen", Some(PrAction::Reopen));
+                let (label, icon) = if self.armed(&key) {
+                    ("Confirm reopen?", IconName::Check)
+                } else {
+                    ("Reopen pull request", IconName::RotateCcw)
+                };
+                last.push(
+                    Row::new("pr-menu-reopen", label, icon)
+                        .disabled(self.busy())
+                        .render(cx, move |this, _, cx| {
+                            if this.press_once(key.clone(), cx) {
+                                this.close_menu(cx);
+                                this.run(PrAction::Reopen, cx);
+                            }
+                        }),
+                )
+            }
             PrState::Merged if detail.can_write && host == PrHost::GitHub => {
                 last.push(self.confirm_row(
                     Row::new("pr-menu-revert", "Revert changes", IconName::RotateCcw).danger(),

@@ -556,6 +556,57 @@ fn a_ready_button_that_replaced_another_takes_two_presses(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_press_aimed_at_close_never_reopens(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let mut closed = detail(NUMBER, "a");
+    closed.state = PrState::Closed;
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let input = view.composer(NUMBER, window, cx);
+            input.update(cx, |state, cx| state.set_value("Bye", window, cx));
+            view.reading.composer_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+        window.click("pr-comment-close", app);
+        assert!(view.read(app).confirm.any());
+        // Someone else closed it before the second press.
+        deliver(&view, loaded(Load::Ready(closed.clone()), None), app);
+        window.render_frame(app);
+        window.click("pr-comment-reopen", app);
+        assert!(view.read(app).pending.is_none());
+        assert!(!view.read(app).confirm.any());
+    });
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-comment-reopen", app);
+        assert!(view.read(app).pending.is_none());
+        view.update(app, |view, cx| {
+            view.confirm.disarm();
+            view.reading.composer_open = false;
+            view.reading.menu_open = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-menu-reopen", app);
+        window.render_frame(app);
+        assert!(view.read(app).pending.is_none());
+        window.click("pr-menu-reopen", app);
+        assert!(matches!(
+            view.read(app).pending,
+            Some((NUMBER, PrAction::Reopen))
+        ));
+    });
+}
+
+#[gpui_kit::test]
 fn updating_a_branch_that_is_behind_takes_two_presses(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
     let seen = events(&view, cx);
@@ -652,6 +703,13 @@ fn a_timed_out_write_may_have_happened_and_keeps_the_text(cx: &mut TestAppContex
                 (
                     PrAction::Approve { head: "a".into() },
                     "may have been submitted",
+                ),
+                (
+                    PrAction::Merge {
+                        method: MergeMethod::Squash,
+                        head: "a".into(),
+                    },
+                    "may have been merged",
                 ),
             ] {
                 view.loading = false;
