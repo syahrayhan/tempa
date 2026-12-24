@@ -13,6 +13,11 @@
 
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
+mod find;
+mod keys;
+#[cfg(target_os = "macos")]
+mod native_js;
+#[cfg(target_os = "macos")]
 mod visual_review;
 #[cfg(target_os = "macos")]
 use element_context::ElementPick;
@@ -32,9 +37,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{local_endpoint, normalize_address};
 #[cfg(target_os = "macos")]
@@ -123,6 +128,14 @@ enum PageMessage {
     Error(String),
     /// The page asked for a new window; it opens in the pane instead.
     OpenHere(String),
+    /// A browser shortcut pressed while the page had the keyboard.
+    Shortcut(keys::PageKey),
+    /// What a find on page reported.
+    #[cfg(target_os = "macos")]
+    Found {
+        request: u64,
+        result: Option<String>,
+    },
     /// Delivered only by the isolated native WebKit completion, never page IPC.
     #[cfg(target_os = "macos")]
     ElementPicked {
@@ -176,6 +189,12 @@ pub struct BrowserView {
     element_pick: ElementPick,
     #[cfg(target_os = "macos")]
     element_request: u64,
+    /// The pane's own focus, so its shortcuts work after a toolbar click.
+    focus_handle: FocusHandle,
+    #[cfg(target_os = "macos")]
+    find: Option<find::Find>,
+    /// The page asked for find on page; opened at the next render.
+    pending_find: bool,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -185,6 +204,7 @@ impl EventEmitter<BrowserEvent> for BrowserView {}
 
 impl BrowserView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        keys::install_bindings(cx);
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Address, such as localhost:3000"));
         let subscription = cx.subscribe_in(
@@ -228,6 +248,10 @@ impl BrowserView {
             element_pick: ElementPick::Idle,
             #[cfg(target_os = "macos")]
             element_request: 0,
+            focus_handle: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            find: None,
+            pending_find: false,
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -369,6 +393,8 @@ impl BrowserView {
             }
             PageMessage::Finished(url) => {
                 self.loading = false;
+                #[cfg(target_os = "macos")]
+                self.find_in_page("start", cx);
                 if !url.is_empty()
                     && url != "about:blank"
                     && !self
@@ -399,6 +425,9 @@ impl BrowserView {
                 let page = self.eligible_element_page(cx);
                 self.element_pick.complete(request, page, text);
             }
+            PageMessage::Shortcut(key) => self.page_key(key, cx),
+            #[cfg(target_os = "macos")]
+            PageMessage::Found { request, result } => self.found(request, result),
             PageMessage::OpenHere(url) => {
                 self.navigate(url.clone(), cx);
                 cx.emit(BrowserEvent::Navigated(url));
@@ -433,8 +462,11 @@ impl BrowserView {
         let builder = wry::WebViewBuilder::new()
             .with_devtools(true)
             .with_initialization_script(ERROR_HOOK)
+            .with_initialization_script(keys::KEY_HOOK)
             .with_ipc_handler(move |request| {
-                if let Some(text) = page_error(request.body()) {
+                if let Some(key) = keys::page_key(request.body()) {
+                    let _ = messages.try_send(PageMessage::Shortcut(key));
+                } else if let Some(text) = page_error(request.body()) {
                     let _ = messages.try_send(PageMessage::Error(text));
                 }
             })
@@ -540,6 +572,20 @@ impl BrowserView {
                     .min_w_0()
                     .child(Input::new(&self.address).px_3()),
             )
+            .when(embedded, |this| {
+                this.child(
+                    Button::new("browser-find")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Search)
+                        .accessibility_label("Find in page")
+                        .disabled(!has_page)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending_find = true;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 Button::new("browser-home")
                     .ghost()
@@ -724,6 +770,10 @@ impl Render for BrowserView {
             self.address
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
+        if std::mem::take(&mut self.pending_find) {
+            #[cfg(target_os = "macos")]
+            self.open_find(window, cx);
+        }
         #[cfg(target_os = "macos")]
         {
             self.ensure_page(window, cx);
@@ -761,8 +811,11 @@ impl Render for BrowserView {
             .id("browser-pane")
             .size_full()
             .bg(cx.theme().background)
-            .child(toolbar)
-            .children(errors);
+            .track_focus(&self.focus_handle)
+            .key_context(keys::KEY_CONTEXT);
+        let pane = self.pane_actions(pane, cx).child(toolbar).children(errors);
+        #[cfg(target_os = "macos")]
+        let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]
         let pane = pane
             .children(element_picker)
