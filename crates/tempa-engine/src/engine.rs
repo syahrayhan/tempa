@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_channel::Receiver;
@@ -40,8 +41,10 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) secrets: crate::secrets::Secrets,
-    /// Stand-ins for the CLIs that write text, on an in-memory engine.
+    /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// Whether the installed agent CLIs may write text.
+    pub(crate) agent_writers: AtomicBool,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
 }
@@ -294,6 +297,7 @@ impl Engine {
                 preamble_owed: Mutex::default(),
                 secrets,
                 writer_clis: Mutex::default(),
+                agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
             }),
         }
@@ -910,15 +914,17 @@ impl Engine {
         if let Some(message) = commit
             && !tempa_git::status(&dir)?.is_empty()
         {
-            tempa_git::commit_all(&dir, message)?;
+            let message = self.commit_message_or(thread_id, &dir, message);
+            tempa_git::commit_all(&dir, &message)?;
             still_here()?;
         }
         tempa_git::push_branch(&dir)?;
         let Some(title) = pr else {
             return Ok(None);
         };
+        let (title, body) = self.pull_request_or(thread_id, &dir, title, "");
         still_here()?;
-        Ok(Some(tempa_git::create_pr(&dir, title, "", false)?))
+        Ok(Some(tempa_git::create_pr(&dir, &title, &body, false)?))
     }
 
     /// Returns the open PR/MR for the thread's current branch, if any.

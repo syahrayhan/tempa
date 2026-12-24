@@ -9,6 +9,8 @@
 
 use crate::motion::Button;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -34,6 +36,9 @@ use tempa_git::{
 
 use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme::{self, Palette};
+use crate::writer::{Writer, confirm_replace};
+
+mod writing;
 
 /// How many open PRs the left pane asks for.
 const LIST_LIMIT: usize = 30;
@@ -154,6 +159,10 @@ pub struct PrView {
     form_open: bool,
     title_input: Entity<InputState>,
     body_input: Entity<TextareaState>,
+    /// Writes the form's text; `None` while that is off.
+    writer: Option<Writer>,
+    /// Stops the text "Generate" is writing.
+    generating: Option<Arc<AtomicBool>>,
     draft: bool,
     creating: bool,
     /// Outcome of the last checkout or create: `(is_error, text)`.
@@ -216,6 +225,8 @@ impl PrView {
             form_open: false,
             title_input,
             body_input,
+            writer: None,
+            generating: None,
             draft: false,
             creating: false,
             status: None,
@@ -256,6 +267,7 @@ impl PrView {
         self.merging = None;
         self.commenting = false;
         self.creating = false;
+        self.stop_generating();
         self.status = None;
         self.issues.clear();
         self.issues_error = None;
@@ -275,6 +287,7 @@ impl PrView {
     /// Whether dropping this view would lose something the user typed or a step it runs.
     pub(crate) fn holds_state(&self, cx: &App) -> bool {
         self.creating
+            || self.generating.is_some()
             || self.commenting
             || self.merging.is_some()
             || self.checking_out.is_some()
@@ -641,6 +654,7 @@ impl PrView {
         }
         let body = self.body_input.read(cx).value().trim().to_string();
         let draft = self.draft;
+        self.stop_generating();
         self.creating = true;
         self.status = None;
         let action = self.action_revision;
@@ -840,6 +854,25 @@ impl PrView {
                     )
                     .child(div().text_sm().child("Draft"))
                     .child(div().flex_1())
+                    .when(self.writer.is_some(), |this| {
+                        let writing = self.generating.is_some();
+                        this.child(
+                            Button::new("pr-write")
+                                .ghost()
+                                .small()
+                                .label(if writing { "Cancel" } else { "Generate" })
+                                .accessibility_label(if writing {
+                                    "Cancel writing the pull request"
+                                } else {
+                                    "Generate a title and description"
+                                })
+                                .tooltip("Write the title and description from the branch")
+                                .disabled(creating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_text(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("pr-create")
                             .primary()

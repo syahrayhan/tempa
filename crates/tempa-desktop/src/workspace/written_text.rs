@@ -79,15 +79,20 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::unsaved_tests::{open_workspace, two_chats};
-    use gpui_kit::TestAppContext;
+    use super::unsaved_tests::{Chats, open_workspace, two_chats};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
     use std::io::{Read, Write};
     use tempa_engine::{GeneratorKind, TextModel};
 
-    /// A model server on this computer that answers every request with `title`.
-    fn title_server(title: &'static str) -> String {
+    /// A model server on this computer that answers every request with `answer`.
+    fn model_server(answer: serde_json::Value) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let body = serde_json::json!({"choices":[
+            {"finish_reason":"stop","message":{"content":answer.to_string()}}
+        ]})
+        .to_string();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -109,10 +114,6 @@ mod tests {
                         break;
                     }
                 }
-                let content = format!("{{\\\"title\\\":\\\"{title}\\\"}}");
-                let body = format!(
-                    "{{\"choices\":[{{\"finish_reason\":\"stop\",\"message\":{{\"content\":\"{content}\"}}}}]}}"
-                );
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -123,24 +124,25 @@ mod tests {
         url
     }
 
-    #[gpui_kit::test]
-    fn a_written_title_replaces_only_the_placeholder(cx: &mut TestAppContext) {
-        let chats = two_chats();
-        let id = chats
-            .engine
-            .add_text_generator(
-                GeneratorKind::Custom,
-                "Local",
-                &title_server("Fix the login"),
-                "",
-            )
+    /// Has a model on this computer write `answer` for every kind of text.
+    fn written_by(chats: &Chats, answer: serde_json::Value) {
+        let url = model_server(answer);
+        let engine = &chats.engine;
+        let id = engine
+            .add_text_generator(GeneratorKind::Custom, "Local", &url, "")
             .unwrap();
-        let mut settings = chats.engine.settings().unwrap();
+        let mut settings = engine.settings().unwrap();
         settings.text_generation.model = TextModel::Generator {
             id,
             model: "mini".into(),
         };
-        chats.engine.save_settings(&settings).unwrap();
+        engine.save_settings(&settings).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_written_title_replaces_only_the_placeholder(cx: &mut TestAppContext) {
+        let chats = two_chats();
+        written_by(&chats, serde_json::json!({"title": "Fix the login"}));
         let (_, ws) = open_workspace(&chats, cx);
 
         ws.update(cx, |ws, cx| {
@@ -152,5 +154,76 @@ mod tests {
         let title = |id| chats.engine.store().get_thread(id).unwrap().unwrap().title;
         assert_eq!(title(&chats.a), "Fix the login");
         assert_eq!(title(&chats.b), "B");
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_commit_box_is_written_and_typed_text_is_not_replaced(cx: &mut TestAppContext) {
+        let chats = two_chats();
+        written_by(
+            &chats,
+            serde_json::json!({"subject": "Change a", "body": "Why."}),
+        );
+        let mut settings = chats.engine.settings().unwrap();
+        settings.show_git_actions = true;
+        chats.engine.save_settings(&settings).unwrap();
+        let (window, ws) = open_workspace(&chats, cx);
+        cx.update_window(window, |_, window, app| {
+            ws.update(app, |ws, cx| {
+                ws.open_thread(&chats.a, window, cx);
+                ws.open_review(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let review = ws.read_with(cx, |ws, _| ws.review.as_ref().unwrap().0.clone());
+        let message = review.read_with(cx, |review, _| review.commit_message().clone());
+        let mut click = |id: &'static str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let log = || {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(chats.repo.path())
+                .args(["log", "-1", "--format=%B"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+
+        click("review-write-message");
+        assert_eq!(message.read_with(cx, |m, _| m.value()), "Change a\n\nWhy.");
+        cx.update_window(window, |_, window, app| {
+            message.update(app, |m, cx| m.set_value("Mine", window, cx));
+        })
+        .unwrap();
+        let mut click = |id: &'static str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // Asked first: the typed text stays until the answer.
+        click("review-write-message");
+        assert_eq!(message.read_with(cx, |m, _| m.value()), "Mine");
+        cx.update_window(window, |_, window, app| {
+            window.close_dialog(app);
+            message.update(app, |m, cx| m.set_value("", window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("review-commit", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(log(), "Change a\n\nWhy.");
     }
 }

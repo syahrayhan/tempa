@@ -24,6 +24,7 @@ pub mod terminal_view;
 pub mod theme;
 mod working_copy;
 pub mod workspace;
+mod writer;
 
 /// Posts from Tempa itself on macOS so Notification Center can use the app
 /// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.

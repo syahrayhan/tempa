@@ -551,3 +551,43 @@ fn model_output_is_cleaned_before_it_names_anything() {
         "Update project files"
     );
 }
+
+#[test]
+fn publishing_commits_a_written_message_and_keeps_its_own_when_none_comes() {
+    let f = fixture();
+    let (url, _) = server(vec![ok(
+        serde_json::json!({"choices":[{"finish_reason":"stop",
+        "message":{"content":"{\"subject\":\"Add the second line\",\"body\":\"\"}"}}]}),
+    )]);
+    let id = f
+        .engine
+        .add_text_generator(GeneratorKind::Custom, "Local", &url, "")
+        .unwrap();
+    f.settings(|s| {
+        s.model = TextModel::Generator {
+            id: id.clone(),
+            model: "mini".into(),
+        }
+    });
+    let root = Path::new(&f.project.root_path);
+    let remote = f.path("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(root, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(root, &["checkout", "-qb", "tempa/line"]);
+    let thread = f
+        .engine
+        .create_thread(&f.project.id, "Second line", Isolation::ProjectRoot)
+        .unwrap();
+    let publish = |text: &str| {
+        std::fs::write(root.join("a.txt"), text).unwrap();
+        f.engine
+            .publish(&thread.id, "tempa/line", Some("Second line"), None)
+            .unwrap();
+        tempa_git::recent_commit_subjects(root).unwrap()[0].clone()
+    };
+
+    assert_eq!(publish("two\n"), "Add the second line");
+    // The server is gone now.
+    assert_eq!(publish("three\n"), "Second line");
+}

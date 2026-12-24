@@ -13,6 +13,7 @@ mod run;
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -197,9 +198,14 @@ fn scope(id: &str) -> String {
 }
 
 impl Engine {
+    /// Lets the installed agent CLIs write text. Only the app does this, so no
+    /// test or helper process ever runs a signed-in agent by accident.
+    pub fn use_agent_writers(&self) {
+        self.inner.agent_writers.store(true, Ordering::Relaxed);
+    }
+
     fn writer_cli(&self, provider: &str) -> Option<PathBuf> {
-        // An in-memory engine (tests, fixtures) runs stand-ins only.
-        if matches!(self.inner.secrets, crate::secrets::Secrets::Memory(_)) {
+        if !self.inner.agent_writers.load(Ordering::Relaxed) {
             return self
                 .inner
                 .writer_clis
@@ -614,6 +620,39 @@ impl Engine {
                 conventional,
             )
         }))
+    }
+
+    /// The written message for everything changed in `dir`, else `fallback`.
+    pub(crate) fn commit_message_or(
+        &self,
+        thread: &ThreadId,
+        dir: &Path,
+        fallback: &str,
+    ) -> String {
+        match self.write_commit_message(Some(thread), dir, false, FALLBACK_TIMEOUT) {
+            Ok(Some(written)) => written,
+            Ok(None) => fallback.to_owned(),
+            Err(error) => {
+                log::warn!("couldn't write a commit message: {error}");
+                fallback.to_owned()
+            }
+        }
+    }
+
+    /// The written title and body of `dir`'s pull request, else the given ones.
+    pub(crate) fn pull_request_or(
+        &self,
+        thread: &ThreadId,
+        dir: &Path,
+        title: &str,
+        body: &str,
+    ) -> (String, String) {
+        match self.write_pull_request(Some(thread), dir, FALLBACK_TIMEOUT) {
+            Ok(Some(written)) => return written,
+            Ok(None) => {}
+            Err(error) => log::warn!("couldn't write the pull request: {error}"),
+        }
+        (title.to_owned(), body.to_owned())
     }
 
     /// A title and body for a pull request of `dir`'s branch. `None` when

@@ -436,7 +436,8 @@ impl Engine {
             }
         }
         if !tempa_git::status(&dir)?.is_empty() {
-            let message = commit_message(thread.title.trim(), record.pr_number.is_some());
+            let fallback = commit_message(thread.title.trim(), record.pr_number.is_some());
+            let message = self.commit_message_or(thread_id, &dir, &fallback);
             match tempa_git::commit_all(&dir, &message) {
                 Ok(_) => done.push("committed the agent's changes".to_owned()),
                 Err(tempa_git::Error::NothingToCommit) => {}
@@ -457,7 +458,7 @@ impl Engine {
         }
 
         let Some(status) = tempa_git::ci_status(&dir)? else {
-            return self.open_ship_pr(&dir, &thread.title, record, done);
+            return self.open_ship_pr(thread_id, &dir, &thread.title, record, done);
         };
         let number = status.pr.number;
         record.pr_number = Some(number);
@@ -556,6 +557,7 @@ impl Engine {
     /// Opens the pull request for a pushed branch that has none yet.
     fn open_ship_pr(
         &self,
+        thread_id: &ThreadId,
         dir: &Path,
         title: &str,
         record: &mut ShipRecord,
@@ -575,7 +577,8 @@ impl Engine {
             "" => subjects.last().cloned().unwrap_or_default(),
             title => title.to_owned(),
         };
-        let url = match tempa_git::create_pr(dir, &title, &pr_body(&subjects), false) {
+        let (title, body) = self.pull_request_or(thread_id, dir, &title, &pr_body(&subjects));
+        let url = match tempa_git::create_pr(dir, &title, &body, false) {
             Ok(url) => url,
             Err(error) => {
                 return Ok(ShipStep::Stopped(format!(
