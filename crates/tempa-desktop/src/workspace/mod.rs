@@ -1341,6 +1341,10 @@ impl Workspace {
                 if this.revision != revision {
                     return;
                 }
+                if let (Some(open), Some(pr)) = (&this.open, &pr) {
+                    let (id, number, state) = (open.thread.id.clone(), pr.number, pr.state.clone());
+                    this.settle_for_pr(&id, number, &state);
+                }
                 let mut archive = None;
                 if let Some(open) = &mut this.open {
                     open.branches = branches;

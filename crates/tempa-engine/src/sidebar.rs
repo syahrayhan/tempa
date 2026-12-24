@@ -1,5 +1,7 @@
 //! Where each chat sits in the sidebar, so a move can be taken back.
 
+use tempa_core::{ThreadId, ThreadStatus};
+
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::settings::{AppSettings, SettleMark};
@@ -50,6 +52,54 @@ impl AppSettings {
 }
 
 impl Engine {
+    /// Whether `id` follows the automatic settle rules or never settles by itself.
+    pub fn set_auto_settle(&self, id: &str, follow: bool) -> Result<AppSettings> {
+        self.update_settings(|s| {
+            s.keep_active.retain(|other| other != id);
+            if !follow {
+                s.keep_active.push(id.to_owned());
+            }
+        })
+    }
+
+    /// Settles a chat once when its pull request merged or closed. Only a chat
+    /// with a worktree of its own: the others share the project's branch.
+    /// `None` when nothing changed.
+    pub fn settle_for_pr(
+        &self,
+        id: &ThreadId,
+        number: u64,
+        state: &str,
+    ) -> Result<Option<AppSettings>> {
+        if !matches!(state, "MERGED" | "CLOSED") {
+            return Ok(None);
+        }
+        let thread = self.thread_of(id)?;
+        if thread.worktree_path.is_none()
+            || matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval
+            )
+        {
+            return Ok(None);
+        }
+        let key = id.to_string();
+        let settings = self.settings()?;
+        if settings.keep_active.contains(&key) || settings.settled_prs.get(&key) == Some(&number) {
+            return Ok(None);
+        }
+        let mark = SettleMark {
+            settled: true,
+            at: tempa_core::now_ms(),
+        };
+        self.update_settings(|s| {
+            s.settled_prs.insert(key.clone(), number);
+            s.settle_marks.insert(key.clone(), mark);
+            s.thread_order.retain(|other| *other != key);
+        })
+        .map(Some)
+    }
+
     /// Puts `id` in `list`, which then reads as `order`. `moved` says it came
     /// from somewhere else, which pins, settles, wakes or brings it back.
     pub fn place_thread(
@@ -120,6 +170,33 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merged_pull_request_settles_its_chat_once() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let mut thread = engine
+            .create_thread(&project.id, "PR", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let settle = |engine: &Engine, id: &ThreadId, number, state| {
+            engine.settle_for_pr(id, number, state).unwrap().is_some()
+        };
+        // Without a worktree the pull request is the project's, not the chat's.
+        assert!(!settle(&engine, &thread.id, 7, "MERGED"));
+        thread.worktree_path = Some(repo.path().display().to_string());
+        engine.store().update_thread(&thread).unwrap();
+        assert!(!settle(&engine, &thread.id, 7, "OPEN"));
+        engine.set_auto_settle(thread.id.as_str(), false).unwrap();
+        assert!(!settle(&engine, &thread.id, 7, "MERGED"));
+        engine.set_auto_settle(thread.id.as_str(), true).unwrap();
+        assert!(settle(&engine, &thread.id, 7, "MERGED"));
+        // Brought back, it stays back until another pull request ends.
+        engine.settle_threads(&[thread.id.as_str()], false).unwrap();
+        assert!(!settle(&engine, &thread.id, 7, "MERGED"));
+        assert!(settle(&engine, &thread.id, 8, "CLOSED"));
+    }
 
     #[test]
     fn dragging_orders_a_list_and_moving_changes_it() {

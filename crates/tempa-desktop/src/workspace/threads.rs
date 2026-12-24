@@ -361,6 +361,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lets a chat follow the automatic settle rules, or never settle by itself.
+    pub(super) fn set_auto_settle(
+        &mut self,
+        thread_id: &ThreadId,
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self.engine.set_auto_settle(thread_id.as_str(), follow) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't change auto-settle", error),
+        }
+        cx.notify();
+    }
+
+    /// Settles a chat whose pull request merged or closed.
+    pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
+        match self.engine.settle_for_pr(thread_id, number, state) {
+            Ok(Some(settings)) => self.settings = settings,
+            Ok(None) => {}
+            Err(error) => self.fail("Couldn't settle the thread", error),
+        }
+    }
+
     /// Opens the chat visited before (`back`) or after the one on screen.
     pub(super) fn visit_history(
         &mut self,

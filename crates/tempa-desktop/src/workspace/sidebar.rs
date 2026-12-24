@@ -40,6 +40,8 @@ pub(super) struct ThreadFlags {
     pub(super) pinned: bool,
     pub(super) snoozed: bool,
     pub(super) settled: bool,
+    /// Set to never settle by itself.
+    pub(super) keep_active: bool,
     pub(super) confirm_archive: bool,
     pub(super) confirm_delete: bool,
 }
@@ -123,13 +125,19 @@ enum Entry<'a> {
 impl Workspace {
     pub(super) fn thread_flags(&self, thread: &Thread) -> ThreadFlags {
         let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
+        let keep_active = listed(&self.settings.keep_active);
         ThreadFlags {
+            keep_active,
             pinned: listed(&self.settings.pinned_threads),
             snoozed: listed(&self.settings.snoozed_threads),
             settled: tempa_engine::is_settled(
                 thread,
                 self.settings.settle_marks.get(thread.id.as_str()).copied(),
-                self.settings.auto_settle_days,
+                if keep_active {
+                    0
+                } else {
+                    self.settings.auto_settle_days
+                },
                 now_ms(),
             ),
             confirm_archive: self.settings.confirm_archive,
@@ -1275,9 +1283,11 @@ impl Workspace {
             pinned,
             snoozed,
             settled,
+            keep_active,
             confirm_archive,
             confirm_delete,
         } = flags;
+        let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
         let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
         let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
@@ -1293,66 +1303,76 @@ impl Workspace {
                 },
             ),
         );
-        Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
-            .item(
-                context_menu::command(if settled {
-                    "Bring back thread"
-                } else {
-                    "Settle thread"
-                })
-                .on_click(move |_, _, cx| {
-                    let _ = settle_owner
-                        .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
-                }),
-            )
-            .item(
-                context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                    let _ = rename_owner.update(cx, |this, cx| {
-                        this.start_rename(rename_id.clone(), window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-                }),
-            )
-            .item(
-                context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                    let _ =
-                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-                }),
-            )
-            .item(
-                context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-                }),
-            )
-            .separator()
-            .item(
-                context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &archive_owner,
-                        archive_id.clone(),
-                        false,
-                        confirm_archive,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .item(
-                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &delete_owner,
-                        delete_id.clone(),
-                        true,
-                        confirm_delete,
-                        window,
-                        cx,
-                    );
-                }),
-            )
+        let menu = Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx).item(
+            context_menu::command(if settled {
+                "Bring back thread"
+            } else {
+                "Settle thread"
+            })
+            .on_click(move |_, _, cx| {
+                let _ = settle_owner
+                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
+            }),
+        );
+        menu.submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
+            let choice = |label: &'static str, follow: bool| {
+                let (owner, id) = (auto_owner.clone(), auto_id.clone());
+                context_menu::command(label)
+                    .checked(follow != keep_active)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
+                    })
+            };
+            menu.item(choice("Follow settings", true))
+                .item(choice("Never", false))
+        })
+        .item(
+            context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                let _ = rename_owner.update(cx, |this, cx| {
+                    this.start_rename(rename_id.clone(), window, cx)
+                });
+            }),
+        )
+        .item(
+            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+            }),
+        )
+        .item(
+            context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+            }),
+        )
+        .item(
+            context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+            }),
+        )
+        .separator()
+        .item(
+            context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &archive_owner,
+                    archive_id.clone(),
+                    false,
+                    confirm_archive,
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .item(
+            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                Self::ask_remove(
+                    &delete_owner,
+                    delete_id.clone(),
+                    true,
+                    confirm_delete,
+                    window,
+                    cx,
+                );
+            }),
+        )
     }
 }
 

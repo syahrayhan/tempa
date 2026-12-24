@@ -462,6 +462,11 @@ pub struct AppSettings {
     /// The last time each chat was settled or un-settled by hand; see
     /// [`is_settled`].
     pub settle_marks: BTreeMap<String, SettleMark>,
+    /// Chats that never settle by themselves.
+    pub keep_active: Vec<String>,
+    /// The merged or closed pull request that last settled each chat, so one
+    /// brought back stays back.
+    pub settled_prs: BTreeMap<String, u64>,
     /// Days without activity after which a chat settles by itself; 0 disables.
     pub auto_settle_days: u32,
     /// Collect running chats in a "Working" section of the sidebar.
@@ -545,6 +550,8 @@ impl Default for AppSettings {
             thread_order: Vec::new(),
             snooze_marks: BTreeMap::new(),
             settle_marks: BTreeMap::new(),
+            keep_active: Vec::new(),
+            settled_prs: BTreeMap::new(),
             auto_settle_days: 7,
             working_section: true,
             project_folders: false,
