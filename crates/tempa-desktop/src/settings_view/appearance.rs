@@ -374,6 +374,10 @@ impl SettingsView {
         self.recolor("canvas", hsla_of("#803030").unwrap(), window, cx);
     }
 
+    pub(crate) fn edits_a_theme(&self) -> bool {
+        self.appearance.editor.is_some()
+    }
+
     /// Opens Appearance and reads the name in the editor, if it is open.
     pub(crate) fn theme_in_editor(
         &mut self,

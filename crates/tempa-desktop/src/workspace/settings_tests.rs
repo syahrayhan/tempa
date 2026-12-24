@@ -57,6 +57,14 @@ fn keys_do_not_reach_the_page_behind(cx: &mut TestAppContext) {
             assert!(settings.contains_focused(w, app), "{name}");
         });
     }
+    // Undo would act on a chat that nobody sees.
+    frame(window, cx, |_, app| {
+        owner.update(app, |view, cx| view.toggle_pin(&ids[0], cx))
+    });
+    frame(window, cx, |w, app| w.press(&key("z"), app));
+    frame(window, cx, |_, app| {
+        assert_eq!(owner.read(app).settings.pinned_threads.len(), 1)
+    });
     // Tab goes around inside the window.
     for _ in 0..60 {
         frame(window, cx, |w, app| {
@@ -86,9 +94,42 @@ fn escape_empties_the_search_before_it_closes(cx: &mut TestAppContext) {
     frame(window, cx, |w, app| {
         assert!(settings_open(&owner, app));
         assert_eq!(search(app), "");
+        // Picking a result empties the box too.
+        w.input("motion", app);
+    });
+    frame(window, cx, |w, app| w.press("enter", app));
+    frame(window, cx, |w, app| {
+        assert_eq!(search(app), "");
         w.press("escape", app);
     });
     frame(window, cx, |_, app| assert!(!settings_open(&owner, app)));
+}
+
+#[gpui_kit::test]
+fn a_kept_view_shows_the_unsaved_theme_again(cx: &mut TestAppContext) {
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    let view = |app: &App| owner.read(app).settings_view.as_ref().unwrap().0.clone();
+    frame(window, cx, |w, app| w.press(&key(","), app));
+    let first = frame(window, cx, |w, app| {
+        let first = view(app);
+        first.update(app, |view, cx| {
+            view.type_workflow_prompt("Review", w, cx);
+            view.leave_a_theme_unsaved(w, cx);
+            assert!(view.edits_a_theme());
+        });
+        first
+    });
+    frame(window, cx, |w, app| {
+        owner.update(app, |view, cx| view.close_settings(w, cx));
+    });
+    frame(window, cx, |w, app| {
+        assert!(!first.read(app).edits_a_theme());
+        w.press(&key(","), app);
+    });
+    frame(window, cx, |_, app| {
+        assert_eq!(first, view(app));
+        assert!(first.read(app).edits_a_theme());
+    });
 }
 
 #[gpui_kit::test]

@@ -1,6 +1,7 @@
 //! What Settings must not lose when it closes: text that was typed but not
 //! saved, and work that is still running.
 
+use super::registry::SignIn;
 use super::{SettingsTab, SettingsView, read_text};
 use gpui_kit::{App, Context, FocusHandle, Window};
 use tempa_core::ProjectId;
@@ -14,7 +15,13 @@ impl SettingsView {
             || self.pruning
             || !self.removing.is_empty()
             || !self.signing_out.is_empty()
-            || !self.registry.busy.is_empty();
+            || !self.key_sign_ins.is_empty()
+            || !self.registry.busy.is_empty()
+            || self
+                .registry
+                .sign_in
+                .values()
+                .any(|state| matches!(state, SignIn::Loading | SignIn::Waiting(_)));
         // These two forms hold saved values: open is enough.
         let open = self.override_provider.is_some() || self.instance.in_use(cx);
         let typed = [
@@ -70,8 +77,25 @@ impl SettingsView {
         self.refresh_agents();
         if providers {
             self.select_tab(SettingsTab::Providers, window, cx);
+        } else {
+            // As in a new view: a login may have changed meanwhile, and a theme was put aside.
+            self.probe_all_auth(cx);
+            self.open_registry(cx);
+            if self.tab == SettingsTab::Appearance {
+                self.restore_theme_editor(window, cx);
+            }
         }
         cx.notify();
+    }
+
+    /// Whether the sign-in terminal has the keyboard.
+    pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
+        self.auth_terminal.as_ref().is_some_and(|auth| {
+            auth.view
+                .read(cx)
+                .focus_handle()
+                .contains_focused(window, cx)
+        })
     }
 
     /// Holds Tab inside Settings.
@@ -107,5 +131,34 @@ impl SettingsView {
 
     pub(crate) fn restore_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_defaults(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_running_sign_in_keeps_the_view(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |this, _, cx| {
+                assert!(!this.unfinished(cx));
+                for (state, running) in [
+                    (SignIn::Loading, true),
+                    (SignIn::Waiting("Browser".into()), true),
+                    (SignIn::Done("Signed in".into()), false),
+                ] {
+                    this.registry.sign_in.insert("agent".into(), state);
+                    assert_eq!(this.unfinished(cx), running);
+                }
+                this.key_sign_ins.insert("account".into());
+                assert!(this.unfinished(cx));
+            })
+            .unwrap();
     }
 }

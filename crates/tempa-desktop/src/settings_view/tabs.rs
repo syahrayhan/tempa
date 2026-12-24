@@ -481,7 +481,7 @@ impl SettingsView {
         let muted = look.muted;
         let stat_row = |label: &'static str, value: String| {
             setting_row(
-                &look,
+                look,
                 label,
                 None,
                 div()

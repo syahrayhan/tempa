@@ -495,6 +495,8 @@ pub struct SettingsView {
     signout_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently signing out or being removed.
     signing_out: HashSet<String>,
+    /// Codex accounts that an API key is being stored for.
+    key_sign_ins: HashSet<String>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
     /// Neutral confirmation text.
@@ -756,6 +758,7 @@ impl SettingsView {
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
+            key_sign_ins: HashSet::new(),
             notice: None,
             status: None,
             sign_in_only: false,
@@ -837,6 +840,7 @@ impl SettingsView {
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
+            escape_clears(&self.search, cx);
         }
         self.target = None;
         self.scroll = ScrollHandle::new();

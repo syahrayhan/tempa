@@ -219,6 +219,7 @@ impl SettingsView {
             }
         };
         self.status = Some("Signing in to Codex…".into());
+        self.key_sign_ins.insert(account.id.clone());
         cx.spawn(async move |this, cx| {
             let probe = target.clone();
             let result = cx
@@ -228,6 +229,7 @@ impl SettingsView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.key_sign_ins.remove(&account.id);
                 match result {
                     Ok(()) => {
                         this.notice = None;

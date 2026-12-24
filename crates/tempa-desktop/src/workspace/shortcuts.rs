@@ -125,6 +125,9 @@ impl Workspace {
             this.reopen_closed_panel(window, cx)
         }))
         .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| {
+            if this.covered(cx) {
+                return;
+            }
             if this.undo.pending() && !this.terminal_focused(window, cx) {
                 this.undo_last(window, cx);
             } else {
@@ -133,7 +136,7 @@ impl Workspace {
         }))
         // A new notice owns the text fields' Undo too, until another key.
         .capture_action(cx.listener(|this, _: &edit::Undo, window, cx| {
-            if this.undo.pending() && this.undo.claims_undo {
+            if this.undo.pending() && this.undo.claims_undo && !this.covered(cx) {
                 this.undo_last(window, cx);
                 cx.stop_propagation();
             }
@@ -198,6 +201,14 @@ impl Workspace {
     /// (Ctrl+[ is Escape), so a focused terminal keeps them.
     fn history_from_key(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if back && self.panel == Panel::Settings && self.palette.is_none() {
+            let typing = self
+                .settings_view
+                .as_ref()
+                .is_some_and(|(view, _)| view.read(cx).terminal_focused(window, cx));
+            if cfg!(not(target_os = "macos")) && typing {
+                cx.propagate();
+                return;
+            }
             return self.close_settings(window, cx);
         }
         if self.covered(cx) {
