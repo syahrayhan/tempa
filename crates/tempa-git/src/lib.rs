@@ -17,6 +17,7 @@ mod carry;
 mod changes;
 mod checkpoint;
 mod ci;
+mod clone;
 mod commit;
 mod error;
 mod feedback;
@@ -44,6 +45,10 @@ pub use checkpoint::{
 pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
+};
+pub use clone::{
+    CloneProgress, CloneStage, clone_folder_name, clone_repository, parse_clone_url,
+    without_credentials,
 };
 pub use commit::{
     commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,

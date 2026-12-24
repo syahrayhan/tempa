@@ -453,6 +453,7 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -577,6 +578,7 @@ mod board;
 mod browser;
 mod checks;
 mod ci;
+mod clone_jobs;
 mod compare;
 mod composer_attachments;
 mod conflicts;
@@ -912,6 +914,7 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
