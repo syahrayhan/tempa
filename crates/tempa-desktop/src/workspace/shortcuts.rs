@@ -319,14 +319,10 @@ impl Workspace {
     }
 
     pub(super) fn set_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let preset = theme::ThemePreset::from_id(id);
-        if !preset.has_both_modes() {
-            self.settings.dark_mode = preset.default_mode().is_dark();
-            self.settings.follow_system_appearance = false;
-        }
-        self.settings.theme_preset = preset.id().to_owned();
-        theme::apply_preset(preset, mode_of(self.settings.dark_mode), Some(window), cx);
-        theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
+        let custom = self.engine.custom_themes().unwrap_or_default();
+        theme::pick_theme(&mut self.settings, &custom, id, None);
+        let mode = mode_of(self.settings.dark_mode);
+        theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
         self.save_appearance();
         cx.notify();
     }
@@ -335,6 +331,8 @@ impl Workspace {
     fn save_appearance(&mut self) {
         let saved = self.engine.settings().and_then(|mut settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
+            settings.theme_light = self.settings.theme_light.clone();
+            settings.theme_dark = self.settings.theme_dark.clone();
             settings.dark_mode = self.settings.dark_mode;
             settings.follow_system_appearance = self.settings.follow_system_appearance;
             self.engine.save_settings(&settings)
@@ -362,8 +360,7 @@ impl Workspace {
 
     fn show_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.dark_mode = dark;
-        theme::apply_preset(theme::active_preset(), mode_of(dark), Some(window), cx);
-        theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
+        theme::set_mode(mode_of(dark), Some(window), cx);
         self.save_appearance();
         cx.notify();
     }

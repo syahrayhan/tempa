@@ -522,6 +522,8 @@ impl Workspace {
                         this.settings
                             .theme_preset
                             .clone_from(&settings.theme_preset);
+                        this.settings.theme_light.clone_from(&settings.theme_light);
+                        this.settings.theme_dark.clone_from(&settings.theme_dark);
                         this.settings.dark_mode = settings.dark_mode;
                         this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
@@ -910,7 +912,7 @@ impl Workspace {
         } else {
             ThemeMode::Dark
         };
-        theme::apply_preset(theme::active_preset(), mode, Some(window), cx);
+        theme::set_mode(mode, Some(window), cx);
         let mut settings = self.engine.settings().unwrap_or_default();
         settings.dark_mode = mode == ThemeMode::Dark;
         settings.follow_system_appearance = false;

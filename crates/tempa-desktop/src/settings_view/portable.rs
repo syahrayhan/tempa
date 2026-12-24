@@ -105,6 +105,8 @@ impl PortablePreset {
         settings.dark_mode = self.dark_mode;
         // The preset names its mode, so the system's must not replace it.
         settings.follow_system_appearance = false;
+        settings.theme_light = None;
+        settings.theme_dark = None;
         settings.font_size = self.font_size;
         settings.mono_font_size = self.mono_font_size;
         settings.always_reduce_motion = self.always_reduce_motion;
@@ -267,12 +269,8 @@ impl SettingsView {
             } else {
                 ThemeMode::Light
             };
-            theme::apply_preset(
-                theme::ThemePreset::from_id(&self.settings.theme_preset),
-                mode,
-                Some(window),
-                cx,
-            );
+            let custom = self.engine.custom_themes().unwrap_or_default();
+            theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
             theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
             theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
             cx.emit(SettingsEvent::KeybindingsChanged(
@@ -414,6 +412,7 @@ mod tests {
             target.chat_width = 920;
             let mut expect = settings.clone();
             expect.chat_width = 920;
+            expect.follow_system_appearance = false;
             // Importing stops following the system's appearance.
             settings.follow_system_appearance = true;
             target.apply(&mut settings);
@@ -471,6 +470,7 @@ mod tests {
             let mut after = before.clone();
             after.chat_width = 920;
             after.always_reduce_motion = true;
+            after.follow_system_appearance = false;
             assert_eq!(engine.settings().unwrap(), after);
         })
         .unwrap();

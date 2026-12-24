@@ -12,8 +12,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    ParentElement as _, SharedString, Styled as _, Window, WindowAppearance, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
     CustomThemeColors, DiffLayout, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
@@ -100,13 +100,6 @@ impl SettingsView {
             accent: next(),
             foreground: next(),
         };
-        let preset = ThemePreset::from_id(&self.settings.theme_preset);
-        let mode = if cx.theme().is_dark() {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        theme::apply_preset(preset, mode, Some(window), cx);
         theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
         self.status = Some(if reset {
             "Custom colours reset.".into()
@@ -114,6 +107,17 @@ impl SettingsView {
             "Custom colours applied.".into()
         });
         self.save_settings(cx);
+    }
+
+    /// Puts the themes and the mode the settings name on screen.
+    fn apply_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let custom = self.engine.custom_themes().unwrap_or_default();
+        let mode = if self.settings.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
     }
 
     // ----- Integrations ------------------------------------------------------
@@ -642,37 +646,26 @@ impl SettingsView {
         let active_preset = ThemePreset::from_id(&self.settings.theme_preset);
         let dark = cx.theme().is_dark();
 
-        // A fixed-mode preset cannot display the other palette. Name the fallback in
-        // the control itself before changing the user's preset.
-        let options = if active_preset.has_both_modes() {
-            [("Light", false), ("Dark", true)]
-        } else if active_preset.default_mode().is_dark() {
-            [("Light (Tempa)", false), ("Dark", true)]
-        } else {
-            [("Light", false), ("Dark (Tempa)", true)]
+        let mode = match (self.settings.follow_system_appearance, dark) {
+            (true, _) => None,
+            (false, dark) => Some(dark),
         };
         let mode_control = self.segmented(
             "color-mode",
-            &options,
-            dark,
-            |this, is_dark, window, cx| {
-                this.settings.dark_mode = is_dark;
-                this.settings.follow_system_appearance = false;
-                let current = ThemePreset::from_id(&this.settings.theme_preset);
-                let preset =
-                    if !current.has_both_modes() && current.default_mode().is_dark() != is_dark {
-                        ThemePreset::default()
-                    } else {
-                        current
-                    };
-                this.settings.theme_preset = preset.id().to_owned();
-                let mode = if is_dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                };
-                theme::apply_preset(preset, mode, Some(window), cx);
-                theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
+            &[
+                ("System", None),
+                ("Light", Some(false)),
+                ("Dark", Some(true)),
+            ],
+            mode,
+            |this, choice, window, cx| {
+                this.settings.follow_system_appearance = choice.is_none();
+                let system = matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                );
+                this.settings.dark_mode = choice.unwrap_or(system);
+                this.apply_themes(window, cx);
                 this.save_settings(cx);
             },
             cx,
@@ -701,12 +694,9 @@ impl SettingsView {
                     .border_color(border)
                     .bg(tile_bg)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings.theme_preset = preset.id().to_owned();
-                        let mode = preset.default_mode();
-                        this.settings.dark_mode = mode.is_dark();
-                        this.settings.follow_system_appearance = false;
-                        theme::apply_preset(preset, mode, Some(window), cx);
-                        theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
+                        let custom = this.engine.custom_themes().unwrap_or_default();
+                        theme::pick_theme(&mut this.settings, &custom, preset.id(), None);
+                        this.apply_themes(window, cx);
                         this.save_settings(cx);
                     }))
                     .child(
