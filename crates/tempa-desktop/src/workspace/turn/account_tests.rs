@@ -152,3 +152,26 @@ fn disconnected_named_chat_requires_an_explicit_pick_after_reload_and_reopen(
     })
     .unwrap();
 }
+
+#[test]
+fn saved_default_finds_its_account_and_survives_a_removed_one() {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let a = engine.add_provider_account("codex", "A").unwrap();
+    let b = engine.add_provider_account("codex", "B").unwrap();
+    let mut agents = engine.workspace_agents();
+    for agent in &mut agents {
+        agent.available = true;
+    }
+    let scope_of = |id: &str| tempa_core::provider_scope("codex", Some(id));
+    let ix_b = default_agent_position(&scope_of(&b.id), &agents).unwrap();
+    assert_eq!(agents[ix_b].account_id(), Some(b.id.as_str()));
+    let ix_a = default_agent_position(&scope_of(&a.id), &agents).unwrap();
+    assert_eq!(agents[ix_a].account_id(), Some(a.id.as_str()));
+    // A bare provider (onboarding) and a deleted account both land on codex.
+    let bare = default_agent_position("codex", &agents).unwrap();
+    assert_eq!(agents[bare].provider, "codex");
+    let gone = default_agent_position(&scope_of("deleted"), &agents).unwrap();
+    assert_eq!(agents[gone].provider, "codex");
+    assert_eq!(default_agent_position("no-such-agent", &agents), None);
+}
