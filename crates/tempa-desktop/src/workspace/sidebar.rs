@@ -691,11 +691,16 @@ impl Workspace {
                 .child(status.label)
                 .into_any_element()
         } else {
+            let until = self.settings.snooze_marks.get(thread.id.as_str());
+            let wakes = until
+                .filter(|_| flags.snoozed)
+                .and_then(|mark| mark.until)
+                .map(|until| tempa_engine::wake_label(now, until));
             div()
                 .flex_none()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(age(now, thread.updated_at))
+                .child(wakes.unwrap_or_else(|| age(now, thread.updated_at).to_string()))
                 .into_any_element()
         };
         let title = |cx: &App| {
@@ -826,8 +831,8 @@ impl Workspace {
                         cx.notify();
                     }))
                     .child(body)
-                    .context_menu(move |menu, _, _| {
-                        Self::thread_menu(menu, &menu_owner, &menu_id, flags)
+                    .context_menu(move |menu, window, cx| {
+                        Self::thread_menu(menu, &menu_owner, &menu_id, flags, window, cx)
                     }),
             )
             .into_any_element()
@@ -881,9 +886,13 @@ impl Workspace {
                     button("snooze", snooze_icon)
                         .accessibility_label(snooze_label)
                         .tooltip(snooze_label)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.toggle_snooze(&snooze_id, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if flags.snoozed {
+                                this.wake_thread(&snooze_id, cx)
+                            } else {
+                                this.open_snooze_dialog(snooze_id.clone(), window, cx)
+                            }
+                        })),
                 )
             })
             .when(!busy && !flags.snoozed, |this| {
@@ -1201,6 +1210,8 @@ impl Workspace {
         owner: &WeakEntity<Self>,
         thread_id: &ThreadId,
         flags: ThreadFlags,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let ThreadFlags {
             pinned,
@@ -1211,88 +1222,79 @@ impl Workspace {
         } = flags;
         let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
         let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
-        let (snooze_owner, snooze_id) = (owner.clone(), thread_id.clone());
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
         let copy_id = thread_id.to_string();
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
         let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
-        menu.item(
+        let menu = menu.item(
             context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
                 move |_, _, cx| {
                     let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
                 },
             ),
-        )
-        .item(
-            context_menu::command(if snoozed {
-                "Unsnooze thread"
-            } else {
-                "Snooze thread"
-            })
-            .on_click(move |_, _, cx| {
-                let _ = snooze_owner.update(cx, |this, cx| this.toggle_snooze(&snooze_id, cx));
-            }),
-        )
-        .item(
-            context_menu::command(if settled {
-                "Bring back thread"
-            } else {
-                "Settle thread"
-            })
-            .on_click(move |_, _, cx| {
-                let _ = settle_owner
-                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
-            }),
-        )
-        .item(
-            context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                let _ = rename_owner.update(cx, |this, cx| {
-                    this.start_rename(rename_id.clone(), window, cx)
-                });
-            }),
-        )
-        .item(
-            context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-            }),
-        )
-        .item(
-            context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                let _ = fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-            }),
-        )
-        .item(
-            context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-            }),
-        )
-        .separator()
-        .item(
-            context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &archive_owner,
-                    archive_id.clone(),
-                    false,
-                    confirm_archive,
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .item(
-            context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                Self::ask_remove(
-                    &delete_owner,
-                    delete_id.clone(),
-                    true,
-                    confirm_delete,
-                    window,
-                    cx,
-                );
-            }),
-        )
+        );
+        Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
+            .item(
+                context_menu::command(if settled {
+                    "Bring back thread"
+                } else {
+                    "Settle thread"
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = settle_owner
+                        .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
+                }),
+            )
+            .item(
+                context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                    let _ = rename_owner.update(cx, |this, cx| {
+                        this.start_rename(rename_id.clone(), window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                    let _ =
+                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+                }),
+            )
+            .item(
+                context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+                }),
+            )
+            .separator()
+            .item(
+                context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &archive_owner,
+                        archive_id.clone(),
+                        false,
+                        confirm_archive,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .item(
+                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &delete_owner,
+                        delete_id.clone(),
+                        true,
+                        confirm_delete,
+                        window,
+                        cx,
+                    );
+                }),
+            )
     }
 }
 

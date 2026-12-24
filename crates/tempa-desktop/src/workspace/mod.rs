@@ -589,6 +589,7 @@ mod ship;
 mod shortcuts;
 mod side_chat;
 mod sidebar;
+mod snooze;
 mod spec;
 mod split;
 mod spotlight;
@@ -961,6 +962,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);
         this
     }

@@ -304,10 +304,11 @@ impl Workspace {
                             .label(open.thread.title.clone())
                             .dropdown_caret(true)
                             .accessibility_label("Thread actions")
-                            .dropdown_menu(move |menu, _, _| {
+                            .dropdown_menu(move |menu, window, cx| {
                                 let menu =
                                     Self::open_chat_menu(menu, &owner, changes, compare_open);
-                                Self::thread_menu(menu.separator(), &owner, &menu_thread, flags)
+                                let menu = menu.separator();
+                                Self::thread_menu(menu, &owner, &menu_thread, flags, window, cx)
                             }),
                     ),
             )

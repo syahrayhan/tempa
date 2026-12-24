@@ -1,6 +1,7 @@
 //! Persistent application settings, runtime/interaction modes and custom ACP
 //! provider configurations stored in the SQLite `kv` table.
 
+use crate::snooze::SnoozeMark;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tempa_acp::AgentLaunch;
@@ -454,6 +455,8 @@ pub struct AppSettings {
     pub project_order: ProjectOrder,
     pub pinned_threads: Vec<String>,
     pub snoozed_threads: Vec<String>,
+    /// When each snoozed chat wakes.
+    pub snooze_marks: BTreeMap<String, SnoozeMark>,
     /// The last time each chat was settled or un-settled by hand; see
     /// [`is_settled`].
     pub settle_marks: BTreeMap<String, SettleMark>,
@@ -537,6 +540,7 @@ impl Default for AppSettings {
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
             snoozed_threads: Vec::new(),
+            snooze_marks: BTreeMap::new(),
             settle_marks: BTreeMap::new(),
             auto_settle_days: 7,
             working_section: true,
@@ -712,11 +716,6 @@ impl Engine {
         self.update_settings(|s| toggle(&mut s.pinned_threads, thread_id))
     }
 
-    /// Snoozes `thread_id`, or wakes it when already snoozed.
-    pub fn toggle_snooze_thread(&self, thread_id: &str) -> Result<AppSettings> {
-        self.update_settings(|s| toggle(&mut s.snoozed_threads, thread_id))
-    }
-
     /// Settles each chat, or brings it back to the active list.
     pub fn settle_threads(&self, thread_ids: &[&str], settled: bool) -> Result<AppSettings> {
         let mark = SettleMark {
@@ -729,6 +728,7 @@ impl Engine {
                 if settled {
                     s.pinned_threads.retain(|pinned| pinned != id);
                     s.snoozed_threads.retain(|snoozed| snoozed != id);
+                    s.snooze_marks.remove(*id);
                 }
             }
         })
@@ -768,7 +768,10 @@ impl Engine {
             .collect()
     }
 
-    fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
+    pub(crate) fn update_settings(
+        &self,
+        change: impl FnOnce(&mut AppSettings),
+    ) -> Result<AppSettings> {
         let mut settings = self.settings()?;
         change(&mut settings);
         self.save_settings(&settings)?;
@@ -1519,20 +1522,15 @@ mod tests {
     }
 
     #[test]
-    fn snooze_toggles() {
+    fn snoozing_twice_lists_once_and_waking_removes() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
+        engine.snooze_thread("t1", None).unwrap();
         assert_eq!(
-            engine.toggle_snooze_thread("t1").unwrap().snoozed_threads,
+            engine.snooze_thread("t1", None).unwrap().snoozed_threads,
             ["t1"]
         );
-        assert!(
-            engine
-                .toggle_snooze_thread("t1")
-                .unwrap()
-                .snoozed_threads
-                .is_empty()
-        );
+        assert!(engine.wake_thread("t1").unwrap().snoozed_threads.is_empty());
     }
 
     #[test]

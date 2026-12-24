@@ -505,12 +505,12 @@ mod tests {
                     .try_find(card_id.clone())
                     .is_some()
             );
-            workspace.update(app, |ws, cx| ws.toggle_snooze(&failed.id, cx));
+            workspace.update(app, |ws, cx| ws.snooze_thread(&failed.id, None, cx));
         });
         frame!(window, app, {
             assert!(window.try_find(card_id.clone()).is_none());
             workspace.update(app, |ws, cx| {
-                ws.toggle_snooze(&failed.id, cx);
+                ws.wake_thread(&failed.id, cx);
                 assert_eq!(placement(ws), Some((BoardColumn::Failed, detail)));
                 assert_eq!(
                     ws.engine.thread_view(&failed.id).unwrap().thread.status,

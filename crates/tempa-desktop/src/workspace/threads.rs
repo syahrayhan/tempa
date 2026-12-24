@@ -330,14 +330,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_snooze(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
-        match self.engine.toggle_snooze_thread(thread_id.as_str()) {
-            Ok(settings) => self.settings = settings,
-            Err(error) => self.fail("Couldn't snooze the thread", error),
-        }
-        cx.notify();
-    }
-
     /// Moves a chat to Settled, or brings it back to the active list.
     pub(super) fn settle_thread(
         &mut self,
