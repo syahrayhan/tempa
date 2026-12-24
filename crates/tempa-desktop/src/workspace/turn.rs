@@ -1023,7 +1023,12 @@ impl Workspace {
         {
             return;
         }
-        let preset_has_models = choice.models.iter().any(|m| m.id != "default");
+        // Ids the user added say nothing about what the agent offers.
+        let custom = self.settings.custom_models.get(&choice.provider);
+        let preset_has_models = choice
+            .models
+            .iter()
+            .any(|m| m.id != "default" && !custom.is_some_and(|c| c.contains(&m.id)));
         if preset_has_models || !choice.available || choice.needs_account {
             return;
         }

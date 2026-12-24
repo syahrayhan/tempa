@@ -691,7 +691,7 @@ impl SettingsView {
             override_provider: None,
             override_path,
             override_args,
-            instance: Default::default(),
+            instance: provider_instance::ProviderInstancePanel::new(window, cx),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,

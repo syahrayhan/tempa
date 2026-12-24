@@ -81,11 +81,22 @@ impl VarRows {
 }
 
 /// State of the per-agent disclosure.
-#[derive(Default)]
 pub(super) struct ProviderInstancePanel {
     pub(super) open: bool,
     provider: Option<String>,
     pub(super) env: VarRows,
+    model: Entity<InputState>,
+}
+
+impl ProviderInstancePanel {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        Self {
+            open: false,
+            provider: None,
+            env: VarRows::default(),
+            model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
+        }
+    }
 }
 
 impl SettingsView {
@@ -258,16 +269,124 @@ impl SettingsView {
         .detach();
     }
 
+    /// Saves the selected agent's own model ids, adding the typed one or
+    /// dropping `remove`.
+    fn save_custom_models(
+        &mut self,
+        remove: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(provider) = self.instance.provider.clone() else {
+            return;
+        };
+        let mut models = self
+            .settings
+            .custom_models
+            .get(&provider)
+            .cloned()
+            .unwrap_or_default();
+        match remove {
+            Some(id) => models.retain(|m| m != id),
+            None => models.push(self.instance.model.read(cx).value().to_string()),
+        }
+        match self.engine.set_custom_models(&provider, models) {
+            Ok(saved) => {
+                if remove.is_none() {
+                    self.instance
+                        .model
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                let all = saved.custom_models;
+                self.adopt_saved(|s| s.custom_models.clone_from(&all), cx);
+                self.notice = None;
+                self.refresh_agents();
+                cx.emit(SettingsEvent::ProvidersChanged);
+            }
+            Err(error) => self.notice = Some(format!("Couldn't save the model: {error}").into()),
+        }
+        cx.notify();
+    }
+
+    fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let models = self
+            .instance
+            .provider
+            .as_ref()
+            .and_then(|p| self.settings.custom_models.get(p));
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().child("Custom models"))
+            .child(
+                div().text_xs().text_color(look.muted).child(
+                    "Add a model id the agent does not list. It appears in the model picker.",
+                ),
+            )
+            .children(models.into_iter().flatten().enumerate().map(|(ix, model)| {
+                let id = model.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(look.mono.clone())
+                            .child(model.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("custom-model-remove-{ix}")))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .accessibility_label(format!("Remove model {model}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_custom_models(Some(&id), window, cx)
+                            })),
+                    )
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.instance.model)
+                                .aria_label("Custom model id")
+                                .px_3()
+                                .h(theme::layout::input_h()),
+                        ),
+                    )
+                    .child(
+                        Button::new("custom-model-add")
+                            .outline()
+                            .small()
+                            .label("Add custom model")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_custom_models(None, window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_provider_instance(
         &self,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let badge = (!self.settings.provider_env.is_empty())
-            .then(|| SharedString::from(format!("{} set", self.settings.provider_env.len())));
+        let changed: std::collections::BTreeSet<&String> = self
+            .settings
+            .provider_env
+            .keys()
+            .chain(self.settings.custom_models.keys())
+            .collect();
+        let badge =
+            (!changed.is_empty()).then(|| SharedString::from(format!("{} set", changed.len())));
         disclosure(
             "toggle-provider-environment",
-            "Environment",
+            "Environment & models",
             badge,
             self.instance.open,
             |this, _| this.instance.open = !this.instance.open,
@@ -317,6 +436,7 @@ impl SettingsView {
                                     })),
                             ),
                         )
+                        .child(self.render_custom_models(look, cx))
                     })
                     .into_any_element()
             },

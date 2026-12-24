@@ -1,7 +1,7 @@
 //! What the user sets per agent: environment variables applied when the agent
 //! starts, and model ids it does not list itself.
 
-use tempa_acp::AgentLaunch;
+use tempa_acp::{AgentLaunch, PresetModel};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
@@ -63,9 +63,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Replaces the model ids the user added for `provider`.
+    pub fn set_custom_models(&self, provider: &str, models: Vec<String>) -> Result<AppSettings> {
+        let mut unique: Vec<String> = Vec::new();
+        for model in models {
+            let model = model.trim();
+            if !model.is_empty() && !unique.iter().any(|known| known == model) {
+                unique.push(model.to_owned());
+            }
+        }
+        let mut settings = self.settings()?;
+        if unique.is_empty() {
+            settings.custom_models.remove(provider);
+        } else {
+            settings.custom_models.insert(provider.to_owned(), unique);
+        }
+        self.save_settings(&settings)?;
+        Ok(settings)
+    }
+
+    /// Lists the user's own model ids after each agent's.
+    pub(crate) fn add_custom_models(&self, choices: &mut [AgentChoice]) {
+        let settings = self.settings().unwrap_or_default();
+        for choice in choices {
+            let Some(models) = settings.custom_models.get(&choice.provider) else {
+                continue;
+            };
+            for id in models {
+                if !choice.models.iter().any(|m| &m.id == id) {
+                    choice.models.push(PresetModel {
+                        id: id.clone(),
+                        label: id.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     /// Forgets everything set for a provider that was removed.
     pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<()> {
         self.set_provider_env(provider, Vec::new())?;
+        self.set_custom_models(provider, Vec::new())?;
         Ok(())
     }
 }
@@ -174,5 +212,21 @@ mod tests {
                 .set_provider_env("codex", vec![var("K", "", false)])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn custom_models_are_listed_after_the_agents_own_and_removed_with_it() {
+        let (_dir, engine) = engine();
+        engine
+            .set_custom_models("codex", vec![" my-model ".into(), "my-model".into()])
+            .unwrap();
+        let choice = codex(&engine);
+        assert_eq!(choice.models.last().unwrap().id, "my-model");
+        assert_eq!(
+            choice.models.iter().filter(|m| m.id == "my-model").count(),
+            1
+        );
+        engine.forget_provider_instance("codex").unwrap();
+        assert!(engine.settings().unwrap().custom_models.is_empty());
     }
 }

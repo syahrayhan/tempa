@@ -510,6 +510,7 @@ impl Engine {
                 });
             }
         }
+        self.add_custom_models(&mut choices);
         choices
     }
 
@@ -669,6 +670,7 @@ impl Engine {
                 });
             }
         }
+        self.add_custom_models(&mut choices);
         choices
     }
 

@@ -98,8 +98,8 @@ impl Group {
             ),
             Self::Environment => (
                 SettingsTab::Providers,
-                "Environment",
-                "environment variables API keys endpoint secret sensitive router per agent",
+                "Environment & models",
+                "environment variables API keys endpoint secret sensitive router custom model id per agent",
             ),
             Self::Login => (
                 SettingsTab::Providers,
