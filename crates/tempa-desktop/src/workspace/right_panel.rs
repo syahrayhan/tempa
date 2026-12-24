@@ -1546,6 +1546,65 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_strip_keeps_the_keyboard_for_delete_and_the_arrows(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "old").unwrap();
+        }
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let focus_of = |app: &App, ix: usize| {
+            let view = owner.read(app);
+            let tab = view.shown_tabs().unwrap().all[ix];
+            view.right.tab_focus[&tab].clone()
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                for name in ["a.txt", "b.txt", "c.txt"] {
+                    view.open_file_tab(name.as_ref(), true, window, cx);
+                }
+            });
+        });
+        step(&|_, _| {});
+        step(&|window, app| focus_of(app, 2).focus(window, app));
+        for key in ["left", "right", "delete"] {
+            step(&|window, app| window.press(key, app));
+            step(&|_, _| {});
+            step(&|_, _| {});
+        }
+        step(&|window, app| {
+            assert!(focus_of(app, 1).is_focused(window), "the next tab");
+            window.press("delete", app);
+        });
+        step(&|_, _| {});
+        step(&|window, app| {
+            assert!(focus_of(app, 0).is_focused(window));
+            // Enter goes into the file.
+            window.press("enter", app);
+        });
+        step(&|_, _| {});
+        step(&|_, _| {});
+        step(&|window, app| window.input("typed ", app));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            [read("a.txt"), read("b.txt"), read("c.txt")],
+            ["typed old", "old", "old"]
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_menu_goes_with_its_chat_and_the_palette_keeps_the_tabs(cx: &mut TestAppContext) {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
         cx.update_window(window, |_, window, app| {
