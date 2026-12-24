@@ -1,8 +1,9 @@
 //! "Found in your agents": the MCP servers named in the agents' own config
 //! files. Read only; Tempa never writes those files.
 //!
-//! Values written into a file are not copied: only `${NAME}` references come
-//! along, and the user enters the rest again.
+//! Environment and header values written into a file are not copied: only
+//! `${NAME}` references come along, and the user enters the rest again.
+//! Commands, arguments and URLs come along as written, secrets in them too.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,10 @@ pub struct FoundMcpServer {
     pub server: McpServerConfig,
     /// The agents and files that name it.
     pub sources: Vec<String>,
+    /// Settings the file has that Tempa doesn't keep.
+    pub dropped: Vec<String>,
+    /// The project folders it is set up for, when no file has it for every one.
+    pub project: Option<String>,
 }
 
 impl FoundMcpServer {
@@ -33,6 +38,39 @@ impl FoundMcpServer {
             .any(|v| v.sensitive && v.value.is_empty())
     }
 }
+
+/// The settings read from an entry of each shape; any other one is dropped.
+const JSON_KEYS: &[&str] = &[
+    "type",
+    "command",
+    "args",
+    "env",
+    "url",
+    "serverUrl",
+    "httpUrl",
+    "headers",
+    "disabled",
+    "enabled",
+];
+const CODEX_KEYS: &[&str] = &[
+    "command",
+    "args",
+    "env",
+    "env_vars",
+    "url",
+    "bearer_token_env_var",
+    "http_headers",
+    "env_http_headers",
+    "enabled",
+];
+const OPENCODE_KEYS: &[&str] = &[
+    "type",
+    "command",
+    "environment",
+    "url",
+    "headers",
+    "enabled",
+];
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -237,7 +275,8 @@ fn plain_json(text: &str) -> String {
     out
 }
 
-fn servers_in(format: Format, contents: &str) -> Vec<McpServerConfig> {
+/// The servers of one file, with no sources yet.
+fn servers_in(format: Format, contents: &str) -> Vec<FoundMcpServer> {
     let file: Option<Value> = match format {
         Format::Codex => contents
             .parse::<toml::Table>()
@@ -248,26 +287,46 @@ fn servers_in(format: Format, contents: &str) -> Vec<McpServerConfig> {
     let Some(file) = file else {
         return Vec::new();
     };
-    let each = |servers: Option<&Value>, parse: fn(&str, &Value) -> Option<McpServerConfig>| {
+    let each = |servers: Option<&Value>,
+                parse: fn(&str, &Value) -> Option<McpServerConfig>,
+                known: &[&str],
+                project: Option<&String>| {
         servers
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .filter_map(|(name, value)| parse(name, value))
+            .filter_map(|(name, value)| {
+                Some(FoundMcpServer {
+                    server: parse(name, value)?,
+                    sources: Vec::new(),
+                    dropped: value
+                        .as_object()?
+                        .keys()
+                        .filter(|key| !known.contains(&key.as_str()))
+                        .cloned()
+                        .collect(),
+                    project: project.cloned(),
+                })
+            })
             .collect::<Vec<_>>()
     };
     match format {
-        Format::Codex => each(file.get("mcp_servers"), codex_entry),
-        Format::OpenCode => each(file.get("mcp"), opencode_entry),
+        Format::Codex => each(file.get("mcp_servers"), codex_entry, CODEX_KEYS, None),
+        Format::OpenCode => each(file.get("mcp"), opencode_entry, OPENCODE_KEYS, None),
         Format::McpServers => {
-            let mut servers = each(file.get("mcpServers"), entry);
-            for project in file
+            let mut servers = each(file.get("mcpServers"), entry, JSON_KEYS, None);
+            for (folder, project) in file
                 .get("projects")
                 .and_then(Value::as_object)
                 .into_iter()
                 .flatten()
             {
-                servers.extend(each(project.1.get("mcpServers"), entry));
+                servers.extend(each(
+                    project.get("mcpServers"),
+                    entry,
+                    JSON_KEYS,
+                    Some(folder),
+                ));
             }
             servers
         }
@@ -330,22 +389,35 @@ fn found_in(files: &[(&'static str, PathBuf, Format)], home: &Path) -> Vec<Found
         let Ok(contents) = std::fs::read_to_string(path) else {
             continue;
         };
-        let shown = path.strip_prefix(home).map_or_else(
-            |_| path.display().to_string(),
-            |rest| format!("~/{}", rest.display()),
-        );
-        let source = format!("{agent} · {shown}");
-        for server in servers_in(*format, &contents) {
-            match found.iter_mut().find(|f| f.server == server) {
+        let tilde = |path: &Path| {
+            path.strip_prefix(home).map_or_else(
+                |_| path.display().to_string(),
+                |rest| format!("~/{}", rest.display()),
+            )
+        };
+        let source = format!("{agent} · {}", tilde(path));
+        for mut server in servers_in(*format, &contents) {
+            server.project = server.project.map(|p| tilde(Path::new(&p)));
+            match found.iter_mut().find(|f| f.server == server.server) {
                 Some(known) => {
                     if !known.sources.contains(&source) {
                         known.sources.push(source.clone());
                     }
+                    known.project = match (known.project.take(), server.project) {
+                        (Some(a), Some(b)) if a != b => Some(format!("{a}, {b}")),
+                        (Some(a), Some(_)) => Some(a),
+                        _ => None,
+                    };
+                    for setting in server.dropped {
+                        if !known.dropped.contains(&setting) {
+                            known.dropped.push(setting);
+                        }
+                    }
                 }
-                None => found.push(FoundMcpServer {
-                    server,
-                    sources: vec![source.clone()],
-                }),
+                None => {
+                    server.sources.push(source.clone());
+                    found.push(server);
+                }
             }
         }
     }
@@ -437,6 +509,34 @@ mod tests {
             by_name("oc").sources,
             ["OpenCode · ~/.config/opencode/opencode.jsonc"]
         );
+    }
+
+    #[test]
+    fn settings_that_are_not_kept_and_the_project_are_named() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        write(
+            home,
+            ".claude.json",
+            &format!(
+                r#"{{"projects":{{"{}/p":{{"mcpServers":{{"local":{{"command":"run"}}}}}}}}}}"#,
+                home.display()
+            ),
+        );
+        write(
+            home,
+            ".codex/config.toml",
+            "[mcp_servers.web]\ncommand = \"run\"\ncwd = \"/w\"\n\
+             enabled_tools = [\"a\"]\ndisabled_tools = [\"b\"]\n",
+        );
+        let found = found_in(&config_files(home, &|_| None), home);
+        let by_name = |name: &str| found.iter().find(|f| f.server.name == name).unwrap();
+        assert_eq!(by_name("local").project.as_deref(), Some("~/p"));
+        assert!(by_name("local").dropped.is_empty());
+        assert_eq!(by_name("web").project, None);
+        let mut dropped = by_name("web").dropped.clone();
+        dropped.sort();
+        assert_eq!(dropped, ["cwd", "disabled_tools", "enabled_tools"]);
     }
 
     #[test]

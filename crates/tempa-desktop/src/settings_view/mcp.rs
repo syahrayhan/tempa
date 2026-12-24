@@ -236,6 +236,9 @@ impl SettingsView {
             .child(caption(
                 "A matching server name replaces the existing configuration. Use ${NAME} to read an environment variable when a session starts.",
             ))
+            .child(caption(
+                "Tokens in arguments or URLs are stored as plain text, and other processes can see arguments. Use an environment variable or header marked sensitive instead.",
+            ))
             .child(h_flex().gap_1().children(choices))
             .child(
                 h_flex()
@@ -316,6 +319,19 @@ impl SettingsView {
                 if !server.enabled {
                     about.push_str(" · turned off there");
                 }
+                // What adding it would change, said before it is added.
+                let mut changes = Vec::new();
+                if let Some(project) = &found.project {
+                    changes.push(format!(
+                        "Set up for {project} only. Tempa gives it to every project."
+                    ));
+                }
+                if !found.dropped.is_empty() {
+                    changes.push(format!(
+                        "Tempa doesn't keep these settings: {}.",
+                        found.dropped.join(", ")
+                    ));
+                }
                 h_flex()
                     .px_4()
                     .py_2()
@@ -326,7 +342,10 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().child(server.name.clone()))
-                            .child(div().text_xs().text_color(look.muted).child(about)),
+                            .child(div().text_xs().text_color(look.muted).child(about))
+                            .children(changes.into_iter().map(|change| {
+                                div().text_xs().text_color(look.muted).child(change)
+                            })),
                     )
                     .child(
                         Button::new(SharedString::from(format!("mcp-found-{ix}")))
