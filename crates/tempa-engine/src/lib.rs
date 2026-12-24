@@ -62,6 +62,7 @@ mod permission_rules;
 mod pr_prefs;
 mod pr_prompts;
 mod preview;
+mod processes;
 mod project_defaults;
 mod project_meta;
 mod projects;
@@ -154,6 +155,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
+pub use processes::{Process, ProcessOwner, child_processes, stop_process};
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};

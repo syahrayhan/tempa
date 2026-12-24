@@ -66,6 +66,7 @@ impl SettingsView {
             self.section(&look, Group::Updates, updates),
             self.section(&look, Group::Activity, background),
             (Group::Storage, self.storage_section(&look, cx)),
+            self.section(&look, Group::Processes, self.process_rows(&look, cx)),
             (Group::Diagnostics, self.render_diagnostics(&look, cx)),
         ]
     }

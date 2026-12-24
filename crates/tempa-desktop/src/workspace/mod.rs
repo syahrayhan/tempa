@@ -660,6 +660,7 @@ mod open_in;
 mod panels;
 mod plan;
 mod proactive;
+mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_icon;

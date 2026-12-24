@@ -967,6 +967,11 @@ impl std::fmt::Debug for AgentConnection {
 }
 
 impl AgentConnection {
+    /// The agent process, to tell its children apart from other chats'.
+    pub fn pid(&self) -> u32 {
+        lock(&self.core.child).id()
+    }
+
     /// Start the agent in `cwd`, run the `initialize` handshake and return the
     /// handle together with the event channel.
     ///

@@ -462,6 +462,11 @@ impl Terminal {
         self.inner.kill();
     }
 
+    /// The child's process number, where the platform gives one.
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.pid
+    }
+
     /// Whether the child process is still running.
     pub fn is_alive(&self) -> bool {
         self.inner.alive.load(Ordering::SeqCst)

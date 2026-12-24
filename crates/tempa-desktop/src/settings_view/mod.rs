@@ -11,6 +11,7 @@ mod mcp;
 mod navigation;
 mod pages;
 mod portable;
+mod processes;
 mod provider_instance;
 mod provider_updates;
 mod provider_usage;
@@ -98,6 +99,8 @@ pub enum SettingsEvent {
     RunWorkflow(String),
     /// Run the cleanup rules; the workspace knows which folders are in use.
     CleanUpNow,
+    /// The open process list asks for a fresh sample.
+    ReadProcesses,
 }
 
 const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
@@ -548,6 +551,7 @@ pub struct SettingsView {
     /// A cleanup is running.
     cleaning: bool,
     last_cleanup: Option<tempa_engine::CleanupReport>,
+    processes: processes::ProcessPanel,
     show_background_advanced: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
@@ -813,6 +817,7 @@ impl SettingsView {
             show_add_mcp: false,
             cleaning: false,
             last_cleanup,
+            processes: Default::default(),
             show_background_advanced: false,
             show_add_workflow: false,
             show_unavailable_agents: false,

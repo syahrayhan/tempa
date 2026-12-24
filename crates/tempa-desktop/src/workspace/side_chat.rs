@@ -41,6 +41,10 @@ pub(super) struct SideChat {
 
 impl SideChat {
     /// A question is being answered.
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.connection.as_ref().map(AgentConnection::pid)
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.busy
     }

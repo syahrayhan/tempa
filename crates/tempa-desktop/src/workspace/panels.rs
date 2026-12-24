@@ -647,6 +647,7 @@ impl Workspace {
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                     SettingsEvent::CleanUpNow => this.run_cleanup(cx),
+                    SettingsEvent::ReadProcesses => this.read_processes(cx),
                 }
                 cx.notify();
             },

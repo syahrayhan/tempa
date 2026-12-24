@@ -43,6 +43,7 @@ pub(super) enum Group {
     Updates,
     Activity,
     Storage,
+    Processes,
     Diagnostics,
     About,
 }
@@ -254,6 +255,11 @@ impl Group {
                 "Storage",
                 "database data directory disk usage delete clear screenshots",
             ),
+            Self::Processes => (
+                SettingsTab::Maintenance,
+                "Processes",
+                "live processes child memory cpu usage resource history kill stop agents terminals",
+            ),
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
@@ -374,6 +380,7 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
+            Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             _ => &[],
         }
@@ -457,6 +464,7 @@ impl Group {
         Self::Updates,
         Self::Activity,
         Self::Storage,
+        Self::Processes,
         Self::Diagnostics,
         Self::About,
     ];

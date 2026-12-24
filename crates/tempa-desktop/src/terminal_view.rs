@@ -412,6 +412,14 @@ impl TerminalView {
             && self.terminal.as_ref().is_some_and(Terminal::is_alive)
     }
 
+    /// The process number of the running child.
+    pub fn process_id(&self) -> Option<u32> {
+        self.terminal
+            .as_ref()
+            .filter(|terminal| terminal.is_alive())
+            .and_then(Terminal::pid)
+    }
+
     /// Why the child process could not be started; no exit event follows.
     pub fn start_error(&self) -> Option<&SharedString> {
         match &self.status {
