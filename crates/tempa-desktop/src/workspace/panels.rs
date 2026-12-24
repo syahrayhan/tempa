@@ -632,9 +632,7 @@ impl Workspace {
                     OnboardingEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx);
                         if let Some(id) = &settings.default_provider_id
-                            && let Some(ix) = this.agents.iter().position(|agent| {
-                                (agent.id == *id || agent.provider == *id) && agent.available
-                            })
+                            && let Some(ix) = default_agent_position(id, &this.agents)
                         {
                             this.agent_ix = ix;
                         }

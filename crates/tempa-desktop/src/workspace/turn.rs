@@ -1160,6 +1160,39 @@ impl Workspace {
         out
     }
 
+    /// The composer picks kept for `thread_id`: this run's, else the stored ones.
+    pub(super) fn saved_chat_pick(&self, thread_id: &ThreadId) -> Option<ChatModelChoice> {
+        self.thread_models.get(thread_id).cloned().or_else(|| {
+            let raw = self.engine.store().get_setting(&chat_pick_key(thread_id));
+            decode_chat_pick(&raw.ok()??)
+        })
+    }
+
+    /// Keeps the open chat's agent, model and options for that chat alone,
+    /// in memory and in the store, so other chats keep their own.
+    pub(super) fn save_chat_pick(&mut self) {
+        let Some(thread_id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
+            return;
+        };
+        let choice = ChatModelChoice {
+            agent_id: self
+                .agents
+                .get(self.agent_ix)
+                .map(AgentChoice::provider_scope)
+                .unwrap_or_default(),
+            model: self.selected_model.clone(),
+            options: self.selected_options.clone(),
+        };
+        if let Err(error) = self
+            .engine
+            .store()
+            .set_setting(&chat_pick_key(&thread_id), &encode_chat_pick(&choice))
+        {
+            log::warn!("saving the chat's model pick: {error}");
+        }
+        self.thread_models.insert(thread_id, choice);
+    }
+
     pub(super) fn select_agent(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.agents.get(ix).is_none() {
             return;
@@ -1171,6 +1204,7 @@ impl Workspace {
             self.selected_model = None;
             self.selected_options.clear();
             self.ensure_model_list(cx);
+            self.save_chat_pick();
         }
         cx.notify();
     }
@@ -1194,7 +1228,8 @@ impl Workspace {
             return;
         };
         let mut settings = self.engine.settings().unwrap_or_default();
-        settings.default_provider_id = Some(agent.id.clone());
+        // The scope stays the same whether the menu lists one account or several.
+        settings.default_provider_id = Some(agent.provider_scope());
         settings.default_model_id = self.selected_model.clone();
         self.settings.default_provider_id = settings.default_provider_id.clone();
         self.settings.default_model_id = settings.default_model_id.clone();
@@ -1205,6 +1240,7 @@ impl Workspace {
 
     pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected_model = Some(id.clone());
+        self.save_chat_pick();
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
             let option = live
@@ -1233,6 +1269,7 @@ impl Workspace {
             self.fail("The agent couldn't change that option now", error);
         }
         self.selected_options.insert(id, value);
+        self.save_chat_pick();
         cx.notify();
     }
 
@@ -1582,4 +1619,70 @@ fn probe_session_config(engine: &Engine, choice: &AgentChoice) -> Option<Session
     });
     connection.shutdown();
     found
+}
+
+/// Store key for one chat's composer picks.
+fn chat_pick_key(thread_id: &ThreadId) -> String {
+    format!("chat_model:{thread_id}")
+}
+
+fn encode_chat_pick(choice: &ChatModelChoice) -> String {
+    serde_json::json!({
+        "agent_id": choice.agent_id,
+        "model": choice.model,
+        "options": choice.options,
+    })
+    .to_string()
+}
+
+/// `None` for anything unreadable: the chat then falls back to its session.
+fn decode_chat_pick(raw: &str) -> Option<ChatModelChoice> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    Some(ChatModelChoice {
+        agent_id: value.get("agent_id")?.as_str()?.to_owned(),
+        model: value
+            .get("model")
+            .and_then(|model| model.as_str())
+            .map(str::to_owned),
+        options: value
+            .get("options")
+            .and_then(|options| options.as_object())
+            .map(|options| {
+                options
+                    .iter()
+                    .filter_map(|(id, v)| Some((id.clone(), v.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod chat_pick_tests {
+    use super::*;
+
+    #[test]
+    fn chat_picks_round_trip_and_reject_garbage() {
+        let choice = ChatModelChoice {
+            agent_id: "opencode".into(),
+            model: Some("opencode/hy4-flash-free".into()),
+            options: HashMap::from([("effort".to_owned(), "high".to_owned())]),
+        };
+        let back = decode_chat_pick(&encode_chat_pick(&choice)).unwrap();
+        assert_eq!(back.agent_id, "opencode");
+        assert_eq!(back.model.as_deref(), Some("opencode/hy4-flash-free"));
+        assert_eq!(back.options.get("effort").map(String::as_str), Some("high"));
+        let no_model = ChatModelChoice {
+            model: None,
+            ..choice
+        };
+        assert_eq!(
+            decode_chat_pick(&encode_chat_pick(&no_model))
+                .unwrap()
+                .model,
+            None
+        );
+        assert!(decode_chat_pick("{oops").is_none());
+        assert!(decode_chat_pick("{}").is_none());
+    }
 }

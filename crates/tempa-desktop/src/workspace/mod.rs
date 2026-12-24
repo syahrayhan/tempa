@@ -298,6 +298,38 @@ fn composer_scopes(engine: &Engine, agents: &[AgentChoice]) -> HashSet<String> {
         .collect()
 }
 
+/// The agent a chat starts on: the default from settings when installed,
+/// else the first installed online agent, else any installed one.
+fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice]) -> usize {
+    settings
+        .default_provider_id
+        .as_deref()
+        .and_then(|id| default_agent_position(id, agents))
+        .or_else(|| {
+            agents
+                .iter()
+                .position(|agent| agent.available && !agent.offline)
+        })
+        .or_else(|| agents.iter().position(|agent| agent.available))
+        .unwrap_or(0)
+}
+
+/// The installed agent a saved default names. The default is a provider
+/// scope (`provider@account`), or a bare provider from onboarding and older
+/// settings. An account that is gone still lands on its provider, since menu
+/// ids change with the number of accounts.
+fn default_agent_position(id: &str, agents: &[AgentChoice]) -> Option<usize> {
+    let provider = id.split_once('@').map_or(id, |(provider, _)| provider);
+    agents
+        .iter()
+        .position(|agent| (agent.provider_scope() == id || agent.id == id) && agent.available)
+        .or_else(|| {
+            agents
+                .iter()
+                .position(|agent| agent.provider == provider && agent.available)
+        })
+}
+
 /// Composer picks that belong to one chat, not the whole workspace.
 #[derive(Clone)]
 struct ChatModelChoice {
@@ -763,21 +795,7 @@ impl Workspace {
         ];
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
-        let agent_ix = settings
-            .default_provider_id
-            .as_ref()
-            .and_then(|id| {
-                agents
-                    .iter()
-                    .position(|agent| (agent.id == *id || agent.provider == *id) && agent.available)
-            })
-            .or_else(|| {
-                agents
-                    .iter()
-                    .position(|agent| agent.available && !agent.offline)
-            })
-            .or_else(|| agents.iter().position(|agent| agent.available))
-            .unwrap_or(0);
+        let agent_ix = default_agent_ix(&settings, &agents);
         let mut this = Self {
             engine,
             data_dir,
@@ -1022,29 +1040,15 @@ impl Workspace {
                 },
             );
         }
-        let leaving_project_default = self.open.as_ref().is_some_and(|previous| {
-            self.engine
-                .new_chat_project_default(&previous.thread.id)
-                .is_ok_and(|value| value.is_some())
-        });
-        let restore_global = self.blocked_named_scope.take().is_some() || leaving_project_default;
-        if restore_global {
-            // A project-only account/model must not follow you into another
-            // project. An explicit chat selection or session still takes priority.
-            self.agent_ix = self
-                .settings
-                .default_provider_id
-                .as_ref()
-                .and_then(|id| {
-                    self.agents
-                        .iter()
-                        .position(|agent| agent.available && agent.provider_scope() == *id)
-                })
-                .or_else(|| self.agents.iter().position(|agent| agent.available))
-                .unwrap_or(0);
-        }
+        // Each chat keeps its own picks: nothing carries over from the chat
+        // just left, not even its agent. Start from the saved defaults, then
+        // let the chat's own pick, session or project default replace them.
+        self.blocked_named_scope = None;
+        self.agent_ix = default_agent_ix(&self.settings, &self.agents);
+        self.selected_model = None;
+        self.selected_options.clear();
         let mut skip_project_model_probe = false;
-        if let Some(choice) = self.thread_models.get(thread_id).cloned() {
+        if let Some(choice) = self.saved_chat_pick(thread_id) {
             if let Some(ix) = self
                 .agents
                 .iter()
@@ -1053,83 +1057,77 @@ impl Workspace {
                 self.agent_ix = ix;
                 self.selected_model = choice.model;
                 self.selected_options = choice.options;
-            } else {
-                if guarded_named_scope(&choice.agent_id) {
-                    self.blocked_named_scope = Some(choice.agent_id);
-                }
-                self.selected_model = None;
-                self.selected_options.clear();
+            } else if guarded_named_scope(&choice.agent_id) {
+                self.blocked_named_scope = Some(choice.agent_id);
             }
-        } else {
-            // An unseen chat has no composer overrides. After a restart or
-            // session import, recover its actual account rather than inheriting
-            // whichever account was open immediately before it.
-            self.selected_model = None;
-            self.selected_options.clear();
-            if let Some(session) = view
-                .sessions
-                .iter()
-                .find(|session| Some(&session.id) == view.thread.active_session_id.as_ref())
+        } else if let Some(session) = view
+            .sessions
+            .iter()
+            .find(|session| Some(&session.id) == view.thread.active_session_id.as_ref())
+        {
+            // After a restart or session import, recover the chat's actual
+            // account rather than whichever was open just before it.
+            if let Some(ix) = self.agents.iter().position(|agent| {
+                agent.provider == session.provider
+                    && agent.account_id() == session.account_id.as_deref()
+            }) {
+                self.agent_ix = ix;
+                self.selected_model = Some(session.model.clone());
+            } else if tempa_engine::supported_named_provider(&session.provider)
+                && session.account_id.is_some()
             {
-                if let Some(ix) = self.agents.iter().position(|agent| {
-                    agent.provider == session.provider
-                        && agent.account_id() == session.account_id.as_deref()
-                }) {
-                    self.agent_ix = ix;
-                    self.selected_model = Some(session.model.clone());
-                } else if tempa_engine::supported_named_provider(&session.provider)
-                    && session.account_id.is_some()
-                {
-                    self.blocked_named_scope = Some(session.provider_scope());
+                self.blocked_named_scope = Some(session.provider_scope());
+            } else if let Some(ix) = self
+                .agents
+                .iter()
+                .position(|agent| agent.provider == session.provider && agent.available)
+            {
+                // An account the menu no longer lists still keeps the chat on
+                // its own provider and model.
+                self.agent_ix = ix;
+                self.selected_model = Some(session.model.clone());
+            }
+        } else if view.items.is_empty() && view.sessions.is_empty() {
+            match self.engine.new_chat_project_default(thread_id) {
+                Ok(Some(default)) => {
+                    skip_project_model_probe = true;
+                    let scope = default.scope();
+                    if self.project_default_is_available(&default)
+                        && let Some(index) =
+                            self.agents.iter().position(|c| c.provider_scope() == scope)
+                    {
+                        self.agent_ix = index;
+                        self.selected_model = default.model;
+                    } else {
+                        // If the account still exists but its authentication or model
+                        // is missing, a catalog reload must not silently unblock it.
+                        self.blocked_named_scope = Some(
+                            if self
+                                .agents
+                                .iter()
+                                .any(|agent| agent.provider_scope() == scope)
+                            {
+                                format!("{scope}:unavailable-project-default")
+                            } else {
+                                scope
+                            },
+                        );
+                        self.notice = Some("The saved project account or model is unavailable. Choose an account before sending.".into());
+                    }
                 }
-            } else if view.items.is_empty() && view.sessions.is_empty() {
-                match self.engine.new_chat_project_default(thread_id) {
-                    Ok(Some(default)) => {
-                        skip_project_model_probe = true;
-                        let scope = default.scope();
-                        if self.project_default_is_available(&default)
-                            && let Some(index) =
-                                self.agents.iter().position(|c| c.provider_scope() == scope)
-                        {
-                            self.agent_ix = index;
-                            self.selected_model = default.model;
-                        } else {
-                            // If the account still exists but its authentication or model
-                            // is missing, a catalog reload must not silently unblock it.
-                            self.blocked_named_scope = Some(
-                                if self
-                                    .agents
-                                    .iter()
-                                    .any(|agent| agent.provider_scope() == scope)
-                                {
-                                    format!("{scope}:unavailable-project-default")
-                                } else {
-                                    scope
-                                },
-                            );
-                            self.notice = Some("The saved project account or model is unavailable. Choose an account before sending.".into());
-                        }
+                // The saved model belongs to the saved default agent only.
+                Ok(None) => {
+                    if self.agents.get(self.agent_ix).is_some_and(|agent| {
+                        self.settings.default_provider_id.as_deref()
+                            == Some(agent.provider_scope().as_str())
+                    }) {
+                        self.selected_model = self.settings.default_model_id.clone();
                     }
-                    Ok(None) => {
-                        if restore_global
-                            && self
-                                .settings
-                                .default_provider_id
-                                .as_ref()
-                                .is_some_and(|id| {
-                                    self.agents
-                                        .get(self.agent_ix)
-                                        .is_some_and(|agent| agent.provider_scope() == *id)
-                                })
-                        {
-                            self.selected_model = self.settings.default_model_id.clone();
-                        }
-                    }
-                    Err(error) => {
-                        skip_project_model_probe = true;
-                        self.blocked_named_scope = Some("codex@unresolved-project-default".into());
-                        self.fail("Couldn't read the saved project account", error);
-                    }
+                }
+                Err(error) => {
+                    skip_project_model_probe = true;
+                    self.blocked_named_scope = Some("codex@unresolved-project-default".into());
+                    self.fail("Couldn't read the saved project account", error);
                 }
             }
         }
