@@ -347,7 +347,11 @@ pub fn revert_hunk(
     let lines: Vec<&[u8]> = patch.split(|byte| *byte == b'\n').collect();
     // shortcut: `seen` is text, where all bytes that are not UTF-8 look alike, so an edit
     // among them would be lost. Keep the raw bytes in `Hunk` to revert these too.
-    let unreadable = |line: &&[u8]| line.starts_with(b"+") && std::str::from_utf8(line).is_err();
+    // The mark that stands for them counts too: `seen` may have had such bytes in its place.
+    let unreadable = |line: &&[u8]| {
+        line.starts_with(b"+")
+            && String::from_utf8_lossy(line).contains(char::REPLACEMENT_CHARACTER)
+    };
     if seen.is_some() && lines[hunk.clone()].iter().any(unreadable) {
         return Err(Error::HunkNotUtf8);
     }
