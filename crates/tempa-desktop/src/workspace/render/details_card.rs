@@ -160,13 +160,8 @@ impl Workspace {
         edit: impl FnOnce(&mut AppSettings),
         cx: &mut Context<Self>,
     ) {
-        let Some(mut settings) = self.settings_to_edit() else {
-            cx.notify();
-            return;
-        };
-        edit(&mut settings);
-        match self.engine.save_settings(&settings) {
-            Ok(()) => self.settings = settings,
+        match self.engine.update_settings(edit) {
+            Ok(settings) => self.settings = settings,
             Err(error) => self.fail("Couldn't save the setting", error),
         }
         cx.notify();

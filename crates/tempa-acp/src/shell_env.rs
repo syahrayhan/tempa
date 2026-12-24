@@ -4,6 +4,7 @@
 //! installed through Homebrew, npm or the vendor installers are not found.
 //! Only `PATH` is taken from the login shell; nothing else is captured.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -122,6 +123,52 @@ fn is_executable(path: &Path) -> bool {
     {
         true
     }
+}
+
+/// The text between each pair of markers, in order.
+#[cfg(unix)]
+fn parse_each(output: &str) -> impl Iterator<Item = &str> {
+    output.split(MARKER).skip(1).step_by(2)
+}
+
+/// The values of `names` in the user's login shell, from one run of it: an
+/// `export` in a shell profile does not reach an app started from the Dock.
+/// Unset names and names that are not plain variable names are left out. Starts
+/// the shell, so call it off the UI thread.
+#[cfg(unix)]
+pub fn login_vars(names: &[&str]) -> HashMap<String, String> {
+    let names: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .collect();
+    let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) else {
+        return HashMap::new();
+    };
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let script: String = names
+        .iter()
+        .map(|name| format!("printf \"{MARKER}%s{MARKER}\" \"${name}\";"))
+        .collect();
+    let mut command = Command::new(shell);
+    command.args(["-ilc", &script]).stdin(Stdio::null());
+    let Ok(output) = run(&mut command, LOGIN_SHELL_TIMEOUT, true) else {
+        return HashMap::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    names
+        .into_iter()
+        .zip(parse_each(&text))
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[cfg(not(unix))]
+pub fn login_vars(_names: &[&str]) -> HashMap<String, String> {
+    HashMap::new()
 }
 
 /// Find `program`: itself when it contains a path separator and is an
@@ -260,6 +307,13 @@ fn run(cmd: &mut Command, timeout: Duration, kill_group_on_exit: bool) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn several_values_are_read_from_one_output() {
+        let out = format!("rc noise{MARKER}a\nb{MARKER}{MARKER}{MARKER}{MARKER}c{MARKER}tail");
+        assert_eq!(parse_each(&out).collect::<Vec<_>>(), ["a\nb", "", "c"]);
+    }
 
     #[cfg(unix)]
     #[test]

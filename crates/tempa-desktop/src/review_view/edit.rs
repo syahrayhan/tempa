@@ -267,7 +267,6 @@ impl ReviewView {
 
     /// The buttons the path bar shows while the editor is open.
     pub(super) fn render_edit_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
         let edit = self.editing.as_ref().map(|edit| edit.working.read(cx));
         let dirty = edit.is_some_and(|edit| edit.dirty);
         let saving = edit.is_some_and(|edit| edit.saving);
@@ -281,7 +280,7 @@ impl ReviewView {
                         .min_w_0()
                         .truncate()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })

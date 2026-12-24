@@ -363,7 +363,7 @@ impl ReviewView {
             hunks: Arc::default(),
             files: Vec::new(),
             diff,
-            wrap: true,
+            wrap: theme::code_wrap(),
             ignore_whitespace: true,
             files_collapsed: true,
             toggled: HashSet::new(),
@@ -1225,7 +1225,7 @@ impl ReviewView {
                         .truncate()
                         .text_xs()
                         .text_color(if is_error {
-                            palette.removed
+                            cx.theme().danger
                         } else {
                             palette.added
                         })

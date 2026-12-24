@@ -801,16 +801,20 @@ impl Engine {
         let Some(provider) = providers.iter().find(|p| p.id == provider_id) else {
             return Err(Error::not_found("provider", provider_id));
         };
+        // First, so an agent that can't be removed keeps its program.
+        self.remove_custom_provider(provider_id)?;
         if let Some(install) = &provider.registry
             && valid_agent_id(&install.agent_id)
         {
             let root = self.registry_root(&install.agent_id);
-            if root.exists() {
-                std::fs::remove_dir_all(&root)
-                    .map_err(|e| Error::io(format!("removing {}", root.display()), e))?;
+            // The agent is gone either way; a new install replaces what is left.
+            if root.exists()
+                && let Err(e) = std::fs::remove_dir_all(&root)
+            {
+                log::warn!("could not remove {}: {e}", root.display());
             }
         }
-        self.remove_custom_provider(provider_id)
+        Ok(())
     }
 
     /// The working directory an agent starts in for a sign-in: no project.

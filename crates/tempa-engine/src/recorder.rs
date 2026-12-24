@@ -322,6 +322,7 @@ impl TurnRecorder {
             | AgentEvent::FileWritten { .. }
             | AgentEvent::Stderr { .. }
             | AgentEvent::SessionConfig { .. }
+            | AgentEvent::CommandsUpdated { .. }
             | AgentEvent::ConfigOptionsUpdated { .. }
             | AgentEvent::ModeUpdated { .. }
             | AgentEvent::AuthRequired { .. }

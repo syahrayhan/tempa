@@ -304,26 +304,50 @@ impl Workspace {
         }
     }
 
-    pub(super) fn set_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let preset = theme::ThemePreset::from_id(id);
-        if !preset.has_both_modes() {
-            self.settings.dark_mode = preset.default_mode().is_dark();
-            self.settings.follow_system_appearance = false;
+    /// The command palette, listing System, Light and Dark.
+    pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.open_command_palette(window, cx);
         }
-        self.settings.theme_preset = preset.id().to_owned();
-        theme::apply_preset(preset, mode_of(self.settings.dark_mode), Some(window), cx);
-        theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
-        self.save_appearance();
+        if let Some((palette, _, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.show_appearance(window, cx));
+        }
+    }
+
+    /// `None` follows the system; otherwise whether to be dark.
+    pub(super) fn set_appearance(
+        &mut self,
+        mode: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.follow_system_appearance = mode.is_none();
+        let dark = mode.unwrap_or_else(|| system_is_dark(window));
+        self.show_mode(dark, window, cx);
+    }
+
+    pub(super) fn set_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let custom = self.engine.custom_themes().unwrap_or_default();
+        theme::pick_theme(&mut self.settings, &custom, id, None);
+        let mode = mode_of(self.settings.dark_mode);
+        theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
+        self.save_appearance(cx);
         cx.notify();
     }
 
-    /// Writes only the appearance, over the settings as they are on disk.
-    fn save_appearance(&mut self) {
-        let saved = self.engine.settings().and_then(|mut settings| {
+    /// Writes only the appearance, over the settings as they are on disk, and
+    /// tells an open Settings page.
+    pub(super) fn save_appearance(&mut self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.settings_view {
+            let settings = self.settings.clone();
+            view.update(cx, |view, cx| view.sync_appearance(&settings, cx));
+        }
+        let saved = self.engine.update_settings(|settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
+            settings.theme_light = self.settings.theme_light.clone();
+            settings.theme_dark = self.settings.theme_dark.clone();
             settings.dark_mode = self.settings.dark_mode;
             settings.follow_system_appearance = self.settings.follow_system_appearance;
-            self.engine.save_settings(&settings)
         });
         if let Err(error) = saved {
             self.fail("Couldn't save the appearance", error);
@@ -348,16 +372,16 @@ impl Workspace {
 
     fn show_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.dark_mode = dark;
-        theme::apply_preset(theme::active_preset(), mode_of(dark), Some(window), cx);
-        theme::apply_custom_colors(&self.settings.custom_theme_colors, cx);
-        self.save_appearance();
+        theme::set_mode(mode_of(dark), Some(window), cx);
+        self.save_appearance(cx);
         cx.notify();
     }
 
     /// Matches the system's light or dark mode when the user follows it.
     fn match_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = system_is_dark(window);
-        if self.settings.follow_system_appearance && dark != cx.theme().is_dark() {
+        // Not the mode on screen: a theme preview can show the other one.
+        if self.settings.follow_system_appearance && dark != self.settings.dark_mode {
             self.show_mode(dark, window, cx);
         }
     }

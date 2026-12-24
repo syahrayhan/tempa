@@ -876,7 +876,11 @@ impl FileExplorerView {
                                     .text_color(palette.text_faint)
                                     .child(format!("{}", i + 1)),
                             )
-                            .child(div().child(SharedString::from(line.clone())));
+                            .child(
+                                div()
+                                    .when(theme::code_wrap(), |d| d.flex_1().min_w_0())
+                                    .child(SharedString::from(line.clone())),
+                            );
                         v_flex()
                             .child(row)
                             .children(self.comment_boxes(rel, Some(number), cx))
@@ -1056,7 +1060,7 @@ impl FileExplorerView {
                         div()
                             .px_3()
                             .text_xs()
-                            .text_color(palette.removed)
+                            .text_color(cx.theme().danger)
                             .child(error),
                     )
                 },
@@ -1071,7 +1075,10 @@ impl FileExplorerView {
                     .id("file-preview-body")
                     .flex_1()
                     .min_h_0()
-                    .when(editor.is_none(), |pane| pane.overflow_scroll())
+                    .when(editor.is_none(), |pane| match preview {
+                        Preview::Text { .. } if theme::code_wrap() => pane.overflow_y_scroll(),
+                        _ => pane.overflow_scroll(),
+                    })
                     .child(body),
             )
             .into_any_element()
@@ -1176,7 +1183,7 @@ impl Render for FileExplorerView {
                         .px_3()
                         .pb_2()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })
@@ -1207,7 +1214,7 @@ impl Render for FileExplorerView {
                     div()
                         .px_3()
                         .text_xs()
-                        .text_color(palette.removed)
+                        .text_color(cx.theme().danger)
                         .child(error),
                 )
             })

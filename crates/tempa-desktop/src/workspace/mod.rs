@@ -169,6 +169,8 @@ struct Live {
     stop_requested: bool,
     /// The prompt to send as soon as the native session exists.
     pending_prompt: Option<String>,
+    /// The pending prompt is a command that waits for plan mode to be confirmed.
+    held_for_plan: bool,
     /// Editable input kept until the agent completes or rejects this prompt.
     submitted_draft: Option<ComposerDraft>,
     /// Images sent along with `pending_prompt`.
@@ -460,6 +462,10 @@ pub struct Workspace {
     /// Last session config each provider reported, by provider id, so the
     /// model picker has a list before the chat's own agent starts.
     known_configs: HashMap<String, SessionConfig>,
+    /// Commands the agents offered, by project and provider scope.
+    known_commands: HashMap<String, Vec<tempa_acp::AgentCommand>>,
+    /// The picked agent's skills, read when the composer asks.
+    skills: agent_commands::SkillList,
     /// Providers whose model list is being fetched in the background.
     probing_models: HashSet<String>,
     /// The search box of the model picker, its lower-cased text, and whether
@@ -592,8 +598,10 @@ pub struct Workspace {
 }
 
 mod account_quota;
+mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod background;
 mod board;
 mod browser;
 mod checks;
@@ -709,7 +717,7 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
-        let (settings, settings_error) = match engine.settings() {
+        let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
                 AppSettings::default(),
@@ -718,6 +726,7 @@ impl Workspace {
                 ))),
             ),
         };
+        theme::update_older_settings(&engine, &mut settings);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
@@ -781,6 +790,7 @@ impl Workspace {
                         if mentions::mention_query(&typed).is_some() {
                             this.load_mention_files(cx);
                         }
+                        this.load_skills(&typed, cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -973,6 +983,8 @@ impl Workspace {
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
             known_configs: HashMap::new(),
+            known_commands: HashMap::new(),
+            skills: Default::default(),
             probing_models: HashSet::new(),
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
@@ -1069,6 +1081,7 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
+        cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);

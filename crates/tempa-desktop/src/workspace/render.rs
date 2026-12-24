@@ -176,7 +176,7 @@ impl Workspace {
                 .items_start()
                 .gap_2()
                 .text_sm()
-                .text_color(palette.removed)
+                .text_color(cx.theme().danger)
                 .child(Icon::new(IconName::CircleAlert).small().mt_0p5())
                 .child(div().min_w_0().child(item.text.clone()))
                 .into_any_element(),
@@ -434,7 +434,9 @@ impl Workspace {
                         .any(|(slash, _, _)| slash == command.name())
                 })
                 .collect();
-            if !commands.is_empty() || !workflows.is_empty() {
+            let mut agent = self.agent_command_rows(&typed, cx);
+            agent.extend(self.skill_rows(&typed, cx));
+            if !commands.is_empty() || !workflows.is_empty() || !agent.is_empty() {
                 out.push(
                     v_flex()
                         .id("slash-suggestions")
@@ -505,6 +507,7 @@ impl Workspace {
                                         ),
                                 )
                         }))
+                        .children(agent)
                         .reveal("slash-suggestions-enter"),
                 );
             }
@@ -962,6 +965,7 @@ impl Workspace {
             .relative()
             .flex_1()
             .min_h_0()
+            .children(self.render_background())
             .child(if blank {
                 h_flex()
                     .flex_none()

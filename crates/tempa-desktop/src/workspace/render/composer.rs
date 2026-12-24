@@ -119,36 +119,41 @@ impl Workspace {
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(div().px_3().pt_3().child(panel))
             })
-            .child(div().px_1().pt_2().min_h(px(64.)).child(
-                Textarea::new(&self.composer).appearance(false).on_paste({
-                    let workspace = cx.entity().downgrade();
-                    move |item, _, cx| {
-                        let mut images = Vec::new();
-                        let mut paths = Vec::new();
-                        for entry in item.entries() {
-                            match entry {
-                                gpui_kit::ClipboardEntry::Image(image) => {
-                                    images.push((image.format.extension(), image.bytes.clone()))
+            .child(
+                div()
+                    .px_1()
+                    .pt_2()
+                    .min_h(px(64.))
+                    .font_family(theme::prompt_font(cx))
+                    .child(Textarea::new(&self.composer).appearance(false).on_paste({
+                        let workspace = cx.entity().downgrade();
+                        move |item, _, cx| {
+                            let mut images = Vec::new();
+                            let mut paths = Vec::new();
+                            for entry in item.entries() {
+                                match entry {
+                                    gpui_kit::ClipboardEntry::Image(image) => {
+                                        images.push((image.format.extension(), image.bytes.clone()))
+                                    }
+                                    gpui_kit::ClipboardEntry::ExternalPaths(external) => {
+                                        paths.extend(external.paths().iter().cloned())
+                                    }
+                                    _ => {}
                                 }
-                                gpui_kit::ClipboardEntry::ExternalPaths(external) => {
-                                    paths.extend(external.paths().iter().cloned())
-                                }
-                                _ => {}
                             }
+                            if images.is_empty() && paths.is_empty() {
+                                return item.text().is_some_and(|text| {
+                                    workspace
+                                        .update(cx, |this, cx| this.paste_chat_reference(&text, cx))
+                                        .unwrap_or(false)
+                                });
+                            }
+                            workspace
+                                .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
+                                .unwrap_or(false)
                         }
-                        if images.is_empty() && paths.is_empty() {
-                            return item.text().is_some_and(|text| {
-                                workspace
-                                    .update(cx, |this, cx| this.paste_chat_reference(&text, cx))
-                                    .unwrap_or(false)
-                            });
-                        }
-                        workspace
-                            .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
-                            .unwrap_or(false)
-                    }
-                }),
-            ))
+                    })),
+            )
             .child(
                 h_flex()
                     .w_full()

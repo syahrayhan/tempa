@@ -245,18 +245,17 @@ impl SettingsView {
     }
 
     fn remove_registry_agent(&mut self, provider_id: &str, cx: &mut Context<Self>) {
-        match self.engine.remove_registry_agent(provider_id) {
-            Ok(()) => {
-                self.notice = None;
-                self.status = None;
-                self.registry.sign_in.remove(provider_id);
-                self.after_registry_change(cx);
-            }
-            Err(error) => {
-                self.notice = Some(format!("Couldn't remove the agent: {error}").into());
-            }
-        }
-        cx.notify();
+        self.remove_provider(
+            provider_id,
+            tempa_engine::Engine::remove_registry_agent,
+            "Couldn't remove the agent",
+            |this, id, cx| {
+                this.status = None;
+                this.registry.sign_in.remove(id);
+                this.after_registry_change(cx);
+            },
+            cx,
+        );
     }
 
     fn after_registry_change(&mut self, cx: &mut Context<Self>) {
@@ -623,6 +622,7 @@ impl SettingsView {
                         .small()
                         .icon(IconName::Trash)
                         .accessibility_label("Remove agent")
+                        .disabled(self.removing.contains(&remove_id))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_registry_agent(&remove_id, cx)
                         })),
