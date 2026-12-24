@@ -24,67 +24,51 @@ const CHAT_MIN_W: Pixels = px(300.);
 const MENU_MAX_H: f32 = 288.;
 
 impl Workspace {
+    /// Shown while no chat is open.
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
-            .px_6()
-            .py_8()
+            .p_12()
             .items_center()
             .justify_center()
             .text_center()
-            .gap_3()
-            .child(
-                img(theme::logo_image())
-                    .size(px(72.))
-                    .rounded(px(16.))
-                    .shadow_md(),
-            )
-            .child(div().mt_2().text_2xl().font_semibold().child("Tempa"))
             .child(
                 div()
-                    .text_lg()
-                    .font_medium()
-                    .child("Open a folder to start"),
+                    .text_size(px(30.))
+                    .font_semibold()
+                    .child("What should we work on?"),
             )
             .child(
                 div()
-                    .max_w(px(420.))
+                    .mt_1()
                     .text_sm()
-                    .text_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Each chat works in its own git worktree, and its history follows you \
-                         when you switch agents mid-thread.",
-                    ),
+                    .child("Add a project, or start without one."),
             )
             .child(
                 h_flex()
-                    .mt_4()
-                    .gap_3()
+                    .mt_6()
+                    .gap_2()
                     .child(
-                        Button::new("welcome-open")
+                        Button::new("welcome-add")
                             .primary()
-                            .label("Open folder…")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
-                            ),
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add project")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_project(None, window, cx)
+                            })),
                     )
                     .child(
                         Button::new("welcome-scratch")
                             .outline()
+                            .small()
+                            .icon(IconName::MessageSquareDashed)
                             .label("Start without a project")
                             .on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.new_scratch_chat(window, cx)
                                 }),
-                            ),
-                    )
-                    .child(
-                        Button::new("welcome-demo")
-                            .outline()
-                            .label("Try the demo project")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_demo(window, cx)),
                             ),
                     ),
             )
