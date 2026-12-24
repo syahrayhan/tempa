@@ -394,11 +394,13 @@ pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
     let mut prompt = message;
     let mut comments = Vec::new();
     while prompt.ends_with("</review_comment>") {
-        // The nearest opening may be a line that the comment quotes, so try them all.
+        // The nearest opening may be a line that the comment quotes, so try the ones before it.
+        // shortcut: a comment that quotes 50 openings stays text, this runs on every frame.
         let found = prompt
             .rmatch_indices("<review_comment ")
             .map(|(at, _)| at)
             .filter(|&at| at == 0 || prompt[..at].ends_with("\n\n"))
+            .take(50)
             .find_map(|at| Some((at, ReviewComment::from_block(&prompt[at..])?)));
         let Some((at, comment)) = found else { break };
         comments.insert(0, comment);
