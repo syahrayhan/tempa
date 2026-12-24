@@ -48,6 +48,7 @@ pub enum PaletteEvent {
     NewChat,
     AddProject,
     NewProject,
+    PublishRepository,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -374,6 +375,11 @@ impl CommandPaletteView {
                 label: "New project",
                 icon: IconName::FolderGit2,
                 event: PaletteEvent::NewProject,
+            },
+            PaletteEntry::Command {
+                label: "Publish repository",
+                icon: IconName::Globe,
+                event: PaletteEvent::PublishRepository,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",

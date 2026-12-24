@@ -878,6 +878,7 @@ impl Workspace {
                     PaletteEvent::NewChat => this.new_chat(window, cx),
                     PaletteEvent::AddProject => this.open_add_project(None, window, cx),
                     PaletteEvent::NewProject => this.open_new_project(window, cx),
+                    PaletteEvent::PublishRepository => this.publish_open_project(window, cx),
                     PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),

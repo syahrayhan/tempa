@@ -604,6 +604,7 @@ mod plan;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
+mod publish_repository;
 mod queue;
 mod references;
 mod render;
