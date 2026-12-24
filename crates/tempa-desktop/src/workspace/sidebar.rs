@@ -58,6 +58,17 @@ pub(super) struct ThreadFlags {
     pub(super) scratch: bool,
 }
 
+impl ThreadFlags {
+    fn offers_snooze(self) -> bool {
+        !self.settled && !self.snoozed && !self.approval
+    }
+}
+
+/// How many of a folder's terminals work on something.
+fn count_busy(tabs: &[Entity<TerminalView>], cx: &App) -> usize {
+    tabs.iter().filter(|tab| tab.read(cx).is_busy()).count()
+}
+
 /// `collect_working` moves running chats out of the way of the ones that wait
 /// for the user. A chat that needs a decision always stays in sight.
 pub(super) fn section_of(
@@ -879,6 +890,29 @@ impl Workspace {
         }
     }
 
+    /// A row whose snooze button left with its menu open, since the chat asks
+    /// for approval or moved, is let go: that menu never says it closed.
+    pub(super) fn sync_snoozing_row(&mut self) {
+        if !self.snoozing_row_drawn.take() {
+            self.snoozing_row = None;
+        }
+    }
+
+    /// Redraws the rows when a program in a terminal started or ended: the
+    /// shell does not tell.
+    pub(super) fn sync_busy_terminals(&mut self, cx: &mut Context<Self>) {
+        let busy: HashMap<_, _> = self
+            .terminals
+            .iter()
+            .map(|(folder, tabs)| (folder.clone(), count_busy(tabs, cx)))
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        if self.busy_terminals != busy {
+            self.busy_terminals = busy;
+            cx.notify();
+        }
+    }
+
     /// What `thread`'s row shows.
     fn chat_row(&self, (thread, project): Listed, flags: ThreadFlags, cx: &App) -> ChatRow {
         let now = now_ms();
@@ -912,9 +946,7 @@ impl Workspace {
         // belong to a chat.
         let terminals = folder
             .and_then(|folder| self.terminals.get(folder))
-            .map_or(0, |tabs| {
-                tabs.iter().filter(|tab| tab.read(cx).is_busy()).count()
-            });
+            .map_or(0, |tabs| count_busy(tabs, cx));
         let subagents = self
             .projects
             .iter()
@@ -1006,9 +1038,13 @@ impl Workspace {
         }
         let key = thread_key(section, &thread.id);
         let hover_key = row_id("row");
+        let snoozing = flags.offers_snooze() && self.snoozing_row.as_ref() == Some(&key);
+        if snoozing {
+            self.snoozing_row_drawn.set(true);
+        }
         let mut row = self.chat_row((thread, project), flags, cx);
         row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
-            || self.snoozing_row.as_ref() == Some(&key)
+            || snoozing
             || self.areas.keyboard_row.as_ref() == Some(&key);
         if row.terminals > 0 {
             let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
@@ -1146,27 +1182,25 @@ impl Workspace {
                     ),
                 )
             })
-            .when(
-                !flags.settled && !flags.snoozed && !flags.approval,
-                |this| {
-                    this.child(
-                        button("snooze", IconName::Clock, "Snooze")
-                            .dropdown_menu(move |menu, _, _| {
-                                Self::snooze_items(menu, &menu_owner, &menu_id)
-                            })
-                            .anchor(gpui_kit::Anchor::TopRight)
-                            // The open menu takes the pointer, so the row is
-                            // held as if it were still under it.
-                            .on_open_change(move |open, _, cx| {
-                                let row = open.then(|| open_key.clone());
-                                let _ = open_owner.update(cx, |this, cx| {
-                                    this.snoozing_row = row;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                },
-            )
+            .when(flags.offers_snooze(), |this| {
+                this.child(
+                    button("snooze", IconName::Clock, "Snooze")
+                        .dropdown_menu(move |menu, _, _| {
+                            Self::snooze_items(menu, &menu_owner, &menu_id)
+                        })
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        // The open menu takes the pointer, so the row is
+                        // held as if it were still under it.
+                        .on_open_change(move |open, _, cx| {
+                            let row = open.then(|| open_key.clone());
+                            let _ = open_owner.update(cx, |this, cx| {
+                                this.snoozing_row = row;
+                                this.snoozing_row_drawn.set(true);
+                                cx.notify();
+                            });
+                        }),
+                )
+            })
             .when(!flags.busy && !flags.snoozed, |this| {
                 this.child(
                     button("settle", settle_icon, settle_label)
@@ -1605,6 +1639,50 @@ mod tests {
             assert!(this.is_snoozed(thread));
             assert_eq!(this.snoozing_row, None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_let_go_when_its_snooze_button_leaves_with_the_menu_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let row = thread_key("thread", &ids[1]);
+        cx.update_window(window, |_, window, app| {
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(SharedString::from(format!("snooze-{row}")), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(owner.read(app).snoozing_row, Some(row.clone()));
+            let ask = |asks: bool, app: &mut App| {
+                owner.update(app, |this, cx| {
+                    let threads = &mut this.projects[0].threads;
+                    let thread = threads.iter_mut().find(|t| t.id == ids[1]).unwrap();
+                    thread.status = if asks {
+                        ThreadStatus::NeedsApproval
+                    } else {
+                        ThreadStatus::Idle
+                    };
+                    cx.notify();
+                });
+            };
+            ask(true, app);
+            window.render_frame(app);
+            window.hover(thread_key("thread", &ids[0]), app);
+            window.render_frame(app);
+            ask(false, app);
+            window.render_frame(app);
+            assert_eq!(owner.read(app).snoozing_row, None);
+            let button = SharedString::from(format!("snooze-{row}"));
+            assert!(window.try_find(button).is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -25,7 +25,7 @@ pub(super) struct Areas {
     last: [Option<FocusHandle>; 5],
     /// Each line of the sidebar's list by element id, with its place there.
     rows: RefCell<HashMap<SharedString, (FocusHandle, usize)>>,
-    /// The line holding the focus, itself or through one of its buttons.
+    /// The line the keyboard is on, itself or through one of its buttons.
     pub(super) keyboard_row: Option<SharedString>,
     pub(super) list_scroll: ScrollHandle,
 }
@@ -75,6 +75,8 @@ impl Areas {
             .rows
             .borrow()
             .iter()
+            // A click leaves the focus behind too, where the pointer is not.
+            .filter(|_| window.last_input_was_keyboard())
             .find(|(_, (handle, _))| handle.contains_focused(window, cx))
             .map(|(key, _)| key.clone());
     }

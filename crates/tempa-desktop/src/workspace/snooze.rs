@@ -167,6 +167,7 @@ impl Workspace {
                     .await;
                 // The write happens here, like every other settings change.
                 let alive = this.update(cx, |this, cx| {
+                    this.sync_busy_terminals(cx);
                     let woken = due.and_then(|due| {
                         let settings = engine.wake_snoozed(&due, now_ms())?;
                         Ok(settings.map(|settings| (settings, due)))

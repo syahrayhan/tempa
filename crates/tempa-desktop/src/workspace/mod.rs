@@ -580,6 +580,10 @@ pub struct Workspace {
     hovered_row: Option<SharedString>,
     /// The sidebar row whose snooze menu is open, by its element id.
     snoozing_row: Option<SharedString>,
+    /// That row still drew its snooze button in the last frame.
+    snoozing_row_drawn: Cell<bool>,
+    /// Terminals at work per folder when they were last looked at.
+    busy_terminals: HashMap<PathBuf, usize>,
     /// Width of the chat's area at its last layout.
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
@@ -1093,6 +1097,8 @@ impl Workspace {
             renaming_in_header: false,
             hovered_row: None,
             snoozing_row: None,
+            snoozing_row_drawn: Cell::default(),
+            busy_terminals: HashMap::new(),
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
