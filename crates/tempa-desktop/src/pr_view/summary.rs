@@ -7,12 +7,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use tempa_git::{PrDetail, ReviewDecision, ReviewOutcome, Reviewer};
 
-use super::{Editor, PrView, Reading};
+use super::{PrView, Reading};
 use crate::motion::Button;
 use crate::theme;
 
@@ -227,23 +227,11 @@ impl PrView {
             .into_any_element()
     }
 
-    fn render_description(
-        &mut self,
-        detail: &PrDetail,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_description(&mut self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
         let number = detail.info.number;
-        let editing = matches!(
-            self.editor,
-            Some(Editor {
-                number: of,
-                title: false,
-                ..
-            }) if of == number
-        );
+        let editing = self.editors.contains_key(&(number, false));
         let body = if editing {
-            self.render_editor(window, cx)
+            self.render_editor(number, false, cx)
         } else if detail.body.trim().is_empty() {
             div()
                 .text_sm()
@@ -269,7 +257,6 @@ impl PrView {
     pub(super) fn render_summary(
         &mut self,
         detail: &PrDetail,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let description_open = !self.reading.description_closed;
@@ -279,19 +266,20 @@ impl PrView {
             detail.can_write || (!detail.viewer.is_empty() && detail.viewer == detail.author);
         let number = detail.info.number;
         let text = detail.body.clone();
-        let edit = (description_open && may_edit && self.editor.is_none()).then(|| {
-            Button::new("pr-edit-body")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Pencil)
-                .accessibility_label("Edit description")
-                .tooltip("Edit description")
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.edit(number, false, text.clone(), window, cx)
-                }))
-                .into_any_element()
-        });
-        let description = description_open.then(|| self.render_description(detail, window, cx));
+        let edit = (description_open && may_edit && !self.editors.contains_key(&(number, false)))
+            .then(|| {
+                Button::new("pr-edit-body")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Pencil)
+                    .accessibility_label("Edit description")
+                    .tooltip("Edit description")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit(number, false, text.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            });
+        let description = description_open.then(|| self.render_description(detail, cx));
         let checks = checks_open.then(|| self.render_checks(detail, cx));
         let controls = comments_open
             .then(|| self.render_comment_controls(cx))

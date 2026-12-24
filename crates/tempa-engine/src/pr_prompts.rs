@@ -189,6 +189,16 @@ pub fn has_findings(threads: &[PrThread], remarks: &[&PrNote], checks: &[DetailC
     threads.iter().any(|t| !t.resolved) || !remarks.is_empty() || checks.iter().any(failing)
 }
 
+/// How much of the conversation a "Fix findings" prompt was written from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewComments {
+    Read,
+    /// The host holds more than were read.
+    Truncated,
+    Loading,
+    Unreadable,
+}
+
 /// "Fix findings in this thread": open threads, review remarks and failing checks, the newest
 /// when there are more than fit. `remarks` are review summaries, which name no line.
 pub fn fix_findings_prompt(
@@ -196,7 +206,7 @@ pub fn fix_findings_prompt(
     threads: &[PrThread],
     remarks: &[&PrNote],
     checks: &[DetailCheck],
-    truncated: bool,
+    comments: ReviewComments,
 ) -> String {
     let (term, short) = pr.words();
     let open: Vec<&PrThread> = threads.iter().filter(|t| !t.resolved).collect();
@@ -253,15 +263,26 @@ pub fn fix_findings_prompt(
                 .map(|name| quoted(name)),
         );
     }
-    if truncated {
-        lines.push(format!(
+    let unread = match comments {
+        ReviewComments::Read => None,
+        ReviewComments::Truncated => Some(format!(
             "The conversation was truncated; more review comments may exist on the {term}'s page."
-        ));
-    }
+        )),
+        ReviewComments::Loading => Some(format!(
+            "The review comments were still loading, so none are quoted here; read them on the \
+             {term} before you finish."
+        )),
+        ReviewComments::Unreadable => Some(format!(
+            "The review comments could not be read, so none are quoted here; read them on the \
+             {term} before you finish."
+        )),
+    };
+    lines.extend(unread);
     if omitted > 0 {
         lines.push(format!("{omitted} further findings were omitted."));
     }
-    if threads_shown + remarks_shown + failed_shown == 0 {
+    let read = matches!(comments, ReviewComments::Read | ReviewComments::Truncated);
+    if read && threads_shown + remarks_shown + failed_shown == 0 {
         lines.push(format!(
             "No unresolved review findings were returned; inspect the {term} and its failing \
              checks before changing code."
@@ -361,7 +382,7 @@ mod tests {
             fix_thread_prompt(&PR, &thread(text, false)),
             fix_note_prompt(&PR, &note(text)),
             fix_check_prompt(&PR, &check("build", CheckStatus::Failure)),
-            fix_findings_prompt(&PR, &[thread(text, false)], &[], &[], false),
+            fix_findings_prompt(&PR, &[thread(text, false)], &[], &[], ReviewComments::Read),
             chat_thread_prompt(&PR, &thread(text, false)),
             chat_note_prompt(&PR, &note(text)),
             resolve_conflicts_prompt(&PR),
@@ -381,7 +402,7 @@ mod tests {
             check("build", CheckStatus::Failure),
         ];
         let threads = [thread("fixed already", true), thread("rename this", false)];
-        let prompt = fix_findings_prompt(&PR, &threads, &[], &checks, false);
+        let prompt = fix_findings_prompt(&PR, &threads, &[], &checks, ReviewComments::Read);
         assert!(
             prompt.contains("> src/a.rs:7\n> ann: rename this"),
             "{prompt}"
@@ -392,12 +413,28 @@ mod tests {
         assert!(has_findings(&[], &[], &checks));
 
         let many: Vec<PrThread> = (0..25).map(|_| thread("x", false)).collect();
-        let prompt = fix_findings_prompt(&PR, &many, &[], &checks, true);
+        let prompt = fix_findings_prompt(&PR, &many, &[], &checks, ReviewComments::Truncated);
         assert!(
             prompt.contains("6 further findings were omitted."),
             "{prompt}"
         );
         assert!(prompt.contains("The conversation was truncated"));
+    }
+
+    #[test]
+    fn findings_say_when_the_comments_are_not_in_them() {
+        for (comments, why) in [
+            (ReviewComments::Loading, "were still loading"),
+            (ReviewComments::Unreadable, "could not be read"),
+        ] {
+            let prompt = fix_findings_prompt(&PR, &[], &[], &[], comments);
+            assert!(prompt.contains(why), "{prompt}");
+            // Nothing was read, so nothing may be called absent.
+            assert!(
+                !prompt.contains("No unresolved review findings"),
+                "{prompt}"
+            );
+        }
     }
 
     #[test]

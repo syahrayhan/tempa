@@ -121,14 +121,17 @@ impl PrView {
         let state = detail.state;
         let empty = input.read(cx).value().trim().is_empty();
         let busy = self.busy();
-        let posting = matches!(self.pending, Some((_, PrAction::Comment(_))));
+        let posting = matches!(
+            self.pending,
+            Some((of, PrAction::Comment(_))) if of == number
+        );
         let error = self
             .status
             .clone()
             .filter(|(about, is_error, _)| *about == Some(number) && *is_error)
             .map(|(_, _, text)| text);
 
-        let close_key = ("pr-comment-close", PrAction::Close);
+        let close_key = ("pr-comment-close", Some(PrAction::Close));
         let armed = self.armed(&close_key);
         let toggle = match state {
             PrState::Open | PrState::Draft if change => {
@@ -186,7 +189,8 @@ impl PrView {
                             })),
                     ),
             )
-            .child(Textarea::new(&input))
+            // Locked while posting because success clears the draft.
+            .child(Textarea::new(&input).readonly(posting))
             .when_some(error, |this, error| {
                 this.child(div().text_xs().text_color(cx.theme().danger).child(error))
             })

@@ -155,7 +155,7 @@ impl PrView {
                     .absolute()
                     .size_full(),
                 )
-                .child(self.render_title(detail, window, cx))
+                .child(self.render_title(detail, cx))
                 .child(self.render_meta(detail, cx))
                 .child(self.render_branches(detail, cx))
                 .into_any_element()
@@ -278,22 +278,13 @@ impl PrView {
         self.width > px(0.) && self.width < COMPACT_W
     }
 
-    fn render_title(
-        &mut self,
-        detail: &PrDetail,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_title(&mut self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
         let number = detail.info.number;
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.title && editor.number == number)
-        {
+        if self.editors.contains_key(&(number, true)) {
             return div()
                 .px_4()
                 .pt_2()
-                .child(self.render_editor(window, cx))
+                .child(self.render_editor(number, true, cx))
                 .into_any_element();
         }
         let title = detail.info.title.clone();
@@ -342,59 +333,72 @@ impl PrView {
         let state = cx.new(|cx| {
             let mut state = gpui_kit::component::input::TextareaState::new(window, cx)
                 .auto_grow(if title { 1 } else { 4 }, if title { 3 } else { 14 });
-            state.set_value(text, window, cx);
+            state.set_value(text.clone(), window, cx);
             state
         });
         state.update(cx, |state, cx| state.focus(window, cx));
-        self.editor = Some(Editor {
-            number,
-            title,
-            state,
-        });
+        self.editors
+            .insert((number, title), Editor { state, was: text });
         cx.notify();
     }
 
     /// The open title or description editor with Cancel and Save.
-    pub(super) fn render_editor(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(editor) = &self.editor else {
+    pub(super) fn render_editor(
+        &self,
+        number: u64,
+        title: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = (number, title);
+        let Some(editor) = self.editors.get(&key) else {
             return div().into_any_element();
         };
-        let title = editor.title;
         let saving = matches!(
-            self.pending,
-            Some((_, PrAction::SetTitle(_) | PrAction::SetBody(_)))
+            &self.pending,
+            Some((of, action)) if *of == number && match action {
+                PrAction::SetTitle(_) => title,
+                PrAction::SetBody(_) => !title,
+                _ => false,
+            }
         );
+        let (cancel, save) = if title {
+            ("pr-title-cancel", "pr-title-save")
+        } else {
+            ("pr-body-cancel", "pr-body-save")
+        };
         v_flex()
             .gap_2()
-            .child(Textarea::new(&editor.state))
+            // Locked while saving because success closes it.
+            .child(Textarea::new(&editor.state).readonly(saving))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
                     .child(
-                        Button::new("pr-edit-cancel")
+                        Button::new(cancel)
                             .ghost()
                             .xsmall()
                             .label("Cancel")
                             .disabled(saving)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.editor = None;
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.editors.remove(&key);
                                 cx.notify();
                             })),
                     )
                     .child(
-                        Button::new("pr-edit-save")
+                        Button::new(save)
                             .primary()
                             .xsmall()
                             .label(if saving { "Saving..." } else { "Save" })
                             .disabled(self.busy())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(editor) = &this.editor else {
+                                let Some(editor) = this.editors.get(&key) else {
                                     return;
                                 };
                                 let text = editor.state.read(cx).value().trim().to_string();
                                 // A title is required, a description may be emptied.
-                                if title && text.is_empty() {
+                                if (title && text.is_empty()) || this.shown_number() != Some(number)
+                                {
                                     return;
                                 }
                                 this.run(
@@ -550,8 +554,10 @@ impl PrView {
             )
         };
         let clean = detail.mergeable == Mergeability::Mergeable;
-        let update = self.is_branch_pr() && self.ship.is_some() && !conflicting;
+        let update = self.updates_branch() && !conflicting;
         let busy = self.busy();
+        let key = ("pr-update", None);
+        let armed = self.armed(&key);
         let owner = cx.entity().downgrade();
         let label = message.clone();
         Some(
@@ -565,7 +571,7 @@ impl PrView {
                         .accessibility_label(label),
                 )
                 .content(move |_, _, cx| {
-                    let owner = owner.clone();
+                    let (owner, outside, key) = (owner.clone(), owner.clone(), key.clone());
                     v_flex()
                         .gap_2()
                         .max_w(px(260.))
@@ -583,15 +589,27 @@ impl PrView {
                                 Button::new("pr-update")
                                     .outline()
                                     .xsmall()
-                                    .label("Update branch")
+                                    .label(if armed {
+                                        "Confirm update?"
+                                    } else {
+                                        "Update branch"
+                                    })
                                     .disabled(busy)
                                     .tooltip(
                                         "Merge the base branch into this branch; the agent \
                                          resolves conflicts",
                                     )
+                                    .when(armed, |button| {
+                                        button.on_mouse_down_out(move |_, _, cx| {
+                                            let _ = outside.update(cx, |this, cx| this.disarm(cx));
+                                        })
+                                    })
                                     .on_click(move |_, _, cx| {
-                                        let _ = owner
-                                            .update(cx, |_, cx| cx.emit(PrViewEvent::UpdateBranch));
+                                        let _ = owner.update(cx, |this, cx| {
+                                            if this.press(key.clone(), cx) {
+                                                cx.emit(PrViewEvent::UpdateBranch);
+                                            }
+                                        });
                                     }),
                             )
                         })

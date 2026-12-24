@@ -29,6 +29,7 @@ use super::{Load, PrLayout, PrView, PrViewEvent};
 use crate::motion::Button;
 use crate::theme;
 use crate::workspace::{CopyPullRequest, CopyPullRequestNumber};
+use tempa_engine::ReviewComments;
 
 fn method_label(method: MergeMethod) -> &'static str {
     match method {
@@ -239,7 +240,7 @@ impl PrView {
         let action = PrAction::Approve {
             head: self.head(detail),
         };
-        let key = ("pr-approve", action.clone());
+        let key = ("pr-approve", Some(action.clone()));
         let armed = self.armed(&key);
         let pending = matches!(self.pending, Some((_, PrAction::Approve { .. })));
         let label = if pending {
@@ -311,19 +312,7 @@ impl PrView {
                 Some(badge(icon, word, color, cx).into_any_element())
             }
             PrimaryControl::ResolveConflicts => Some(self.render_resolve(detail, cx)),
-            PrimaryControl::Ready => Some(
-                Button::new("pr-ready")
-                    .primary()
-                    .xsmall()
-                    .icon(IconName::GitPullRequestArrow)
-                    .accessibility_label("Ready for review")
-                    .tooltip("Ready for review")
-                    .loading(matches!(self.pending, Some((_, PrAction::Ready))))
-                    .disabled(self.busy())
-                    .when(!self.compact(), |this| this.label("Ready for review"))
-                    .on_click(cx.listener(|this, _, _, cx| this.run(PrAction::Ready, cx)))
-                    .into_any_element(),
-            ),
+            PrimaryControl::Ready => Some(self.render_ready(cx)),
             PrimaryControl::EnableAutoMerge => self.merge_method(detail).map(|method| {
                 let action = PrAction::EnableAutoMerge {
                     method,
@@ -374,6 +363,39 @@ impl PrView {
         )
     }
 
+    /// One press, or two where a refresh put it where another button was.
+    fn render_ready(&self, cx: &mut Context<Self>) -> AnyElement {
+        let key = ("pr-ready", Some(PrAction::Ready));
+        let armed = self.armed(&key);
+        let label = if armed {
+            "Confirm ready?"
+        } else {
+            "Ready for review"
+        };
+        let button = Button::new("pr-ready")
+            .primary()
+            .xsmall()
+            .icon(if armed {
+                IconName::Check
+            } else {
+                IconName::GitPullRequestArrow
+            })
+            .accessibility_label(label)
+            .tooltip(label)
+            .loading(matches!(self.pending, Some((_, PrAction::Ready))))
+            .disabled(self.busy())
+            .when(!self.compact() || armed, |this| this.label(label))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.reading.main_settling {
+                    return;
+                }
+                if !this.reading.main_replaced || this.press(key.clone(), cx) {
+                    this.run(PrAction::Ready, cx);
+                }
+            }));
+        self.disarm_outside(button, armed, cx).into_any_element()
+    }
+
     /// A merge or auto-merge button. `labels` are resting, armed and running.
     fn render_merge(
         &self,
@@ -384,7 +406,7 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let [resting, confirm, running] = labels;
-        let key = (id, action.clone());
+        let key = (id, Some(action.clone()));
         let armed = self.armed(&key);
         let pending = self
             .pending
@@ -411,7 +433,7 @@ impl PrView {
             .disabled(self.busy())
             .when(!self.compact(), |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.press(key.clone(), cx) {
+                if !this.reading.main_settling && this.press(key.clone(), cx) {
                     this.run(action.clone(), cx);
                 }
             }));
@@ -420,24 +442,39 @@ impl PrView {
 
     fn render_resolve(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
         // The thread's own branch is updated in its worktree; any other goes to the composer.
-        let update = self.is_branch_pr() && self.ship.is_some();
+        let update = self.updates_branch();
         let prompt = resolve_conflicts_prompt(&Self::pr_ref(detail));
-        Button::new("pr-resolve-conflicts")
+        // Merging into the worktree takes two presses; writing a prompt changes nothing.
+        let key = ("pr-resolve-conflicts", None);
+        let armed = update && self.armed(&key);
+        let label = if armed {
+            "Confirm update?"
+        } else {
+            "Resolve conflicts"
+        };
+        let button = Button::new("pr-resolve-conflicts")
             .outline()
             .xsmall()
             .text_color(cx.theme().danger)
-            .icon(IconName::TriangleAlert)
-            .accessibility_label("Resolve conflicts")
-            .tooltip("Resolve conflicts")
-            .when(!self.compact(), |this| this.label("Resolve conflicts"))
+            .icon(if armed {
+                IconName::Check
+            } else {
+                IconName::TriangleAlert
+            })
+            .accessibility_label(label)
+            .tooltip(label)
+            .when(!self.compact() || armed, |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if update {
-                    cx.emit(PrViewEvent::UpdateBranch);
-                } else {
-                    this.add_to_chat(prompt.clone(), cx);
+                if this.reading.main_settling {
+                    return;
                 }
-            }))
-            .into_any_element()
+                if !update {
+                    this.add_to_chat(prompt.clone(), cx);
+                } else if this.press(key.clone(), cx) {
+                    cx.emit(PrViewEvent::UpdateBranch);
+                }
+            }));
+        self.disarm_outside(button, armed, cx).into_any_element()
     }
 
     pub(super) fn render_menu(
@@ -484,7 +521,7 @@ impl PrView {
         action: PrAction,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = (row.id, action.clone());
+        let key = (row.id, Some(action.clone()));
         let row = if self.armed(&key) {
             Row {
                 label: confirm.into(),
@@ -517,12 +554,23 @@ impl PrView {
         let open = matches!(detail.state, PrState::Open | PrState::Draft);
         let change = can_change(&detail);
         let control = primary_control(&detail);
-        let (threads, remarks, truncated) = self.findings();
-        let fixable = has_findings(
-            &threads,
-            &remarks.iter().collect::<Vec<_>>(),
-            &detail.checks,
-        );
+        let (threads, remarks, comments) = self.findings();
+        let unread = match comments {
+            ReviewComments::Loading => {
+                Some("Review comments are still loading and are not included.")
+            }
+            ReviewComments::Unreadable => {
+                Some("Review comments could not be read and are not included.")
+            }
+            ReviewComments::Read | ReviewComments::Truncated => None,
+        };
+        // Unread comments may hold findings, so the row stays usable.
+        let fixable = unread.is_some()
+            || has_findings(
+                &threads,
+                &remarks.iter().collect::<Vec<_>>(),
+                &detail.checks,
+            );
         let rule = || div().h(px(1.)).my_1().bg(cx.theme().border);
         let rules = [rule(), rule(), rule()];
         let [first, second, third] = rules;
@@ -568,20 +616,18 @@ impl PrView {
             &threads,
             &remarks.iter().collect::<Vec<_>>(),
             &detail.checks,
-            truncated,
+            comments,
         );
-        rows.push(
-            Row::new(
-                "pr-menu-fix",
-                "Fix findings in this thread",
-                IconName::Hammer,
-            )
-            .disabled(!fixable)
-            .render(cx, move |this, _, cx| {
-                this.close_menu(cx);
-                this.add_to_chat(fix.clone(), cx);
-            }),
+        let mut fix_row = Row::new(
+            "pr-menu-fix",
+            "Fix findings in this thread",
+            IconName::Hammer,
         );
+        fix_row.note = unread.map(SharedString::from);
+        rows.push(fix_row.disabled(!fixable).render(cx, move |this, _, cx| {
+            this.close_menu(cx);
+            this.add_to_chat(fix.clone(), cx);
+        }));
         rows.push(first.into_any_element());
 
         if change && detail.state == PrState::Open {
@@ -770,12 +816,13 @@ impl PrView {
     }
 
     /// Keeps the method for this repository and uses it at once.
-    fn pick_method(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
+    pub(super) fn pick_method(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
         let Load::Ready(detail) = &self.detail else {
             return;
         };
         let repository = detail.repository.clone();
         self.merge_pick = Some(method);
+        self.picked = Some((repository.clone(), method));
         self.confirm.disarm();
         let engine = self.engine.clone();
         cx.background_spawn(async move {

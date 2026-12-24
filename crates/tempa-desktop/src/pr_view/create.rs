@@ -17,8 +17,9 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported};
+use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported, timed_out};
 use crate::motion::Button;
+use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
 
 /// What the column says when the remote has no pull requests Tempa can read.
@@ -159,10 +160,12 @@ impl PrView {
             )
             .child(
                 Input::new(&self.title_input)
+                    // Locked while creating because success clears the form.
+                    .readonly(creating)
                     .px_3()
                     .h(theme::layout::input_h()),
             )
-            .child(Textarea::new(&self.body_input))
+            .child(Textarea::new(&self.body_input).readonly(creating))
             .child(
                 h_flex()
                     .gap_2()
@@ -203,41 +206,82 @@ impl PrView {
         }
         let body = self.body_input.read(cx).value().trim().to_string();
         let draft = self.draft;
+        let busy = git_busy(cx);
+        let worktree = self.worktree.clone();
+        let claimed = worktree.clone();
+        // The push must not run while another step rewrites the folder.
+        if !busy.update(cx, |busy, cx| {
+            cx.notify();
+            busy.insert(claimed.clone())
+        }) {
+            self.status = Some((None, true, ANOTHER_GIT_STEP.into()));
+            cx.notify();
+            return;
+        }
         self.creating = true;
         self.status = None;
-        let worktree = self.worktree.clone();
-        self._action_task = cx.spawn_in(window, async move |this, cx| {
+        // Detached: the folder is freed even when this view is gone.
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = (title.clone(), body.clone());
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::push_branch(&worktree).map_err(error_text)?;
-                    tempa_git::create_pr(&worktree, &title, &body, draft).map_err(error_text)
+                    // A push that timed out created no pull request.
+                    tempa_git::push_branch(&worktree)
+                        .map_err(|error| tempa_git::Error::InvalidInput(error_text(error)))?;
+                    tempa_git::create_pr(&worktree, &title, &body, draft)
                 })
                 .await;
+            release_git(&busy, &claimed, cx);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.creating = false;
-                match result {
-                    Ok(url) => {
-                        let url = url.trim();
-                        let text: SharedString = format!("PR created: {url}").into();
-                        this.status = Some((None, false, text));
-                        this.form_open = false;
-                        this.draft = false;
-                        this.title_input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        this.body_input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        if let Some(number) =
-                            url.rsplit('/').next().and_then(|last| last.parse().ok())
-                        {
-                            cx.emit(PrViewEvent::Changed(number));
-                        }
-                        this.refresh_all(cx);
-                    }
-                    Err(error) => this.status = Some((None, true, error.into())),
-                }
-                cx.notify();
+                this.created((&sent.0, &sent.1), result, window, cx);
             });
-        });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Takes the host's answer to a new pull request with the `sent` title and description.
+    pub(super) fn created(
+        &mut self,
+        sent: (&str, &str),
+        result: tempa_git::Result<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.creating = false;
+        match result {
+            Ok(url) => {
+                let url = url.trim();
+                let text: SharedString = format!("PR created: {url}").into();
+                self.status = Some((None, false, text));
+                self.form_open = false;
+                self.draft = false;
+                // Only what was sent is cleared.
+                if self.title_input.read(cx).value().trim() == sent.0 {
+                    self.title_input
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
+                if self.body_input.read(cx).value().trim() == sent.1 {
+                    self.body_input
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
+                if let Some(number) = url.rsplit('/').next().and_then(|last| last.parse().ok()) {
+                    cx.emit(PrViewEvent::Changed(number));
+                }
+                self.refresh_all(cx);
+            }
+            Err(error) if timed_out(&error) => {
+                self.status = Some((
+                    None,
+                    true,
+                    "The request timed out, so the pull request may have been created. Check \
+                     the repository before you create it again."
+                        .into(),
+                ));
+                self.refresh_all(cx);
+            }
+            Err(error) => self.status = Some((None, true, error_text(error).into())),
+        }
         cx.notify();
     }
 }

@@ -10,7 +10,8 @@ pub(super) const ARMED_FOR: Duration = Duration::from_millis(3000);
 
 /// Which control, and what it would do: the action carries the method and the head commit on
 /// screen, so a refresh that changes either one asks again.
-pub(super) type ConfirmKey = (&'static str, PrAction);
+/// A step that is not a change on the host, such as updating the branch, has no action.
+pub(super) type ConfirmKey = (&'static str, Option<PrAction>);
 
 #[derive(Default)]
 pub(super) struct Confirm {
@@ -51,10 +52,10 @@ mod tests {
     fn merge(head: &str) -> ConfirmKey {
         (
             "merge",
-            PrAction::Merge {
+            Some(PrAction::Merge {
                 method: tempa_git::MergeMethod::Squash,
                 head: head.into(),
-            },
+            }),
         )
     }
 
@@ -72,7 +73,7 @@ mod tests {
         assert!(!confirm.press(merge("a"), start + ARMED_FOR));
 
         // Another control, another head commit and a disarm all ask again.
-        assert!(!confirm.press(("close", PrAction::Close), start));
+        assert!(!confirm.press(("close", Some(PrAction::Close)), start));
         assert!(!confirm.press(merge("a"), start));
         assert!(!confirm.press(merge("b"), start));
         confirm.disarm();

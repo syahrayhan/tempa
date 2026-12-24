@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{
-    PrRef, chat_note_prompt, chat_thread_prompt, fix_note_prompt, fix_thread_prompt,
+    PrRef, ReviewComments, chat_note_prompt, chat_thread_prompt, fix_note_prompt, fix_thread_prompt,
 };
 use tempa_git::{
     PrAction, PrActivity, PrDetail, PrHost, PrNote, PrReview, PrThread, ReviewOutcome,
@@ -126,9 +126,13 @@ fn place(thread: &PrThread) -> String {
 
 impl PrView {
     /// Open threads and the review remarks that ask for something, for "Fix findings".
-    pub(super) fn findings(&self) -> (Vec<PrThread>, Vec<PrNote>, bool) {
-        let Load::Ready(activity) = &self.activity else {
-            return (Vec::new(), Vec::new(), false);
+    pub(super) fn findings(&self) -> (Vec<PrThread>, Vec<PrNote>, ReviewComments) {
+        let activity = match &self.activity {
+            Load::Ready(activity) => activity,
+            Load::Loading => return (Vec::new(), Vec::new(), ReviewComments::Loading),
+            Load::Missing | Load::Failed(_) => {
+                return (Vec::new(), Vec::new(), ReviewComments::Unreadable);
+            }
         };
         let remarks = activity
             .reviews
@@ -141,7 +145,12 @@ impl PrView {
             })
             .map(|review| review.note.clone())
             .collect();
-        (activity.threads.clone(), remarks, activity.truncated)
+        let comments = if activity.truncated {
+            ReviewComments::Truncated
+        } else {
+            ReviewComments::Read
+        };
+        (activity.threads.clone(), remarks, comments)
     }
 
     /// `Comments (n)`, or `Comments` while they are not read.

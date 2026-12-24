@@ -40,7 +40,7 @@ use gpui_kit::{
 use tempa_engine::{Engine, PrRef};
 use tempa_git::{
     IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrState,
-    PullRequestInfo,
+    PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -53,6 +53,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(3);
 const MAX_RETRIES: u8 = 5;
 /// The conversation is read again on a refresh once it is this old.
 const ACTIVITY_STALE: Duration = Duration::from_secs(60);
+/// How long the main button ignores presses after a refresh changed what it does.
+const SETTLE_FOR: Duration = Duration::from_millis(500);
 
 /// Events a [`PrView`] emits for its owner.
 #[derive(Clone, Debug)]
@@ -133,14 +135,22 @@ struct Reading {
     all_checks: bool,
     /// The header is folded because the body is scrolled past it.
     condensed: bool,
+    /// A refresh changed the main button: what was one press now takes two.
+    main_replaced: bool,
+    /// The main button changed just now, so a press may be aimed at what was there.
+    main_settling: bool,
 }
 
-/// The title or description being edited.
+/// A title or description being edited.
 struct Editor {
-    number: u64,
-    title: bool,
     state: Entity<TextareaState>,
+    /// The text it opened with.
+    was: String,
 }
+
+/// What the header's main button does: for which pull request, what, how it merges, and whether
+/// resolving conflicts merges into the worktree.
+type MainAction = (u64, PrimaryControl, Option<MergeMethod>, bool);
 
 /// A panel that shows, merges, checks out and creates pull requests.
 pub struct PrView {
@@ -170,8 +180,11 @@ pub struct PrView {
     /// A merge was accepted; the next read says whether it happened.
     merge_check: Option<u64>,
     merge_pick: Option<MergeMethod>,
+    /// What the reader picked here; a load that read the preference earlier must not undo it.
+    picked: Option<(RepoId, MergeMethod)>,
     composers: HashMap<u64, Entity<TextareaState>>,
-    editor: Option<Editor>,
+    /// Open editors by pull request and field: `true` is the title.
+    editors: HashMap<(u64, bool), Editor>,
     /// Parsed Markdown by what it belongs to.
     markdown: HashMap<String, Entity<TextViewState>>,
     scroll: ScrollHandle,
@@ -220,6 +233,7 @@ pub struct PrView {
     _action_task: Task<()>,
     _retry_task: Task<()>,
     _disarm_task: Task<()>,
+    _settle_task: Task<()>,
     _copied_task: Task<()>,
     _activation: Subscription,
     _escape: Subscription,
@@ -233,6 +247,11 @@ fn error_text(error: tempa_git::Error) -> String {
         tempa_git::Error::InvalidInput(message) => message,
         other => other.to_string(),
     }
+}
+
+/// Whether the host was given no time to answer, so it may have done what was asked.
+fn timed_out(error: &tempa_git::Error) -> bool {
+    matches!(error, tempa_git::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
 }
 
 /// `5m ago` for an RFC 3339 time, or nothing when it cannot be read.
@@ -356,8 +375,9 @@ impl PrView {
             pending: None,
             merge_check: None,
             merge_pick: None,
+            picked: None,
             composers: HashMap::new(),
-            editor: None,
+            editors: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
             fold_height: Rc::default(),
@@ -392,6 +412,7 @@ impl PrView {
             _action_task: Task::ready(()),
             _retry_task: Task::ready(()),
             _disarm_task: Task::ready(()),
+            _settle_task: Task::ready(()),
             _copied_task: Task::ready(()),
             _activation: activation,
             _escape: escape,
@@ -441,7 +462,7 @@ impl PrView {
         self.creating
             || self.pending.is_some()
             || self.checking_out.is_some()
-            || self.editor.is_some()
+            || !self.editors.is_empty()
             // An error nobody has seen yet.
             || matches!(self.status, Some((_, true, _)))
             || self
@@ -450,6 +471,25 @@ impl PrView {
                 .any(|input| !input.read(cx).value().is_empty())
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
+    }
+
+    /// Whether something the user typed has not reached the host.
+    pub(crate) fn has_typed_text(&self, cx: &App) -> bool {
+        let typed = |input: &Entity<TextareaState>| !input.read(cx).value().trim().is_empty();
+        self.composers.values().any(typed)
+            || typed(&self.body_input)
+            || !self.title_input.read(cx).value().trim().is_empty()
+            || self
+                .editors
+                .values()
+                .any(|editor| editor.state.read(cx).value() != editor.was.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_title(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let text = text.to_string();
+        self.title_input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
     /// Reads the pull request again, and on the page the lists.
@@ -469,7 +509,9 @@ impl PrView {
 
     /// Shows the Ship it button and the shipping note, or hides them with `None`.
     pub fn set_ship(&mut self, state: Option<(bool, SharedString)>, cx: &mut Context<Self>) {
+        let before = self.main_action();
         self.ship = state;
+        self.main_moved(before, cx);
         cx.notify();
     }
 
@@ -512,6 +554,44 @@ impl PrView {
         }
     }
 
+    /// Whether resolving conflicts merges the base into the chat's worktree.
+    fn updates_branch(&self) -> bool {
+        self.is_branch_pr() && self.ship.is_some()
+    }
+
+    fn main_action(&self) -> Option<MainAction> {
+        let Load::Ready(detail) = &self.detail else {
+            return None;
+        };
+        let control = primary_control(detail);
+        let method = matches!(
+            control,
+            PrimaryControl::Merge | PrimaryControl::EnableAutoMerge
+        )
+        .then(|| self.merge_method(detail))
+        .flatten();
+        let update = control == PrimaryControl::ResolveConflicts && self.updates_branch();
+        Some((detail.info.number, control, method, update))
+    }
+
+    /// Starts the main button over when a refresh put another action where `before` was.
+    fn main_moved(&mut self, before: Option<MainAction>, cx: &mut Context<Self>) {
+        let after = self.main_action();
+        if before.is_none() || after.is_none() || before == after {
+            return;
+        }
+        self.confirm.disarm();
+        self.reading.main_replaced = true;
+        self.reading.main_settling = true;
+        self._settle_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading.main_settling = false;
+                cx.notify();
+            });
+        });
+    }
+
     fn reset_reading(&mut self) {
         self.reading = Reading::default();
         self.scroll = ScrollHandle::new();
@@ -546,15 +626,23 @@ impl PrView {
             (self.target, &loaded.detail),
             (PrTarget::Number(wanted), Load::Ready(detail)) if detail.info.number != wanted
         );
-        if revision != self.revision || other {
+        if revision != self.revision {
             return;
         }
         self.loading = false;
+        if other {
+            cx.notify();
+            return;
+        }
+        let before = self.main_action();
         self.host = Some(loaded.host);
         self.branch = loaded.branch;
         match loaded.detail {
             Load::Ready(detail) => {
-                self.merge_pick = loaded.pick;
+                self.merge_pick = match &self.picked {
+                    Some((repository, method)) if *repository == detail.repository => Some(*method),
+                    _ => loaded.pick,
+                };
                 self.show_detail(detail, cx);
             }
             // A failed refresh keeps what is on screen.
@@ -567,6 +655,7 @@ impl PrView {
                 self.detail = other;
             }
         }
+        self.main_moved(before, cx);
         cx.notify();
     }
 
@@ -672,7 +761,7 @@ impl PrView {
                     for action in actions {
                         match tempa_git::run_pr_change(&dir, &repository, number, &action) {
                             Ok(()) => done.push(action),
-                            Err(error) => return (done, Some((action, error_text(error)))),
+                            Err(error) => return (done, Some((action, error))),
                         }
                     }
                     (done, None)
@@ -687,19 +776,29 @@ impl PrView {
         &mut self,
         number: u64,
         done: Vec<PrAction>,
-        failed: Option<(PrAction, String)>,
+        failed: Option<(PrAction, tempa_git::Error)>,
         cx: &mut Context<Self>,
     ) {
         self.pending = None;
         let mut note = None;
         for action in done {
             match action {
-                PrAction::Comment(_) => {
-                    // A new, empty box is made on the next frame.
-                    self.composers.remove(&number);
-                    self.reading.composer_open = false;
+                // Only what was sent is cleared.
+                PrAction::Comment(sent) => {
+                    if self
+                        .composers
+                        .get(&number)
+                        .is_some_and(|input| input.read(cx).value().trim() == sent)
+                    {
+                        // A new, empty box is made on the next frame.
+                        self.composers.remove(&number);
+                        if self.shown_number() == Some(number) {
+                            self.reading.composer_open = false;
+                        }
+                    }
                 }
-                PrAction::SetTitle(_) | PrAction::SetBody(_) => self.editor = None,
+                PrAction::SetTitle(sent) => self.close_editor((number, true), &sent, cx),
+                PrAction::SetBody(sent) => self.close_editor((number, false), &sent, cx),
                 PrAction::Merge { .. } => self.merge_check = Some(number),
                 PrAction::DeleteBranch(branch) => {
                     note = Some((false, format!("Branch {branch} deleted.")));
@@ -711,7 +810,16 @@ impl PrView {
             }
         }
         if let Some((action, error)) = failed {
+            // The host may have taken it before the time ran out. It is never sent again here.
+            let unsure = timed_out(&error);
+            let error = error_text(error);
             let text = match action {
+                PrAction::Comment(_) if unsure => "The request timed out, so the comment may \
+                     have been posted. Check the conversation before you post it again."
+                    .to_string(),
+                PrAction::Approve { .. } if unsure => "The request timed out, so the review may \
+                     have been submitted. Check it before you approve again."
+                    .to_string(),
                 PrAction::Merge { .. } | PrAction::EnableAutoMerge { .. } => format!(
                     "The host refused the merge. Check that you have write access, that the \
                      checks it requires have passed, and that the branch is not conflicting. \
@@ -729,6 +837,17 @@ impl PrView {
         self.force_activity = true;
         cx.emit(PrViewEvent::Changed(number));
         self.load(cx);
+    }
+
+    /// Closes an editor whose save landed, unless its text has changed since.
+    fn close_editor(&mut self, key: (u64, bool), sent: &str, cx: &App) {
+        if self
+            .editors
+            .get(&key)
+            .is_some_and(|editor| editor.state.read(cx).value().trim() == sent)
+        {
+            self.editors.remove(&key);
+        }
     }
 
     /// First press arms `key`, the second one in time answers `true`.
@@ -1016,7 +1135,7 @@ impl PrView {
         if let Load::Ready(detail) = &self.detail {
             let detail = detail.clone();
             self.fold();
-            let body = self.render_summary(&detail, window, cx);
+            let body = self.render_summary(&detail, cx);
             return column
                 .child(self.render_header(&detail, window, cx))
                 .children(self.render_notes(cx))
