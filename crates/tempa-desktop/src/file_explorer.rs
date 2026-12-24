@@ -215,9 +215,33 @@ impl FileExplorerView {
         self.reload(cx);
         // Keep the current preview on screen while the file is read again.
         if let Some(rel) = self.selected.clone() {
+            self.close_stale_editor(self.key(&rel), cx);
             self.load_preview(rel, cx);
         }
         cx.notify();
+    }
+
+    /// Closes an editor without edits whose file is another one on disk by now, so the
+    /// preview shows the new text.
+    fn close_stale_editor(&self, key: FileKey, cx: &mut Context<Self>) {
+        if !self.editors.contains_key(&key) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let request = key.clone();
+            let read = cx.background_spawn(async move { request.read() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let stale = this.editors.get(&key).is_some_and(|(editor, _)| {
+                    let copy = editor.read(cx);
+                    !copy.dirty && !copy.saving && !matches!(&read, Ok((_, text)) if copy.is(text))
+                });
+                if stale {
+                    this.editors.remove(&key);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1410,7 +1434,20 @@ mod tests {
             );
             w.click("file-edit-back", app);
         });
+        // An editor without edits follows the file; with the same text it stays open.
         step!(w, app, {
+            w.click("file-edit", app);
+        });
+        step!(w, app, {
+            view.update(app, |files, cx| files.refresh(cx));
+        });
+        step!(w, app, {
+            assert_eq!(view.read(app).editors.len(), 1);
+            std::fs::write(a.path().join("a.txt"), "external again").unwrap();
+            view.update(app, |files, cx| files.refresh(cx));
+        });
+        step!(w, app, {
+            assert!(view.read(app).editors.is_empty());
             assert!(w.try_find("file-edit").is_some());
         });
     }

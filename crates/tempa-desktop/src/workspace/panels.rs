@@ -352,6 +352,7 @@ impl Workspace {
         let current = self.composer.read(cx).value().trim_end().to_string();
         let gap = if current.is_empty() { "" } else { "\n\n" };
         let value = format!("{current}{gap}{}", terminal_excerpt(&output, &label));
+        self.uncover_chat(window, cx);
         self.composer.update(cx, |state, cx| {
             state.set_value(value, window, cx);
             state.focus(window, cx);

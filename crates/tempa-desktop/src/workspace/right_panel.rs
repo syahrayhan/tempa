@@ -519,10 +519,12 @@ impl Workspace {
             self.right.menu = None;
         }
         self.right.dialog = window.has_active_dialog(cx);
-        let hidden = [Area::Composer, Area::Conversation, Area::Terminal];
+        // The panel's own shell was in the drawer's area until this frame.
+        let drawer = self.terminal_open.then_some(Area::Terminal);
         if self.chat_covered(window)
-            && hidden
+            && [Area::Composer, Area::Conversation]
                 .into_iter()
+                .chain(drawer)
                 .any(|area| self.area_handle(area, cx).contains_focused(window, cx))
         {
             self.areas.dock.focus(window, cx);
@@ -1461,6 +1463,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_covered_chat_still_shows_what_belongs_to_it(cx: &mut TestAppContext) {
+        // Starts a real shell.
+        cx.executor().allow_parking();
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.run_until_parked();
         cx.update_window(window, |_, window, app| {
@@ -1482,6 +1486,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_terminal_is_in_one_place_at_a_time(cx: &mut TestAppContext) {
+        // Starts a real shell.
+        cx.executor().allow_parking();
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
@@ -1493,6 +1499,19 @@ mod tests {
                 assert!(view.terminal_open);
                 assert_eq!(view.surface(), None);
             });
+        })
+        .unwrap();
+        // Lying over the chat, the panel's shell keeps the focus it got.
+        cx.simulate_window_resize(window, size(px(900.), px(640.)));
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Terminal, window, cx)
+            });
+            window.render_frame(app);
+            window.render_frame(app);
+            let shell = owner.read(app).active_terminal_view().unwrap();
+            assert!(shell.read(app).focus_handle().is_focused(window));
         })
         .unwrap();
     }
