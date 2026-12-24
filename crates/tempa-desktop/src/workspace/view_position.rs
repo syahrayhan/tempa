@@ -3,7 +3,8 @@
 use super::*;
 
 pub(super) struct ViewPosition {
-    anchor: Option<(ItemId, Pixels)>,
+    /// The top item, the kind of row that drew it, and how far into that row.
+    anchor: Option<(ItemId, std::mem::Discriminant<transcript::Row>, Pixels)>,
     expanded: HashSet<ItemId>,
     expanded_runs: HashSet<ItemId>,
 }
@@ -16,8 +17,11 @@ impl Workspace {
         let anchor = (!self.transcript_scroll.is_following_tail())
             .then(|| rows.entries.get(offset.item_ix))
             .flatten()
-            .and_then(|row| open.items.get(row.item()))
-            .map(|item| (item.id.clone(), offset.offset_in_item));
+            .and_then(|row| Some((open.items.get(row.item())?, row)))
+            .map(|(item, row)| {
+                let kind = std::mem::discriminant(row);
+                (item.id.clone(), kind, offset.offset_in_item)
+            });
         self.view_positions.insert(
             open.thread.id.clone(),
             ViewPosition {
@@ -36,14 +40,21 @@ impl Workspace {
         open.expanded = saved.expanded;
         open.expanded_runs = saved.expanded_runs;
         let rows = open.transcript.sync(open, &self.transcript_scroll);
-        if let Some((id, offset)) = saved.anchor
+        if let Some((id, kind, offset)) = saved.anchor
             && let Some(index) = open.items.iter().position(|item| item.id == id)
         {
+            let item_ix = rows.row_for(index);
+            // The turn may have folded since; an offset into the old row
+            // means nothing in the one that replaced it.
+            let same = rows
+                .entries
+                .get(item_ix)
+                .is_some_and(|row| std::mem::discriminant(row) == kind);
             self.transcript_scroll
                 .set_follow_mode(gpui_kit::FollowMode::Normal);
             self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
-                item_ix: rows.row_for(index),
-                offset_in_item: offset,
+                item_ix,
+                offset_in_item: if same { offset } else { px(0.) },
             });
         }
     }
