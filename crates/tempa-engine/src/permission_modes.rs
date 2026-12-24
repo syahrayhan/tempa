@@ -248,13 +248,24 @@ impl Engine {
         })
     }
 
+    /// Why `caller` may not ask for anything: its chat was deleted.
+    pub(crate) fn gone_caller_refusal(&self, caller: Option<&ThreadId>) -> Option<String> {
+        let gone = !matches!(self.store().get_thread(caller?), Ok(Some(_)));
+        gone.then(|| {
+            "The chat that sent this no longer exists, so Tempa did not send the message.".into()
+        })
+    }
+
     /// Why the agent of `caller` may not have `target` run a message: the
-    /// target would be allowed more than the caller is.
+    /// caller is gone, or the target would be allowed more than the caller is.
     pub(crate) fn caller_refusal(
         &self,
         caller: Option<&ThreadId>,
         target: &ThreadId,
     ) -> Option<String> {
+        if let Some(refusal) = self.gone_caller_refusal(caller) {
+            return Some(refusal);
+        }
         let (limit, mode) = (
             self.caller_runtime_mode(caller),
             self.chat_runtime_mode(target),

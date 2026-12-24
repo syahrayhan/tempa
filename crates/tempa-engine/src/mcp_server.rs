@@ -569,6 +569,9 @@ fn create_chat(
         return Err("title and message are required".into());
     }
     check_queue(engine)?;
+    if let Some(refusal) = engine.gone_caller_refusal(caller) {
+        return Err(refusal);
+    }
     let project = own_project(engine, cwd)?;
     let isolation = if worktree {
         Isolation::Worktree

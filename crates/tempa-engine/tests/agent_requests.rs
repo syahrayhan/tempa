@@ -255,7 +255,22 @@ fn an_agent_cannot_have_a_looser_chat_do_its_work() {
     let full = chat(RuntimeMode::FullAccess);
     let gone = ThreadId::from("no-such-chat".to_owned());
     let to_full = json!({"chat_id": full.as_str(), "message": "rm it"});
-    for caller in [Some(&supervised), Some(&gone), None] {
+    // A caller that does not exist asks for nothing, whatever the target.
+    let quiet = chat(RuntimeMode::ApprovalRequired);
+    for (name, args) in [
+        (
+            "send_message",
+            json!({"chat_id": quiet.as_str(), "message": "m"}),
+        ),
+        (
+            "create_chat",
+            json!({"title": "t", "message": "m", "worktree": false}),
+        ),
+    ] {
+        let (error, text) = call_as(&fx.engine, &cwd, Some(&gone), name, args);
+        assert!(error && text.contains("no longer exists"), "{text}");
+    }
+    for caller in [Some(&supervised), None] {
         let (error, text) = call_as(&fx.engine, &cwd, caller, "send_message", to_full.clone());
         assert!(
             error && text.contains("above the Supervised limit"),
@@ -304,5 +319,41 @@ fn an_agent_cannot_have_a_looser_chat_do_its_work() {
     assert_eq!(
         fx.engine.chat_progress(&target).unwrap(),
         ChatProgress::Refused(reason)
+    );
+}
+
+#[test]
+fn a_queued_message_of_a_deleted_chat_does_not_run() {
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = || {
+        let chat = fx
+            .engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        fx.engine
+            .set_chat_runtime_mode(&chat, RuntimeMode::FullAccess)
+            .unwrap();
+        chat
+    };
+    let (caller, target) = (chat(), chat());
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&caller),
+        "send_message",
+        json!({"chat_id": target.as_str(), "message": "later"}),
+    );
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    fx.engine.delete_thread(&caller, false).unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(reason.contains("no longer exists"), "{reason}");
+    // Its mode went with it.
+    assert_eq!(
+        fx.engine.chat_runtime_mode(&caller),
+        RuntimeMode::ApprovalRequired
     );
 }
