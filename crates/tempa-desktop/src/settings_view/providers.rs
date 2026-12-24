@@ -283,19 +283,58 @@ impl SettingsView {
     }
 
     fn remove_custom_provider(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.engine.remove_custom_provider(id) {
-            Ok(()) => {
-                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
-                self.refresh_agents();
-                self.notice = None;
-                self.show_add_custom_provider = false;
+        self.remove_provider(
+            id,
+            tempa_engine::Engine::remove_custom_provider,
+            "Couldn't remove provider",
+            |this, _, cx| {
+                this.custom_providers = this.engine.custom_providers().unwrap_or_default();
+                this.refresh_agents();
+                this.show_add_custom_provider = false;
                 cx.emit(SettingsEvent::ProvidersChanged);
-            }
-            Err(error) => {
-                self.notice = Some(format!("Couldn't remove provider: {error}").into());
-            }
-        }
-        cx.notify();
+            },
+            cx,
+        );
+    }
+
+    /// Removes a provider off the UI thread: its saved secrets go too, and the
+    /// Keychain may ask first.
+    pub(super) fn remove_provider(
+        &mut self,
+        id: &str,
+        remove: fn(&tempa_engine::Engine, &str) -> tempa_engine::Result<()>,
+        failed: &'static str,
+        done: fn(&mut Self, &str, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let job = id.clone();
+            let result = cx
+                .background_spawn(async move { remove(&engine, &job) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        // Drop them here too, so a later save does not bring
+                        // them back.
+                        this.adopt_saved(
+                            |s| {
+                                s.provider_env.remove(&id);
+                                s.custom_models.remove(&id);
+                            },
+                            cx,
+                        );
+                        this.notice = None;
+                        done(this, &id, cx);
+                    }
+                    Err(error) => this.notice = Some(format!("{failed}: {error}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Picks the provider to override and loads its saved override into the form.
@@ -2097,6 +2136,47 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    #[gpui_kit::test]
+    fn a_provider_is_removed_in_the_background_with_its_variables(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        engine
+            .upsert_custom_provider(tempa_engine::CustomProviderConfig {
+                id: "mine".into(),
+                label: "Mine".into(),
+                program: "mine".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                default_model: "default".into(),
+                enabled: true,
+                registry: None,
+            })
+            .unwrap();
+        engine
+            .set_custom_models("mine", vec!["my-model".into()])
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let _frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        view.update(cx, |this, cx| this.remove_custom_provider("mine", cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(this.notice, None);
+            assert!(this.custom_providers.is_empty());
+            assert!(this.settings.custom_models.is_empty());
+        });
+        assert!(engine.custom_providers().unwrap().is_empty());
     }
 
     #[cfg(unix)]
