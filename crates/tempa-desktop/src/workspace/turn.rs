@@ -5,6 +5,14 @@ use super::*;
 #[cfg(test)]
 mod account_tests;
 
+/// The model, options, attachments and MCP servers a turn starts with.
+type TurnInput = (
+    Option<String>,
+    Vec<(String, String)>,
+    Vec<PromptBlock>,
+    Vec<tempa_acp::McpServerSpec>,
+);
+
 impl Workspace {
     /// Whether a turn is being planned for the open thread.
     pub(super) fn preparing_open(&self) -> bool {
@@ -279,13 +287,21 @@ impl Workspace {
                         context,
                     )?;
                     let blocks = encode_images(&images);
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota))
+                    // A new session takes the MCP servers. Reading their
+                    // secrets happens here, off the UI thread.
+                    let mcp = if needs_connection || plan.needs_new_native_session || !native_alive
+                    {
+                        engine.mcp_launch()
+                    } else {
+                        Default::default()
+                    };
+                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks, bound_quota)) => {
+                    Ok((plan, connection, blocks, bound_quota, mcp)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -293,9 +309,12 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks),
+                            (model, options, blocks, mcp.servers),
                             cx,
                         );
+                        if started && !mcp.problems.is_empty() {
+                            this.notice = Some(mcp.problems.join(" ").into());
+                        }
                         if !started {
                             if let Some(draft) = editable {
                                 this.recover_draft(&thread_id, draft, window, cx);
@@ -345,7 +364,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images): (Option<String>, Vec<(String, String)>, Vec<PromptBlock>),
+        (model, options, images, mcp): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -492,8 +511,7 @@ impl Workspace {
                 live.native = None;
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
-                live.connection
-                    .new_session_with_mcp(workdir, &self.engine.enabled_mcp_specs())
+                live.connection.new_session_with_mcp(workdir, &mcp)
             }
         };
         let started = sent.is_ok();

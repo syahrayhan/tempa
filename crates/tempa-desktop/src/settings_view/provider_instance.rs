@@ -31,11 +31,19 @@ pub(super) struct VarRows(Vec<VarRow>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RowSet {
     Provider,
+    McpEnv,
+    McpHeaders,
 }
 
 impl VarRow {
-    fn new(var: &EnvVar, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let saved = var.sensitive && var.value.is_empty() && !var.name.is_empty();
+    /// `stored`: an empty sensitive value already has a saved one.
+    fn new(
+        var: &EnvVar,
+        stored: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
+        let saved = stored && var.sensitive && var.value.is_empty();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let value = cx.new(|cx| {
             InputState::new(window, cx)
@@ -60,10 +68,15 @@ impl VarRow {
 impl VarRows {
     pub(super) fn new(
         vars: &[EnvVar],
+        stored: bool,
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) -> Self {
-        Self(vars.iter().map(|v| VarRow::new(v, window, cx)).collect())
+        Self(
+            vars.iter()
+                .map(|v| VarRow::new(v, stored, window, cx))
+                .collect(),
+        )
     }
 
     /// The rows as typed. Wholly blank rows are left out.
@@ -103,6 +116,8 @@ impl SettingsView {
     pub(super) fn var_rows(&mut self, set: RowSet) -> &mut VarRows {
         match set {
             RowSet::Provider => &mut self.instance.env,
+            RowSet::McpEnv => &mut self.mcp.env,
+            RowSet::McpHeaders => &mut self.mcp.headers,
         }
     }
 
@@ -194,7 +209,7 @@ impl SettingsView {
                                 value: String::new(),
                                 sensitive: true,
                             };
-                            let row = VarRow::new(&blank, window, cx);
+                            let row = VarRow::new(&blank, false, window, cx);
                             this.var_rows(set).0.push(row);
                             cx.notify();
                         })),
@@ -216,7 +231,7 @@ impl SettingsView {
             .get(provider)
             .cloned()
             .unwrap_or_default();
-        self.instance.env = VarRows::new(&vars, window, cx);
+        self.instance.env = VarRows::new(&vars, true, window, cx);
         self.instance.provider = Some(provider.to_owned());
         cx.notify();
     }
@@ -471,7 +486,7 @@ mod tests {
                     value: "sk-typed".into(),
                     sensitive: true,
                 };
-                this.instance.env = VarRows::new(&[typed], window, cx);
+                this.instance.env = VarRows::new(&[typed], false, window, cx);
                 this.save_instance_env(window, cx);
             });
         })

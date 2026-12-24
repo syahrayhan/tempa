@@ -124,6 +124,33 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// The value of `name` in the user's login shell: an `export` in a shell
+/// profile does not reach an app started from the Dock. Starts the shell, so
+/// call it off the UI thread. `name` must be a plain variable name.
+#[cfg(unix)]
+pub fn login_var(name: &str) -> Option<String> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
+    let mut command = Command::new(shell);
+    command
+        .args([
+            "-ilc",
+            &format!("printf \"{MARKER}%s{MARKER}\" \"${name}\""),
+        ])
+        .stdin(Stdio::null());
+    let output = run(&mut command, LOGIN_SHELL_TIMEOUT, true).ok()?;
+    parse_marked(&String::from_utf8_lossy(&output.stdout))
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(not(unix))]
+pub fn login_var(_name: &str) -> Option<String> {
+    None
+}
+
 /// Find `program`: itself when it contains a path separator and is an
 /// executable file, else the first match over [`login_path`].
 pub fn resolve_program(program: &str) -> Option<PathBuf> {

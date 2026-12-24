@@ -9,6 +9,7 @@
 
 mod diagnostics;
 mod keyboard;
+mod mcp;
 mod navigation;
 mod portable;
 mod provider_instance;
@@ -382,19 +383,6 @@ fn normalize_hex(input: &str) -> Option<String> {
     ))
 }
 
-/// `KEY=VALUE` pairs from comma- or whitespace-separated text. Tokens without
-/// `=` or with an empty key are dropped; only the first `=` splits, so values
-/// may contain `=`.
-fn parse_env_pairs(raw: &str) -> Vec<(String, String)> {
-    raw.split(|c: char| c == ',' || c.is_whitespace())
-        .filter_map(|token| {
-            let (key, value) = token.split_once('=')?;
-            let key = key.trim();
-            (!key.is_empty()).then(|| (key.to_owned(), value.trim().to_owned()))
-        })
-        .collect()
-}
-
 /// What the last status probe of a built-in provider found.
 struct AuthProbe {
     /// The vendor CLI, `None` when it is not installed.
@@ -482,10 +470,7 @@ pub struct SettingsView {
     title_instructions: Entity<InputState>,
     permission_rules: Entity<TextareaState>,
     // Integrations
-    mcp_name: Entity<InputState>,
-    mcp_command: Entity<InputState>,
-    mcp_args: Entity<InputState>,
-    new_mcp_env: Entity<InputState>,
+    mcp: mcp::McpPanel,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
     wf_schedule: Entity<InputState>,
@@ -639,10 +624,6 @@ impl SettingsView {
         let color_surface = new_input(window, cx, "#181B22", &colors.surface);
         let color_accent = new_input(window, cx, "#F0883E", &colors.accent);
         let color_text = new_input(window, cx, "#F3F5F8", &colors.foreground);
-        let mcp_name = new_input(window, cx, "Name", "");
-        let mcp_command = new_input(window, cx, "Command (e.g. npx)", "");
-        let mcp_args = new_input(window, cx, "Args", "");
-        let new_mcp_env = new_input(window, cx, "Env (optional, KEY=VALUE, ...)", "");
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -715,10 +696,7 @@ impl SettingsView {
             color_text,
             title_instructions,
             permission_rules,
-            mcp_name,
-            mcp_command,
-            mcp_args,
-            new_mcp_env,
+            mcp: mcp::McpPanel::new(window, cx),
             wf_name,
             wf_trigger,
             wf_schedule,
@@ -1349,22 +1327,5 @@ mod tests {
     fn slugify_collapses_symbols() {
         assert_eq!(slugify("My  Agent!"), "my-agent");
         assert_eq!(slugify("!!!"), "custom-acp");
-    }
-
-    #[test]
-    fn parse_env_pairs_handles_commas_and_spaces() {
-        assert_eq!(
-            parse_env_pairs("A=1, B=two  C=x=y,,"),
-            vec![
-                ("A".to_owned(), "1".to_owned()),
-                ("B".to_owned(), "two".to_owned()),
-                ("C".to_owned(), "x=y".to_owned()),
-            ]
-        );
-        assert_eq!(
-            parse_env_pairs("NOEQUALS =v EMPTY="),
-            vec![("EMPTY".to_owned(), String::new())]
-        );
-        assert!(parse_env_pairs("   ").is_empty());
     }
 }

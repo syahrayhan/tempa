@@ -450,6 +450,8 @@ struct AgentCapabilities {
     prompt_capabilities: PromptCapabilities,
     #[serde(default)]
     session_capabilities: SessionCapabilities,
+    #[serde(default)]
+    mcp_capabilities: McpCapabilities,
     /// Auth capabilities such as `{"logout": {}}`; kept raw, not used yet.
     #[allow(dead_code)]
     #[serde(default)]
@@ -480,6 +482,15 @@ struct SessionCapabilities {
     resume: Option<Value>,
     #[serde(default)]
     list: Option<Value>,
+}
+
+/// Which remote MCP transports the agent can connect to.
+#[derive(Deserialize, Default)]
+struct McpCapabilities {
+    #[serde(default)]
+    http: bool,
+    #[serde(default)]
+    sse: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -513,6 +524,12 @@ impl InitializeResult {
     /// Whether the agent advertised `sessionCapabilities.list`.
     pub(crate) fn can_list_sessions(&self) -> bool {
         self.agent_capabilities.session_capabilities.list.is_some()
+    }
+
+    /// `(http, sse)` of `agentCapabilities.mcpCapabilities`.
+    pub(crate) fn mcp_transports(&self) -> (bool, bool) {
+        let mcp = &self.agent_capabilities.mcp_capabilities;
+        (mcp.http, mcp.sse)
     }
 
     pub(crate) fn supports_images(&self) -> bool {

@@ -204,18 +204,26 @@ settings_enum! {
     }
 }
 
-/// A user-configured MCP server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A user-configured MCP server: a command (`url` empty) or a remote one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub env: Vec<(String, String)>,
+    pub env: Vec<crate::EnvVar>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    /// The URL speaks the older SSE transport instead of streamable HTTP.
+    #[serde(default)]
+    pub sse: bool,
+    #[serde(default)]
+    pub headers: Vec<crate::EnvVar>,
 }
 
 /// A user-defined workflow: a named prompt fired by a trigger (for example a
@@ -746,30 +754,6 @@ impl Engine {
     /// Clears the onboarding flag so the wizard shows again.
     pub fn reset_onboarding(&self) -> Result<AppSettings> {
         self.update_settings(|s| s.onboarding_completed = false)
-    }
-
-    /// Enabled MCP servers from the settings, as ACP `session/new` specs.
-    /// Unreadable settings yield no servers.
-    pub fn enabled_mcp_specs(&self) -> Vec<tempa_acp::McpServerSpec> {
-        let Ok(settings) = self.settings() else {
-            return Vec::new();
-        };
-        settings
-            .mcp_servers
-            .into_iter()
-            .filter(|m| m.enabled)
-            .map(|m| tempa_acp::McpServerSpec {
-                name: m.name,
-                command: m.command,
-                args: m.args,
-                env: m.env.clone(),
-            })
-            .chain(
-                (settings.share_chats_with_agents || settings.agents_manage_chats)
-                    .then(|| self.builtin_mcp())
-                    .flatten(),
-            )
-            .collect()
     }
 
     fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
@@ -1390,8 +1374,13 @@ mod tests {
                 name: "Files".into(),
                 command: "mcp-fs".into(),
                 args: vec!["--ro".into()],
-                env: vec![("TOKEN_FILE".into(), "/run/tok".into())],
+                env: vec![crate::EnvVar {
+                    name: "TOKEN_FILE".into(),
+                    value: "/run/tok".into(),
+                    sensitive: false,
+                }],
                 enabled: true,
+                ..McpServerConfig::default()
             }],
             workflows: vec![WorkflowConfig {
                 id: "w".into(),
@@ -1416,6 +1405,13 @@ mod tests {
         let mcp: McpServerConfig =
             serde_json::from_str(r#"{"id":"a","name":"A","command":"c"}"#).unwrap();
         assert!(mcp.enabled && mcp.args.is_empty());
+        let old: McpServerConfig =
+            serde_json::from_str(r#"{"id":"a","name":"A","command":"c","env":[["K","v"]]}"#)
+                .unwrap();
+        assert_eq!(
+            (old.env[0].value.as_str(), old.env[0].sensitive),
+            ("v", false)
+        );
 
         // Workflows saved before schedules existed still load.
         let wf: WorkflowConfig =
@@ -1459,8 +1455,13 @@ mod tests {
             name: id.into(),
             command: format!("mcp-{id}"),
             args: vec!["--x".into()],
-            env: vec![("K".into(), format!("v-{id}"))],
+            env: vec![crate::EnvVar {
+                name: "K".into(),
+                value: format!("v-{id}"),
+                sensitive: false,
+            }],
             enabled,
+            ..McpServerConfig::default()
         };
         let mut s = engine.settings().unwrap();
         s.mcp_servers = vec![mcp("a", true), mcp("b", false)];
@@ -1478,6 +1479,7 @@ mod tests {
             command: "/Applications/Tempa.app/Contents/MacOS/tempa".into(),
             args: vec!["mcp-server".into()],
             env: Vec::new(),
+            ..Default::default()
         }));
         // Off by default: an agent only gets it once the user opts in.
         assert_eq!(engine.enabled_mcp_specs().len(), 1);

@@ -193,6 +193,8 @@ struct Core {
     advertises_quota: AtomicBool,
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
+    mcp_http: AtomicBool,
+    mcp_sse: AtomicBool,
     closing: AtomicBool,
     exited: AtomicBool,
     child: Mutex<Child>,
@@ -284,6 +286,15 @@ impl Core {
             .map(|()| id)
     }
 
+    /// The `mcpServers` array of a session request.
+    fn mcp_json(&self, servers: &[McpServerSpec]) -> Vec<Value> {
+        mcp_servers_json(
+            servers,
+            self.mcp_http.load(Ordering::SeqCst),
+            self.mcp_sse.load(Ordering::SeqCst),
+        )
+    }
+
     /// Sends `session/resume` or `session/load` for `session_id`. With `done`
     /// the outcome goes there instead of becoming an [`AgentEvent::Error`].
     fn send_restore(
@@ -297,7 +308,7 @@ impl Core {
         let params = json!({
             "sessionId": session_id,
             "cwd": cwd,
-            "mcpServers": mcp_servers_json(mcp_servers),
+            "mcpServers": self.mcp_json(mcp_servers),
         });
         {
             let mut state = lock(&self.state);
@@ -846,6 +857,9 @@ impl Core {
             .store(init.can_list_sessions(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
+        let (http, sse) = init.mcp_transports();
+        self.mcp_http.store(http, Ordering::SeqCst);
+        self.mcp_sse.store(sse, Ordering::SeqCst);
         lock(&self.state).auth_methods = init.auth_methods();
         let (agent_name, agent_version) = init.agent(&self.launch_name);
         self.emit(AgentEvent::Initialized {
@@ -1024,6 +1038,8 @@ impl AgentConnection {
             advertises_quota: AtomicBool::new(false),
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
+            mcp_http: AtomicBool::new(false),
+            mcp_sse: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             child: Mutex::new(child),
@@ -1204,7 +1220,7 @@ impl AgentConnection {
         let cwd = cwd
             .canonicalize()
             .map_err(|source| AcpError::InvalidCwd { path: cwd, source })?;
-        let params = json!({"cwd": cwd, "mcpServers": mcp_servers_json(mcp_servers)});
+        let params = json!({"cwd": cwd, "mcpServers": self.core.mcp_json(mcp_servers)});
         self.core
             .send_request("session/new", params, Pending::NewSession { cwd })
     }
@@ -1589,16 +1605,34 @@ fn canonical(cwd: PathBuf) -> Result<PathBuf> {
         .map_err(|source| AcpError::InvalidCwd { path: cwd, source })
 }
 
-fn mcp_servers_json(servers: &[McpServerSpec]) -> Vec<Value> {
+/// Remote servers are left out unless the agent said it speaks their
+/// transport (`http`, `sse`); every ACP agent takes stdio ones.
+fn mcp_servers_json(servers: &[McpServerSpec], http: bool, sse: bool) -> Vec<Value> {
+    let pairs = |pairs: &[(String, String)]| -> Vec<Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect()
+    };
     servers
         .iter()
-        .map(|s| {
-            let env: Vec<Value> = s
-                .env
-                .iter()
-                .map(|(k, v)| json!({"name": k, "value": v}))
-                .collect();
-            json!({"name": s.name, "command": s.command, "args": s.args, "env": env})
+        .filter_map(|s| {
+            if s.url.is_empty() {
+                return Some(json!({
+                    "name": s.name, "command": s.command, "args": s.args, "env": pairs(&s.env),
+                }));
+            }
+            let (kind, supported) = if s.sse { ("sse", sse) } else { ("http", http) };
+            if !supported {
+                log::warn!(
+                    "MCP server {} not passed on: the agent takes no {kind} servers",
+                    s.name
+                );
+                return None;
+            }
+            Some(json!({
+                "type": kind, "name": s.name, "url": s.url, "headers": pairs(&s.headers),
+            }))
         })
         .collect()
 }
@@ -1614,6 +1648,28 @@ mod tests {
         assert_eq!(read_rpc_line(&mut data, 7), Some(String::new()));
         assert_eq!(read_rpc_line(&mut data, 7).as_deref(), Some("next"));
         assert_eq!(read_rpc_line(&mut data, 7), None);
+    }
+
+    #[test]
+    fn remote_mcp_servers_go_only_to_agents_that_take_their_transport() {
+        let remote = |name: &str, sse| McpServerSpec {
+            name: name.into(),
+            url: "https://example.test/mcp".into(),
+            sse,
+            headers: vec![("Authorization".into(), "Bearer x".into())],
+            ..McpServerSpec::default()
+        };
+        let servers = [remote("web", false), remote("old", true)];
+        assert!(mcp_servers_json(&servers, false, false).is_empty());
+        let http = mcp_servers_json(&servers, true, false);
+        assert_eq!(
+            http,
+            [json!({
+                "type": "http", "name": "web", "url": "https://example.test/mcp",
+                "headers": [{"name": "Authorization", "value": "Bearer x"}],
+            })]
+        );
+        assert_eq!(mcp_servers_json(&servers, true, true)[1]["type"], "sse");
     }
 
     #[test]

@@ -108,6 +108,7 @@ fn mcp_server() -> McpServerSpec {
         command: "/usr/bin/true".to_owned(),
         args: Vec::new(),
         env: Vec::new(),
+        ..McpServerSpec::default()
     }
 }
 
@@ -748,6 +749,7 @@ fn new_session_with_mcp_env_succeeds() {
         command: "demo-mcp".to_owned(),
         args: vec!["--stdio".to_owned()],
         env: vec![("API_KEY".to_owned(), "placeholder".to_owned())],
+        ..McpServerSpec::default()
     };
     h.conn
         .new_session_with_mcp(h.cwd.clone(), &[server])
