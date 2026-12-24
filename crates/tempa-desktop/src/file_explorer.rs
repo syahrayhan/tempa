@@ -1553,6 +1553,9 @@ mod tests {
         step!(w, app, {
             assert!(w.try_find("file-edit").is_some());
         });
+        step!(w, app, {
+            assert!(w.try_find("file-edit").is_some(), "one click leaves the editor");
+        });
         let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
         assert!(saved.contains('?'), "{saved}");
     }

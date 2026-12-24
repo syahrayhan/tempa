@@ -56,7 +56,9 @@ pub fn branch_commits(worktree: &Path) -> Result<(Vec<CommitInfo>, bool)> {
     let text = out.raw_text();
     let fields: Vec<&str> = text.split('\0').collect();
     let mut commits: Vec<CommitInfo> = fields
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|field| CommitInfo {
             id: field[0].to_string(),
             committed_at_ms: field[1].parse::<u64>().unwrap_or(0).saturating_mul(1000),
