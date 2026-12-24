@@ -103,6 +103,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_file_link(url, window, cx) {
+            return;
+        }
         // The embedded browser exists on macOS only, and belongs to a thread.
         if cfg!(target_os = "macos")
             && self.open.is_some()

@@ -43,6 +43,7 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod file_link;
 pub mod file_log;
 mod fork;
 mod import;
@@ -125,6 +126,7 @@ pub use compare::{
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
+pub use file_link::{FileLink, parse_file_link};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};

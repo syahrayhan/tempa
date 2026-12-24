@@ -507,6 +507,7 @@ pub struct Workspace {
     /// A chat is being created.
     creating: bool,
     notice: Option<SharedString>,
+    link_menu: Option<file_links::LinkMenu>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -629,6 +630,7 @@ mod cross_review;
 mod discover;
 mod drafts;
 mod drag;
+mod file_links;
 mod file_tabs;
 mod focus;
 mod git;
@@ -1033,6 +1035,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            link_menu: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),

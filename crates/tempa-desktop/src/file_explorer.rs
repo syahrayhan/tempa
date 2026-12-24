@@ -33,7 +33,7 @@ mod comments;
 mod surface;
 mod tree;
 
-pub(crate) use tree::file_icon;
+pub(crate) use tree::{REVEAL_LABEL, file_icon};
 
 use tree::{Listings, SEARCH_CAP, join_rel, search};
 /// The preview stops at this many bytes...
@@ -371,6 +371,13 @@ impl FileExplorerView {
         cx.notify();
     }
 
+    /// The line the cursor is on in the editor of `rel`, from 0.
+    #[cfg(test)]
+    pub(crate) fn cursor_line(&self, rel: &str, cx: &App) -> Option<u32> {
+        let (editor, _) = self.editors.get(&self.key(rel))?;
+        Some(editor.read(cx).input.read(cx).cursor_position().line)
+    }
+
     /// Whether the text typed into `rel` is not on disk yet.
     pub(crate) fn is_unsaved(&self, rel: &str, cx: &App) -> bool {
         self.unwritten_editor(&self.key(rel), cx).is_some()
@@ -444,12 +451,19 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_working_copy(
-            self.key(&problem.path),
-            Some((problem.line, problem.column)),
-            window,
-            cx,
-        );
+        self.open_at(&problem.path, problem.line, problem.column, window, cx);
+    }
+
+    /// The editor of `rel` at a line and column, both counted from 1.
+    pub(crate) fn open_at(
+        &mut self,
+        rel: &str,
+        line: u32,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_working_copy(self.key(rel), Some((line, column)), window, cx);
     }
 
     fn activate_problem(
@@ -691,6 +705,19 @@ impl FileExplorerView {
             if let Err(error) = copied {
                 let _ = this.update(cx, |this, cx| {
                     this.new_file_error = Some(format!("Can't save the file: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn copy_file(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let copied = crate::file_clipboard::copy_file(self.root.join(rel), cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = copied.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.new_file_error = Some(format!("Can't copy the file: {error}"));
                     cx.notify();
                 });
             }

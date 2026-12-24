@@ -385,7 +385,7 @@ impl Workspace {
                 open.transcript.note_markdown(row, &state, cx);
                 this.child(
                     inline_media::assistant_markdown(&state, cx)
-                        .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
+                        .on_link_click(Workspace::link_click(cx)),
                 )
             })
             .when(!streaming && !text.is_empty(), |this| {

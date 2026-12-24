@@ -22,7 +22,7 @@ const WALK_CAP: usize = 100_000;
 /// Most matches a search shows.
 pub(super) const SEARCH_CAP: usize = 200;
 
-pub(super) const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+pub(crate) const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
     "Reveal in Finder"
 } else if cfg!(windows) {
     "Reveal in Explorer"
@@ -580,6 +580,9 @@ impl FileExplorerView {
                     this.pick_file(rel, true, window, cx)
                 }));
                 menu.item(item("Download", |this, rel, _, cx| this.save_copy(rel, cx)))
+                    .item(item("Copy file", |this, rel, _, cx| {
+                        this.copy_file(rel, cx)
+                    }))
             };
             let mut menu = menu
                 .item(item(REVEAL_LABEL, |this, rel, _, cx| {

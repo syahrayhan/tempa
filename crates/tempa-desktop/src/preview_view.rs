@@ -33,6 +33,7 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     text::TextView,
     v_flex,
 };
@@ -922,6 +923,21 @@ impl PreviewView {
     }
 }
 
+impl PreviewView {
+    fn copy_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let copied = crate::file_clipboard::copy_file(path, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = copied.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = Some(format!("Can't copy the file: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
 impl Render for PreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if matches!(self.content, Content::Locked { .. }) && self.password.is_none() {
@@ -941,19 +957,38 @@ impl Render for PreviewView {
         let palette = theme::palette(cx);
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
+        let preview = div()
+            .id("preview-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .child(body);
+        // A picture, a sound, a video or a PDF can be copied as the file it is.
+        let media = matches!(
+            self.content,
+            Content::Image { .. } | Content::Media { .. } | Content::Pdf { .. }
+        );
+        let preview = match self.path.clone().filter(|_| media && !self.attachment) {
+            Some(path) => {
+                let owner = cx.weak_entity();
+                preview
+                    .context_menu(move |menu, _, _| {
+                        let (owner, path) = (owner.clone(), path.clone());
+                        menu.item(PopupMenuItem::new("Copy file").on_click(move |_, _, cx| {
+                            let path = path.clone();
+                            let _ = owner.update(cx, |this, cx| this.copy_file(path, cx));
+                        }))
+                    })
+                    .into_any_element()
+            }
+            None => preview.into_any_element(),
+        };
         v_flex()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
             .children(toolbar)
-            .child(
-                div()
-                    .id("preview-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .child(body),
-            )
+            .child(preview)
     }
 }
 

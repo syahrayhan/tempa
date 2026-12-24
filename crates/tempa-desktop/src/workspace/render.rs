@@ -1655,6 +1655,7 @@ impl Render for Workspace {
                     .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
                     .children(self.render_clone_jobs(cx))
+                    .children(self.render_link_menu())
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
