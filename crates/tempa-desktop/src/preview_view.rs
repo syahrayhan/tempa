@@ -2,6 +2,7 @@
 //! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
+mod font;
 mod offline_html;
 mod rich_data;
 mod static_svg;
@@ -28,13 +29,18 @@ use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
-    h_flex, text::TextView, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    text::TextView,
+    v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Image, ImageFormat, InteractiveElement as _,
+    AnyElement, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 
 use crate::theme::{self, Palette};
@@ -62,6 +68,7 @@ pub enum PreviewKind {
     Notebook,
     Svg,
     Archive,
+    Font,
     Code,
 }
 
@@ -83,6 +90,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
         "zip" => PreviewKind::Archive,
+        "ttf" | "otf" | "ttc" => PreviewKind::Font,
         _ => PreviewKind::Code,
     }
 }
@@ -112,6 +120,13 @@ enum Content {
         image: Arc<Image>,
         index: usize,
         count: usize,
+        password: native::Password,
+    },
+    /// A PDF that needs its password; `wrong` after one that did not open it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Locked {
+        bytes: Arc<Vec<u8>>,
+        wrong: bool,
     },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Media {
@@ -142,6 +157,7 @@ enum Content {
     Table(rich_data::Table),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
+    Font(font::Font),
     Code(TextBody),
 }
 
@@ -165,6 +181,10 @@ pub struct PreviewView {
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
     mermaid_source: bool,
+    /// The folder of an archive on show, ending in `/`; empty at the top.
+    zip_folder: String,
+    /// Where a locked PDF's password is typed.
+    password: Option<(Entity<InputState>, Subscription)>,
     /// Image zoom factor; `None` fits the image to the panel.
     zoom: Option<f32>,
     /// Result of the last open-in-browser or open-externally action.
@@ -196,6 +216,8 @@ impl PreviewView {
             modified: None,
             markdown_source: false,
             mermaid_source: false,
+            zip_folder: String::new(),
+            password: None,
             zoom: None,
             status: None,
             revision: 0,
@@ -224,6 +246,8 @@ impl PreviewView {
             modified: None,
             markdown_source: true,
             mermaid_source: false,
+            zip_folder: String::new(),
+            password: None,
             zoom: None,
             status: None,
             revision: 0,
@@ -310,18 +334,23 @@ impl PreviewView {
         self.file_size = None;
         self.zoom = None;
         self.mermaid_source = false;
+        self.zip_folder.clear();
+        self.password = None;
         self.status = None;
         self.pdf_loading = false;
         self.revision += 1;
         let revision = self.revision;
         self._load_task = cx.spawn(async move |this, cx| {
-            let (modified, (size, content)) = cx
+            let (modified, (size, mut content)) = cx
                 .background_spawn(async move { (modified(&path), load(&path, kind)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
                     this.modified = modified;
                     this.file_size = Some(size);
+                    if let Content::Font(font) = &mut content {
+                        font::register(font, cx);
+                    }
                     this.content = content;
                     cx.notify();
                 }
@@ -615,7 +644,9 @@ impl PreviewView {
             | Content::Table(_)
             | Content::Notebook(_)
             | Content::Archive(_)
+            | Content::Font(_)
             | Content::Code(_)
+            | Content::Locked { .. }
             | Content::Loading
             | Content::Failed(_) => {}
         }
@@ -684,8 +715,12 @@ impl PreviewView {
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
-            Content::Html(_) | Content::Document { .. } | Content::Loading | Content::Failed(_) => {
-            }
+            Content::Html(_)
+            | Content::Document { .. }
+            | Content::Font(_)
+            | Content::Locked { .. }
+            | Content::Loading
+            | Content::Failed(_) => {}
         }
         if !matches!(self.content, Content::Loading | Content::Failed(_)) {
             parts.extend(self.file_size.map(human_size));
@@ -795,7 +830,11 @@ impl PreviewView {
             },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
-            Content::Archive(archive) => render_archive(archive, palette, mono, cx),
+            Content::Font(font) => font::render(font, palette),
+            Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
+            Content::Archive(archive) => {
+                render_archive(archive, &self.zip_folder, palette, mono, cx)
+            }
             Content::Document { body, meta, note } => v_flex()
                 .p_6()
                 .gap_3()
@@ -845,8 +884,60 @@ impl PreviewView {
     }
 }
 
+impl PreviewView {
+    fn render_locked(&self, wrong: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::base::TestSupportExt as _;
+        v_flex()
+            .id("preview-pdf-locked")
+            .test_support()
+            .items_center()
+            .p_6()
+            .gap_2()
+            .text_sm()
+            .child("This PDF needs a password.")
+            .when(wrong, |this| {
+                this.child(
+                    div()
+                        .text_color(palette.warning)
+                        .child("That password did not open it."),
+                )
+            })
+            .children(self.password.as_ref().map(|(input, _)| {
+                let typed = input.clone();
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(220.)).child(Input::new(input).small()))
+                    .child(
+                        Button::new("preview-pdf-unlock")
+                            .primary()
+                            .small()
+                            .label("Unlock")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let typed = typed.read(cx).value().to_string();
+                                this.unlock_pdf(&typed, cx)
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
 impl Render for PreviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.content, Content::Locked { .. }) && self.password.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Password")
+                    .masked(true)
+            });
+            let entered = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().to_string();
+                    this.unlock_pdf(&typed, cx)
+                }
+            });
+            self.password = Some((input, entered));
+        }
         let palette = theme::palette(cx);
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
@@ -866,91 +957,143 @@ impl Render for PreviewView {
     }
 }
 
+/// One folder of an archive at a time, from its names alone.
 fn render_archive(
     archive: &zip_directory::Archive,
+    folder: &str,
     palette: Palette,
     mono: SharedString,
-    cx: &App,
+    cx: &mut Context<PreviewView>,
 ) -> AnyElement {
     use gpui_kit::base::TestSupportExt as _;
     let border = cx.theme().border;
-    let size_cell = |text: String| {
+    let (folders, files) = zip_directory::children(&archive.entries, folder);
+    // Rows are a folder's name, or a file's place in the archive's list.
+    let rows: Vec<Result<usize, String>> = folders
+        .into_iter()
+        .map(|name| Err(name.to_string()))
+        .chain(files.into_iter().filter_map(|file| {
+            let at = archive
+                .entries
+                .iter()
+                .position(|entry| std::ptr::eq(entry, file))?;
+            Some(Ok(at))
+        }))
+        .collect();
+    let size_cell = move |text: String| {
         div()
-            .w(px(96.))
+            .w(px(80.))
             .flex_none()
             .text_right()
             .text_color(palette.text_secondary)
             .child(text)
     };
+    let parent = folder
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .map_or(String::new(), |(parent, _)| format!("{parent}/"));
+    let inside = folder.to_string();
+    let count = rows.len();
+    let list = uniform_list(
+        "preview-archive-rows",
+        count,
+        cx.processor(
+            move |this: &mut PreviewView, range: std::ops::Range<usize>, _, cx| {
+                let Content::Archive(archive) = &this.content else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|ix| Some((ix, rows.get(ix)?)))
+                    .map(|(ix, row)| {
+                        let base = h_flex()
+                            .id(("preview-archive-row", ix))
+                            .w_full()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(border);
+                        let name = |name: String| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .child(name)
+                        };
+                        match row {
+                            Err(folder) => {
+                                let target = format!("{inside}{folder}/");
+                                base.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.zip_folder = target.clone();
+                                        cx.notify();
+                                    }))
+                                    .child(name(format!("{folder}/")))
+                            }
+                            Ok(at) => {
+                                let entry = &archive.entries[*at];
+                                let shown = entry.name.strip_prefix(&inside).unwrap_or(&entry.name);
+                                base.child(name(shown.to_string()))
+                                    .when(entry.encrypted, |row| {
+                                        row.child(
+                                            div().text_color(palette.warning).child("Encrypted"),
+                                        )
+                                    })
+                                    .child(size_cell(human_size(u64::from(entry.packed))))
+                                    .child(size_cell(human_size(u64::from(entry.unpacked))))
+                            }
+                        }
+                    })
+                    .collect()
+            },
+        ),
+    )
+    .flex_1()
+    .min_h_0();
     v_flex()
         .id("preview-archive-list")
         .test_support()
-        .p_4()
-        .gap_2()
+        .size_full()
         .text_xs()
         .child(
             div()
+                .flex_none()
+                .px_3()
+                .py_1()
                 .text_color(palette.text_secondary)
                 .child("ZIP directory · contents aren’t opened or extracted"),
         )
         .when(archive.entries.is_empty(), |this| {
-            this.child(div().child("This archive is empty."))
+            this.child(div().px_3().child("This archive is empty."))
         })
         .when(archive.total > archive.entries.len(), |this| {
-            this.child(div().text_color(palette.warning).child(format!(
+            this.child(div().px_3().text_color(palette.warning).child(format!(
                 "Showing the first {} of {} entries.",
                 archive.entries.len(),
                 archive.total
             )))
         })
-        .when(!archive.entries.is_empty(), |this| {
+        .when(!folder.is_empty(), |this| {
             this.child(
-                v_flex()
-                    .min_w(px(420.))
-                    .border_1()
-                    .border_color(border)
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px_3()
                     .child(
-                        h_flex()
-                            .p_2()
-                            .gap_2()
-                            .bg(palette.surface)
-                            .child(div().flex_1().min_w_0().child("Entry"))
-                            .child(size_cell("Packed".into()))
-                            .child(size_cell("Unpacked".into())),
+                        Button::new("preview-archive-up")
+                            .ghost()
+                            .xsmall()
+                            .label("Up")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.zip_folder = parent.clone();
+                                cx.notify();
+                            })),
                     )
-                    .children(archive.entries.iter().map(|entry| {
-                        h_flex()
-                            .items_start()
-                            .border_t_1()
-                            .border_color(border)
-                            .p_2()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(mono.clone())
-                                    .whitespace_normal()
-                                    .child(entry.name.clone())
-                                    .when(entry.encrypted, |name| {
-                                        name.child(
-                                            div().text_color(palette.warning).child("Encrypted"),
-                                        )
-                                    }),
-                            )
-                            .child(size_cell(if entry.directory {
-                                "Folder".into()
-                            } else {
-                                human_size(u64::from(entry.packed))
-                            }))
-                            .child(size_cell(if entry.directory {
-                                "—".into()
-                            } else {
-                                human_size(u64::from(entry.unpacked))
-                            }))
-                    })),
+                    .child(div().truncate().child(folder.to_string())),
             )
         })
+        .child(list)
         .into_any_element()
 }
 
@@ -1065,9 +1208,11 @@ pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
     match detect_preview_kind(path) {
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
-        PreviewKind::Image | PreviewKind::Audio | PreviewKind::Video | PreviewKind::Document => {
-            None
-        }
+        PreviewKind::Image
+        | PreviewKind::Audio
+        | PreviewKind::Video
+        | PreviewKind::Document
+        | PreviewKind::Font => None,
         kind => Some(kind),
     }
 }
@@ -1125,6 +1270,7 @@ fn load_bound(
             dims: Some(dims),
         }),
         PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Font => font::load(file).map(Content::Font),
         PreviewKind::Code => {
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }

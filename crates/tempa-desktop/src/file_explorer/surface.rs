@@ -8,7 +8,9 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
 };
+use gpui_kit::uniform_list;
 use gpui_kit::{ScrollHandle, WeakEntity};
+use std::sync::Arc;
 use tree::Listing;
 
 /// The tree's narrowest and widest column, and the width the file keeps beside it.
@@ -16,6 +18,9 @@ const TREE_WIDTH: (f32, f32) = (160., 560.);
 const FILE_MIN_WIDTH: f32 = 256.;
 /// How long "Copied" stays on the copy button.
 const COPIED: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The largest text "Load anyway" reads.
+const WHOLE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// What the subheader holds besides the view's own fields.
 #[derive(Default)]
@@ -32,6 +37,8 @@ pub(super) struct Chrome {
     pub auto_edit: bool,
     /// The user asked for this file, so its editor takes the keyboard.
     pub want_focus: bool,
+    /// All the lines of a file too large for the editor, when the user asked for them.
+    pub whole: Option<(FileKey, Arc<Vec<SharedString>>)>,
 }
 
 /// How a file can be looked at.
@@ -138,6 +145,32 @@ impl FileExplorerView {
         } else if auto && !self.opening_editor && !self.editors.contains_key(&self.key(&rel)) {
             self.open_working_copy(self.key(&rel), None, window, cx);
         }
+    }
+
+    /// The loaded lines of `rel`.
+    pub(super) fn whole_lines(&self, rel: &str) -> Option<&Arc<Vec<SharedString>>> {
+        let (key, lines) = self.chrome.whole.as_ref()?;
+        (key.root == self.root && key.path == rel).then_some(lines)
+    }
+
+    /// Reads all of `rel`, up to [`WHOLE_BYTES`], off the UI thread.
+    pub(super) fn load_whole(&mut self, rel: String, cx: &mut Context<Self>) {
+        let key = self.key(&rel);
+        let path = self.root.join(&rel);
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_spawn(async move { read_whole(&path) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.root != key.root || this.selected.as_ref() != Some(&key.path) {
+                    return;
+                }
+                match read {
+                    Ok(lines) => this.chrome.whole = Some((key, Arc::new(lines))),
+                    Err(error) => this.edit_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn copy_contents(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -351,6 +384,7 @@ impl FileExplorerView {
         let path = rel.to_string();
         let lines = matches!(self.preview, Some(Preview::Text { .. }));
         let whole = editor.is_some()
+            || self.whole_lines(rel).is_some()
             || matches!(
                 self.preview,
                 Some(Preview::Text {
@@ -553,10 +587,45 @@ impl FileExplorerView {
                 .child(div().flex_1().min_h_0().child(view.clone()))
                 .into_any_element();
         }
+        if let Some(lines) = self.whole_lines(rel) {
+            return column
+                // shortcut: the list draws lines of one height, so comment boxes sit
+                // above it.
+                .children(self.comment_boxes(rel, None, cx))
+                .child(self.render_whole(rel, lines.len(), palette, cx))
+                .into_any_element();
+        }
+        let truncated = matches!(
+            self.preview,
+            Some(Preview::Text {
+                truncated: true,
+                ..
+            })
+        );
+        let column = column.when(truncated, |column| {
+            let target = rel.to_string();
+            column.child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(palette.text_faint)
+                    .child("Showing the first part of this file.")
+                    .child(
+                        Button::new("file-load-anyway")
+                            .outline()
+                            .xsmall()
+                            .label("Load anyway")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_whole(target.clone(), cx)
+                            })),
+                    ),
+            )
+        });
         let body = match &self.preview {
-            Some(Preview::Text { lines, truncated }) => {
-                self.render_lines(rel, lines, *truncated, palette, cx)
-            }
+            Some(Preview::Text { lines, .. }) => self.render_lines(rel, lines, palette, cx),
             Some(Preview::Binary) => centered("Binary file", palette),
             Some(Preview::Failed(error)) => centered(&format!("Can't read file: {error}"), palette),
             _ => centered("Loading\u{2026}", palette),
@@ -582,7 +651,6 @@ impl FileExplorerView {
         &self,
         rel: &str,
         lines: &[String],
-        truncated: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -593,46 +661,102 @@ impl FileExplorerView {
             .text_xs()
             .font_family(cx.theme().mono_font_family.clone())
             .children(lines.iter().enumerate().map(|(i, line)| {
-                let number = i + 1;
-                let path = rel.to_string();
-                let selected = self.open_box(cx).is_some_and(|anchor| {
-                    anchor.path == rel && (anchor.start_index..=anchor.end_index).contains(&i)
-                });
-                let row = h_flex()
-                    .gap_3()
-                    .when(selected, |row| row.bg(cx.theme().muted))
-                    .child(
-                        div()
-                            .id(("file-line", i))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                this.click_line(&path, number, event.modifiers().shift, window, cx)
-                            }))
-                            .flex_none()
-                            .w(px(8. * width as f32))
-                            .text_right()
-                            .text_color(palette.text_faint)
-                            .child(format!("{number}")),
-                    )
-                    .child(
-                        div()
-                            .when(wrap, |d| d.flex_1().min_w_0())
-                            .child(SharedString::from(line.clone())),
-                    );
+                let text = SharedString::from(line.clone());
                 v_flex()
-                    .child(row)
-                    .children(self.comment_boxes(rel, Some(number), cx))
+                    .child(self.render_line(rel, i, width, text, wrap, palette, cx))
+                    .children(self.comment_boxes(rel, Some(i + 1), cx))
             }))
-            .when(truncated, |this| {
-                this.child(
-                    div()
-                        .py_2()
-                        .text_color(palette.text_faint)
-                        .child("Preview truncated"),
-                )
-            })
             .into_any_element()
     }
+
+    /// Every line of a file, drawing only the ones on screen.
+    fn render_whole(
+        &self,
+        rel: &str,
+        count: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rel = rel.to_string();
+        let width = count.to_string().len();
+        uniform_list(
+            "file-whole",
+            count,
+            cx.processor(
+                move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                    let Some(lines) = this.whole_lines(&rel).cloned() else {
+                        return Vec::new();
+                    };
+                    range
+                        .filter_map(|i| Some((i, lines.get(i)?.clone())))
+                        .map(|(i, line)| this.render_line(&rel, i, width, line, false, palette, cx))
+                        .collect()
+                },
+            ),
+        )
+        .flex_1()
+        .min_h_0()
+        .px_3()
+        .text_xs()
+        .font_family(cx.theme().mono_font_family.clone())
+        .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_line(
+        &self,
+        rel: &str,
+        index: usize,
+        width: usize,
+        line: SharedString,
+        wrap: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let number = index + 1;
+        let path = rel.to_string();
+        let selected = self.open_box(cx).is_some_and(|anchor| {
+            anchor.path == rel && (anchor.start_index..=anchor.end_index).contains(&index)
+        });
+        h_flex()
+            .gap_3()
+            .when(selected, |row| row.bg(cx.theme().muted))
+            .child(
+                div()
+                    .id(("file-line", index))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.click_line(&path, number, event.modifiers().shift, window, cx)
+                    }))
+                    .flex_none()
+                    .w(px(8. * width as f32))
+                    .text_right()
+                    .text_color(palette.text_faint)
+                    .child(format!("{number}")),
+            )
+            .child(div().when(wrap, |d| d.flex_1().min_w_0()).child(line))
+    }
+}
+
+fn read_whole(path: &Path) -> Result<Vec<SharedString>, String> {
+    let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            use std::io::Read as _;
+            file.take(WHOLE_BYTES + 1).read_to_end(&mut bytes)
+        })
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > WHOLE_BYTES {
+        return Err("This file is over the 32 MiB limit.".into());
+    }
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(|line| SharedString::from(line.to_string()))
+        .collect())
 }
 
 /// Lists a folder a breadcrumb menu was opened on before it was read.

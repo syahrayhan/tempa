@@ -8,6 +8,22 @@ use gpui_kit::{Context, Window};
 use std::sync::Arc;
 use std::{fs::File, path::Path};
 
+/// A typed PDF password: held in memory only, and never written by `Debug`.
+#[derive(Clone, Default)]
+pub(super) struct Password(Option<std::sync::Arc<std::ffi::CString>>);
+
+impl Password {
+    pub(super) fn new(typed: &str) -> Self {
+        Self(std::ffi::CString::new(typed).ok().map(std::sync::Arc::new))
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password")
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
@@ -22,6 +38,7 @@ mod mac {
             bytes: *const u8,
             len: usize,
             page: usize,
+            password: *const c_char,
             count: *mut usize,
             out: *mut *mut c_void,
             out_len: *mut usize,
@@ -91,10 +108,14 @@ mod mac {
         if bytes.len() as u64 > CAP {
             return Err("PDF exceeds the 64 MiB in-app preview limit".into());
         }
-        page(Arc::new(bytes), 1)
+        page(Arc::new(bytes), 1, &Password::default())
     }
 
-    pub(super) fn page(bytes: Arc<Vec<u8>>, index: usize) -> Result<Content, String> {
+    pub(super) fn page(
+        bytes: Arc<Vec<u8>>,
+        index: usize,
+        password: &Password,
+    ) -> Result<Content, String> {
         let (mut count, mut output, mut length) = (0usize, std::ptr::null_mut(), 0usize);
         // SAFETY: input is valid for the synchronous call. The bridge either
         // returns an owned malloc buffer on success or no buffer on failure.
@@ -103,13 +124,20 @@ mod mac {
                 bytes.as_ptr(),
                 bytes.len(),
                 index,
+                password
+                    .0
+                    .as_ref()
+                    .map_or(std::ptr::null(), |typed| typed.as_ptr()),
                 &mut count,
                 &mut output,
                 &mut length,
             )
         };
         if rc == 2 {
-            return Err("Password-protected PDF: open externally to unlock it".into());
+            return Ok(Content::Locked {
+                bytes,
+                wrong: password.0.is_some(),
+            });
         }
         if rc != 0 || output.is_null() {
             return Err("Could not render this PDF page".into());
@@ -120,6 +148,7 @@ mod mac {
             bytes,
             index,
             count,
+            password: password.clone(),
             image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
         })
     }
@@ -190,6 +219,33 @@ pub(super) fn pdf_from(file: File) -> Result<Content, String> {
 }
 
 impl super::PreviewView {
+    /// Tries the typed password on the locked PDF on show.
+    pub(super) fn unlock_pdf(&mut self, typed: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let Content::Locked { bytes, .. } = &self.content else {
+                return;
+            };
+            let (bytes, password) = (bytes.clone(), Password::new(typed));
+            let revision = self.revision;
+            self._load_task = cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move { mac::page(bytes, 1, &password) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.revision == revision {
+                        this.content = result.unwrap_or_else(Content::Failed);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (typed, cx);
+        }
+    }
+
     pub(super) fn pdf_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
@@ -197,6 +253,7 @@ impl super::PreviewView {
                 bytes,
                 index,
                 count,
+                password,
                 ..
             } = &self.content
             else {
@@ -210,12 +267,12 @@ impl super::PreviewView {
             if !(1..=*count).contains(&next) || self.pdf_loading {
                 return;
             }
-            let bytes = bytes.clone();
+            let (bytes, password) = (bytes.clone(), password.clone());
             let revision = self.revision;
             self.pdf_loading = true;
             self._load_task = cx.spawn(async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { mac::page(bytes, next) })
+                    .background_spawn(async move { mac::page(bytes, next, &password) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.revision == revision {

@@ -26,6 +26,10 @@ impl FileExplorerView {
         if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
             return Some(editor.read(cx).input.read(cx).text().to_string());
         }
+        if let Some(lines) = self.whole_lines(rel) {
+            let lines: Vec<&str> = lines.iter().map(SharedString::as_ref).collect();
+            return Some(lines.join("\n"));
+        }
         match &self.preview {
             Some(Preview::Text { lines, .. }) if self.selected.as_deref() == Some(rel) => {
                 Some(lines.join("\n"))

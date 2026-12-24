@@ -253,6 +253,9 @@ impl FileExplorerView {
         }
         // Keep the current preview on screen while the file is read again.
         if let Some(rel) = self.selected.clone() {
+            if self.whole_lines(&rel).is_some() {
+                self.load_whole(rel.clone(), cx);
+            }
             self.close_stale_editor(self.key(&rel), cx);
             self.load_preview(rel, cx);
         }
@@ -378,6 +381,7 @@ impl FileExplorerView {
             return;
         }
         self.leave_editor(cx);
+        self.chrome.whole = None;
         self.selected = Some(rel.to_string());
         self.chrome.want_focus = true;
         // The file's own crumb, after the root's.
@@ -1712,5 +1716,47 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
             "theirs"
         );
+    }
+
+    #[gpui_kit::test]
+    fn load_anyway_reads_a_file_the_editor_refuses(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        // Over the editor's 2 MiB, so only the first part shows.
+        std::fs::write(dir.path().join("big.log"), "line\n".repeat(500_000)).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        macro_rules! step {
+            ($w:ident, $app:ident, $code:block) => {{
+                cx.update_window(handle.into(), |_, $w, $app| {
+                    $w.render_frame($app);
+                    $code
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }};
+        }
+        step!(w, app, {
+            view.update(app, |files, cx| files.select_file("big.log", w, cx));
+        });
+        step!(w, app, {});
+        step!(w, app, {
+            w.click("file-load-anyway", app);
+        });
+        step!(w, app, {
+            assert!(w.try_find("file-load-anyway").is_none());
+        });
+        view.read_with(cx, |files, _| {
+            assert_eq!(files.whole_lines("big.log").unwrap().len(), 500_000);
+            assert!(files.whole_lines("other.log").is_none());
+        });
     }
 }
