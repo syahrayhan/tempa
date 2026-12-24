@@ -1,0 +1,248 @@
+//! The panel's file tabs: one click shows a file in the one preview tab, which the next
+//! click reuses; a second click or an edit keeps it.
+
+use super::right_panel::{Surface, Tabs};
+use super::*;
+
+/// The file of one tab, relative to the chat's folder, or absolute outside it.
+pub(super) struct FileTab {
+    pub path: PathBuf,
+    /// The tab the next file opened replaces.
+    pub preview: bool,
+}
+
+impl FileTab {
+    /// The path as the file surface takes it.
+    fn rel(&self) -> String {
+        let path = self.path.to_string_lossy().into_owned();
+        if cfg!(windows) && self.path.is_relative() {
+            path.replace('\\', "/")
+        } else {
+            path
+        }
+    }
+}
+
+impl Tabs {
+    /// The tab that shows `path` from now on: its own, the preview tab, or a new one.
+    /// `unsaved` says a file has text that is not on disk; its tab is never replaced.
+    fn file_tab(&mut self, path: PathBuf, kept: bool, unsaved: impl Fn(&FileTab) -> bool) -> u32 {
+        let id = self.file_tab_of(path, kept, unsaved);
+        // The list of files gives up its place to the file opened from it.
+        let tab = Surface::File(id);
+        if self.active == Some(Surface::Files)
+            && let Some(files) = self.all.iter().position(|tab| *tab == Surface::Files)
+        {
+            if self.all.contains(&tab) {
+                self.all.remove(files);
+            } else {
+                self.all[files] = tab;
+            }
+            self.active = Some(tab);
+        }
+        id
+    }
+
+    fn file_tab_of(
+        &mut self,
+        path: PathBuf,
+        kept: bool,
+        unsaved: impl Fn(&FileTab) -> bool,
+    ) -> u32 {
+        if let Some((&id, tab)) = self.files.iter_mut().find(|(_, tab)| tab.path == path) {
+            tab.preview &= !kept;
+            return id;
+        }
+        for tab in self.files.values_mut() {
+            if tab.preview && unsaved(tab) {
+                tab.preview = false;
+            }
+        }
+        let preview = !kept;
+        if let Some((&id, tab)) = self.files.iter_mut().find(|(_, tab)| tab.preview) {
+            *tab = FileTab { path, preview };
+            return id;
+        }
+        let id = self.next_file;
+        self.next_file += 1;
+        self.files.insert(id, FileTab { path, preview });
+        id
+    }
+
+    pub(super) fn keep(&mut self, id: u32) {
+        if let Some(tab) = self.files.get_mut(&id) {
+            tab.preview = false;
+        }
+    }
+}
+
+impl Workspace {
+    /// Shows `path` in a tab. `kept` gives it a tab the next file does not take.
+    pub(super) fn open_file_tab(
+        &mut self,
+        path: &std::path::Path,
+        kept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let path = path
+            .strip_prefix(&open.workdir)
+            .unwrap_or(path)
+            .to_path_buf();
+        let explorer = self.file_explorer.as_ref().map(|(view, _)| view.clone());
+        let Some(tabs) = self.tabs_mut() else { return };
+        let id = tabs.file_tab(path, kept, |tab| {
+            explorer
+                .as_ref()
+                .is_some_and(|view| view.read(cx).is_unsaved(&tab.rel(), cx))
+        });
+        self.open_surface(Surface::File(id), window, cx);
+    }
+
+    /// Puts the file of tab `id` on the file surface.
+    pub(super) fn ensure_file_tab(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_explorer(window, cx);
+        let Some(rel) = self.file_tab(id).map(FileTab::rel) else {
+            return;
+        };
+        if let Some((explorer, _)) = &self.file_explorer {
+            explorer.update(cx, |view, cx| view.show(&rel, window, cx));
+        }
+    }
+
+    pub(super) fn file_tab(&self, id: u32) -> Option<&FileTab> {
+        self.shown_tabs()?.files.get(&id)
+    }
+
+    /// Whether the tab's file has text that is not on disk yet.
+    pub(super) fn file_tab_unsaved(&self, id: u32, cx: &App) -> bool {
+        let (Some(tab), Some((explorer, _))) = (self.file_tab(id), &self.file_explorer) else {
+            return false;
+        };
+        explorer.read(cx).is_unsaved(&tab.rel(), cx)
+    }
+
+    /// Typing in a file keeps its tab.
+    pub(super) fn keep_edited_tab(&mut self, rel: &str) {
+        let Some(tabs) = self.tabs_mut() else { return };
+        for tab in tabs.files.values_mut() {
+            if tab.rel() == rel {
+                tab.preview = false;
+            }
+        }
+    }
+
+    /// The rich preview of `file`, or of a file the user picks.
+    pub(super) fn open_preview(
+        &mut self,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open.is_none() {
+            return;
+        }
+        if let Some(file) = file {
+            return self.open_file_tab(&file, false, window, cx);
+        }
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Preview".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_file_tab(&path, true, window, cx)
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_tab_is_reused_until_it_is_kept_or_has_unsaved_text() {
+        let mut tabs = Tabs::default();
+        tabs.all.push(Surface::Files);
+        tabs.active = Some(Surface::Files);
+        let clean = |_: &FileTab| false;
+        let first = tabs.file_tab("a".into(), false, clean);
+        assert_eq!(tabs.all, [Surface::File(first)], "Files gives up its place");
+        tabs.all.push(Surface::Diff);
+        assert_eq!(tabs.file_tab("b".into(), false, clean), first);
+        assert_eq!(tabs.files[&first].path, PathBuf::from("b"));
+        // A second click keeps the tab, so the next file gets its own.
+        assert_eq!(tabs.file_tab("b".into(), true, clean), first);
+        let second = tabs.file_tab("c".into(), false, clean);
+        assert_ne!(second, first);
+        // Unsaved text is never replaced.
+        let third = tabs.file_tab("d".into(), false, |tab| tab.path == *"c");
+        assert_ne!(third, second);
+        assert!(!tabs.files[&second].preview);
+        assert_eq!(tabs.files[&second].path, PathBuf::from("c"));
+    }
+
+    #[gpui_kit::test]
+    fn clicks_reuse_the_preview_tab_and_typing_keeps_it(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "old").unwrap();
+        }
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let tabs = |app: &App| {
+            let tabs = owner.read(app).shown_tabs().unwrap();
+            let mut files: Vec<_> = tabs
+                .files
+                .values()
+                .map(|tab| (tab.rel(), tab.preview))
+                .collect();
+            files.sort();
+            files
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+        });
+        step(&|window, app| window.click("file-row-a.txt", app));
+        step(&|window, app| {
+            assert_eq!(tabs(app), [("a.txt".into(), true)]);
+            window.click("file-row-b.txt", app);
+        });
+        // The editor opens on the frame after the file was read.
+        step(&|_, _| {});
+        step(&|window, app| {
+            assert_eq!(tabs(app), [("b.txt".into(), true)]);
+            window.input("typed ", app);
+        });
+        step(&|window, app| {
+            assert_eq!(tabs(app), [("b.txt".into(), false)]);
+            assert!(window.try_find("panel-tab-unsaved").is_some());
+            window.click("file-row-c.txt", app);
+        });
+        step(&|_, app| {
+            assert_eq!(tabs(app), [("b.txt".into(), false), ("c.txt".into(), true)]);
+        });
+    }
+}

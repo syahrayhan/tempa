@@ -401,6 +401,9 @@ impl FileExplorerView {
 
     /// Opens the folders above `rel`, so its row is on screen.
     pub(super) fn open_ancestors(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if Path::new(rel).is_absolute() {
+            return;
+        }
         let missing: Vec<String> = rel
             .match_indices('/')
             .map(|(end, _)| rel[..end].to_string())

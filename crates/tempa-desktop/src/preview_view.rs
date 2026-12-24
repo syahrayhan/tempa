@@ -28,14 +28,13 @@ use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, text::TextView, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
+    h_flex, text::TextView, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, img, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::{self, Palette};
@@ -48,16 +47,6 @@ const TEXT_BYTES: u64 = 128 * 1024;
 const TEXT_LINES: usize = 600;
 /// Zoom factors the image toolbar steps through (1.0 is actual size).
 const ZOOM_STEPS: [f32; 9] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
-/// Events a [`PreviewView`] emits for its owner.
-#[derive(Clone, Debug)]
-pub enum PreviewEvent {
-    Close,
-    /// Insert `@path` into the composer (relative to the root when inside it).
-    MentionFile(String),
-    /// Another file was picked in the view itself.
-    Picked(PathBuf),
-}
-
 /// How a file is previewed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -74,43 +63,6 @@ pub enum PreviewKind {
     Svg,
     Archive,
     Code,
-}
-
-impl PreviewKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Pdf => "PDF",
-            Self::Audio => "Audio",
-            Self::Video => "Video",
-            Self::Image => "Image",
-            Self::Markdown => "Markdown",
-            Self::Html => "HTML",
-            Self::Mermaid => "Mermaid",
-            Self::Document => "Document",
-            Self::Table => "Table",
-            Self::Notebook => "Notebook",
-            Self::Svg => "SVG",
-            Self::Archive => "ZIP",
-            Self::Code => "Code",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Pdf => IconName::FileText,
-            Self::Audio | Self::Video => IconName::Play,
-            Self::Image => IconName::Image,
-            Self::Markdown => IconName::BookOpen,
-            Self::Html => IconName::Globe,
-            Self::Mermaid => IconName::Network,
-            Self::Document => IconName::FileText,
-            Self::Table => IconName::Columns2,
-            Self::Notebook => IconName::BookOpen,
-            Self::Svg => IconName::Image,
-            Self::Archive => IconName::Archive,
-            Self::Code => IconName::Code,
-        }
-    }
 }
 
 /// Picks the preview for `path` from its extension (case-insensitive).
@@ -203,8 +155,6 @@ pub(crate) struct AttachmentContent {
 
 pub struct PreviewView {
     attachment: bool,
-    /// Inside the file surface, which has its own header and source toggle.
-    embedded: bool,
     root: PathBuf,
     path: Option<PathBuf>,
     kind: PreviewKind,
@@ -229,8 +179,6 @@ pub struct PreviewView {
     player_clock: Option<Task<()>>,
 }
 
-impl EventEmitter<PreviewEvent> for PreviewView {}
-
 impl PreviewView {
     pub fn new(
         root: PathBuf,
@@ -240,7 +188,6 @@ impl PreviewView {
     ) -> Self {
         let mut this = Self {
             attachment: false,
-            embedded: false,
             root,
             path: None,
             kind: PreviewKind::Code,
@@ -265,23 +212,10 @@ impl PreviewView {
         this
     }
 
-    /// The drawn view of `file`, under the file surface's header.
-    pub(crate) fn embedded(
-        root: PathBuf,
-        file: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut this = Self::new(root, Some(file), window, cx);
-        this.embedded = true;
-        this
-    }
-
     #[cfg(unix)]
     pub(crate) fn for_attachment(loaded: AttachmentContent) -> Self {
         Self {
             attachment: true,
-            embedded: false,
             root: PathBuf::new(),
             path: None,
             kind: loaded.kind,
@@ -361,13 +295,6 @@ impl PreviewView {
         }
     }
 
-    pub(crate) fn file_name(&self) -> Option<SharedString> {
-        let name = self.path.as_ref()?.file_name()?;
-        Some(name.to_string_lossy().into_owned().into())
-    }
-
-    /// Previews `path` (relative paths resolve against the root). The file is read on
-    /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         self.stop_attachment_audio(cx);
@@ -423,38 +350,6 @@ impl PreviewView {
         .detach();
     }
 
-    fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Preview".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.open_file(path.clone(), cx);
-                cx.emit(PreviewEvent::Picked(path));
-            });
-        })
-        .detach();
-    }
-
-    /// `path` relative to the root with `/` separators, or the full path outside it.
-    fn mention_path(&self) -> Option<String> {
-        if matches!(self.kind, PreviewKind::Html | PreviewKind::Mermaid) {
-            return None;
-        }
-        let path = self.path.as_ref()?;
-        let shown = path.strip_prefix(&self.root).unwrap_or(path);
-        Some(shown.to_string_lossy().replace('\\', "/"))
-    }
-
     /// Opens the file with the system handler and reports the outcome in the toolbar.
     fn open_system(&mut self, label: &'static str, cx: &mut Context<Self>) {
         // An old toolbar callback must not hand off a newly-opened HTML file.
@@ -496,105 +391,6 @@ impl PreviewView {
         cx.notify();
     }
 
-    fn render_header(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "No file open".to_string());
-        let has_file = self.path.is_some();
-        theme::layout::panel_header(cx)
-            .gap_2()
-            .child(
-                Button::new("preview-back")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("Back")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close))),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(self.kind.icon())
-                            .small()
-                            .flex_none()
-                            .text_color(palette.file),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_sm()
-                            .font_medium()
-                            .truncate()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_1p5()
-                            .rounded(cx.theme().radius)
-                            .bg(palette.accent_surface)
-                            .text_xs()
-                            .text_color(palette.accent)
-                            .child(self.kind.label()),
-                    ),
-            )
-            .child(
-                Button::new("preview-pick")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open file\u{2026}")
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
-            )
-            .when(self.kind != PreviewKind::Html, |header| {
-                header.child(
-                    Button::new("preview-mention")
-                        .ghost()
-                        .small()
-                        .icon(IconName::AtSign)
-                        .label("Mention @file")
-                        .disabled(!has_file)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.mention_path() {
-                                cx.emit(PreviewEvent::MentionFile(path));
-                            }
-                        })),
-                )
-            })
-            .when(
-                !matches!(
-                    self.kind,
-                    PreviewKind::Html
-                        | PreviewKind::Table
-                        | PreviewKind::Notebook
-                        | PreviewKind::Svg
-                        | PreviewKind::Archive
-                        | PreviewKind::Mermaid
-                ),
-                |header| {
-                    header.child(
-                        Button::new("preview-external")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .label("Open externally")
-                            .disabled(!has_file)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_system("Opened with the system viewer", cx)
-                            })),
-                    )
-                },
-            )
-            .into_any_element()
-    }
-
     /// The per-kind action row: zoom, Markdown mode, browser hand-offs and file facts.
     fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Only the controls of the content: the rest is in the file surface's header.
@@ -604,7 +400,7 @@ impl PreviewView {
             Content::Wav(_) => true,
             _ => false,
         };
-        if self.embedded && !controls {
+        if !self.attachment && !controls {
             return None;
         }
         let mut bar = h_flex()
@@ -1052,14 +848,12 @@ impl PreviewView {
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let header = (!self.attachment && !self.embedded).then(|| self.render_header(palette, cx));
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
         v_flex()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .children(header)
             .children(toolbar)
             .child(
                 div()

@@ -132,7 +132,7 @@ impl FileExplorerView {
                 .is_none_or(|(p, _)| *p != path)
             {
                 let (root, file) = (self.root.clone(), path.clone());
-                let view = cx.new(|cx| PreviewView::embedded(root, file, window, cx));
+                let view = cx.new(|cx| PreviewView::new(root, Some(file), window, cx));
                 self.chrome.rendered = Some((path, view));
             }
         } else if auto && !self.opening_editor && !self.editors.contains_key(&self.key(&rel)) {

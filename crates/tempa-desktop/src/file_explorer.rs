@@ -33,6 +33,8 @@ mod comments;
 mod surface;
 mod tree;
 
+pub(crate) use tree::file_icon;
+
 use tree::{Listings, SEARCH_CAP, join_rel, search};
 /// The preview stops at this many bytes...
 const PREVIEW_BYTES: u64 = 64 * 1024;
@@ -45,6 +47,10 @@ pub enum FileExplorerEvent {
     MentionFile(String),
     /// Put `@path` of this file on the clipboard.
     CopyMention(String),
+    /// The user picked this file; `kept` asks for a tab of its own.
+    Open { rel: String, kept: bool },
+    /// The text of this file was edited or saved.
+    Edited(String),
     /// Open this file in the preview browser.
     OpenInBrowser(PathBuf),
     /// The user changed how files are shown.
@@ -340,9 +346,31 @@ impl FileExplorerView {
     }
 
     /// A click on a file of the tree; `kept` asks for a tab of its own.
-    fn pick_file(&mut self, rel: &str, _kept: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_file(&mut self, rel: &str, kept: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.select_file(rel, window, cx);
+        cx.emit(FileExplorerEvent::Open {
+            rel: rel.to_string(),
+            kept,
+        });
         cx.notify();
+    }
+
+    /// Shows the tree alone.
+    pub(crate) fn close_file(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.leave_editor(cx);
+        self.selected = None;
+        self.preview = None;
+        self.preview_revision += 1;
+        self._preview_task = Task::ready(());
+        cx.notify();
+    }
+
+    /// Whether the text typed into `rel` is not on disk yet.
+    pub(crate) fn is_unsaved(&self, rel: &str, cx: &App) -> bool {
+        self.unwritten_editor(&self.key(rel), cx).is_some()
     }
 
     fn select_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,6 +460,10 @@ impl FileExplorerView {
         self.preview_revision += 1;
         self.preview_over_edits = false;
         self.selected = Some(key.path.clone());
+        cx.emit(FileExplorerEvent::Open {
+            rel: key.path.clone(),
+            kept: false,
+        });
         // Only the editor is rendered until the user explicitly returns to preview.
         self.preview = Some(Preview::Loading);
         self.editors
@@ -520,6 +552,7 @@ impl FileExplorerView {
                             if matches!(event, EditEvent::Saved) {
                                 cx.emit(FileExplorerEvent::FileSaved(closing.root.clone()));
                             }
+                            cx.emit(FileExplorerEvent::Edited(closing.path.clone()));
                             this.finish_closing(&closing, &editor, cx);
                             cx.notify();
                         });

@@ -5,6 +5,7 @@ use crate::attachment_preview::{
     PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE, file_size,
     image_format, read_picture, read_sent_preview, record_attachment,
 };
+use crate::preview_view::PreviewView;
 use gpui_kit::{
     ObjectFit, StyledImage as _, Task,
     base::TestSupportExt as _,

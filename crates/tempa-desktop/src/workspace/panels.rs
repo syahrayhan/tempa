@@ -222,62 +222,6 @@ impl Workspace {
 
     /// Opens the rich file preview, on `file` when given. Without a file to
     /// show, opens the files to pick one from.
-    pub(super) fn open_preview(
-        &mut self,
-        file: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.open.is_none() {
-            return;
-        }
-        let Some(tabs) = self.tabs_mut() else { return };
-        if file.is_some() {
-            tabs.file = file;
-            self.preview_view = None;
-        } else if tabs.file.is_none() {
-            return self.open_surface(Surface::Files, window, cx);
-        }
-        self.open_surface(Surface::Preview, window, cx);
-    }
-
-    pub(super) fn ensure_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((view, _)) = &self.preview_view {
-            view.update(cx, |view, cx| view.reload_if_changed(cx));
-        } else {
-            let file = self.tabs_mut().and_then(|tabs| tabs.file.clone());
-            self.show_file(file, window, cx);
-        }
-    }
-
-    fn show_file(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let root = open.workdir.clone();
-        let view = cx.new(|cx| PreviewView::new(root, file, window, cx));
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &PreviewEvent, window, cx| {
-                match event {
-                    PreviewEvent::Close => this.close_surface(Surface::Preview, window, cx),
-                    PreviewEvent::Picked(path) => {
-                        if let Some(tabs) = this.tabs_mut() {
-                            tabs.file = Some(path.clone());
-                        }
-                    }
-                    PreviewEvent::MentionFile(rel) => {
-                        this.mention_file(rel, window, cx);
-                        this.uncover_chat(window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            },
-        );
-        self.preview_view = Some((view, subscription));
-    }
-
     /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
     /// preference asks for a double press.
     pub(super) fn quit_pressed(&mut self, cx: &mut Context<Self>) {
@@ -530,6 +474,10 @@ impl Workspace {
             window,
             |this, _, event: &FileExplorerEvent, window, cx| {
                 match event {
+                    FileExplorerEvent::Open { rel, kept } => {
+                        this.open_file_tab(std::path::Path::new(rel), *kept, window, cx)
+                    }
+                    FileExplorerEvent::Edited(rel) => this.keep_edited_tab(rel),
                     FileExplorerEvent::MentionFile(path) => {
                         this.mention_file(path, window, cx);
                         this.uncover_chat(window, cx);
@@ -565,21 +513,9 @@ impl Workspace {
         self.file_explorer = Some((view, subscription));
     }
 
-    /// Shows the file in the Files tab, or its preview when it is outside the chat's folder.
+    /// Shows the file in the panel's preview tab.
     fn open_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let inside = self
-            .open
-            .as_ref()
-            .and_then(|open| path.strip_prefix(&open.workdir).ok())
-            .and_then(|rel| rel.to_str())
-            .map(str::to_string);
-        let Some(rel) = inside else {
-            return self.open_preview(Some(path.to_path_buf()), window, cx);
-        };
-        self.open_surface(Surface::Files, window, cx);
-        if let Some((explorer, _)) = &self.file_explorer {
-            explorer.update(cx, |view, cx| view.show(&rel, window, cx));
-        }
+        self.open_file_tab(path, false, window, cx);
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

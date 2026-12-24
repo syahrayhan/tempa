@@ -58,7 +58,6 @@ use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrLayout, PrView, PrViewEvent};
-use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
@@ -415,7 +414,6 @@ pub struct Workspace {
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     device_view: Option<(Entity<DeviceView>, Subscription)>,
-    preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -631,6 +629,7 @@ mod cross_review;
 mod discover;
 mod drafts;
 mod drag;
+mod file_tabs;
 mod focus;
 mod git;
 mod header;
@@ -977,7 +976,6 @@ impl Workspace {
             pr_view: None,
             pull_requests: Vec::new(),
             device_view: None,
-            preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: cx.new(|_| ResizableState::default()),
@@ -1406,7 +1404,6 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
-        self.preview_view = None;
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;
