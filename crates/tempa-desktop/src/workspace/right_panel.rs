@@ -15,7 +15,10 @@ const INLINE_MIN_W: f32 = 980.;
 /// The least the panel lying over the chat leaves uncovered.
 const SHEET_MARGIN_W: f32 = 48.;
 
-/// What a tab of the panel can show. Each has at most one tab.
+/// The most Device tabs one chat can have.
+const MAX_DEVICE_TABS: u8 = 8;
+
+/// What a tab of the panel can show. Each has at most one tab, devices apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Surface {
     Browser,
@@ -25,7 +28,8 @@ pub(super) enum Surface {
     Preview,
     Diff,
     PullRequest,
-    Device,
+    /// One device, by the slot of its tab. Slot 0 asks for whichever there is.
+    Device(u8),
     Subagents,
     SideChat,
 }
@@ -38,7 +42,7 @@ impl Surface {
         Self::Files,
         Self::Diff,
         Self::PullRequest,
-        Self::Device,
+        Self::Device(0),
         Self::Subagents,
         Self::SideChat,
     ];
@@ -51,7 +55,7 @@ impl Surface {
             Self::Preview => "File",
             Self::Diff => "Diff",
             Self::PullRequest => "Pull request",
-            Self::Device => "Device",
+            Self::Device(_) => "Device",
             Self::Subagents => "Subagents",
             Self::SideChat => "Side chat",
         }
@@ -65,7 +69,7 @@ impl Surface {
             Self::Preview => IconName::FileText,
             Self::Diff => IconName::FileDiff,
             Self::PullRequest => IconName::GitPullRequest,
-            Self::Device => IconName::Smartphone,
+            Self::Device(_) => IconName::Smartphone,
             Self::Subagents => IconName::Bot,
             Self::SideChat => IconName::MessagesSquare,
         }
@@ -80,14 +84,37 @@ impl Surface {
             Self::Preview => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
-            Self::Device => "M",
+            Self::Device(_) => "M",
             Self::Subagents => "A",
             Self::SideChat => "S",
         }
     }
 
     fn id(self) -> SharedString {
-        self.label().to_lowercase().replace(' ', "-").into()
+        match self {
+            Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
+            _ => self.label().to_lowercase().replace(' ', "-").into(),
+        }
+    }
+
+    /// Where its focus handle is kept.
+    fn index(self) -> usize {
+        match self {
+            Self::Browser => 0,
+            Self::Terminal => 1,
+            Self::Files => 2,
+            Self::Preview => 3,
+            Self::Diff => 4,
+            Self::PullRequest => 5,
+            Self::Subagents => 6,
+            Self::SideChat => 7,
+            Self::Device(slot) => 8 + usize::from(slot.saturating_sub(1)),
+        }
+    }
+
+    /// Whether this tab is what `asked` asks for.
+    fn answers(self, asked: Self) -> bool {
+        self == asked || matches!((self, asked), (Self::Device(_), Self::Device(0)))
     }
 }
 
@@ -103,12 +130,29 @@ pub(super) struct Tabs {
 }
 
 impl Tabs {
-    fn show(&mut self, surface: Surface) {
+    /// Brings `surface` forward, adding its tab, and says which tab that is.
+    fn show(&mut self, surface: Surface) -> Surface {
+        let surface = match surface {
+            Surface::Device(0) => self
+                .active
+                .into_iter()
+                .chain(self.all.iter().copied())
+                .find(|tab| tab.answers(surface))
+                .unwrap_or(Surface::Device(1)),
+            _ => surface,
+        };
         if !self.all.contains(&surface) {
             self.all.push(surface);
         }
         self.active = Some(surface);
         self.open = true;
+        surface
+    }
+
+    /// The slot for one more Device tab; the last one when all are taken.
+    fn new_device(&self) -> Surface {
+        let free = (1..=MAX_DEVICE_TABS).find(|slot| !self.all.contains(&Surface::Device(*slot)));
+        Surface::Device(free.unwrap_or(MAX_DEVICE_TABS))
     }
 
     /// Closes the tabs `keep` turns down. When the one on show goes, the next
@@ -165,8 +209,8 @@ pub(super) struct RightPanel {
     /// The list of surfaces shown while the panel has no tab.
     launcher: FocusHandle,
     highlighted: Option<usize>,
-    /// Of each surface's tab, by [`Surface`].
-    tab_focus: [FocusHandle; Surface::SideChat as usize + 1],
+    /// Of each surface's tab, by [`Surface::index`].
+    tab_focus: [FocusHandle; 8 + MAX_DEVICE_TABS as usize],
     /// A dialog is open, as of the last frame.
     dialog: bool,
 }
@@ -278,7 +322,7 @@ impl Workspace {
     ) {
         let leaving_side = self.surface() == Some(Surface::SideChat);
         let Some(tabs) = self.tabs_mut() else { return };
-        tabs.show(surface);
+        let surface = tabs.show(surface);
         let ix = tabs.all.iter().position(|tab| *tab == surface);
         self.right.strip.scroll_to_item(ix.unwrap_or_default());
         self.panel = Panel::Chat;
@@ -301,6 +345,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens `surface` from the menu of new tabs: a device gets one more tab.
+    fn add_surface(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) {
+        let surface = match (surface, self.tabs_mut()) {
+            (Surface::Device(_), Some(tabs)) => tabs.new_device(),
+            _ => surface,
+        };
+        self.open_surface(surface, window, cx);
+    }
+
+    /// Drops a tab of a chat that is not on screen.
+    pub(super) fn forget_tab(&mut self, thread: &ThreadId, surface: Surface) {
+        if let Some(tabs) = self.right.tabs.get_mut(thread) {
+            tabs.retain(|tab| tab != surface);
+        }
+    }
+
     /// Makes the view behind the surface on screen, if it isn't there yet.
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,7 +378,7 @@ impl Workspace {
             Some(Surface::Preview) => self.ensure_preview(window, cx),
             Some(Surface::Diff) => self.ensure_review(window, cx),
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
-            Some(Surface::Device) => self.ensure_devices(window, cx),
+            Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
             Some(Surface::Subagents | Surface::SideChat) | None => {}
         }
         self.sync_browser_visibility(cx);
@@ -330,7 +390,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.surface() == Some(surface) {
+        if self.surface().is_some_and(|tab| tab.answers(surface)) {
             self.close_right_panel(window, cx);
         } else if self.offer_surface(surface, cx) {
             self.open_surface(surface, window, cx);
@@ -402,7 +462,7 @@ impl Workspace {
                 Surface::Diff => self.review = None,
                 Surface::PullRequest => self.pr_view = None,
                 Surface::Preview => self.preview_view = None,
-                Surface::Device => self.device_view = None,
+                Surface::Device(slot) => self.devices.close(&(thread.clone(), *slot)),
                 _ => {}
             }
         }
@@ -545,6 +605,9 @@ impl Workspace {
                 .as_ref()
                 .and_then(|open| open.current_pr.as_ref())
                 .map(|pr| format!("#{}", pr.number).into()),
+            Surface::Device(slot) => self
+                .device_view(slot)
+                .and_then(|view| view.read(cx).title()),
             _ => None,
         };
         named.unwrap_or_else(|| surface.label().into())
@@ -588,10 +651,9 @@ impl Workspace {
                     .as_ref()
                     .map(|(view, _)| view.clone().into_any_element()),
             ),
-            Some(Surface::Device) => view(
-                self.device_view
-                    .as_ref()
-                    .map(|(view, _)| view.clone().into_any_element()),
+            Some(Surface::Device(slot)) => view(
+                self.device_view(slot)
+                    .map(|view| view.clone().into_any_element()),
             ),
             Some(Surface::Subagents) => self.render_subagents(cx),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
@@ -740,7 +802,7 @@ impl Workspace {
             .role(gpui_kit::Role::Tab)
             .aria_label(title.clone())
             .aria_selected(active)
-            .track_focus(&self.right.tab_focus[tab as usize])
+            .track_focus(&self.right.tab_focus[tab.index()])
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.tab_key(tab, event, window, cx)
             }))
@@ -868,7 +930,7 @@ impl Workspace {
             "delete" | "backspace" => {
                 self.close_surface(tab, window, cx);
                 if let Some(next) = self.surface() {
-                    self.right.tab_focus[next as usize].focus(window, cx);
+                    self.right.tab_focus[next.index()].focus(window, cx);
                 }
                 return cx.stop_propagation();
             }
@@ -876,7 +938,7 @@ impl Workspace {
         };
         cx.stop_propagation();
         self.open_surface(all[to], window, cx);
-        self.right.tab_focus[all[to] as usize].focus(window, cx);
+        self.right.tab_focus[all[to].index()].focus(window, cx);
     }
 
     /// The surfaces to open, while the panel has no tab.
@@ -1067,7 +1129,7 @@ impl Workspace {
                     .accessibility_label(surface.label())
                     .disabled(reason.is_some())
                     .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |this, cx| this.open_surface(surface, window, cx));
+                        let _ = owner.update(cx, |this, cx| this.add_surface(surface, window, cx));
                     }),
                 )
             })
@@ -1148,7 +1210,7 @@ impl Workspace {
                                         cx.stop_propagation();
                                         this.right.menu = None;
                                         this.areas.dock.focus(window, cx);
-                                        this.open_surface(surface, window, cx);
+                                        this.add_surface(surface, window, cx);
                                     }
                                 },
                             ))
@@ -1254,7 +1316,7 @@ mod tests {
         assert_eq!(open.all, [Files, Diff, Browser]);
         open.move_to(Browser, Files);
         assert_eq!(open.all, [Browser, Files, Diff]);
-        open.move_to(Device, Files);
+        open.move_to(Device(1), Files);
         assert_eq!(open.all, [Browser, Files, Diff]);
     }
 
@@ -1386,14 +1448,14 @@ mod tests {
         assert_eq!(press(&main_key("alt-b")), (None, false));
         assert_eq!(press("f"), (Some(Files), false));
         assert_eq!(press(&main_key("t")), (Some(Files), false));
-        assert_eq!(press("m"), (Some(Device), false));
-        assert_eq!(press(&main_key("alt-e")), (Some(Device), true));
-        assert_eq!(press(&main_key("alt-e")), (Some(Device), false));
-        assert_eq!(press(&main_key("alt-e")), (Some(Device), true));
+        assert_eq!(press("m"), (Some(Device(1)), false));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device(1)), true));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device(1)), false));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device(1)), true));
         // Escape puts the menu away and gives the focus back.
         press(&main_key("t"));
         press("escape");
-        assert_eq!(press(&main_key("alt-e")), (Some(Device), false));
+        assert_eq!(press(&main_key("alt-e")), (Some(Device(1)), false));
     }
 
     #[gpui_kit::test]
@@ -1402,7 +1464,7 @@ mod tests {
         use Surface::*;
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                for surface in [Files, Device, Subagents] {
+                for surface in [Files, Device(1), Subagents] {
                     view.open_surface(surface, window, cx);
                 }
             });
@@ -1411,12 +1473,12 @@ mod tests {
             window.drag_to("panel-tab-files", "panel-tab-subagents", app);
             window.render_frame(app);
             let order = |app: &App| owner.read(app).shown_tabs().unwrap().all.clone();
-            assert_eq!(order(app), [Device, Subagents, Files]);
+            assert_eq!(order(app), [Device(1), Subagents, Files]);
             window.click("panel-tab-device", app);
             window.render_frame(app);
-            assert_eq!(owner.read(app).surface(), Some(Device));
+            assert_eq!(owner.read(app).surface(), Some(Device(1)));
 
-            let focus = owner.read(app).right.tab_focus[Device as usize].clone();
+            let focus = owner.read(app).right.tab_focus[Device(1).index()].clone();
             focus.focus(window, app);
             window.render_frame(app);
             window.press("left", app);
@@ -1424,7 +1486,7 @@ mod tests {
             assert_eq!(owner.read(app).surface(), Some(Files));
             window.press("right", app);
             window.render_frame(app);
-            assert_eq!(owner.read(app).surface(), Some(Device));
+            assert_eq!(owner.read(app).surface(), Some(Device(1)));
             window.press("delete", app);
             window.render_frame(app);
             assert_eq!(order(app), [Subagents, Files]);

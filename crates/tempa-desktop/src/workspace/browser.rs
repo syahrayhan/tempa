@@ -250,6 +250,7 @@ impl Workspace {
     /// The native page draws above everything in its bounds, so it is hidden
     /// while the pane is closed or the command palette, a dialog or a menu of the panel is up.
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
+        self.sync_device_visibility(cx);
         let shown = self.surface() == Some(Surface::Browser)
             && self.palette.is_none()
             && !self.right.covers_browser();

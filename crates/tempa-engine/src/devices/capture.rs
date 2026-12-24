@@ -9,11 +9,12 @@ use super::{Platform, process};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Captures the device screen to a new PNG in `dir`.
+/// Captures the device screen to a new PNG in `dir`. `tool` is `xcrun` or
+/// `adb`, by platform.
 pub(super) fn screenshot(
     platform: Platform,
     id: &str,
-    adb: Option<&Path>,
+    tool: Option<&Path>,
     dir: &Path,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -24,7 +25,7 @@ pub(super) fn screenshot(
     let empty = "Device returned an empty screenshot";
     match platform {
         Platform::Ios => {
-            let mut command = Command::new("xcrun");
+            let mut command = Command::new(tool.ok_or("xcrun was not found.")?);
             command.args(["simctl", "io", id, "screenshot"]).arg(&path);
             process::output(command, TIMEOUT)?;
             if std::fs::metadata(&path).map_or(true, |m| m.len() == 0) {
@@ -32,7 +33,7 @@ pub(super) fn screenshot(
             }
         }
         Platform::Android => {
-            let mut command = Command::new(adb.ok_or("adb was not found.")?);
+            let mut command = Command::new(tool.ok_or("adb was not found.")?);
             command.args(["-s", id, "exec-out", "screencap", "-p"]);
             let bytes = process::output(command, TIMEOUT)?;
             if bytes.is_empty() {

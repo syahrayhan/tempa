@@ -392,7 +392,7 @@ pub struct Workspace {
     pr_view: Option<(Entity<PrView>, Subscription)>,
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
-    device_view: Option<(Entity<DeviceView>, Subscription)>,
+    devices: devices::DeviceTabs,
     preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -582,6 +582,7 @@ mod compare;
 mod composer_attachments;
 mod conflicts;
 mod cross_review;
+mod devices;
 mod drafts;
 mod drag;
 mod focus;
@@ -699,6 +700,8 @@ impl Workspace {
         let subscriptions = vec![
             cx.on_app_quit(|this, cx| {
                 this.flush_composer_draft(cx);
+                // The hub and its helpers end with Tempa; devices keep running.
+                this.engine.devices().stop();
                 std::future::ready(())
             }),
             // macOS can close its only window without quitting.
@@ -878,7 +881,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             pr_view: None,
             pull_requests: Vec::new(),
-            device_view: None,
+            devices: Default::default(),
             preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),

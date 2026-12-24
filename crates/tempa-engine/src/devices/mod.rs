@@ -572,8 +572,11 @@ impl Devices {
 
     /// Captures the screen to a PNG in `dir`. Works without the hub.
     pub fn screenshot(&self, device: &Device, dir: &Path) -> Result<PathBuf, String> {
-        let sdk = host::android_sdk(self.env());
-        capture::screenshot(device.platform, &device.id, sdk.adb.as_deref(), dir)
+        let tool = match device.platform {
+            Platform::Ios => self.env().program("xcrun"),
+            Platform::Android => host::android_sdk(self.env()).adb,
+        };
+        capture::screenshot(device.platform, &device.id, tool.as_deref(), dir)
     }
 
     /// Turns an Android device to portrait or landscape. An emulator turns for
