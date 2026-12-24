@@ -7,6 +7,7 @@ mod composer_controls;
 mod compound_rows_test;
 pub(super) mod context_menu;
 pub(super) mod details_card;
+pub(super) mod draft_hero;
 mod model_picker;
 mod timeline;
 mod transcript_actions;
@@ -16,6 +17,9 @@ use crate::motion::{FadeIn as _, Row};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
+
+/// How tall the commands and files offered over the composer may get.
+const MENU_MAX_H: f32 = 288.;
 
 impl Workspace {
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -406,21 +410,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A ghost dropdown button that picks one of `choices` and calls `on_select`.
-    /// Cards that sit right above the composer: the slash menu, the queued
-    /// follow-up and the new-branch bar.
-    pub(super) fn render_composer_extras(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// Commands and files that complete the word being typed.
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
         let mut out: Vec<AnyElement> = Vec::new();
-
-        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
-            out.push(recovery);
-        }
 
         if self.settings.show_slash_menu {
             let typed = self.composer.read(cx).value().to_string();
@@ -441,6 +435,10 @@ impl Workspace {
             if !commands.is_empty() || !workflows.is_empty() {
                 out.push(
                     v_flex()
+                        .id("slash-suggestions")
+                        .max_h(px(MENU_MAX_H))
+                        .overflow_y_scroll()
+                        .occlude()
                         .p_1()
                         .rounded(cx.theme().radius_lg)
                         .border_1()
@@ -450,6 +448,7 @@ impl Workspace {
                         .children(commands.into_iter().map(|command| {
                             ListItem::new(SharedString::from(format!("slash-{}", command.name())))
                                 .h(px(28.))
+                                .flex_none()
                                 .px_2()
                                 .rounded(cx.theme().radius)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -460,7 +459,8 @@ impl Workspace {
                                         .gap_3()
                                         .child(
                                             div()
-                                                .w(px(84.))
+                                                .min_w(px(112.))
+                                                .whitespace_nowrap()
                                                 .flex_none()
                                                 .text_sm()
                                                 .font_family(mono.clone())
@@ -477,6 +477,7 @@ impl Workspace {
                         .children(workflows.into_iter().map(|(slash, name, prompt)| {
                             ListItem::new(SharedString::from(format!("workflow-{slash}")))
                                 .h(px(28.))
+                                .flex_none()
                                 .px_2()
                                 .rounded(cx.theme().radius)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -487,7 +488,8 @@ impl Workspace {
                                         .gap_3()
                                         .child(
                                             div()
-                                                .w(px(84.))
+                                                .min_w(px(112.))
+                                                .whitespace_nowrap()
                                                 .flex_none()
                                                 .text_sm()
                                                 .font_family(mono.clone())
@@ -509,6 +511,10 @@ impl Workspace {
         if let Some(matches) = self.mention_matches(cx) {
             out.push(
                 v_flex()
+                    .id("mention-suggestions")
+                    .max_h(px(MENU_MAX_H))
+                    .overflow_y_scroll()
+                    .occlude()
                     .p_1()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
@@ -523,6 +529,7 @@ impl Workspace {
                         let pick = path.clone();
                         ListItem::new(SharedString::from(format!("mention-{ix}")))
                             .h(px(28.))
+                            .flex_none()
                             .px_2()
                             .rounded(cx.theme().radius)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -562,6 +569,22 @@ impl Workspace {
                     }))
                     .reveal("mention-suggestions-enter"),
             );
+        }
+
+        out
+    }
+
+    /// What the chat needs a decision on, one card each.
+    pub(super) fn render_composer_extras(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = theme::palette(cx);
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
+            out.push(recovery);
         }
 
         if let Some(trust) = self.render_script_trust(open, cx) {
@@ -798,112 +821,6 @@ impl Workspace {
         out
     }
 
-    /// The empty-chat start screen: guardrail pill and starter prompts.
-    pub(super) fn render_start_screen(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let muted = cx.theme().muted_foreground;
-        let branch = open
-            .branches
-            .iter()
-            .find(|branch| branch.is_current)
-            .map(|branch| branch.name.clone())
-            .or_else(|| open.thread.branch.clone())
-            .unwrap_or_else(|| "project folder".to_string());
-        // The same icon and words as the permission picker in the composer, so
-        // the guardrail reads as one setting; Plan shows only while it is on.
-        let mut guardrail = self.runtime_mode.label().to_string();
-        if self.interaction_mode == InteractionMode::Plan {
-            guardrail.push_str(" \u{b7} Plan");
-        }
-        let pill = h_flex()
-            .gap_1p5()
-            .items_center()
-            .px_2p5()
-            .py_1()
-            .rounded(px(999.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.surface)
-            .text_xs()
-            .text_color(palette.text_secondary)
-            .child(Icon::new(permission_icon(self.runtime_mode)).xsmall())
-            .child(guardrail);
-        let cards = STARTER_PROMPTS
-            .iter()
-            .enumerate()
-            .map(|(ix, (icon, prompt))| {
-                let text = *prompt;
-                Row::new(
-                    h_flex(),
-                    SharedString::from(format!("starter-{ix}")),
-                    palette.surface,
-                    palette.accent_surface,
-                )
-                .cursor_pointer()
-                .gap_2p5()
-                .items_center()
-                .p_3p5()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
-                .hover(|this| this.border_color(palette.accent))
-                .child(Icon::new(*icon).small().text_color(palette.accent))
-                .child(div().flex_1().min_w_0().text_sm().child(text))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.composer.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                        state.focus(window, cx);
-                    });
-                    this.schedule_composer_draft_save(cx);
-                }))
-            });
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .px_6()
-            .py_6()
-            .child(img(theme::logo_image()).size(px(40.)).rounded(px(10.)))
-            .child(
-                div()
-                    .text_xl()
-                    .font_semibold()
-                    .child("What should we forge?"),
-            )
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(open.project.name.clone())
-                    .child(Icon::new(IconName::GitBranch).xsmall())
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(branch),
-                    ),
-            )
-            .child(pill)
-            .child(
-                div()
-                    .mt_2()
-                    .w_full()
-                    .max_w(px(600.))
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .children(cards),
-            )
-            .into_any_element()
-    }
-
     fn render_transcript_row(
         &self,
         open: &OpenThread,
@@ -1035,18 +952,20 @@ impl Workspace {
             // Messages wrap at another width; heights kept from before are off.
             self.transcript_scroll.remeasure();
         }
-        let empty = open.items.is_empty() && !self.preparing_open();
+        let blank = self.is_blank(open);
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         v_flex()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(if empty {
+            .child(if blank {
                 h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_start_screen(open, cx))
-                    .child(div().flex_none().w(inset))
+                    .flex_none()
+                    .h(relative(0.5))
+                    .mb(px(-draft_hero::LIFT))
+                    .child(div().flex_1())
+                    .child(self.render_draft_hero(open, self.render_suggestions(cx)))
+                    .child(div().flex_1().min_w(inset))
                     .into_any_element()
             } else {
                 let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
@@ -1130,8 +1049,16 @@ impl Workspace {
                             .px_6()
                             .pb_5()
                             .gap_2p5()
-                            .children(self.render_composer_extras(open, cx))
-                            .child(self.render_composer(open, cx)),
+                            // A blank chat keeps the composer where it is: notices go
+                            // under it and suggestions float over the question.
+                            .when(!blank, |lane| {
+                                lane.children(self.render_composer_extras(open, cx))
+                                    .children(self.render_suggestions(cx))
+                            })
+                            .child(self.render_composer(open, cx))
+                            .when(blank, |lane| {
+                                lane.children(self.render_composer_extras(open, cx))
+                            }),
                     )
                     .child(div().flex_1().min_w(inset)),
             )
@@ -1674,6 +1601,7 @@ impl Render for Workspace {
         use crate::motion::Edge;
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
+        self.sync_project_picker(window, cx);
         let browser = self.right_dock == Some(RightDockTab::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
