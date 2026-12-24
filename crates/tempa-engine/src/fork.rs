@@ -68,6 +68,7 @@ impl Engine {
             }
             return Err(error.into());
         }
+        self.inherit_runtime_mode(&child.id, &parent.id)?;
         Ok(child)
     }
 

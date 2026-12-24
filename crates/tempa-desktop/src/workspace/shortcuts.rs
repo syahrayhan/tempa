@@ -27,6 +27,7 @@ gpui_kit::actions!(
         NavigateForward,
         ChangeTheme,
         CycleAppearance,
+        ComposerMode,
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,
@@ -128,6 +129,8 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CycleAppearance, window, cx| this.cycle_appearance(window, cx)),
         )
+        // Permissions sit along the model menu's bottom edge.
+        .on_action(cx.listener(|this, _: &ComposerMode, _, cx| this.open_model_menu(cx)))
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
         }))

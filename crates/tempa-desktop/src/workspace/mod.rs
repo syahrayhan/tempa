@@ -66,10 +66,10 @@ use crate::theme;
 
 use right_panel::Surface;
 pub(crate) use shortcuts::{
-    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
-    FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
-    JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
-    PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
+    FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
+    JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
+    NextThread, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 
 gpui_kit::actions!(
@@ -1268,6 +1268,7 @@ impl Workspace {
             self.visited_before.push(previous.clone());
             self.visited_after.clear();
         }
+        self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,

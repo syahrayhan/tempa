@@ -140,6 +140,13 @@ impl Engine {
             }
             return Err(error.into());
         }
+        match &thread.parent_thread_id {
+            Some(parent) => self.inherit_runtime_mode(&thread.id, parent)?,
+            // Takes the project's default now.
+            None => {
+                self.chat_runtime_mode(&thread.id);
+            }
+        }
         Ok((thread, carried))
     }
 

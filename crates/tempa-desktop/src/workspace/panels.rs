@@ -585,7 +585,11 @@ impl Workspace {
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
-        self.runtime_mode = settings.runtime_mode;
+        // An open chat keeps its own mode; Settings only sets new chats'.
+        self.runtime_mode = match &self.open {
+            Some(open) => self.engine.chat_runtime_mode(&open.thread.id),
+            None => settings.runtime_mode,
+        };
         self.interaction_mode = settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer

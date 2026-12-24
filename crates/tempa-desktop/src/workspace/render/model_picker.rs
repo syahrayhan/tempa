@@ -98,7 +98,7 @@ impl Workspace {
     }
 
     /// Opens the picker with every agent's kept model list at hand.
-    pub(super) fn open_model_menu(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn open_model_menu(&mut self, cx: &mut Context<Self>) {
         for ix in self.pickable_agents() {
             self.load_kept_models(ix);
         }
@@ -740,6 +740,54 @@ mod tests {
                 app,
             );
             assert_eq!(workspace.read(app).runtime_mode, approval);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn each_chat_keeps_its_mode_and_a_shortcut_opens_the_picker(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let [first, second] = ["First", "Second"].map(|title| {
+            engine
+                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        });
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::workspace::init(app);
+        });
+        let mut workspace = None;
+        let frame = cx.open_window(gpui_kit::size(px(1400.), px(780.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, w, app| {
+            workspace.update(app, |ws, cx| {
+                ws.open_thread(&first, w, cx);
+                ws.set_runtime_mode(RuntimeMode::FullAccess, cx);
+                ws.open_thread(&second, w, cx);
+                assert_eq!(ws.runtime_mode, RuntimeMode::ApprovalRequired);
+                ws.open_thread(&first, w, cx);
+                assert_eq!(ws.runtime_mode, RuntimeMode::FullAccess);
+                assert_eq!(ws.settings.runtime_mode, RuntimeMode::ApprovalRequired);
+                assert!(!ws.model_menu_open);
+            });
+            w.render_frame(app);
+            let main = if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            w.press(&format!("{main}-shift-a"), app);
+            assert!(workspace.read(app).model_menu_open);
         })
         .unwrap();
     }

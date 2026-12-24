@@ -19,6 +19,7 @@ use tempa_core::{ItemKind, Project, ThreadId};
 
 use crate::agent_requests::ChatProgress;
 use crate::engine::Engine;
+use crate::permission_modes::CALLER_CHAT_ENV;
 use crate::threads::Isolation;
 
 /// The name agents see the server under.
@@ -540,6 +541,11 @@ fn create_chat(
     let thread = engine
         .create_thread(&project.id, title, isolation)
         .map_err(|e| format!("Couldn't start the chat: {e}"))?;
+    if let Ok(caller) = std::env::var(CALLER_CHAT_ENV) {
+        engine
+            .inherit_runtime_mode(&thread.id, &ThreadId::from(caller))
+            .map_err(|e| format!("Couldn't start the chat: {e}"))?;
+    }
     engine
         .request_turn(&thread.id, message, agent.as_deref())
         .map_err(|e| e.to_string())?;

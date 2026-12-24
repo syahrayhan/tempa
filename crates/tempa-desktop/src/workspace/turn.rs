@@ -280,15 +280,19 @@ impl Workspace {
         };
         let interaction_mode = self.interaction_mode;
         let provider = choice.provider.clone();
-        // A running session that is not planning is asked again. A command also
-        // waits for the answer, see `plan_hold`.
+        // A running session is put back in the chat's mode: the selectors may
+        // have changed while another agent was picked. A command also waits for
+        // plan mode's answer, see `plan_hold`.
         if native_alive
-            && interaction_mode == InteractionMode::Plan
             && let Some(live) = self.live.get_mut(&key)
             && let Some(native) = live.native.clone()
             && let Some(config) = &live.session_config
-            && let Some(mode) =
-                mode_switch(&live.provider, self.runtime_mode, interaction_mode, config)
+            && let Some(mode) = mode_switch(
+                &live.provider,
+                self.engine.chat_runtime_mode(&live.thread_id),
+                interaction_mode,
+                config,
+            )
         {
             // A failure shows when the message is sent.
             let _ = request_mode(live, &native, mode);
@@ -383,12 +387,13 @@ impl Workspace {
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
-                    let mcp = if needs_connection || plan.needs_new_native_session || !native_alive
-                    {
-                        mcp.unwrap_or_else(|| engine.mcp_launch())
-                    } else {
-                        Default::default()
-                    };
+                    let mut mcp =
+                        if needs_connection || plan.needs_new_native_session || !native_alive {
+                            mcp.unwrap_or_else(|| engine.mcp_launch())
+                        } else {
+                            Default::default()
+                        };
+                    engine.name_caller_chat(&mut mcp.servers, &planned);
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
                     Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp, held))
@@ -699,7 +704,12 @@ impl Workspace {
                 _ => {}
             }
             let switch = live.session_config.as_ref().and_then(|c| {
-                mode_switch(&live.provider, self.runtime_mode, self.interaction_mode, c)
+                mode_switch(
+                    &live.provider,
+                    self.engine.chat_runtime_mode(&live.thread_id),
+                    self.interaction_mode,
+                    c,
+                )
             });
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
@@ -761,7 +771,7 @@ impl Workspace {
                 live.session_config = Some(config.clone());
                 if let Some(mode) = mode_switch(
                     &live.provider,
-                    self.runtime_mode,
+                    self.engine.chat_runtime_mode(&live.thread_id),
                     self.interaction_mode,
                     config,
                 ) {
@@ -833,7 +843,7 @@ impl Workspace {
                 let decision = match &ruled {
                     Some(hit) => rule_decision(hit.action, options),
                     None => mode_permission(
-                        self.runtime_mode,
+                        self.engine.chat_runtime_mode(&live.thread_id),
                         self.engine.reviews_own_permissions(&live.provider),
                         edit_inside,
                         options,
@@ -1503,7 +1513,11 @@ impl Workspace {
 
     pub(super) fn set_runtime_mode(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
         self.runtime_mode = mode;
-        self.persist_modes();
+        if let Some(open) = &self.open
+            && let Err(error) = self.engine.set_chat_runtime_mode(&open.thread.id, mode)
+        {
+            self.fail("Couldn't save the chat's permissions", error);
+        }
         self.push_mode_to_live();
         cx.notify();
     }
@@ -1521,11 +1535,9 @@ impl Workspace {
     }
 
     pub(super) fn persist_modes(&mut self) {
-        let (runtime, interaction) = (self.runtime_mode, self.interaction_mode);
-        self.settings.runtime_mode = runtime;
+        let interaction = self.interaction_mode;
         self.settings.interaction_mode = interaction;
         if let Err(error) = self.engine.update_settings(|settings| {
-            settings.runtime_mode = runtime;
             settings.interaction_mode = interaction;
         }) {
             self.fail("Couldn't save the setting", error);

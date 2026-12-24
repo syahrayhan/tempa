@@ -5,10 +5,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use tempa_acp::{
-    ModeOption, PermissionKind, PermissionOption, SessionConfig, ToolKind, path_in_folders,
+    McpServerSpec, ModeOption, PermissionKind, PermissionOption, SessionConfig, ToolKind,
+    path_in_folders,
 };
+use tempa_core::{ProjectId, ThreadId};
 
 use crate::engine::Engine;
+use crate::error::Result;
 use crate::settings::{InteractionMode, RuntimeMode};
 
 /// What one tool call and its permission requests said it changes.
@@ -81,6 +84,63 @@ impl Engine {
             || !self
                 .custom_providers()
                 .is_ok_and(|list| list.iter().any(|c| c.id == provider))
+    }
+}
+
+/// Tells Tempa's MCP server which chat's agent started it.
+pub(crate) const CALLER_CHAT_ENV: &str = "TEMPA_CALLER_CHAT";
+
+fn chat_mode_key(id: &ThreadId) -> String {
+    format!("chat_mode:{id}")
+}
+
+impl Engine {
+    /// The mode new chats of `project` start in: the project's own, else the
+    /// one from Settings. Supervised when either can't be read.
+    pub fn default_runtime_mode(&self, project: &ProjectId) -> RuntimeMode {
+        match (self.project_defaults(project), self.settings()) {
+            (Ok(own), Ok(settings)) => own.runtime_mode.unwrap_or(settings.runtime_mode),
+            _ => RuntimeMode::ApprovalRequired,
+        }
+    }
+
+    /// The mode `chat` runs in. A chat without one takes its project's default
+    /// now and keeps it, so a later change of default never loosens it.
+    pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
+        match self.store().get_setting(&chat_mode_key(chat)) {
+            Ok(Some(id)) => RuntimeMode::from_id(&id),
+            Ok(None) => {
+                let Ok(Some(thread)) = self.store().get_thread(chat) else {
+                    return RuntimeMode::ApprovalRequired;
+                };
+                let mode = self.default_runtime_mode(&thread.project_id);
+                if let Err(error) = self.set_chat_runtime_mode(chat, mode) {
+                    log::warn!("couldn't keep the chat's permission mode: {error}");
+                }
+                mode
+            }
+            Err(_) => RuntimeMode::ApprovalRequired,
+        }
+    }
+
+    pub fn set_chat_runtime_mode(&self, chat: &ThreadId, mode: RuntimeMode) -> Result<()> {
+        Ok(self.store().set_setting(&chat_mode_key(chat), mode.id())?)
+    }
+
+    /// Gives `chat` the mode of the chat it was started from.
+    pub(crate) fn inherit_runtime_mode(&self, chat: &ThreadId, from: &ThreadId) -> Result<()> {
+        self.set_chat_runtime_mode(chat, self.chat_runtime_mode(from))
+    }
+
+    /// Names `chat` to Tempa's own MCP server among `servers`, so chats its
+    /// agent starts are no looser than it is.
+    pub fn name_caller_chat(&self, servers: &mut [McpServerSpec], chat: &ThreadId) {
+        let own = self.builtin_mcp();
+        for server in servers.iter_mut().filter(|s| Some(&**s) == own.as_ref()) {
+            server
+                .env
+                .push((CALLER_CHAT_ENV.to_owned(), chat.to_string()));
+        }
     }
 }
 
@@ -333,6 +393,59 @@ mod tests {
         let mut unread = change(Some(ToolKind::Edit), Some(&["a.rs"]));
         unread.add(None, None);
         assert!(!unread.is_edit_inside(&work, &[]));
+    }
+
+    #[test]
+    fn each_chat_keeps_its_own_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let new_chat = |title: &str| {
+            engine
+                .create_thread(&project.id, title, crate::Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        };
+        let first = new_chat("first");
+        engine.update_settings(|s| s.runtime_mode = Full).unwrap();
+        assert_eq!(engine.chat_runtime_mode(&first), Ask);
+        assert_eq!(engine.chat_runtime_mode(&new_chat("second")), Full);
+        engine
+            .save_project_defaults(
+                &project.id,
+                &crate::ProjectDefaults {
+                    runtime_mode: Some(Edits),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(engine.chat_runtime_mode(&new_chat("third")), Edits);
+        engine.set_chat_runtime_mode(&first, Auto).unwrap();
+        assert_eq!(engine.chat_runtime_mode(&first), Auto);
+        assert_eq!(engine.settings().unwrap().runtime_mode, Full);
+        // A fork runs as the chat it came from, not as the default.
+        let fork = engine.fork_thread(&first, None, "fork").unwrap();
+        assert_eq!(engine.chat_runtime_mode(&fork.id), Auto);
+        // Only Tempa's own server is told who is asking.
+        let own = McpServerSpec {
+            name: "tempa".into(),
+            command: "tempa".into(),
+            ..McpServerSpec::default()
+        };
+        let other = McpServerSpec {
+            command: "other".into(),
+            ..own.clone()
+        };
+        engine.set_builtin_mcp(Some(own.clone()));
+        let mut servers = [own, other];
+        engine.name_caller_chat(&mut servers, &first);
+        assert_eq!(
+            servers[0].env,
+            [(CALLER_CHAT_ENV.to_owned(), first.to_string())]
+        );
+        assert!(servers[1].env.is_empty());
     }
 
     #[test]

@@ -433,7 +433,7 @@ impl SettingsView {
                 vec![
                     setting_row(
                         &look,
-                        "Runtime mode",
+                        "Permissions",
                         Some(s.runtime_mode.description().into()),
                         runtime,
                     ),

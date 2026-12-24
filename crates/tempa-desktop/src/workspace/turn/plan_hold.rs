@@ -63,10 +63,10 @@ impl Workspace {
     /// is asked when it starts.
     pub(super) fn ask_for_plan(&mut self, key: &str, cx: &mut Context<Self>) {
         let planning = self.interaction_mode == InteractionMode::Plan;
-        let runtime = self.runtime_mode;
         let Some(live) = self.live.get_mut(key).filter(|live| live.held_for_plan) else {
             return;
         };
+        let runtime = self.engine.chat_runtime_mode(&live.thread_id);
         let Some(session) = live.native.clone() else {
             return;
         };
