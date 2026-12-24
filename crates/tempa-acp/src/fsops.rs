@@ -108,16 +108,64 @@ const PROTECTED_FOLDERS: [&str; 6] = [".git", ".claude", ".codex", ".vscode", ".
 /// Files that do the same, wherever they are.
 const PROTECTED_FILES: [&str; 2] = [".mcp.json", ".envrc"];
 
+/// A name as a file system that folds case and forms may read it. Fullwidth
+/// letters and dot look-alikes become ASCII; any other character outside ASCII
+/// (`None`) may stand for some ASCII letters or for none, as `ſ` does for `s`
+/// and an ignorable character for nothing.
+fn folded(name: &str) -> Vec<Option<char>> {
+    name.chars()
+        .map(|c| match c {
+            '\u{2024}' | '\u{fe52}' => Some('.'),
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0),
+            c => c.is_ascii().then_some(c),
+        })
+        .map(|c| c.map(|c| c.to_ascii_lowercase()))
+        .collect()
+}
+
+/// Whether `name` could be read as `wanted`, which is ASCII. A name that does
+/// not show the leading dot of `wanted` is not it.
+fn may_be(name: &str, wanted: &str) -> bool {
+    let name = folded(name);
+    if wanted.starts_with('.') && name.iter().flatten().next() != Some(&'.') {
+        return false;
+    }
+    // Which lengths of `wanted` the characters so far can spell.
+    let mut spelled = vec![false; wanted.len() + 1];
+    spelled[0] = true;
+    for c in name {
+        match c {
+            Some(c) => {
+                for (i, w) in wanted.bytes().enumerate().rev() {
+                    spelled[i + 1] = spelled[i] && char::from(w) == c;
+                }
+                spelled[0] = false;
+            }
+            None => {
+                for i in 1..spelled.len() {
+                    spelled[i] |= spelled[i - 1];
+                }
+            }
+        }
+    }
+    spelled[wanted.len()]
+}
+
 fn names_protected(path: &Path) -> bool {
     let names: Vec<String> = path
         .components()
-        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let has = |list: &[&str]| names.iter().any(|name| list.contains(&name.as_str()));
-    has(&PROTECTED_FOLDERS)
-        || has(&PROTECTED_FILES)
+    names.iter().any(|name| {
+        PROTECTED_FOLDERS
+            .iter()
+            .chain(&PROTECTED_FILES)
+            .any(|wanted| may_be(name, wanted))
+    })
         // Tempa's own rules, which every new session of the project reads.
-        || names.windows(2).any(|pair| pair == [".tempa", "rules"])
+        || names
+            .windows(2)
+            .any(|pair| may_be(&pair[0], ".tempa") && may_be(&pair[1], "rules"))
 }
 
 /// A git dir under another name: a bare repository, or one kept apart from
@@ -130,7 +178,8 @@ fn in_git_dir(path: &Path) -> bool {
 }
 
 /// Whether writing `path`, relative ones taken from `cwd`, could run code
-/// later or loosen permissions. Letter case is ignored, and both the path as
+/// later or loosen permissions. Letter case and look-alike characters are
+/// allowed for, and both the path as
 /// given and where it resolves are looked at. A path that can't be resolved
 /// counts, so it is asked about.
 pub fn is_protected_path(cwd: &Path, path: &str) -> bool {
@@ -327,6 +376,14 @@ mod tests {
             ".tempa/rules/a.md",
             "bare.git/hooks/pre-push",
             &cwd.join(".envrc").display().to_string(),
+            // APFS reads these as the names above.
+            ".v\u{17f}code/tasks.json",
+            ".mcp.j\u{17f}on",
+            ".hu\u{17f}ky/pre-push",
+            ".g\u{200c}it/config",
+            "\u{feff}.envrc",
+            "\u{ff0e}\u{ff47}\u{ff49}\u{ff54}/config",
+            ".tempa/rule\u{17f}/a.md",
         ] {
             assert!(protected(path), "{path}");
         }
@@ -340,6 +397,10 @@ mod tests {
             ".github/workflows/ci.yml",
             ".gitignore",
             ".tempa/specs/a/tasks.md",
+            "docs/r\u{e9}sum\u{e9}.md",
+            "\u{8a2d}\u{5b9a}.md",
+            "\u{17f}rc/a.rs",
+            ".\u{17f}hellrc-of-mine",
             &cwd.join("src/a.rs").display().to_string(),
         ] {
             assert!(!protected(path), "{path}");
