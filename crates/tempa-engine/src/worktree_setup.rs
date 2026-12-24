@@ -69,6 +69,9 @@ pub struct ProjectConfig {
     /// worktree's variables. Without it the pane follows the address the
     /// run script prints, then `http://localhost:$TEMPA_PORT`.
     pub preview_url: Option<String>,
+    /// Folders, relative to the project root, whose repositories are not
+    /// linked by themselves.
+    pub ignore_repositories: Vec<String>,
 }
 
 /// Shell commands of a project.

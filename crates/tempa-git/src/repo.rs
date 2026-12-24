@@ -270,6 +270,18 @@ pub(crate) fn parse_worktrees(raw: &[u8]) -> Vec<Worktree> {
     result
 }
 
+/// Points the worktrees at `dirs` and the repository at `root` at each other
+/// again, after the repository moved.
+pub fn repair_worktrees(root: &Path, dirs: &[PathBuf]) -> Result<()> {
+    let root = absolute(root)?;
+    let mut git = Git::new(&root, ["worktree", "repair"]);
+    for dir in dirs {
+        git = git.arg(dir);
+    }
+    git.run()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

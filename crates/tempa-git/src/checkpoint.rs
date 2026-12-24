@@ -30,6 +30,25 @@ pub struct Checkpoint {
     pub label: String,
     /// Creation time in milliseconds since the Unix epoch (second precision).
     pub created_at_ms: u64,
+    /// The folder it was taken in; `None` for one made before it was recorded.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+const FOLDER_TRAILER: &str = "Tempa-Folder: ";
+
+fn folder_name(dir: &Path) -> String {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    dir.to_string_lossy().into_owned()
+}
+
+impl Checkpoint {
+    /// Whether it was taken in `dir`; `None` when its folder was not recorded.
+    pub fn taken_in(&self, dir: &Path) -> Option<bool> {
+        self.folder
+            .as_deref()
+            .map(|folder| folder == folder_name(dir))
+    }
 }
 
 /// Snapshots the work tree (tracked, modified and untracked files, honouring ignore rules).
@@ -53,6 +72,8 @@ pub fn create_checkpoint(worktree: &Path, label: &str) -> Result<Checkpoint> {
     let commit = git
         .arg("-m")
         .arg(&label)
+        .arg("-m")
+        .arg(format!("{FOLDER_TRAILER}{}", folder_name(&dir)))
         .config("commit.gpgsign=false")
         .env("GIT_AUTHOR_NAME", IDENTITY_NAME)
         .env("GIT_AUTHOR_EMAIL", IDENTITY_EMAIL)
@@ -76,6 +97,7 @@ pub fn create_checkpoint(worktree: &Path, label: &str) -> Result<Checkpoint> {
                     reference,
                     label,
                     created_at_ms: secs * 1000,
+                    folder: Some(folder_name(&dir)),
                 });
             }
             Err(e @ Error::Git { .. }) => {
@@ -95,18 +117,22 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
         &dir,
         [
             "for-each-ref",
-            "--format=%(objectname)%00%(refname)%00%(creatordate:unix)%00%(contents:subject)",
+            "--format=%(objectname)%00%(refname)%00%(creatordate:unix)%00%(contents:subject)%00%(contents:body)%00",
             REF_PREFIX,
         ],
     )
     .run()?;
     let mut numbered: Vec<(u64, Checkpoint)> = Vec::new();
-    for record in out.raw_text().lines() {
-        let mut parts = record.splitn(4, '\0');
-        let (Some(id), Some(reference), Some(date), Some(label)) =
+    let text = out.raw_text();
+    let mut parts = text.split('\0');
+    while let Some(id) = parts.next().map(|id| id.trim_start_matches('\n')) {
+        if id.is_empty() {
+            break;
+        }
+        let (Some(reference), Some(date), Some(label), Some(body)) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return Err(Error::Parse(format!("bad for-each-ref record: {record:?}")));
+            return Err(Error::Parse(format!("bad for-each-ref record: {id:?}")));
         };
         let Some(n) = reference
             .strip_prefix(REF_PREFIX)
@@ -121,6 +147,10 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
                 reference: reference.to_string(),
                 label: label.to_string(),
                 created_at_ms: date.parse::<u64>().unwrap_or(0) * 1000,
+                folder: body
+                    .lines()
+                    .find_map(|line| line.strip_prefix(FOLDER_TRAILER))
+                    .map(str::to_owned),
             },
         ));
     }

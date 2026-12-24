@@ -24,57 +24,51 @@ const CHAT_MIN_W: Pixels = px(300.);
 const MENU_MAX_H: f32 = 288.;
 
 impl Workspace {
+    /// Shown while no chat is open.
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
-            .px_6()
-            .py_8()
+            .p_12()
             .items_center()
             .justify_center()
             .text_center()
-            .gap_3()
-            .child(
-                img(theme::logo_image())
-                    .size(px(72.))
-                    .rounded(px(16.))
-                    .shadow_md(),
-            )
-            .child(div().mt_2().text_2xl().font_semibold().child("Tempa"))
             .child(
                 div()
-                    .text_lg()
-                    .font_medium()
-                    .child("Open a folder to start"),
+                    .text_size(px(30.))
+                    .font_semibold()
+                    .child("What should we work on?"),
             )
             .child(
                 div()
-                    .max_w(px(420.))
+                    .mt_1()
                     .text_sm()
-                    .text_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Each chat works in its own git worktree, and its history follows you \
-                         when you switch agents mid-thread.",
-                    ),
+                    .child("Add a project, or start without one."),
             )
             .child(
                 h_flex()
-                    .mt_4()
-                    .gap_3()
+                    .mt_6()
+                    .gap_2()
                     .child(
-                        Button::new("welcome-open")
+                        Button::new("welcome-add")
                             .primary()
-                            .label("Open folder…")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
-                            ),
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add project")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_project(None, window, cx)
+                            })),
                     )
                     .child(
-                        Button::new("welcome-demo")
+                        Button::new("welcome-scratch")
                             .outline()
-                            .label("Try the demo project")
+                            .small()
+                            .icon(IconName::MessageSquareDashed)
+                            .label("Start without a project")
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.open_demo(window, cx)),
+                                cx.listener(|this, _, window, cx| {
+                                    this.new_scratch_chat(window, cx)
+                                }),
                             ),
                     ),
             )
@@ -602,6 +596,10 @@ impl Workspace {
 
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
+        }
+
+        if let Some(missing) = self.render_missing_folder(open, cx) {
+            out.push(missing);
         }
 
         if let Some(queue) = self.render_queue(open, cx) {
@@ -1701,6 +1699,11 @@ impl Render for Workspace {
                 this.cycle_terminal_tab(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewScratchChat, window, cx| {
+                    this.new_scratch_chat(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
                 this.toggle_appearance(window, cx)
@@ -1821,6 +1824,7 @@ impl Render for Workspace {
                     .children(floating)
                     .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
+                    .children(self.render_clone_jobs(cx))
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }

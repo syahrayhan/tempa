@@ -108,3 +108,16 @@ fn deleting_keeps_a_linked_worktree_with_changes() {
     fx.engine.delete_thread(&thread.id, true).unwrap();
     assert!(dir.join("src/lib.rs").is_file(), "edited worktree kept");
 }
+
+#[test]
+fn a_worktree_chat_is_not_given_a_discovered_main_checkout() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Before", Isolation::Worktree);
+    let nested = other_repo(&fx, "nested").canonicalize().unwrap();
+    fx.engine
+        .apply_discovered(&fx.project.id, std::slice::from_ref(&nested))
+        .unwrap();
+    assert!(fx.engine.thread_repos(&thread).unwrap().is_empty());
+    let root = fx.thread("Root", Isolation::ProjectRoot);
+    assert_eq!(fx.engine.thread_repos(&root).unwrap()[0].path, nested);
+}
