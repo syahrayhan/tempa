@@ -364,6 +364,9 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
+        view.update(cx, |view, cx| {
+            view.set_pending_comments(self.review_comments.clone(), cx)
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,

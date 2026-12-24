@@ -2,6 +2,7 @@
 //! selected file. The owner decides what to do with `MentionFile` and `Close`.
 
 use crate::motion::Button;
+use crate::review_comment::{PLACEHOLDER, PendingComments};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read as _;
@@ -16,8 +17,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -25,6 +26,8 @@ use tempa_git::{ChangeKind, FileChange};
 
 use crate::theme::{self, Palette};
 use crate::working_copy::{EditEvent, FileKey, WorkingCopy};
+
+mod comments;
 
 /// Directories and files the tree never shows.
 const IGNORED: &[&str] = &[
@@ -107,6 +110,12 @@ pub struct FileExplorerView {
     editors: HashMap<FileKey, (Entity<WorkingCopy>, Subscription)>,
     edit_error: Option<String>,
     opening_editor: bool,
+    /// The unsent comments, shared with the composer.
+    comments: PendingComments,
+    comments_observer: Subscription,
+    /// The file and lines the comment box is open on.
+    commenting: Option<(String, usize, usize)>,
+    comment_input: Entity<InputState>,
     _open_editor: Task<()>,
     /// Inline input row (new file, new folder, rename): visibility, mode, input, and the last
     /// validation or IO error.
@@ -135,7 +144,19 @@ impl FileExplorerView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let new_file_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("path/to/new_file.rs"));
+        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        let comments: PendingComments = cx.new(|_| Vec::new());
+        let comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
         let subscriptions = vec![
+            cx.subscribe_in(
+                &comment_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_comment(window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&filter, window, |this, state, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = state.read(cx).value().to_string();
@@ -170,6 +191,10 @@ impl FileExplorerView {
             editors: HashMap::new(),
             edit_error: None,
             opening_editor: false,
+            comments,
+            comments_observer,
+            commenting: None,
+            comment_input,
             _open_editor: Task::ready(()),
             show_new_file: false,
             input_mode: InputMode::Create(CreateKind::File),
@@ -199,6 +224,7 @@ impl FileExplorerView {
         self.matches.clear();
         self.selected = None;
         self.preview = None;
+        self.commenting = None;
         self.preview_revision += 1;
         self._preview_task = Task::ready(());
         self.reload(cx);
@@ -703,17 +729,39 @@ impl FileExplorerView {
                     .text_xs()
                     .font_family(mono)
                     .children(lines.iter().enumerate().map(|(i, line)| {
-                        h_flex()
+                        let number = i + 1;
+                        let path = rel.to_string();
+                        let selected = self.commenting.as_ref().is_some_and(|(at, first, last)| {
+                            at == rel && (*first..=*last).contains(&number)
+                        });
+                        let row = h_flex()
                             .gap_3()
+                            .when(selected, |row| row.bg(cx.theme().muted))
                             .child(
                                 div()
+                                    .id(("file-line", i))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            this.click_line(
+                                                &path,
+                                                number,
+                                                event.modifiers().shift,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                     .flex_none()
                                     .w(px(8. * width as f32))
                                     .text_right()
                                     .text_color(palette.text_faint)
                                     .child(format!("{}", i + 1)),
                             )
-                            .child(div().child(SharedString::from(line.clone())))
+                            .child(div().child(SharedString::from(line.clone())));
+                        v_flex()
+                            .child(row)
+                            .children(self.comment_boxes(rel, Some(number), cx))
                     }))
                     .when(*truncated, |this| {
                         this.child(
@@ -827,6 +875,18 @@ impl FileExplorerView {
                                             editor.update(cx, |edit, cx| edit.save(cx))
                                         })),
                                 )
+                                .child({
+                                    let editor = self.editors[&self.key(rel)].0.clone();
+                                    let path = rel.to_string();
+                                    Button::new("file-comment")
+                                        .outline()
+                                        .small()
+                                        .label("Comment")
+                                        .tooltip("Comment on the selected lines")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.comment_on_selection(&path, &editor, window, cx)
+                                        }))
+                                })
                                 .child(
                                     Button::new("file-edit-back")
                                         .ghost()
@@ -870,6 +930,11 @@ impl FileExplorerView {
                     )
                 },
             )
+            .when(editor.is_some(), |pane| {
+                // shortcut: the editor cannot hold boxes between its lines, so they sit above
+                // it; move them inline when the editor supports it.
+                pane.children(self.comment_boxes(rel, None, cx))
+            })
             .child(
                 div()
                     .id("file-preview-body")
@@ -1300,6 +1365,44 @@ fn read_preview(path: &Path) -> Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn a_file_line_comment_quotes_the_clicked_lines(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "one\ntwo\nthree\n").unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            view.update(cx, |files, cx| files.select_file("a.rs", w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            view.update(cx, |files, cx| {
+                files.click_line("a.rs", 3, false, w, cx);
+                files.click_line("a.rs", 2, true, w, cx);
+                files
+                    .comment_input
+                    .update(cx, |input, cx| input.set_value("Merge these", w, cx));
+                files.submit_comment(w, cx);
+            });
+        })
+        .unwrap();
+        view.read_with(cx, |files, cx| {
+            let comments = files.comments.read(cx);
+            assert_eq!(comments.len(), 1);
+            assert_eq!(comments[0].chip_label(), "a.rs L2 to L3");
+            assert_eq!(comments[0].quote, "two\nthree");
+            assert!(files.commenting.is_none());
+        });
+    }
 
     // Exercise the actual tree row, GPUI editor, shortcut, fallback and save button.
     // The two roots intentionally have the same path and initial bytes.

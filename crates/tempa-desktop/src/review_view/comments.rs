@@ -3,11 +3,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::diff::{DiffAnnotation, DiffLinePosition, DiffLineRange};
 
 use super::*;
-use crate::review_comment::{PendingComments, ReviewComment};
+use crate::review_comment::{PendingComments, ReviewComment, new_box, saved_box};
 
 const NEW_COMMENT: &str = "review-comment-new";
 
@@ -125,8 +124,33 @@ impl ReviewView {
                     .iter()
                     .find(|comment| annotation.id() == &comment_id(comment.id))
                 {
-                    Some(comment) => saved_box(comment, owner.clone(), cx),
-                    None => new_box(&input, owner.clone(), cx),
+                    Some(comment) => {
+                        let id = comment.id;
+                        let owner = owner.clone();
+                        saved_box(
+                            comment,
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| this.delete_comment(id, cx));
+                            },
+                            cx,
+                        )
+                    }
+                    None => {
+                        let (cancel, add) = (owner.clone(), owner.clone());
+                        new_box(
+                            &input,
+                            move |_, _, cx| {
+                                let _ = cancel.update(cx, |this, cx| {
+                                    this.commenting = None;
+                                    cx.notify();
+                                });
+                            },
+                            move |_, _, cx| {
+                                let _ = add.update(cx, |this, cx| this.submit_comment(cx));
+                            },
+                            cx,
+                        )
+                    }
                 }
             })
     }
@@ -134,68 +158,4 @@ impl ReviewView {
 
 fn comment_id(id: u64) -> gpui_kit::ElementId {
     ("review-comment", id as usize).into()
-}
-
-fn comment_card(cx: &App) -> gpui_kit::Div {
-    h_flex()
-        .w_full()
-        .gap_2()
-        .m_2()
-        .px_3()
-        .py_2()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().muted)
-        .text_sm()
-}
-
-fn saved_box(comment: &ReviewComment, owner: WeakEntity<ReviewView>, cx: &App) -> AnyElement {
-    let id = comment.id;
-    comment_card(cx)
-        .items_start()
-        .child(div().flex_1().min_w_0().child(comment.text.clone()))
-        .child(
-            Button::new(("review-comment-delete", id as usize))
-                .ghost()
-                .xsmall()
-                .icon(IconName::Close)
-                .accessibility_label("Delete comment")
-                .tooltip("Delete comment")
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.delete_comment(id, cx));
-                }),
-        )
-        .into_any_element()
-}
-
-fn new_box(input: &Entity<InputState>, owner: WeakEntity<ReviewView>, cx: &App) -> AnyElement {
-    let cancel = owner.clone();
-    comment_card(cx)
-        .id("review-comment-box")
-        .test_support()
-        .items_center()
-        .child(div().flex_1().min_w_0().child(Input::new(input)))
-        .child(
-            Button::new("review-comment-cancel")
-                .ghost()
-                .small()
-                .label("Cancel")
-                .on_click(move |_, _, cx| {
-                    let _ = cancel.update(cx, |this, cx| {
-                        this.commenting = None;
-                        cx.notify();
-                    });
-                }),
-        )
-        .child(
-            Button::new("review-comment-add")
-                .primary()
-                .small()
-                .label("Comment")
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.submit_comment(cx));
-                }),
-        )
-        .into_any_element()
 }

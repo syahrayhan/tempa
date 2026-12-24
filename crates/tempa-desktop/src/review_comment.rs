@@ -4,9 +4,18 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::Entity;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Window, div,
+};
 use tempa_git::{DiffLineKind, Hunk};
+
+use crate::motion::Button;
 
 /// The comments of the open chat's unsent message, shared by the composer, the review pane and
 /// the file viewer.
@@ -283,6 +292,75 @@ fn range_label(rows: &[Row]) -> String {
         _ if rows.len() == 1 => "line".to_string(),
         _ => format!("{} lines", rows.len()),
     }
+}
+
+fn comment_card(cx: &App) -> gpui_kit::Div {
+    h_flex()
+        .w_full()
+        .gap_2()
+        .m_2()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().muted)
+        .text_sm()
+}
+
+pub(crate) fn saved_box(
+    comment: &ReviewComment,
+    delete: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let id = comment.id;
+    comment_card(cx)
+        .items_start()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(format!("{}: {}", comment.range_label, comment.text)),
+        )
+        .child(
+            Button::new(("review-comment-delete", id as usize))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Close)
+                .accessibility_label("Delete comment")
+                .tooltip("Delete comment")
+                .on_click(delete),
+        )
+        .into_any_element()
+}
+
+/// The box a comment is typed in.
+pub(crate) fn new_box(
+    input: &Entity<InputState>,
+    cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    comment_card(cx)
+        .id("review-comment-box")
+        .test_support()
+        .items_center()
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
+        .child(
+            Button::new("review-comment-cancel")
+                .ghost()
+                .small()
+                .label("Cancel")
+                .on_click(cancel),
+        )
+        .child(
+            Button::new("review-comment-add")
+                .primary()
+                .small()
+                .label("Comment")
+                .on_click(add),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
