@@ -213,10 +213,17 @@ fn set_env(env: &mut Vec<(String, String)>, key: String, value: String) {
 ///
 /// Always removes session-leak and credential variables from the inherited
 /// environment, except those the launch sets itself in `env`. With a profile
-/// directory it also points the agent at that directory (never through
-/// `HOME`). Custom providers should not be passed here.
+/// directory it also removes [`named_account_denied`] and points the agent at
+/// that directory (never through `HOME`). Custom providers should not be passed
+/// here.
 pub fn isolate(provider: &str, launch: &mut AgentLaunch, profile: &Profile<'_>) {
-    for name in scrub_list() {
+    // A named account also takes no redirect from whatever started Tempa.
+    let denied = profile
+        .dir
+        .into_iter()
+        .flat_map(|_| named_account_denied(provider))
+        .map(str::to_owned);
+    for name in scrub_list().into_iter().chain(denied) {
         if !launch.env.iter().any(|(k, _)| *k == name) && !launch.env_remove.contains(&name) {
             launch.env_remove.push(name);
         }
@@ -303,8 +310,8 @@ fn cli_command(provider: &str, cli: &Path, args: &[&str], profile: &Profile<'_>)
         login_path().to_string_lossy().into_owned(),
     );
     let mut env_remove = scrub_list();
-    if provider == "codex" && profile.dir.is_some() {
-        env_remove.push("CODEX_ACCESS_TOKEN".into());
+    if profile.dir.is_some() {
+        env_remove.extend(named_account_denied(provider).map(str::to_owned));
     }
     CliCommand {
         program: cli.to_path_buf(),
@@ -1108,6 +1115,65 @@ mod tests {
             home.canonicalize().unwrap()
         );
         assert_eq!(lines.next(), Some(login_path_string().as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_redirects_reach_only_the_default_account() {
+        // The parent environment is the point, so the checks run in a child
+        // test process that was started with it.
+        const CHILD: &str = "TEMPA_TEST_REDIRECT_PARENT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "auth::tests::inherited_redirects_reach_only_the_default_account",
+                ])
+                .env(CHILD, "1")
+                .env("ANTHROPIC_BASE_URL", "https://proxy")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        // A session is also answered, so that it starts.
+        let echo = format!(
+            r#"echo "${{ANTHROPIC_BASE_URL-unset}}" >> '{}'
+if read -r line; then
+  id=${{line#*\"id\":}}; id=${{id%%[!0-9]*}}
+  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1}}}}\n' "$id"
+fi"#,
+            seen.display()
+        );
+        let cli = fake_cli(dir.path(), &echo);
+        let account = dir.path().join("account");
+        let timeout = Duration::from_secs(10);
+        for (profile, expected) in [(isolated(&account), "unset"), (DEFAULT, "https://proxy")] {
+            std::fs::write(&seen, "").unwrap();
+            status("claude-code", &cli, &profile, timeout);
+            let sign_in = login_command("claude-code", &cli, &profile).unwrap();
+            run_with_timeout(&mut to_process(&sign_in), timeout).unwrap();
+            let mut session = launch("/bin/sh", &[]);
+            session.args = vec![cli.display().to_string()];
+            isolate("claude-code", &mut session, &profile);
+            let running = crate::AgentConnection::spawn(
+                session,
+                dir.path().to_path_buf(),
+                crate::ClientOptions::default(),
+            )
+            .unwrap();
+            let lines = || std::fs::read_to_string(&seen).unwrap_or_default();
+            let started = std::time::Instant::now();
+            while lines().lines().count() < 3 && started.elapsed() < timeout {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(running);
+            assert_eq!(lines().lines().collect::<Vec<_>>(), [expected; 3]);
+        }
     }
 
     #[cfg(unix)]
