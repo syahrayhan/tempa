@@ -22,6 +22,13 @@ const WALK_CAP: usize = 100_000;
 /// Most matches a search shows.
 pub(super) const SEARCH_CAP: usize = 200;
 
+pub(super) const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(windows) {
+    "Reveal in Explorer"
+} else {
+    "Open containing folder"
+};
 pub(super) const ROW_H: f32 = 24.;
 
 /// One entry of a folder.
@@ -563,13 +570,6 @@ impl FileExplorerView {
                         });
                     })
                 };
-            let manager = if cfg!(target_os = "macos") {
-                "Reveal in Finder"
-            } else if cfg!(windows) {
-                "Reveal in Explorer"
-            } else {
-                "Open containing folder"
-            };
             let menu = if is_dir {
                 menu
             } else {
@@ -579,7 +579,9 @@ impl FileExplorerView {
                 menu.item(item("Download", |this, rel, _, cx| this.save_copy(rel, cx)))
             };
             let mut menu = menu
-                .item(item(manager, |this, rel, _, cx| this.reveal_path(rel, cx)))
+                .item(item(REVEAL_LABEL, |this, rel, _, cx| {
+                    this.reveal_path(rel, cx)
+                }))
                 .item(item("Copy path", |this, rel, _, cx| {
                     let path = this.root.join(rel);
                     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));

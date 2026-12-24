@@ -646,7 +646,7 @@ mod missing_folder;
 mod move_project;
 mod multitask;
 mod needs_you;
-mod open_in;
+pub(crate) mod open_in;
 mod panels;
 mod plan;
 mod proactive;

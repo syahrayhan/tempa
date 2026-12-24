@@ -22,7 +22,7 @@ impl FileExplorerView {
     }
 
     /// The text of `rel` as shown: the editor's, or else the preview's.
-    fn shown_content(&self, rel: &str, cx: &App) -> Option<String> {
+    pub(super) fn shown_content(&self, rel: &str, cx: &App) -> Option<String> {
         if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
             return Some(editor.read(cx).input.read(cx).text().to_string());
         }

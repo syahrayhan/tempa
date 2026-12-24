@@ -522,7 +522,8 @@ impl Workspace {
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
         view.update(cx, |view, cx| {
-            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx)
+            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx);
+            view.set_prefs(self.settings.file_view, cx);
         });
         let subscription = cx.subscribe_in(
             &view,
@@ -537,8 +538,16 @@ impl Workspace {
                     }
                     FileExplorerEvent::CopyMention(path) => cx
                         .write_to_clipboard(gpui_kit::ClipboardItem::new_string(mention_ref(path))),
-                    FileExplorerEvent::OpenPreview(path) => {
-                        this.open_preview(Some(path.clone()), window, cx)
+                    FileExplorerEvent::OpenInBrowser(path) => {
+                        if let Ok(url) = url::Url::from_file_path(path) {
+                            this.browser_urls
+                                .insert(this.terminal_dir(), url.to_string());
+                            this.show_browser(window, cx);
+                            this.sync_browser(cx);
+                        }
+                    }
+                    FileExplorerEvent::PrefsChanged(prefs) => {
+                        this.edit_settings(|settings| settings.file_view = *prefs, cx)
                     }
                     FileExplorerEvent::FileSaved(root) => {
                         if this.open.as_ref().is_some_and(|open| &open.workdir == root) {

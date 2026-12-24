@@ -23,12 +23,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, prelude::FluentBuilder as _, px,
 };
+use tempa_engine::FileViewSettings;
 use tempa_git::{ChangeKind, FileChange};
 
 use crate::theme::{self, Palette};
 use crate::working_copy::{EditEvent, FileKey, WorkingCopy};
 
 mod comments;
+mod surface;
 mod tree;
 
 use tree::{Listings, SEARCH_CAP, join_rel, search};
@@ -43,8 +45,10 @@ pub enum FileExplorerEvent {
     MentionFile(String),
     /// Put `@path` of this file on the clipboard.
     CopyMention(String),
-    /// Open this absolute path in the rich preview panel.
-    OpenPreview(PathBuf),
+    /// Open this file in the preview browser.
+    OpenInBrowser(PathBuf),
+    /// The user changed how files are shown.
+    PrefsChanged(FileViewSettings),
     /// A working copy in this root was saved.
     FileSaved(PathBuf),
     #[allow(dead_code)]
@@ -94,6 +98,7 @@ pub struct FileExplorerView {
     searching: bool,
     selected: Option<String>,
     preview: Option<Preview>,
+    chrome: surface::Chrome,
     // Keep drafts and in-flight saves across file/thread switches. Clean inactive editors
     // are released; reopening then reads fresh bytes from disk.
     editors: HashMap<FileKey, (Entity<WorkingCopy>, Subscription)>,
@@ -178,6 +183,7 @@ impl FileExplorerView {
             searching: false,
             selected: None,
             preview: None,
+            chrome: surface::Chrome::default(),
             editors: HashMap::new(),
             edit_error: None,
             opening_editor: false,
@@ -236,6 +242,9 @@ impl FileExplorerView {
     /// Re-read the open directories and the selected file from disk.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
+        if let Some((_, view)) = &self.chrome.rendered {
+            view.update(cx, |view, cx| view.reload_if_changed(cx));
+        }
         // Keep the current preview on screen while the file is read again.
         if let Some(rel) = self.selected.clone() {
             self.close_stale_editor(self.key(&rel), cx);
@@ -314,6 +323,7 @@ impl FileExplorerView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.preview_revision == revision && this.selected.as_deref() == Some(&rel) {
+                    this.chrome.auto_edit = matches!(preview, Preview::Text { .. });
                     this.preview = Some(preview);
                     cx.notify();
                 }
@@ -341,6 +351,11 @@ impl FileExplorerView {
         }
         self.leave_editor(cx);
         self.selected = Some(rel.to_string());
+        self.chrome.want_focus = true;
+        // The file's own crumb, after the root's.
+        self.chrome
+            .crumbs
+            .scroll_to_item(2 * rel.split('/').count());
         if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
             editor
                 .read(cx)
@@ -486,7 +501,20 @@ impl FileExplorerView {
                             }
                             return cx.notify();
                         }
+                        // A new editor takes the keyboard: give it back unless the
+                        // user asked for this file.
+                        let before = window.focused(cx);
                         let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
+                        if !std::mem::take(&mut this.chrome.want_focus) && location.is_none() {
+                            match before {
+                                Some(before) => before.focus(window, cx),
+                                None => window.blur(cx),
+                            }
+                        }
+                        if let Some(wrap) = this.chrome.wrap {
+                            let input = editor.read(cx).input.clone();
+                            input.update(cx, |input, cx| input.set_soft_wrap(wrap, window, cx));
+                        }
                         let closing = key.clone();
                         let sub = cx.subscribe(&editor, move |this, editor, event, cx| {
                             if matches!(event, EditEvent::Saved) {
@@ -501,7 +529,10 @@ impl FileExplorerView {
                         this.editors.insert(key, (editor, sub));
                     }
                     Err(error) => {
-                        this.edit_error = Some(format!("Could not open {}: {error}", key.path))
+                        this.edit_error = Some(match location {
+                            Some(_) => format!("Could not open {}: {error}", key.path),
+                            None => format!("Read only: {error}"),
+                        })
                     }
                 }
                 cx.notify();
@@ -569,6 +600,7 @@ impl FileExplorerView {
     /// Drops the editor of `rel` and reads the file again, now that nothing is left to write.
     fn close_editor(&mut self, rel: String, cx: &mut Context<Self>) {
         self.editors.remove(&self.key(&rel));
+        self.chrome.rendered = None;
         self.edit_error = None;
         self.preview = Some(Preview::Loading);
         self.load_preview(rel, cx);
@@ -752,296 +784,26 @@ impl FileExplorerView {
         }
         cx.notify();
     }
-
-    fn render_preview(
-        &self,
-        rel: &str,
-        preview: &Preview,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mono = cx.theme().mono_font_family.clone();
-        let mention = rel.to_string();
-        let copy = rel.to_string();
-        let rename = rel.to_string();
-        let preview_path = self.root.join(rel);
-        let kept = self.editors.get(&self.key(rel)).map(|(editor, _)| editor);
-        let editor = kept.filter(|_| !self.preview_over_edits);
-        let dirty = self.protected_edit(rel, cx);
-        let body = match (editor, preview) {
-            (Some(editor), _) => editor.clone().into_any_element(),
-            (None, Preview::Text { lines, truncated }) => {
-                let width = lines.len().to_string().len();
-                v_flex()
-                    .p_3()
-                    .text_xs()
-                    .font_family(mono)
-                    .children(lines.iter().enumerate().map(|(i, line)| {
-                        let number = i + 1;
-                        let path = rel.to_string();
-                        let selected = self.open_box(cx).is_some_and(|anchor| {
-                            anchor.path == rel
-                                && (anchor.start_index..=anchor.end_index).contains(&i)
-                        });
-                        let row = h_flex()
-                            .gap_3()
-                            .when(selected, |row| row.bg(cx.theme().muted))
-                            .child(
-                                div()
-                                    .id(("file-line", i))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        move |this, event: &ClickEvent, window, cx| {
-                                            this.click_line(
-                                                &path,
-                                                number,
-                                                event.modifiers().shift,
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    ))
-                                    .flex_none()
-                                    .w(px(8. * width as f32))
-                                    .text_right()
-                                    .text_color(palette.text_faint)
-                                    .child(format!("{}", i + 1)),
-                            )
-                            .child(
-                                div()
-                                    .when(theme::code_wrap(), |d| d.flex_1().min_w_0())
-                                    .child(SharedString::from(line.clone())),
-                            );
-                        v_flex()
-                            .child(row)
-                            .children(self.comment_boxes(rel, Some(number), cx))
-                    }))
-                    .when(*truncated, |this| {
-                        this.child(
-                            div()
-                                .pt_2()
-                                .text_color(palette.text_faint)
-                                .child("Preview truncated"),
-                        )
-                    })
-                    .into_any_element()
-            }
-            (None, Preview::Loading) => centered("Loading\u{2026}", palette),
-            (None, Preview::Binary) => centered("Binary file", palette),
-            (None, Preview::Failed(error)) => {
-                centered(&format!("Can't read file: {error}"), palette)
-            }
-        };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .h(theme::layout::subbar_h())
-                    .px_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .truncate()
-                            .child(rel.to_string()),
-                    )
-                    .child(
-                        Button::new("file-copy-path")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Copy)
-                            .tooltip("Copy relative path")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                            })),
-                    )
-                    .child(
-                        Button::new("file-rename")
-                            .ghost()
-                            .small()
-                            .label("Rename")
-                            .disabled(dirty)
-                            .tooltip("Rename or move this file")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_input(InputMode::Rename(rename.clone()), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("file-delete")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .disabled(dirty)
-                            .tooltip("Delete this file")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(rel) = this.selected.clone() {
-                                    this.confirm_delete(rel, window, cx)
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("file-preview")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Eye)
-                            .tooltip("Open in Rich Preview")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(FileExplorerEvent::OpenPreview(preview_path.clone()))
-                            })),
-                    )
-                    .child(
-                        Button::new("file-mention")
-                            .ghost()
-                            .small()
-                            .label("Mention @file")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(FileExplorerEvent::MentionFile(mention.clone()))
-                            })),
-                    ),
-            )
-            .when(
-                matches!(preview, Preview::Text { .. }) || kept.is_some(),
-                |pane| {
-                    pane.child(h_flex().items_center().gap_2().px_3().py_1().child(
-                        if let Some(editor) = editor {
-                            let copy = editor.read(cx);
-                            let saving = copy.saving;
-                            let dirty = copy.dirty;
-                            let conflict = copy.conflict;
-                            let failed = copy.error.is_some();
-                            let editor = editor.clone();
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    Button::new("file-edit-save")
-                                        .primary()
-                                        .small()
-                                        .label("Save")
-                                        .loading(saving)
-                                        .disabled(!dirty || saving || conflict)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            editor.update(cx, |edit, cx| edit.save(cx))
-                                        })),
-                                )
-                                .child({
-                                    let editor = self.editors[&self.key(rel)].0.clone();
-                                    let path = rel.to_string();
-                                    Button::new("file-comment")
-                                        .outline()
-                                        .small()
-                                        .label("Comment")
-                                        .tooltip("Comment on the selected lines")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.comment_on_selection(&path, &editor, window, cx)
-                                        }))
-                                })
-                                .child(
-                                    Button::new("file-edit-back")
-                                        .ghost()
-                                        .small()
-                                        .label("Back to preview")
-                                        .disabled(saving)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.back_to_preview(cx)),
-                                        ),
-                                )
-                                .when(dirty, |bar| bar.child(div().text_xs().child("Unsaved")))
-                                // Last, so it never appears under the pointer.
-                                .when(dirty && (failed || conflict), |bar| {
-                                    bar.child(
-                                        Button::new("file-edit-discard")
-                                            .ghost()
-                                            .small()
-                                            .label("Discard edits")
-                                            .disabled(saving)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.discard_edits(cx)
-                                                }),
-                                            ),
-                                    )
-                                })
-                                .into_any_element()
-                        } else {
-                            Button::new("file-edit")
-                                .outline()
-                                .small()
-                                .label(if dirty { "Edit (unsaved)" } else { "Edit" })
-                                .loading(self.opening_editor)
-                                .disabled(self.opening_editor)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_editor(window, cx)),
-                                )
-                                .into_any_element()
-                        },
-                    ))
-                },
-            )
-            .when_some(
-                editor.and_then(|e| e.read(cx).error.as_ref().map(ToString::to_string)),
-                |this, error| {
-                    this.child(
-                        div()
-                            .px_3()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(error),
-                    )
-                },
-            )
-            .when(editor.is_some(), |pane| {
-                // shortcut: the editor cannot hold boxes between its lines, so they sit above
-                // it; move them inline when the editor supports it.
-                pane.children(self.comment_boxes(rel, None, cx))
-            })
-            .child(
-                div()
-                    .id("file-preview-body")
-                    .flex_1()
-                    .min_h_0()
-                    .when(editor.is_none(), |pane| match preview {
-                        Preview::Text { .. } if theme::code_wrap() => pane.overflow_y_scroll(),
-                        _ => pane.overflow_scroll(),
-                    })
-                    .child(body),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for FileExplorerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let preview = match (&self.selected, &self.preview) {
-            (Some(rel), Some(preview)) => Some(self.render_preview(rel, preview, palette, cx)),
-            _ => None,
+        self.prepare(window, cx);
+        let content = match self.selected.clone() {
+            Some(rel) => self.render_surface(&rel, palette, cx),
+            None => v_flex()
+                .size_full()
+                .min_h_0()
+                .children(self.render_detached_box(cx))
+                .child(div().flex_1().min_h_0().child(self.render_tree(cx)))
+                .into_any_element(),
         };
-        let tree = self.render_tree(cx);
-        v_flex()
+        div()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .children(self.render_detached_box(cx))
-            .child(div().flex_1().min_h_0().child(tree))
-            .when_some(self.edit_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .px_3()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .children(preview)
+            .child(content)
     }
 }
 
@@ -1367,7 +1129,7 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         for dir in [&a, &b] {
-            std::fs::write(dir.path().join("a.txt"), "").unwrap();
+            std::fs::write(dir.path().join("a.md"), "").unwrap();
             std::fs::write(dir.path().join("b.bin"), [0, 11]).unwrap();
         }
         cx.update(gpui_kit::init);
@@ -1390,10 +1152,7 @@ mod tests {
             }};
         }
         step!(w, app, {
-            w.click("file-row-a.txt", app);
-        });
-        step!(w, app, {
-            w.click("file-edit", app);
+            w.click("file-row-a.md", app);
         });
         step!(w, app, {
             w.input("draft A", app);
@@ -1411,10 +1170,7 @@ mod tests {
         });
         assert!(!b.path().join("wrong.txt").exists());
         step!(w, app, {
-            w.click("file-row-a.txt", app);
-        });
-        step!(w, app, {
-            w.click("file-edit", app);
+            w.click("file-row-a.md", app);
         });
         step!(w, app, {
             w.input("saved B", app);
@@ -1422,18 +1178,17 @@ mod tests {
         step!(w, app, {
             w.click("file-edit-save", app);
         });
-        assert_eq!(std::fs::read(b.path().join("a.txt")).unwrap(), b"saved B");
-        assert_eq!(std::fs::read(a.path().join("a.txt")).unwrap(), b"");
+        assert_eq!(std::fs::read(b.path().join("a.md")).unwrap(), b"saved B");
+        assert_eq!(std::fs::read(a.path().join("a.md")).unwrap(), b"");
         step!(w, app, {
             w.click("file-row-b.bin", app);
         });
         step!(w, app, {
-            assert!(w.try_find("file-edit").is_none());
             assert!(w.try_find("file-edit-save").is_none());
             view.update(app, |files, cx| files.set_root(a.path().into(), vec![], cx));
         });
         step!(w, app, {
-            w.click("file-row-a.txt", app);
+            w.click("file-row-a.md", app);
         });
         step!(w, app, {
             // Returning to a dirty file restores the existing editor, not a fresh read.
@@ -1446,24 +1201,24 @@ mod tests {
                 app,
             );
         });
-        assert_eq!(std::fs::read(a.path().join("a.txt")).unwrap(), b"draft A");
+        assert_eq!(std::fs::read(a.path().join("a.md")).unwrap(), b"draft A");
         // An outside writer wins; the draft remains visible and can be discarded explicitly.
-        std::fs::write(a.path().join("a.txt"), "external").unwrap();
+        std::fs::write(a.path().join("a.md"), "external").unwrap();
         step!(w, app, {
             w.input(" more", app);
         });
         step!(w, app, {
             w.click("file-edit-save", app);
         });
-        assert_eq!(std::fs::read(a.path().join("a.txt")).unwrap(), b"external");
+        assert_eq!(std::fs::read(a.path().join("a.md")).unwrap(), b"external");
         step!(w, app, {
-            let editor = &view.read(app).editors[&view.read(app).key("a.txt")].0;
+            let editor = &view.read(app).editors[&view.read(app).key("a.md")].0;
             assert!(editor.read(app).conflict, "both texts are kept");
             assert!(w.try_find("file-changed-on-disk").is_some());
             w.click("file-conflict-load", app);
         });
         step!(w, app, {
-            let editor = view.read(app).editors[&view.read(app).key("a.txt")]
+            let editor = view.read(app).editors[&view.read(app).key("a.md")]
                 .0
                 .clone();
             assert_eq!(editor.read(app).input.read(app).text(), "external");
@@ -1474,9 +1229,9 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(600));
         cx.run_until_parked();
-        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        let saved = std::fs::read_to_string(a.path().join("a.md")).unwrap();
         assert!(saved.contains('!') && saved.contains("external"), "{saved}");
-        std::fs::write(a.path().join("a.txt"), "external again").unwrap();
+        std::fs::write(a.path().join("a.md"), "external again").unwrap();
         step!(w, app, {
             w.input("mine ", app);
         });
@@ -1486,46 +1241,50 @@ mod tests {
         step!(w, app, {
             w.click("file-conflict-save", app);
         });
-        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        let saved = std::fs::read_to_string(a.path().join("a.md")).unwrap();
         assert!(saved.contains("mine "), "{saved}");
         // Leaving the editor saves what the timer has not reached.
         step!(w, app, {
             w.input("?", app);
         });
         step!(w, app, {
-            w.click("file-edit-back", app);
+            w.click("file-rendered", app);
         });
         step!(w, app, {
             assert!(
-                w.try_find("file-edit").is_some(),
+                w.try_find("file-edit-save").is_none(),
                 "one click leaves the editor"
             );
         });
-        let saved = std::fs::read_to_string(a.path().join("a.txt")).unwrap();
+        let saved = std::fs::read_to_string(a.path().join("a.md")).unwrap();
         assert!(saved.contains('?'), "{saved}");
         // An editor without edits follows the file; with the same text it stays open.
         step!(w, app, {
-            w.click("file-edit", app);
+            w.click("file-rendered", app);
         });
+        step!(w, app, {});
         step!(w, app, {
             view.update(app, |files, cx| files.refresh(cx));
         });
         step!(w, app, {
             assert_eq!(view.read(app).editors.len(), 1);
-            std::fs::write(a.path().join("a.txt"), "external again").unwrap();
+            std::fs::write(a.path().join("a.md"), "external again").unwrap();
             view.update(app, |files, cx| files.refresh(cx));
         });
+        step!(w, app, {});
+        // The frame after the stale editor closed opens the new text.
+        step!(w, app, {});
         step!(w, app, {
-            assert!(view.read(app).editors.is_empty());
-            assert!(w.try_find("file-edit").is_some());
-            w.click("file-edit", app);
+            let editor = &view.read(app).editors[&view.read(app).key("a.md")].0;
+            assert_eq!(editor.read(app).input.read(app).text(), "external again");
+            assert!(!editor.read(app).dirty);
         });
         // A check problem in a file that changed meanwhile opens the new text at its line.
         step!(w, app, {
-            std::fs::write(a.path().join("a.txt"), "one\ntwo\n").unwrap();
+            std::fs::write(a.path().join("a.md"), "one\ntwo\n").unwrap();
             let problem = tempa_engine::CheckProblem {
                 severity: tempa_engine::Severity::Error,
-                path: "a.txt".into(),
+                path: "a.md".into(),
                 line: 2,
                 column: 1,
                 code: String::new(),
@@ -1537,7 +1296,7 @@ mod tests {
             });
         });
         step!(w, app, {
-            let editor = &view.read(app).editors[&view.read(app).key("a.txt")].0;
+            let editor = &view.read(app).editors[&view.read(app).key("a.md")].0;
             let input = editor.read(app).input.read(app);
             assert_eq!(input.text().to_string(), "one\ntwo\n");
             assert_eq!(input.cursor_position().line, 1);
@@ -1814,7 +1573,7 @@ mod tests {
         use gpui_kit::base::Root;
         use gpui_kit::test::TestWindowExt as _;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+        std::fs::write(dir.path().join("a.md"), "old").unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
         let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
@@ -1835,22 +1594,19 @@ mod tests {
             }};
         }
         step!(w, app, {
-            w.click("file-row-a.txt", app);
-        });
-        step!(w, app, {
-            w.click("file-edit", app);
+            w.click("file-row-a.md", app);
         });
         step!(w, app, {
             w.input("typed ", app);
         });
         // The write fails: the file is gone.
-        std::fs::remove_file(dir.path().join("a.txt")).unwrap();
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
         step!(w, app, {
-            w.click("file-edit-back", app);
+            w.click("file-rendered", app);
         });
         let text = |cx: &mut gpui_kit::TestAppContext| {
             view.read_with(cx, |files, cx| {
-                let (editor, _) = &files.editors[&files.key("a.txt")];
+                let (editor, _) = &files.editors[&files.key("a.md")];
                 let copy = editor.read(cx);
                 assert!(copy.error.is_some(), "the failure stays");
                 copy.input.read(cx).text().to_string()
@@ -1868,7 +1624,7 @@ mod tests {
         use gpui_kit::base::Root;
         use gpui_kit::test::TestWindowExt as _;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "old").unwrap();
+        std::fs::write(dir.path().join("a.md"), "old").unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
         let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
@@ -1889,35 +1645,38 @@ mod tests {
             }};
         }
         step!(w, app, {
-            w.click("file-row-a.txt", app);
-        });
-        step!(w, app, {
-            w.click("file-edit", app);
+            w.click("file-row-a.md", app);
         });
         step!(w, app, {
             w.input("typed ", app);
         });
-        std::fs::write(dir.path().join("a.txt"), "theirs").unwrap();
+        std::fs::write(dir.path().join("a.md"), "theirs").unwrap();
         step!(w, app, {
             w.click("file-edit-save", app);
         });
         // The conflict is showing when this click lands.
         step!(w, app, {
-            w.click("file-edit-back", app);
+            w.click("file-rendered", app);
         });
         step!(w, app, {
-            assert!(w.try_find("file-edit-back").is_none(), "the preview shows");
+            assert!(w.try_find("file-edit-save").is_none(), "the preview shows");
             let files = view.read(app);
-            let copy = files.editors[&files.key("a.txt")].0.read(app);
+            let copy = files.editors[&files.key("a.md")].0.read(app);
             assert_eq!(copy.input.read(app).text().to_string(), "typed old");
-            w.click("file-edit", app);
+            w.click("file-rendered", app);
         });
         step!(w, app, {
             w.click("file-edit-discard", app);
         });
-        view.read_with(cx, |files, _| assert!(files.editors.is_empty()));
+        // The next frame opens the file as it is on disk.
+        step!(w, app, {});
+        view.read_with(cx, |files, cx| {
+            let copy = files.editors[&files.key("a.md")].0.read(cx);
+            assert!(!copy.dirty);
+            assert_eq!(copy.input.read(cx).text().to_string(), "theirs");
+        });
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
             "theirs"
         );
     }

@@ -203,6 +203,8 @@ pub(crate) struct AttachmentContent {
 
 pub struct PreviewView {
     attachment: bool,
+    /// Inside the file surface, which has its own header and source toggle.
+    embedded: bool,
     root: PathBuf,
     path: Option<PathBuf>,
     kind: PreviewKind,
@@ -238,6 +240,7 @@ impl PreviewView {
     ) -> Self {
         let mut this = Self {
             attachment: false,
+            embedded: false,
             root,
             path: None,
             kind: PreviewKind::Code,
@@ -262,10 +265,23 @@ impl PreviewView {
         this
     }
 
+    /// The drawn view of `file`, under the file surface's header.
+    pub(crate) fn embedded(
+        root: PathBuf,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(root, Some(file), window, cx);
+        this.embedded = true;
+        this
+    }
+
     #[cfg(unix)]
     pub(crate) fn for_attachment(loaded: AttachmentContent) -> Self {
         Self {
             attachment: true,
+            embedded: false,
             root: PathBuf::new(),
             path: None,
             kind: loaded.kind,
@@ -581,6 +597,16 @@ impl PreviewView {
 
     /// The per-kind action row: zoom, Markdown mode, browser hand-offs and file facts.
     fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Only the controls of the content: the rest is in the file surface's header.
+        let controls = match &self.content {
+            Content::Pdf { .. } | Content::Media { .. } | Content::Image { .. } => true,
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => true,
+            _ => false,
+        };
+        if self.embedded && !controls {
+            return None;
+        }
         let mut bar = h_flex()
             .items_center()
             .gap_2()
@@ -922,6 +948,8 @@ impl PreviewView {
                     render_lines(body, palette, mono)
                 } else {
                     v_flex()
+                        .id("preview-markdown-body")
+                        .test_support()
                         .p_6()
                         .child(
                             TextView::markdown("preview-markdown", source.clone()).selectable(true),
@@ -1024,7 +1052,7 @@ impl PreviewView {
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let header = (!self.attachment).then(|| self.render_header(palette, cx));
+        let header = (!self.attachment && !self.embedded).then(|| self.render_header(palette, cx));
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
         v_flex()
@@ -1868,8 +1896,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.html", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1907,21 +1940,26 @@ mod tests {
                 assert!(window.try_find(action).is_none(), "{action}");
             }
             assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.md", cx);
-            window.click("file-preview", cx);
+            window.render_frame(cx);
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The frame that creates the drawn view; its file is read after it.
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("preview-md-rendered").visible());
-            assert!(window.find("preview-external").visible());
-            assert!(window.find("preview-mention").visible());
+            assert!(window.find("preview-markdown-body").visible());
+            assert!(window.find("file-open-in").visible());
         })
         .unwrap();
     }
@@ -1966,8 +2004,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.csv", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1975,13 +2018,11 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-data-table").visible());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.ipynb", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2052,8 +2093,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.svg", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2061,13 +2107,11 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-zoom-fit").visible());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.zip", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2130,8 +2174,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-flow.mmd", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2147,20 +2196,37 @@ mod tests {
             assert!(window.find("preview-mermaid-edge-1").visible());
             assert!(window.try_find("preview-mermaid-browser").is_none());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-mermaid-source", cx);
+            // The file surface's toggle shows the source in the editor, and back.
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("preview-mermaid-source-body").visible());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("file-edit-save").visible());
             assert!(window.try_find("preview-mermaid-diagram").is_none());
-            window.click("preview-mermaid-rendered", cx);
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-sequence.mmd", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2178,13 +2244,11 @@ mod tests {
             assert!(request.visible() && note.visible() && reply.visible());
             assert!(request.bounds().origin.y < note.bounds().origin.y);
             assert!(note.bounds().origin.y < reply.bounds().origin.y);
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-messages.mermaid", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
