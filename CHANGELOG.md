@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Tempa Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
+- Chat timeline, laid out like T3 Code's: prompts are quiet bubbles on the right with their time and actions beside them on hover, replies are plain text, tables are rows between hairlines, and the work of a finished turn folds into one "Worked for 2m 14s" line. A running turn counts up under its prompt. The changed files of a chat show as a folder tree with an Open diff button.
 - Chat layout: the user's messages sit on the right as bubbles (at most 85% wide) while agent replies keep the full column; the composer's controls fit one row (attach, agent, model and effort on the left; a Plan toggle, the permission picker and Send on the right), with the branch and context use moved to a small status line under the box; the permission card and start screen use the same shield icon and left-aligned layout.
 - Split `workspace` and `settings_view` into focused submodules for maintainability.
 - CI runs `cargo clippy` and `cargo test` with `--locked`.

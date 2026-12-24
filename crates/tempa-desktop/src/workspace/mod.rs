@@ -219,6 +219,7 @@ struct OpenThread {
     project: Project,
     workdir: PathBuf,
     items: Vec<Item>,
+    runs: Vec<tempa_core::Run>,
     transcript: transcript::Index,
     sessions: Vec<ProviderSession>,
     changes: Vec<FileChange>,
@@ -232,12 +233,15 @@ struct OpenThread {
     spotlight: Option<tempa_engine::Spotlight>,
     /// Trace rows the reader has expanded.
     expanded: HashSet<ItemId>,
-    /// Folded trace runs the reader opened, keyed by the run's first item.
+    /// What the reader unfolded: trace runs by their first item, the work of
+    /// a finished turn by its last reply.
     expanded_runs: HashSet<ItemId>,
     /// Prompts the reader bookmarked from the marker rail.
     bookmarks: HashSet<ItemId>,
-    /// Whether the changed-files summary card in the chat is expanded.
+    /// Whether the folders of the changed-files card are open by default.
     changes_expanded: bool,
+    /// Folders of that card the reader flipped away from the default.
+    change_folders: HashSet<String>,
     permission: Option<Permission>,
     /// Key into [`Workspace::live`] while a turn is running.
     running: Option<String>,
@@ -1199,6 +1203,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            runs: view.runs,
             transcript: transcript::Index::default(),
             sessions: view.sessions,
             changes: Vec::new(),
@@ -1211,6 +1216,7 @@ impl Workspace {
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
+            change_folders: HashSet::new(),
             permission,
             running,
             scripts: None,
