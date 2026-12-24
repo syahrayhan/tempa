@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Split `workspace` and `settings_view` into focused submodules for maintainability.
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
+### Fixed
+- Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
+
 ## [0.1.0]
 
 ### Added

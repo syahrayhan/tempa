@@ -532,7 +532,7 @@ pub fn run_pr_change(
         }
         _ => String::new(),
     };
-    // Refuses bad input before anything else is read.
+    // Refuses bad input before anything is changed.
     let call = action_command(repository, number, action, &node_id)?;
     match action {
         // `gh` exits 0 for a merged pull request, whatever its head.
