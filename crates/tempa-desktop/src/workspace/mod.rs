@@ -444,8 +444,8 @@ pub struct Workspace {
     sidebar_open: bool,
     /// The width it was last seen with.
     sidebar_width: Pixels,
-    /// It started hidden and was not shown yet, so its column has no width.
-    sidebar_unplaced: bool,
+    /// Whether the sidebar and the right panel had a column in the last frame.
+    columns_shown: (bool, bool),
     /// The pointer went down on its edge and is still down.
     sidebar_drag: bool,
     /// The one project whose chats the sidebar lists; `None` lists them all.
@@ -1015,7 +1015,7 @@ impl Workspace {
             sidebar_filter,
             sidebar_open: sidebar.open,
             sidebar_width: px(sidebar.width),
-            sidebar_unplaced: !sidebar.open,
+            columns_shown: (sidebar.open, false),
             sidebar_drag: false,
             project_scope: None,
             collapsed_projects,

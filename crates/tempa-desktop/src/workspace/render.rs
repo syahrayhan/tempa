@@ -1394,7 +1394,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
-        self.place_sidebar(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
@@ -1472,6 +1471,7 @@ impl Render for Workspace {
             .take_if(|_| self.right_panel_floats(window))
             .map(|panel| self.render_floating_panel(panel, window, cx));
         let right_dock = panel;
+        self.place_sidebar(right_dock.is_some(), window, cx);
         let dock_w = match self.columns.read(cx).sizes().get(2) {
             Some(width) if right_dock.is_some() => *width,
             _ => px(0.),
