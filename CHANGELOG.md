@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Environment variables per agent, with sensitive values kept in the Keychain, literal arguments for local agents, and custom model ids.
+- MCP servers over HTTP and SSE, `${NAME}` references to environment variables, and import from other agents' config files. Import shows the settings it leaves out and the project a server belongs to.
+- The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.
 - Browser: find on page, page zoom, page appearance, search from the address bar, and viewport presets.
