@@ -239,6 +239,10 @@ impl Workspace {
             return false;
         }
         self.notice = None;
+        // A pause is over once nothing waits behind it.
+        if !self.queue.has(&target.thread_id) {
+            self.queue.resume(&target.thread_id);
+        }
 
         // Each (provider, model) pair is its own session; a model switch needs a
         // fresh native session, so the old one doesn't count as alive.
@@ -730,6 +734,7 @@ impl Workspace {
                 if live.native.is_none() && live.pending_prompt.take().is_some() =>
             {
                 if std::mem::take(&mut live.held_for_plan) {
+                    self.queue.pause(live.thread_id.clone());
                     notice = Some(plan_hold::ENDED.into());
                 }
                 unsent = live.submitted_draft.take();
@@ -844,6 +849,7 @@ impl Workspace {
                     let reason = if live.stop_requested {
                         plan_hold::STOPPED
                     } else {
+                        self.queue.pause(live.thread_id.clone());
                         plan_hold::ENDED
                     };
                     notice = Some(reason.into());

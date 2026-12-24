@@ -881,29 +881,26 @@ impl Engine {
     /// runs, the saved secrets are deleted and must be entered again: they were
     /// given to the old program.
     pub fn upsert_custom_provider(&self, provider: CustomProviderConfig) -> Result<()> {
-        let id = provider.id.clone();
-        // Held until the old secrets are gone, so no start pairs them with the
-        // new program.
+        // Held to the end, so no start pairs the old secrets with the new program.
         let _secrets = self.secrets_write();
-        let moved = self.update_custom_providers(|list| {
-            let Some(existing) = list.iter_mut().find(|p| p.id == provider.id) else {
-                list.push(provider);
-                return false;
-            };
+        let moved = self.custom_providers()?.iter().any(|existing| {
             // A new version of the same registry agent comes from the same place.
             let same_agent = matches!(
                 (&existing.registry, &provider.registry),
                 (Some(a), Some(b)) if a.agent_id == b.agent_id
             );
-            let moved = !same_agent
-                && (&existing.program, &existing.args) != (&provider.program, &provider.args);
-            *existing = provider;
-            moved
-        })?;
+            existing.id == provider.id
+                && !same_agent
+                && (&existing.program, &existing.args) != (&provider.program, &provider.args)
+        });
+        // Cleared first: if that fails the old program stays.
         if moved {
-            self.forget_provider_secrets(&id)?;
+            self.forget_provider_secrets(&provider.id)?;
         }
-        Ok(())
+        self.update_custom_providers(|list| match list.iter_mut().find(|p| p.id == provider.id) {
+            Some(existing) => *existing = provider,
+            None => list.push(provider),
+        })
     }
 
     /// Removes a custom ACP provider by `id`.

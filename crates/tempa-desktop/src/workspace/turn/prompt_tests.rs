@@ -259,13 +259,20 @@ fn a_command_waits_for_the_session_to_confirm_plan_mode(cx: &mut gpui_kit::TestA
     fake.act(cx, |ws, _, cx| ws.stop(cx));
     fake.assert_returned(cx, "Stopped before");
 
-    // So does turning plan mode off.
+    // So does turning plan mode off. What was to follow the command waits.
     fake.deploy(cx);
     fake.wait_held(cx, 3);
     fake.act(cx, |ws, _, cx| {
+        assert!(!ws.queue.is_paused(&fake.thread), "a pause ends when empty");
+        ws.queue
+            .push(fake.thread.clone(), "remove the old files".into());
         ws.set_interaction_mode(InteractionMode::Default, cx)
     });
     fake.assert_returned(cx, "turned off");
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.queue.is_paused(&fake.thread) && ws.queue.has(&fake.thread));
+        ws.queue.clear();
+    });
 
     // And the session ending.
     fake.deploy(cx);

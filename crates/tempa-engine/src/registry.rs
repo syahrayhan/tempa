@@ -801,6 +801,8 @@ impl Engine {
         let Some(provider) = providers.iter().find(|p| p.id == provider_id) else {
             return Err(Error::not_found("provider", provider_id));
         };
+        // First, so an agent that can't be removed keeps its program.
+        self.remove_custom_provider(provider_id)?;
         if let Some(install) = &provider.registry
             && valid_agent_id(&install.agent_id)
         {
@@ -810,7 +812,7 @@ impl Engine {
                     .map_err(|e| Error::io(format!("removing {}", root.display()), e))?;
             }
         }
-        self.remove_custom_provider(provider_id)
+        Ok(())
     }
 
     /// The working directory an agent starts in for a sign-in: no project.

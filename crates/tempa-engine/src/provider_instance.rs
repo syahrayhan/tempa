@@ -159,7 +159,7 @@ impl Engine {
     /// [`Engine::secrets_write`].
     pub(crate) fn forget_provider_secrets(&self, provider: &str) -> Result<()> {
         if let Some(rows) = self.settings()?.provider_env.get(provider) {
-            self.drop_secrets(&scope(provider), rows, &[]);
+            self.delete_secrets(&scope(provider), rows)?;
         }
         Ok(())
     }
@@ -236,11 +236,25 @@ mod tests {
         assert_eq!(engine.fake_secret_count(), 1);
 
         changed.program = "another-program".into();
-        engine.upsert_custom_provider(changed).unwrap();
+        engine.upsert_custom_provider(changed.clone()).unwrap();
         assert_eq!(engine.fake_secret_count(), 0);
         let rows = engine.settings().unwrap().provider_env[&first].clone();
         let error = engine.load_vars(&scope(&first), &rows).unwrap_err();
         assert!(error.to_string().contains("Enter it again"), "{error}");
+
+        // A secret that can't be deleted keeps the program it was given to.
+        engine
+            .set_provider_env(&first, vec![var("KEY", crate::secrets::FAIL_DELETE, true)])
+            .unwrap();
+        changed.program = "a-third-program".into();
+        assert!(engine.upsert_custom_provider(changed).is_err());
+        assert!(
+            engine
+                .custom_providers()
+                .unwrap()
+                .iter()
+                .all(|p| p.program != "a-third-program")
+        );
     }
 
     #[test]

@@ -109,6 +109,10 @@ impl Workspace {
         // Not a failure to alert about.
         live.stop_requested = true;
         let (generation, thread_id) = (live.generation, live.thread_id.clone());
+        // What waits behind it was written for after it. Stop has its own say.
+        if reason != STOPPED {
+            self.queue.pause(thread_id.clone());
+        }
         // Nothing was sent, so no result will follow: end the turn here.
         let ended = AgentEvent::PromptFinished {
             session_id,
