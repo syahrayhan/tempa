@@ -1809,6 +1809,8 @@ mod motion_tests {
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
             assert!(window.try_find("guided-add-account").is_some());
+            let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
+            assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(
                 owner.read(app).blocked_named_scope.as_deref(),
                 Some("codex@test-profile")

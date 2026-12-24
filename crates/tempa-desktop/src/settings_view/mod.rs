@@ -454,10 +454,10 @@ pub struct SettingsView {
     new_program: Entity<InputState>,
     new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
-    override_provider: Option<String>,
-    override_path: Entity<InputState>,
-    override_args: Entity<InputState>,
+    /// The forms of the shown provider.
     instance: provider_instance::ProviderInstancePanel,
+    /// Which provider the Providers page shows.
+    page: providers::ProviderPage,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -537,15 +537,11 @@ pub struct SettingsView {
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
     show_title_instructions: bool,
     show_permission_rules: bool,
-    show_registry: bool,
     show_quick_auth: bool,
-    show_overrides: bool,
-    show_add_custom_provider: bool,
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
-    show_unavailable_agents: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -619,8 +615,6 @@ impl SettingsView {
                 .placeholder("One argument per line, e.g.\n--profile\nacp")
         });
         let new_model = new_input(window, cx, "Default model (default)", "");
-        let override_path = new_input(window, cx, "Binary path (blank = default)", "");
-        let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
         let auth_code_input = new_input(window, cx, "Paste verification code or callback URL…", "");
         let auth_code_enter = cx.subscribe_in(
             &auth_code_input,
@@ -741,10 +735,8 @@ impl SettingsView {
             new_program,
             new_args,
             new_model,
-            override_provider: None,
-            override_path,
-            override_args,
             instance: provider_instance::ProviderInstancePanel::new(window, cx),
+            page: Default::default(),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -801,14 +793,10 @@ impl SettingsView {
             sign_in_only: false,
             show_title_instructions: false,
             show_permission_rules: false,
-            show_registry: false,
             show_quick_auth: false,
-            show_overrides: false,
-            show_add_custom_provider: false,
             adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
-            show_unavailable_agents: false,
         }
     }
 
@@ -823,7 +811,8 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.usage.close();
-        self.agents = self.engine.agents();
+        let before = std::mem::replace(&mut self.agents, self.engine.agents());
+        self.keep_removed(before);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
@@ -866,11 +855,8 @@ impl SettingsView {
         match found.group {
             Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
-            Group::Registry => self.show_registry = true,
-            Group::Overrides => self.show_overrides = true,
-            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
-            _ => {}
+            _ => self.reveal_provider(found),
         }
         cx.notify();
     }
@@ -1418,6 +1404,9 @@ impl Render for SettingsView {
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
+        }
+        if self.tab == SettingsTab::Providers {
+            self.sync_provider_page(window, cx);
         }
         let look = self.look(cx);
         let body = self

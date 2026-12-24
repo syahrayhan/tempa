@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Providers is now a list of providers beside the picked provider's settings: status, accounts, setup, environment, models and runtime. Add provider holds the local command form and the ACP Registry.
+- Providers settings keep each provider's unsaved text, and mark its row.
 - Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
 - Drag the sidebar's edge far enough in to hide it, and bring it back with the handle at the window's edge. Its width and whether it is hidden are remembered.
 - Sidebar rows show running terminals and subagents. Settings → General → Sidebar thread rows → Customize arranges what a row shows on its three lines, with a live preview, by dragging or with the arrow keys.
@@ -95,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.
+- Search results and arrow keys scroll to the right place on the Providers page.
 - Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
 - Publishing pushes to the new repository also when the branch follows another remote or a tag has the branch's name.
 - Moving a chat and "Turn into project" no longer freeze the window, and closing the window stops running clones.

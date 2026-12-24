@@ -22,8 +22,9 @@ impl SettingsView {
                 .sign_in
                 .values()
                 .any(|state| matches!(state, SignIn::Loading | SignIn::Waiting(_)));
-        // These two forms hold saved values: open is enough.
-        let open = self.override_provider.is_some() || self.instance.in_use(cx);
+        // These forms hold saved values: only a change counts. Those put aside
+        // for another provider all hold one.
+        let edited = self.instance.typed(cx) || !self.page.drafts.is_empty();
         let typed = [
             &self.new_label,
             &self.new_program,
@@ -49,7 +50,7 @@ impl SettingsView {
         .any(|(input, saved)| read_text(input, cx) != saved.trim())
             || self.permission_rules.read(cx).value().trim() != settings.permission_rules.trim();
         running
-            || open
+            || edited
             || typed
             || changed
             || self.mcp.typed(cx)
@@ -65,11 +66,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(latest) = self.engine.settings() {
-            self.settings =
-                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &latest);
-            self.saved_settings = latest;
-        }
+        self.catch_up(window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.current_project = current_project;
         self.projects = self.engine.projects().unwrap_or_default();

@@ -900,14 +900,14 @@ impl Engine {
         self.write_settings(settings)
     }
 
-    fn settings_write(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn settings_write(&self) -> std::sync::MutexGuard<'_, ()> {
         self.inner
             .settings_writes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn write_settings(&self, settings: &AppSettings) -> Result<()> {
+    pub(crate) fn write_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
         #[cfg(test)]
@@ -960,8 +960,11 @@ impl Engine {
     /// Adds `provider` under an id no other has, and returns that id.
     pub fn add_custom_provider(&self, mut provider: CustomProviderConfig) -> Result<String> {
         let _secrets = self.secrets_write();
-        // An id that still has variables stays taken, so no new agent gets them.
-        let used: Vec<String> = self.settings()?.provider_env.into_keys().collect();
+        // An id with something left under it stays taken, so no new agent gets
+        // that.
+        let settings = self.settings()?;
+        let env = settings.provider_env.into_keys();
+        let used: Vec<String> = env.chain(settings.custom_models.into_keys()).collect();
         self.update_custom_providers(|list| {
             let taken: Vec<&str> = list
                 .iter()
@@ -995,6 +998,11 @@ impl Engine {
         if moved {
             self.forget_provider_secrets(&provider.id)?;
         }
+        // A new agent starts with nothing: ids from the registry are fixed, so
+        // something may be left under this one.
+        if !self.custom_providers()?.iter().any(|p| p.id == provider.id) {
+            drop(self.forget_provider_instance(&provider.id)?);
+        }
         self.update_custom_providers(|list| match list.iter_mut().find(|p| p.id == provider.id) {
             Some(existing) => *existing = provider,
             None => list.push(provider),
@@ -1005,8 +1013,31 @@ impl Engine {
     pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
         let _secrets = self.secrets_write();
         // Cleared first: if that fails the agent stays listed, to remove again.
-        self.forget_provider_instance(id)?;
-        self.update_custom_providers(|list| list.retain(|p| p.id != id))
+        // The lock it returns is held until the agent is off the list.
+        let _write = self.forget_provider_instance(id)?;
+        let mut list = self.custom_providers()?;
+        list.retain(|p| p.id != id);
+        self.write_custom_providers(&list)
+    }
+
+    /// Saves the binary path and extra arguments of `provider`; neither removes
+    /// its override. Those of other providers stay as they are.
+    pub fn set_provider_override(
+        &self,
+        provider: &str,
+        binary_path: Option<String>,
+        extra_args: Vec<String>,
+    ) -> Result<AppSettings> {
+        self.update_provider_settings(provider, |s| {
+            s.provider_overrides.retain(|o| o.provider_id != provider);
+            if binary_path.is_some() || !extra_args.is_empty() {
+                s.provider_overrides.push(ProviderOverride {
+                    provider_id: provider.to_owned(),
+                    binary_path,
+                    extra_args,
+                });
+            }
+        })
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.
@@ -1057,6 +1088,34 @@ impl Engine {
         change(&mut settings);
         self.write_settings(&settings)?;
         Ok(settings)
+    }
+
+    /// [`Engine::update_settings`] for what is kept per provider: refused, under
+    /// the same lock, when no agent has that id.
+    pub(crate) fn update_provider_settings(
+        &self,
+        provider: &str,
+        change: impl FnOnce(&mut AppSettings),
+    ) -> Result<AppSettings> {
+        let _write = self.settings_write();
+        self.check_provider(provider)?;
+        let mut settings = self.settings()?;
+        change(&mut settings);
+        self.write_settings(&settings)?;
+        Ok(settings)
+    }
+
+    /// Fails for an agent that is neither built in nor added, so nothing is
+    /// saved for one that was removed.
+    pub(crate) fn check_provider(&self, provider: &str) -> Result<()> {
+        if tempa_acp::presets().iter().any(|p| p.id == provider)
+            || self.custom_providers()?.iter().any(|p| p.id == provider)
+        {
+            return Ok(());
+        }
+        Err(crate::error::Error::Invalid(
+            "This provider was removed, so nothing was saved for it.".into(),
+        ))
     }
 
     /// Shows a desktop notification when `desktop_notifications` is on: through
@@ -1453,7 +1512,7 @@ mod tests {
             .unwrap();
 
         // Quitting between the two steps leaves a listed agent with nothing.
-        engine.forget_provider_instance(&first).unwrap();
+        drop(engine.forget_provider_instance(&first).unwrap());
         assert!(listed(&engine, &first));
         assert!(!rows(&engine).contains_key(&first));
         assert_ne!(engine.add_custom_provider(agent()).unwrap(), first);
@@ -1464,11 +1523,23 @@ mod tests {
             engine.remove_custom_provider(&id.id).unwrap();
         }
         engine
-            .set_provider_env(&first, vec![secret("sk-old")])
+            .update_settings(|s| {
+                let rows = vec![secret("sk-old")];
+                s.provider_env.insert(first.clone(), rows);
+            })
             .unwrap();
         let second = engine.add_custom_provider(agent()).unwrap();
         assert_ne!(second, first);
         assert!(!rows(&engine).contains_key(&second));
+        let left = |s: &mut AppSettings| {
+            s.custom_models
+                .insert("custom-mine-3".into(), vec!["old".into()]);
+        };
+        assert_eq!(second, "custom-mine-2");
+        engine.update_settings(left).unwrap();
+        let other = engine.add_custom_provider(agent()).unwrap();
+        assert_eq!(other, "custom-mine-4");
+        engine.remove_custom_provider(&other).unwrap();
 
         // A removed id comes back clean, and its new variables stay.
         engine.remove_custom_provider(&first).unwrap();

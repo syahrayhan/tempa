@@ -128,7 +128,7 @@ fn antigravity() -> Arc<Image> {
 
 /// The brand mark of `provider`, or the mark of the agent protocol for one
 /// Tempa has no picture of. `ink` colours the marks that have no colour.
-pub(super) fn provider_mark(provider: &str, size: f32, ink: Hsla) -> AnyElement {
+pub(crate) fn provider_mark(provider: &str, size: f32, ink: Hsla) -> AnyElement {
     if provider == "antigravity" {
         return img(antigravity())
             .size(px(size))
