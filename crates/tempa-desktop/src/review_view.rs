@@ -36,7 +36,6 @@ use tempa_core::{ThreadId, ThreadStatus};
 use tempa_engine::{DiffView, DiffViewScope};
 use tempa_git::{
     ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk, changes_from_patch, is_test_path,
-    split_patch_sections,
 };
 
 use crate::change_tree::diff_stat;

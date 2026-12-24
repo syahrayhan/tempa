@@ -7,12 +7,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use tempa_git::{PrDetail, ReviewDecision, ReviewOutcome, Reviewer};
 
-use super::{PrView, Reading};
+use super::{DetailTab, PrView, Reading};
 use crate::motion::Button;
 use crate::theme;
 
@@ -72,6 +72,11 @@ fn fact(icon: IconName, label: &'static str, cx: &App) -> gpui_kit::Div {
 
 impl PrView {
     pub(super) fn render_tab_bar(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
+        let status = match self.reading.tab {
+            DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
+            // The diff has a toolbar of its own.
+            DetailTab::Code => None,
+        };
         h_flex()
             .flex_none()
             .px_4()
@@ -81,13 +86,26 @@ impl PrView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                TabBar::new("pr-tabs")
-                    .segmented()
-                    .xsmall()
-                    .selected_index(0)
-                    .child("Summary"),
+                div().flex_none().child(
+                    TabBar::new("pr-tabs")
+                        .segmented()
+                        .xsmall()
+                        .selected_index(self.reading.tab as usize)
+                        .child("Summary")
+                        .child("Code")
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            this.reading.tab = match ix {
+                                1 => DetailTab::Code,
+                                _ => DetailTab::Summary,
+                            };
+                            // Each tab is read from its top.
+                            this.scroll = ScrollHandle::new();
+                            this.confirm.disarm();
+                            cx.notify();
+                        })),
+                ),
             )
-            .child(self.render_checks_button(detail, cx))
+            .children(status)
             .into_any_element()
     }
 

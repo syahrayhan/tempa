@@ -5,8 +5,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{Textarea, TextareaState},
     popover::Popover,
+    tab::TabBar,
     v_flex,
 };
 use gpui_kit::{
@@ -15,6 +16,7 @@ use gpui_kit::{
 };
 use tempa_git::{PrAction, PrDetail, PrState};
 
+use super::drafts::{Field, Sending};
 use super::{Load, PrView};
 use crate::motion::Button;
 
@@ -27,6 +29,16 @@ impl PrView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
+        if let Some((shared, _)) = self.shared.get(&number) {
+            let me = cx.entity_id();
+            let input = shared.clone().update(cx, |shared, cx| {
+                shared.owner = Some(me);
+                shared.input(Field::Comment, "Leave a comment", (3, 10), window, cx)
+            });
+            self.composers.insert(number, input.clone());
+            return input;
+        }
+        // No pull request was read under this number yet.
         if let Some(input) = self.composers.get(&number) {
             return input.clone();
         }
@@ -35,17 +47,6 @@ impl PrView {
                 .auto_grow(3, 10)
                 .placeholder("Leave a comment")
         });
-        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
-            match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.post(number, None, cx),
-                // The buttons are enabled by what is typed.
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }
-        })
-        .detach();
         self.composers.insert(number, input.clone());
         input
     }
@@ -77,6 +78,33 @@ impl PrView {
         let number = detail.info.number;
         self.composer(number, window, cx);
         let owner = cx.entity();
+        let pending = self
+            .shared
+            .get(&number)
+            .map_or(0, |(shared, _)| shared.read(cx).drafts.comments.len());
+        let label = if pending == 0 {
+            "Comment on pull request".to_string()
+        } else {
+            let s = if pending == 1 { "" } else { "s" };
+            format!("Comment on pull request, {pending} line comment{s} pending")
+        };
+        let badge = (pending > 0).then(|| {
+            div()
+                .absolute()
+                .top(px(-4.))
+                .right(px(-4.))
+                .min_w(px(16.))
+                .h(px(16.))
+                .px_1()
+                .rounded_full()
+                .bg(cx.theme().primary)
+                .text_color(cx.theme().primary_foreground)
+                .text_size(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(pending.to_string())
+        });
         div()
             .absolute()
             .right_4()
@@ -98,17 +126,85 @@ impl PrView {
                             .bg(cx.theme().background)
                             .shadow_md()
                             .icon(IconName::MessageSquare)
-                            .accessibility_label("Comment on pull request")
-                            .tooltip("Comment on pull request"),
+                            .accessibility_label(label.clone())
+                            .tooltip(label),
                     )
-                    .content(move |_, _, cx| {
-                        owner.update(cx, |this, cx| this.composer_box(number, cx))
+                    .content(move |_, window, cx| {
+                        owner.update(cx, |this, cx| this.composer_box(number, window, cx))
                     }),
             )
+            .children(badge)
             .into_any_element()
     }
 
-    fn composer_box(&mut self, number: u64, cx: &mut Context<Self>) -> AnyElement {
+    fn composer_box(
+        &mut self,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let review = self.reading.review_mode;
+        let pending = self
+            .shared
+            .get(&number)
+            .map_or(0, |(shared, _)| shared.read(cx).drafts.comments.len());
+        let body = if review {
+            self.review_form(number, window, cx)
+        } else {
+            self.comment_form(number, cx)
+        };
+        let title = if review {
+            "Finish your review"
+        } else {
+            "Comment on pull request"
+        };
+        let discard = review.then(|| self.discard_button(number, cx)).flatten();
+        let review_tab = if pending == 0 {
+            "Review".to_string()
+        } else {
+            format!("Review ({pending})")
+        };
+        v_flex()
+            .w(px(300.))
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().text_sm().font_medium().child(title))
+                    .children(discard)
+                    .child(
+                        Button::new("pr-composer-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Close composer")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reading.composer_open = false;
+                                this.confirm.disarm();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex().child(
+                    TabBar::new("pr-composer-mode")
+                        .segmented()
+                        .xsmall()
+                        .selected_index(usize::from(review))
+                        .child("Comment")
+                        .child(review_tab)
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            this.reading.review_mode = *ix == 1;
+                            this.confirm.disarm();
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn comment_form(&mut self, number: u64, cx: &mut Context<Self>) -> AnyElement {
         let detail = match &self.detail {
             Load::Ready(detail) if detail.info.number == number => detail,
             _ => return div().into_any_element(),
@@ -120,11 +216,11 @@ impl PrView {
         let change = detail.can_write || own;
         let state = detail.state;
         let empty = input.read(cx).value().trim().is_empty();
-        let busy = self.busy();
+        let busy = self.busy(cx);
         let posting = matches!(
             self.pending,
             Some((of, PrAction::Comment(_))) if of == number
-        );
+        ) || self.sending(number, cx) == Some(Sending::Comment);
         let error = self
             .status
             .clone()
@@ -174,30 +270,7 @@ impl PrView {
             _ => None,
         };
         v_flex()
-            .w(px(300.))
             .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child("Comment on pull request"),
-                    )
-                    .child(
-                        Button::new("pr-composer-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label("Close composer")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reading.composer_open = false;
-                                this.confirm.disarm();
-                                cx.notify();
-                            })),
-                    ),
-            )
             // Locked while posting because success clears the draft.
             .child(Textarea::new(&input).readonly(posting))
             .when_some(error, |this, error| {

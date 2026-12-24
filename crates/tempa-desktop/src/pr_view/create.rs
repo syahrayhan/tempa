@@ -187,7 +187,7 @@ impl PrView {
                             .small()
                             .label("Create")
                             .loading(creating)
-                            .disabled(self.busy())
+                            .disabled(self.busy(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
             )
@@ -195,7 +195,7 @@ impl PrView {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let title = self.title_input.read(cx).value().trim().to_string();

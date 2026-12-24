@@ -1,8 +1,10 @@
 //! Tests of the column: what a late answer may change, what keeps the view alive, and what is
 //! drawn in each state. The worktree does not exist, so no load reaches `git` or a host CLI.
 
+use std::sync::Arc;
+
 use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
-use tempa_git::{CheckStatus, DetailCheck, PrNote, PrThread, RepoId};
+use tempa_git::{CheckStatus, DetailCheck, DraftComment, PrDiff, PrNote, PrThread, RepoId};
 
 use super::*;
 
@@ -854,4 +856,137 @@ fn a_refusal_reads_as_the_sentence_it_is() {
     assert_eq!(error_text(error), "The branch moved.");
     assert_eq!(age("not a time"), "");
     assert_eq!(age("2020-01-01T00:00:00Z").chars().last(), Some('o'));
+}
+
+const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+                     @@ -1 +1 @@\n-a\n+b\n";
+
+fn line_comment(line: u32) -> DraftComment {
+    DraftComment {
+        id: 0,
+        path: "src/a.rs".into(),
+        old_path: None,
+        line,
+        old_side: false,
+        start_line: None,
+        start_old_side: false,
+        other_line: None,
+        body: "Rename this.".into(),
+    }
+}
+
+fn shared_of(view: &Entity<PrView>, cx: &App) -> Entity<drafts::Shared> {
+    view.read(cx).shared[&NUMBER].0.clone()
+}
+
+/// Waiting line comments turn Approve into Finish review, never mix commits, and are there again
+/// after another pull request was looked at.
+#[gpui_kit::test]
+fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.add_comment(line_comment(1), "a", cx).unwrap();
+            let refused = shared.add_comment(line_comment(1), "b", cx).unwrap_err();
+            assert!(refused.contains("discard"), "{refused}");
+        });
+        window.render_frame(app);
+        assert!(window.try_find("pr-finish-review").is_some());
+        assert!(window.try_find("pr-approve").is_none());
+        assert!(view.read(app).has_typed_text(app));
+
+        let other = detail(NUMBER + 1, "c");
+        deliver(&view, loaded(Load::Ready(other), None), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-finish-review").is_none());
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        assert_eq!(shared_of(&view, app).read(app).drafts.comments.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn the_code_tab_draws(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.reading.tab = DetailTab::Code;
+            view.ensure_diff(cx);
+        });
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        // There is no worktree to read it from, which is said and can be tried again.
+        window.render_frame(app);
+        assert!(window.try_find("pr-diff-retry").is_some());
+        view.update(app, |view, cx| {
+            view.code.load = Load::Ready(Arc::new(PrDiff {
+                patch: PATCH.into(),
+                head: "a".into(),
+                partial: false,
+            }));
+            let prepared = code::prepare(PATCH, false, false, &HashSet::new());
+            view.install_diff(prepared, cx);
+        });
+        // A comment on a line the diff does not have is listed apart.
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.add_comment(line_comment(40), "a", cx).unwrap();
+        });
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("pr-diff-fold").is_some());
+        assert!(window.try_find("pr-off-diff").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn nothing_is_sent_while_something_else_is(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let (engine, dir) = (
+            view.read(app).engine.clone(),
+            view.read(app).worktree.clone(),
+        );
+        // A second view of the same pull request holds the same drafts.
+        let second = app.new(|cx| PrView::new(engine, dir, PrLayout::Panel, window, cx));
+        deliver(&second, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let shared = shared_of(&view, app);
+        assert_eq!(shared, shared_of(&second, app));
+        shared.update(app, |shared, _| {
+            shared.drafts.summary = "Fine.".into();
+            shared.drafts.comment = "Looks good".into();
+            shared.drafts.replies.insert("T1".into(), "Yes".into());
+            shared.sending = Some(drafts::Sending::Review);
+        });
+        second.update(app, |view, cx| {
+            view.composer(NUMBER, window, cx);
+            view.press_submit(NUMBER, cx);
+            view.submit_reply(NUMBER, "T1".into(), cx);
+            view.post(NUMBER, None, cx);
+            assert!(view.pending.is_none() && view.status.is_none());
+        });
+        assert_eq!(shared.read(app).sending, Some(drafts::Sending::Review));
+    });
+}
+
+#[gpui_kit::test]
+fn a_late_diff_never_shows_on_another_pull_request(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            view.reading.tab = DetailTab::Code;
+            view.ensure_diff(cx);
+        });
+        let other = detail(NUMBER + 1, "c");
+        deliver(&view, loaded(Load::Ready(other), None), app);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.code.load, Load::Loading));
+    });
 }

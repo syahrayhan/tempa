@@ -8,12 +8,15 @@
 
 mod actions;
 mod checks;
+mod code;
 mod comments;
 mod composer;
 mod confirm;
 mod create;
+mod drafts;
 mod header;
 mod list;
+mod review;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -37,7 +40,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas,
     div, point, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{Engine, PrRef};
+use tempa_engine::{Engine, PrDrafts, PrRef};
 use tempa_git::{
     IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrState,
     PrimaryControl, PullRequestInfo, RepoId, primary_control,
@@ -117,11 +120,21 @@ struct Loaded {
     pick: Option<MergeMethod>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DetailTab {
+    #[default]
+    Summary,
+    Code,
+}
+
 /// What the reader did to the pull request on screen; another one starts afresh.
 #[derive(Default)]
 struct Reading {
     menu_open: bool,
     composer_open: bool,
+    /// The comment box shows the review form.
+    review_mode: bool,
+    tab: DetailTab,
     description_closed: bool,
     checks_open: bool,
     comments_closed: bool,
@@ -181,6 +194,11 @@ pub struct PrView {
     /// What the reader picked here; a load that read the preference earlier must not undo it.
     picked: Option<(RepoId, MergeMethod)>,
     composers: HashMap<u64, Entity<TextareaState>>,
+    /// Drafts and sends of the pull requests shown here, shared with other views of them.
+    shared: HashMap<u64, (Entity<drafts::Shared>, [Subscription; 2])>,
+    code: code::Code,
+    /// The boxes open on diff lines.
+    line_boxes: HashMap<u64, code::LineBox>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
     /// Parsed Markdown by what it belongs to.
@@ -375,6 +393,9 @@ impl PrView {
             merge_pick: None,
             picked: None,
             composers: HashMap::new(),
+            shared: HashMap::new(),
+            code: code::Code::new(cx),
+            line_boxes: HashMap::new(),
             editors: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -461,6 +482,11 @@ impl PrView {
             || self.pending.is_some()
             || self.checking_out.is_some()
             || !self.editors.is_empty()
+            || !self.line_boxes.is_empty()
+            || self
+                .shared
+                .values()
+                .any(|(shared, _)| shared.read(cx).sending.is_some())
             // An error nobody has seen yet.
             || matches!(self.status, Some((_, true, _)))
             || self
@@ -475,6 +501,11 @@ impl PrView {
     pub(crate) fn has_typed_text(&self, cx: &App) -> bool {
         let typed = |input: &Entity<TextareaState>| !input.read(cx).value().trim().is_empty();
         self.composers.values().any(typed)
+            || self.line_boxes.values().any(|open| typed(&open.input))
+            || self
+                .shared
+                .values()
+                .any(|(shared, _)| shared.read(cx).has_text())
             || typed(&self.body_input)
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
@@ -598,6 +629,7 @@ impl PrView {
         self.reading = Reading::default();
         self.scroll = ScrollHandle::new();
         self.markdown.clear();
+        self.code.reset();
         self.activity = Load::Loading;
         self.activity_at = None;
         self.activity_revision += 1;
@@ -696,6 +728,7 @@ impl PrView {
         if matches!(&self.detail, Load::Ready(old) if *old != detail) {
             self.settle(cx);
         }
+        self.ensure_shared(&detail.repository, number, cx);
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
         if !same || changed || old || std::mem::take(&mut self.force_activity) {
@@ -708,6 +741,27 @@ impl PrView {
                 let _ = this.update(cx, |this, cx| this.load(cx));
             });
         }
+    }
+
+    /// Takes the drafts of pull request `number` and listens to them.
+    fn ensure_shared(&mut self, repository: &RepoId, number: u64, cx: &mut Context<Self>) {
+        if self.shared.contains_key(&number) {
+            return;
+        }
+        let key = PrDrafts::key(repository, number);
+        let shared = drafts::shared(&key, &self.engine, cx);
+        let changed = cx.observe(&shared, |_, _, cx| cx.notify());
+        let submit = cx.subscribe(&shared, move |this, shared, event: &drafts::Submit, cx| {
+            if shared.read(cx).owner != Some(cx.entity_id()) {
+                return;
+            }
+            match &event.0 {
+                drafts::Field::Comment => this.post(number, None, cx),
+                drafts::Field::Summary => this.press_submit(number, cx),
+                drafts::Field::Reply(thread) => this.submit_reply(number, thread.clone(), cx),
+            }
+        });
+        self.shared.insert(number, (shared, [changed, submit]));
     }
 
     /// Reads the conversation after the detail, so that the header never waits for it.
@@ -751,8 +805,13 @@ impl PrView {
         cx.notify();
     }
 
-    fn busy(&self) -> bool {
-        self.pending.is_some() || self.checking_out.is_some() || self.creating
+    fn busy(&self, cx: &App) -> bool {
+        self.pending.is_some()
+            || self.checking_out.is_some()
+            || self.creating
+            || self
+                .shown_number()
+                .is_some_and(|number| self.sending(number, cx).is_some())
     }
 
     fn run(&mut self, action: PrAction, cx: &mut Context<Self>) {
@@ -765,15 +824,26 @@ impl PrView {
         let (Load::Ready(detail), Some(first)) = (&self.detail, actions.first()) else {
             return;
         };
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let (repository, number) = (detail.repository.clone(), detail.info.number);
         self.pending = Some((number, first.clone()));
         self.status = None;
         self.confirm.disarm();
+        // What is typed is shared by every view of the pull request.
+        let typed = matches!(first, PrAction::Comment(_))
+            .then(|| self.shared.get(&number).map(|(shared, _)| shared.clone()))
+            .flatten();
+        if let Some(shared) = &typed {
+            shared.update(cx, |shared, cx| {
+                shared.sending = Some(drafts::Sending::Comment);
+                cx.notify();
+            });
+        }
+        let comment = typed.is_some();
         let dir = self.worktree.clone();
-        self._action_task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let (done, failed) = cx
                 .background_spawn(async move {
                     let mut done = Vec::new();
@@ -786,8 +856,25 @@ impl PrView {
                     (done, None)
                 })
                 .await;
+            if let Some(shared) = &typed {
+                shared.update(cx, |shared, cx| {
+                    shared.sending = None;
+                    for action in &done {
+                        if let PrAction::Comment(sent) = action {
+                            shared.clear_sent(drafts::Field::Comment, sent, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
             let _ = this.update(cx, |this, cx| this.finish(number, done, failed, cx));
         });
+        // A comment is cleared even when this view is gone.
+        if comment {
+            task.detach();
+        } else {
+            self._action_task = task;
+        }
         cx.notify();
     }
 
@@ -804,11 +891,16 @@ impl PrView {
             match action {
                 // Only what was sent is cleared.
                 PrAction::Comment(sent) => {
+                    // The shared box may already be empty, and then this one says nothing new.
                     if self
                         .composers
                         .get(&number)
                         .is_some_and(|input| input.read(cx).value().trim() == sent)
                     {
+                        if let Some((shared, _)) = self.shared.get(&number) {
+                            shared
+                                .update(cx, |shared, cx| shared.forget(drafts::Field::Comment, cx));
+                        }
                         // A new, empty box is made on the next frame.
                         self.composers.remove(&number);
                         if self.shown_number() == Some(number) {
@@ -952,7 +1044,7 @@ impl PrView {
     }
 
     fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let busy = git_busy(cx);
@@ -1163,21 +1255,26 @@ impl PrView {
             .child(measure);
         if let Load::Ready(detail) = &self.detail {
             let detail = detail.clone();
-            self.fold();
-            let body = self.render_summary(&detail, cx);
+            let body = if self.reading.tab == DetailTab::Code {
+                // The diff scrolls itself.
+                self.render_code(&detail, cx)
+            } else {
+                self.fold();
+                let body = self.render_summary(&detail, cx);
+                div()
+                    .id("pr-body")
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(body)
+                    .into_any_element()
+            };
             return column
                 .child(self.render_header(&detail, window, cx))
                 .children(self.render_notes(cx))
                 .child(self.render_tab_bar(&detail, cx))
-                .child(
-                    div()
-                        .id("pr-body")
-                        .flex_1()
-                        .min_h_0()
-                        .track_scroll(&self.scroll)
-                        .overflow_y_scroll()
-                        .child(body),
-                )
+                .child(body)
                 .child(self.render_composer(&detail, window, cx))
                 .into_any_element();
         }
