@@ -778,6 +778,15 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
             cx,
         );
+        let keep_awake = self.switch_row(
+            &look,
+            "keep-awake",
+            "Keep awake while agents work",
+            "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+            s.keep_awake,
+            |s, v| s.keep_awake = v,
+            cx,
+        );
         let background = vec![
             self.switch_row(
                 &look,
@@ -795,6 +804,7 @@ impl SettingsView {
                 Some("Run git fetch in the background.".into()),
                 fetch,
             ),
+            keep_awake,
         ];
         vec![
             self.section(&look, Group::Activity, background),

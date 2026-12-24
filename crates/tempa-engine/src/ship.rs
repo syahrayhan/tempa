@@ -69,6 +69,12 @@ struct ShipRecord {
     note: String,
 }
 
+/// Whether a [`ShipStep::Waiting`] note waits on checks, which end by
+/// themselves, rather than on a person.
+pub fn waits_on_checks(note: &str) -> bool {
+    note.starts_with("Waiting for checks")
+}
+
 /// Where shipping a chat stands, for the UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShipState {

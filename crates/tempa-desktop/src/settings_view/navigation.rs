@@ -346,6 +346,7 @@ impl Group {
                 "Continue threads after restarts",
                 "Power profile",
                 "Git fetch interval",
+                "Keep awake while agents work",
             ],
             Self::Storage => &["Device screenshots"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
@@ -372,6 +373,9 @@ impl Group {
             "Auto-settle inactive threads" => "settle quiet chats",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
+            "Keep awake while agents work" => {
+                "caffeinate sleep prevent stay awake power laptop lid inhibit"
+            }
             "Start from remote" => "start worktrees from remote",
             _ => "",
         }
@@ -504,7 +508,10 @@ impl Group {
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
             },
-            Self::Activity => restore! { power_profile => "Power profile" },
+            Self::Activity => restore! {
+                power_profile => "Power profile",
+                keep_awake => "Keep awake while agents work",
+            },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {

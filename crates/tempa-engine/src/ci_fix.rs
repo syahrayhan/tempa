@@ -62,8 +62,10 @@ pub enum CiWatch {
     Off,
     /// The branch has no open pull request (or the host isn't GitHub).
     NoPullRequest,
-    /// No checks, or some are still running.
+    /// The head commit has no checks.
     Waiting,
+    /// Some checks are still running.
+    Running,
     /// The last round passed.
     Passing,
     /// A fix for this round was sent already.
@@ -77,7 +79,8 @@ pub enum CiWatch {
 /// What to do with a round, given the stored record. Pure, for testing.
 fn decide(record: &AutoFixRecord, verdict: &CiVerdict, head_sha: &str) -> Decision {
     match verdict {
-        CiVerdict::NoChecks | CiVerdict::Pending => Decision::Report(CiWatch::Waiting),
+        CiVerdict::NoChecks => Decision::Report(CiWatch::Waiting),
+        CiVerdict::Pending => Decision::Report(CiWatch::Running),
         CiVerdict::Passing => Decision::Green,
         CiVerdict::Failing(failed) => {
             let signature = failure_signature(head_sha, failed);
@@ -386,7 +389,7 @@ mod tests {
         assert_eq!(decide(&tired, &CiVerdict::Passing, "c3"), Decision::Green);
         assert_eq!(
             decide(&fresh, &CiVerdict::Pending, "a1"),
-            Decision::Report(CiWatch::Waiting)
+            Decision::Report(CiWatch::Running)
         );
     }
 

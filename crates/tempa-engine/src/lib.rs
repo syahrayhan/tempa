@@ -48,6 +48,7 @@ pub mod file_log;
 mod fork;
 mod import;
 mod interrupted;
+mod keep_awake;
 mod limits;
 mod mcp_config;
 mod mcp_import;
@@ -133,6 +134,7 @@ pub use error::{Error, Result};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
+pub use keep_awake::KeepAwake;
 pub use limits::{LimitHit, limit_hit};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
 pub use memory::{ContextPreamble, UsedMemory};
@@ -172,7 +174,9 @@ pub use settings::{
     SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
     is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
-pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
+pub use ship::{
+    MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
+};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
 pub use sidebar::{Placement, SidebarList, order_key};
 pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};

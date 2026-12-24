@@ -40,6 +40,11 @@ pub(super) struct SideChat {
 }
 
 impl SideChat {
+    /// A question is being answered.
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
     fn note(&mut self, text: impl Into<String>) {
         self.entries.push(SideEntry::Note(text.into()));
     }

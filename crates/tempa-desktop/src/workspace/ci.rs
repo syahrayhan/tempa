@@ -36,7 +36,9 @@ impl Workspace {
                     } else {
                         Vec::new()
                     };
-                    (this.ci_watch_candidates(), unsettled)
+                    let candidates = this.ci_watch_candidates();
+                    this.ci_waiting.retain(|id| candidates.contains(id));
+                    (candidates, unsettled)
                 }) else {
                     break;
                 };
@@ -47,15 +49,19 @@ impl Workspace {
                 let found = cx
                     .background_spawn(async move {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
+                        let mut checks: Vec<(ThreadId, bool)> = Vec::new();
                         for thread_id in candidates {
                             match engine.watch_ci(&thread_id) {
                                 Ok(CiWatch::Fix(fix)) => {
                                     let hint = session_hint(&engine, &thread_id);
+                                    checks.push((thread_id.clone(), false));
                                     found.push((thread_id, Found::Fix(fix), hint));
                                     // Failing checks first; the comments wait a round.
                                     continue;
                                 }
-                                Ok(_) => {}
+                                Ok(watch) => {
+                                    checks.push((thread_id.clone(), watch == CiWatch::Running))
+                                }
                                 // Offline, `gh` signed out: try again next round.
                                 Err(error) => log::debug!("CI watch of {thread_id}: {error}"),
                             }
@@ -81,10 +87,18 @@ impl Workspace {
                                 Err(error) => log::debug!("PR check of {thread_id}: {error}"),
                             }
                         }
-                        found
+                        (found, checks)
                     })
                     .await;
+                let (found, checks) = found;
                 let delivered = this.update_in(cx, |this, window, cx| {
+                    for (thread_id, running) in checks {
+                        if running {
+                            this.ci_waiting.insert(thread_id);
+                        } else {
+                            this.ci_waiting.remove(&thread_id);
+                        }
+                    }
                     for (thread_id, found, hint) in found {
                         match found {
                             Found::Fix(fix) => {

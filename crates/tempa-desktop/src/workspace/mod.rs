@@ -506,6 +506,10 @@ pub struct Workspace {
     usage_overview: usage_overview::UsageOverview,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    awake: tempa_engine::KeepAwake,
+    /// Chats whose checks the ship and CI watches are waiting for.
+    ship_waiting: HashSet<ThreadId>,
+    ci_waiting: HashSet<ThreadId>,
     /// Chats being archived because their pull request merged.
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
@@ -643,6 +647,7 @@ mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
+mod keep_awake;
 mod markers;
 mod mentions;
 mod merged;
@@ -790,6 +795,7 @@ impl Workspace {
                 }
             }),
             cx.on_app_quit(|this, cx| {
+                this.awake.set(false);
                 this.flush_composer_draft(cx);
                 std::future::ready(())
             }),
@@ -1039,6 +1045,9 @@ impl Workspace {
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
+            awake: Default::default(),
+            ship_waiting: HashSet::new(),
+            ci_waiting: HashSet::new(),
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
@@ -1122,6 +1131,7 @@ impl Workspace {
         cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
+        this.start_keep_awake(cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {

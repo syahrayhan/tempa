@@ -663,6 +663,8 @@ pub struct AppSettings {
     pub notify_only_in_background: bool,
     pub notification_sound: bool,
     pub power_profile: PowerProfile,
+    /// Hold the system's sleep inhibitor while agents work.
+    pub keep_awake: bool,
     // Integrations
     /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
     pub check_provider_releases: bool,
@@ -777,6 +779,7 @@ impl Default for AppSettings {
             notify_only_in_background: false,
             notification_sound: true,
             power_profile: PowerProfile::default(),
+            keep_awake: true,
             check_provider_releases: false,
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),

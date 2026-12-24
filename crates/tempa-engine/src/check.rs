@@ -198,7 +198,7 @@ pub fn run_check_script(
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// Kills the process group led by `pid` (a no-op if it is already gone).
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     #[cfg(unix)]
     {
         let _ = Command::new("kill")
