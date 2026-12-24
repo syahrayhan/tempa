@@ -13,6 +13,8 @@ use gpui_kit::assets::IconName as Glyph;
 
 /// Below this the header has no room for both branch names and keeps the base.
 const BOTH_REFS_W: f32 = 660.;
+/// Below this the header also drops the totals and the layout switch.
+const NARROW_W: f32 = 440.;
 /// The file tree's share of the panel when it opens.
 const TREE_SHARE: f32 = 0.4;
 
@@ -113,7 +115,8 @@ impl ReviewView {
         let label = SharedString::from(self.shown.scope.label());
         Button::new("review-scope")
             .secondary()
-            .small()
+            .xsmall()
+            .h(px(24.))
             .min_w_0()
             .max_w(px(260.))
             .child(div().min_w_0().truncate().child(label.clone()))
@@ -138,7 +141,8 @@ impl ReviewView {
         Some(
             Button::new("review-repository")
                 .ghost()
-                .small()
+                .xsmall()
+                .h(px(24.))
                 .max_w(px(192.))
                 .label(current)
                 .dropdown_caret(true)
@@ -325,7 +329,7 @@ impl ReviewView {
                     tool(id, icon, label)
                         .xsmall()
                         .toggled(on)
-                        .when(on, |this| this.bg(cx.theme().background).shadow_xs())
+                        .selected(on)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_diff_mode(choice, cx);
                             cx.emit(ReviewEvent::ViewChanged);
@@ -359,6 +363,7 @@ impl ReviewView {
         };
         let has_files = !self.changes.is_empty();
         let collapsed = self.all_collapsed(cx);
+        let roomy = f32::from(self.header_w.get()) >= NARROW_W;
         h_flex()
             .relative()
             .flex_none()
@@ -390,7 +395,7 @@ impl ReviewView {
                 h_flex()
                     .flex_none()
                     .gap_0p5()
-                    .when(has_files, |this| {
+                    .when(has_files && roomy, |this| {
                         this.child(diff_stat(additions, deletions, cx).mr_1())
                     })
                     .child(
@@ -412,7 +417,7 @@ impl ReviewView {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx))),
                         )
                     })
-                    .child(self.render_layout_switch(cx))
+                    .when(roomy, |this| this.child(self.render_layout_switch(cx)))
                     .child(
                         tool(
                             "review-wrap",
@@ -424,6 +429,7 @@ impl ReviewView {
                             },
                         )
                         .toggled(self.wrap)
+                        .selected(self.wrap)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.wrap = !this.wrap;
                             cx.notify();
@@ -440,6 +446,7 @@ impl ReviewView {
                             },
                         )
                         .toggled(self.ignore_whitespace)
+                        .selected(self.ignore_whitespace)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_ignore_whitespace(!this.ignore_whitespace, cx)
                         })),
@@ -456,6 +463,7 @@ impl ReviewView {
                                 },
                             )
                             .toggled(self.hide_tests)
+                            .selected(self.hide_tests)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_hide_tests(!this.hide_tests, cx)
                             })),
@@ -473,6 +481,7 @@ impl ReviewView {
                                 },
                             )
                             .toggled(self.file_tree)
+                            .selected(self.file_tree)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.file_tree = !this.file_tree;
                                 cx.emit(ReviewEvent::ViewChanged);
