@@ -338,6 +338,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Moves a chat to Settled, or brings it back to the active list.
+    pub(super) fn settle_thread(
+        &mut self,
+        thread_id: &ThreadId,
+        settled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self.engine.settle_threads(&[thread_id.as_str()], settled) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't settle the thread", error),
+        }
+        cx.notify();
+    }
+
+    /// Opens the chat visited before (`back`) or after the one on screen.
+    pub(super) fn visit_history(
+        &mut self,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut before, mut after) = (
+            std::mem::take(&mut self.visited_before),
+            std::mem::take(&mut self.visited_after),
+        );
+        let (from, to) = if back {
+            (&mut before, &mut after)
+        } else {
+            (&mut after, &mut before)
+        };
+        // Skip chats that were archived or deleted since.
+        let exists = |id: &ThreadId| {
+            self.projects
+                .iter()
+                .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
+        };
+        while from.last().is_some_and(|id| !exists(id)) {
+            from.pop();
+        }
+        if let Some(target) = from.pop() {
+            to.extend(self.open.as_ref().map(|open| open.thread.id.clone()));
+            self.open_thread(&target, window, cx);
+        }
+        self.visited_before = before;
+        self.visited_after = after;
+        cx.notify();
+    }
+
     pub(super) fn start_rename(
         &mut self,
         thread_id: ThreadId,
@@ -352,6 +400,7 @@ impl Workspace {
             .map(|thread| thread.title.clone())
             .unwrap_or_default();
         self.renaming_thread = Some(thread_id);
+        self.renaming_in_header = false;
         self.rename_input
             .update(cx, |state, cx| state.set_value(title, window, cx));
         self.rename_input

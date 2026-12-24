@@ -31,14 +31,14 @@ impl PortablePreset {
         Self {
             version: 1,
             theme_preset: theme_preset.id().to_owned(),
-            // Non-neutral themes each have one appearance.
-            dark_mode: if theme_preset == theme::ThemePreset::TempaNeutral {
+            // Most themes have one appearance.
+            dark_mode: if theme_preset.has_both_modes() {
                 settings.dark_mode
             } else {
                 theme_preset.default_mode().is_dark()
             },
-            font_size: settings.font_size.clamp(11, 16),
-            mono_font_size: settings.mono_font_size.clamp(10, 15),
+            font_size: settings.font_size.clamp(11, 20),
+            mono_font_size: settings.mono_font_size.clamp(10, 18),
             always_reduce_motion: settings.always_reduce_motion,
             chat_width: settings.chat_width.clamp(640, 1200),
             default_diff_layout: settings.default_diff_layout,
@@ -63,6 +63,10 @@ impl PortablePreset {
         if preset.version != 1 {
             return Err("This preset version is not supported.");
         }
+        // The default theme of older versions.
+        if preset.theme_preset == "tempa-forge" {
+            preset.theme_preset = theme::ThemePreset::TempaForge.id().to_owned();
+        }
         if !theme::ThemePreset::all()
             .iter()
             .any(|theme| theme.id() == preset.theme_preset)
@@ -70,13 +74,11 @@ impl PortablePreset {
             return Err("The preset has an unsupported theme.");
         }
         let theme = theme::ThemePreset::from_id(&preset.theme_preset);
-        if theme != theme::ThemePreset::TempaNeutral
-            && preset.dark_mode != theme.default_mode().is_dark()
-        {
+        if !theme.has_both_modes() && preset.dark_mode != theme.default_mode().is_dark() {
             return Err("The preset's theme and color mode don't match.");
         }
-        if !(11..=16).contains(&preset.font_size)
-            || !(10..=15).contains(&preset.mono_font_size)
+        if !(11..=20).contains(&preset.font_size)
+            || !(10..=18).contains(&preset.mono_font_size)
             || !(640..=1200).contains(&preset.chat_width)
         {
             return Err("The preset contains an unsupported font size or chat width.");

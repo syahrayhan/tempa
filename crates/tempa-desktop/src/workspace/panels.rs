@@ -407,6 +407,7 @@ impl Workspace {
         let leaving_side =
             self.right_dock == Some(RightDockTab::SideChat) && tab != RightDockTab::SideChat;
         self.right_dock = Some(tab);
+        self.last_dock_tab = tab;
         if leaving_side {
             // The tab button can take focus before this activation runs. Do
             // not depend on the old input still being the focused element.
@@ -445,6 +446,20 @@ impl Workspace {
         self.sync_browser_visibility(cx);
         self.focus_content(window, cx);
         cx.notify();
+    }
+
+    /// Closes the right panel, or opens it on the tab it last showed.
+    pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_dock.is_some() {
+            self.close_right_dock(window, cx);
+            return;
+        }
+        let tab = match self.last_dock_tab {
+            // The other tabs belong to a chat.
+            _ if self.open.is_none() => RightDockTab::Browser,
+            tab => tab,
+        };
+        self.open_dock_tab(tab, window, cx);
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -762,6 +777,10 @@ impl Workspace {
                     .await;
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.run_due_workflows(window, cx);
+                    // Keep the sidebar's working times moving.
+                    if !this.working_since.is_empty() {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;

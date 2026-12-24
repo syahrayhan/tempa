@@ -548,31 +548,6 @@ pub(super) fn memories_used(item: &Item) -> Vec<tempa_engine::UsedMemory> {
         .unwrap_or_default()
 }
 
-pub(super) const DAY_MS: i64 = 86_400_000;
-
-/// Age bucket of the "Recent" sidebar view.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum TimeBucket {
-    Today,
-    Yesterday,
-    Last7Days,
-    Older,
-}
-
-impl TimeBucket {
-    pub(super) const ALL: [TimeBucket; 4] =
-        [Self::Today, Self::Yesterday, Self::Last7Days, Self::Older];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::Last7Days => "Last 7 days",
-            Self::Older => "Older",
-        }
-    }
-}
-
 /// Seconds east of UTC from a `date +%z` value such as `+0530` or `-0800`.
 pub(super) fn parse_utc_offset(text: &str) -> Option<i64> {
     let text = text.trim();
@@ -602,51 +577,6 @@ pub(super) fn local_offset_ms() -> i64 {
             .and_then(|out| parse_utc_offset(&String::from_utf8_lossy(&out.stdout)))
             .map_or(0, |seconds| seconds * 1000)
     })
-}
-
-/// The bucket of a thread last updated at `then`, by local calendar days.
-/// shortcut: the offset is read once at first use, so a DST change needs a restart.
-pub(super) fn time_bucket(now: i64, then: i64) -> TimeBucket {
-    time_bucket_at(now, then, local_offset_ms())
-}
-
-/// [`time_bucket`] for a fixed UTC offset in milliseconds.
-pub(super) fn time_bucket_at(now: i64, then: i64, offset_ms: i64) -> TimeBucket {
-    let (now, then) = (now + offset_ms, then + offset_ms);
-    match now.div_euclid(DAY_MS) - then.div_euclid(DAY_MS) {
-        ..=0 => TimeBucket::Today,
-        1 => TimeBucket::Yesterday,
-        2..=7 => TimeBucket::Last7Days,
-        _ => TimeBucket::Older,
-    }
-}
-
-/// Group of the "Status" sidebar view.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum StatusGroup {
-    NeedsAttention,
-    Working,
-    Idle,
-}
-
-impl StatusGroup {
-    pub(super) const ALL: [StatusGroup; 3] = [Self::NeedsAttention, Self::Working, Self::Idle];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::NeedsAttention => "Needs Attention",
-            Self::Working => "Working",
-            Self::Idle => "Idle",
-        }
-    }
-}
-
-pub(super) fn status_group(status: ThreadStatus) -> StatusGroup {
-    match status {
-        ThreadStatus::NeedsApproval | ThreadStatus::Failed => StatusGroup::NeedsAttention,
-        ThreadStatus::Running => StatusGroup::Working,
-        _ => StatusGroup::Idle,
-    }
 }
 
 /// Opens `path` in the system file manager.
@@ -1029,31 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn threads_fall_into_time_buckets() {
-        let now = 100 * DAY_MS + 5_000;
-        let at = |then| time_bucket_at(now, then, 0);
-        assert_eq!(at(now), TimeBucket::Today);
-        assert_eq!(at(100 * DAY_MS), TimeBucket::Today);
-        assert_eq!(at(99 * DAY_MS + 1), TimeBucket::Yesterday);
-        assert_eq!(at(98 * DAY_MS), TimeBucket::Last7Days);
-        assert_eq!(at(93 * DAY_MS), TimeBucket::Last7Days);
-        assert_eq!(at(92 * DAY_MS), TimeBucket::Older);
-        assert_eq!(at(0), TimeBucket::Older);
-    }
-
-    #[test]
-    fn buckets_follow_the_local_day() {
-        let hour = 3_600_000;
-        // 23:00 UTC is already the next day at +02:00.
-        let then = 100 * DAY_MS + 23 * hour;
-        let now = 101 * DAY_MS + hour;
-        assert_eq!(time_bucket_at(now, then, 0), TimeBucket::Yesterday);
-        assert_eq!(time_bucket_at(now, then, 2 * hour), TimeBucket::Today);
-        // In the west both stamps fall on the earlier local day.
-        assert_eq!(time_bucket_at(now, then, -2 * hour), TimeBucket::Today);
-    }
-
-    #[test]
     fn utc_offsets_parse_from_date_output() {
         assert_eq!(parse_utc_offset("+0700\n"), Some(25_200));
         assert_eq!(parse_utc_offset("-0530"), Some(-19_800));
@@ -1070,20 +975,6 @@ mod tests {
         assert_eq!(streamed_text(StreamingMode::Paragraphs, text), "First.");
         assert_eq!(streamed_text(StreamingMode::Paragraphs, "one para"), "");
         assert_eq!(streamed_text(StreamingMode::OnFinish, text), "");
-    }
-
-    #[test]
-    fn statuses_map_to_sidebar_groups() {
-        assert_eq!(
-            status_group(ThreadStatus::NeedsApproval),
-            StatusGroup::NeedsAttention
-        );
-        assert_eq!(
-            status_group(ThreadStatus::Failed),
-            StatusGroup::NeedsAttention
-        );
-        assert_eq!(status_group(ThreadStatus::Running), StatusGroup::Working);
-        assert_eq!(status_group(ThreadStatus::Idle), StatusGroup::Idle);
     }
 
     #[test]

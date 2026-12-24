@@ -32,6 +32,9 @@ fn project_disclosure_thread_navigation_and_filtered_model_choice(
             )
             .unwrap();
     }
+    let mut settings = engine.settings().unwrap();
+    settings.project_folders = true;
+    engine.save_settings(&settings).unwrap();
     cx.update(gpui_kit::init);
     let mut workspace = None;
     let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |w, app| {

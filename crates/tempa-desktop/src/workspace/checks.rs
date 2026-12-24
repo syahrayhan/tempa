@@ -595,7 +595,7 @@ mod tests {
             assert!(
                 matches!(view.read(app).checks.get(&thread.id), Some(CheckView::Done(outcome)) if outcome.passed)
             );
-            w.click("open-palette", app);
+            view.update(app, |ws, cx| ws.open_command_palette(w, cx));
         });
         frame!(w, app, w.input("Open Diff Review", app));
         frame!(w, app, {
