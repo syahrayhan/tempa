@@ -169,7 +169,7 @@ impl Suggestion {
 pub(super) struct SuggestionMenu {
     /// The highlighted row and the word it was highlighted for. Typing goes
     /// back to the first row.
-    active: Option<(Trigger, usize)>,
+    active: Option<(Trigger, Pick)>,
     /// Where the word starts whose list was put away.
     pub(super) dismissed: Option<usize>,
     scroll: ScrollHandle,
@@ -177,7 +177,22 @@ pub(super) struct SuggestionMenu {
     composer: Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 
+impl SuggestionMenu {
+    /// Another message is in the composer.
+    pub(super) fn reset(&mut self) {
+        self.active = None;
+        self.dismissed = None;
+    }
+}
+
 impl Workspace {
+    /// Whether the word is the first of the message.
+    fn starts_message(&self, trigger: &Trigger, cx: &App) -> bool {
+        self.composer.read(cx).value()[..trigger.range.start]
+            .trim()
+            .is_empty()
+    }
+
     /// The word at the caret, unless its list was put away or turned off.
     fn suggestion_trigger(&self, cx: &App) -> Option<Trigger> {
         let composer = self.composer.read(cx);
@@ -188,9 +203,7 @@ impl Workspace {
 
     fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
         let query = trigger.query.to_lowercase();
-        let at_start = self.composer.read(cx).value()[..trigger.range.start]
-            .trim()
-            .is_empty();
+        let at_start = self.starts_message(trigger, cx);
         if trigger.kind == TriggerKind::Path {
             return self
                 .path_matches(&query)
@@ -278,20 +291,27 @@ impl Workspace {
     }
 
     /// The row the user went to with the arrows or the pointer.
-    fn chosen_suggestion(&self, trigger: &Trigger, rows: usize) -> Option<usize> {
-        self.suggestion_menu
-            .active
-            .as_ref()
-            .filter(|(at, ix)| at == trigger && *ix < rows)
-            .map(|(_, ix)| *ix)
+    fn chosen_suggestion(&self, trigger: &Trigger, rows: &[Suggestion]) -> Option<usize> {
+        let (at, pick) = self.suggestion_menu.active.as_ref()?;
+        (at == trigger).then(|| rows.iter().position(|row| row.pick == *pick))?
     }
 
     /// The row Enter picks: the chosen one, or the first when it fits by name.
     /// `/status` before the agent listed its commands is a message for the
-    /// agent, not the command whose description mentions a status.
-    fn active_suggestion(&self, trigger: &Trigger, rows: &[Suggestion]) -> Option<usize> {
-        self.chosen_suggestion(trigger, rows.len()).or_else(|| {
-            let fits = trigger.kind != TriggerKind::Slash || rows.first()?.named(&trigger.query);
+    /// agent, not the command whose description mentions a status. Later in a
+    /// message `/model` only opens the picker, so there it has to be begun.
+    fn active_suggestion(&self, trigger: &Trigger, rows: &[Suggestion], cx: &App) -> Option<usize> {
+        self.chosen_suggestion(trigger, rows).or_else(|| {
+            let first = rows.first()?;
+            let fits = match (trigger.kind, &first.pick) {
+                (TriggerKind::Slash, Pick::Command(SlashCommand::Model))
+                    if !self.starts_message(trigger, cx) =>
+                {
+                    first.starts_with(&trigger.query)
+                }
+                (TriggerKind::Slash, _) => first.named(&trigger.query),
+                _ => true,
+            };
             fits.then_some(0)
         })
     }
@@ -353,13 +373,13 @@ impl Workspace {
             return false;
         }
         let last = rows.len() - 1;
-        let next = match (self.active_suggestion(&trigger, &rows), back) {
+        let next = match (self.active_suggestion(&trigger, &rows, cx), back) {
             (Some(active), false) if active < last => active + 1,
             (Some(active), true) if active > 0 => active - 1,
             (_, false) => 0,
             (_, true) => last,
         };
-        self.suggestion_menu.active = Some((trigger, next));
+        self.suggestion_menu.active = Some((trigger, rows[next].pick.clone()));
         self.suggestion_menu.scroll.scroll_to_item(next);
         cx.notify();
         true
@@ -371,10 +391,10 @@ impl Workspace {
             return false;
         };
         let mut rows = self.suggestions(&trigger, cx);
-        let Some(active) = self.active_suggestion(&trigger, &rows) else {
+        let Some(active) = self.active_suggestion(&trigger, &rows, cx) else {
             return false;
         };
-        let run = self.chosen_suggestion(&trigger, rows.len()).is_some()
+        let run = self.chosen_suggestion(&trigger, &rows).is_some()
             || rows[active].starts_with(&trigger.query);
         self.pick_suggestion(rows.swap_remove(active).pick, run, window, cx);
         true
@@ -394,16 +414,16 @@ impl Workspace {
         };
         // Text around the word stays: the command is only written out, and
         // Enter runs it with that text.
-        let run = run && self.composer.read(cx).value().trim().len() == trigger.range.len();
+        let alone = run && self.composer.read(cx).value().trim().len() == trigger.range.len();
         let written = match pick {
-            Pick::Command(SlashCommand::Model) => {
+            Pick::Command(SlashCommand::Model) if run => {
                 self.replace_composer_word(trigger.range, "", window, cx);
                 return self.open_model_menu(cx);
             }
-            Pick::Command(command) if run && !command.needs_text() => {
+            Pick::Command(command) if alone && !command.needs_text() => {
                 return self.run_slash(command, "", window, cx);
             }
-            Pick::Workflow(_, prompt) if run => {
+            Pick::Workflow(_, prompt) if alone => {
                 return self.run_workflow_here(prompt, window, cx);
             }
             Pick::Command(command) => command.name().to_owned(),
@@ -516,7 +536,7 @@ impl Workspace {
             }
             TriggerKind::Path => ("Files and folders", "No matching files or folders."),
         };
-        let active = self.active_suggestion(&trigger, &rows);
+        let active = self.active_suggestion(&trigger, &rows, cx);
         let body = if rows.is_empty() {
             div()
                 .px_5()
@@ -529,10 +549,10 @@ impl Workspace {
         } else {
             let trigger_kind = trigger.kind;
             let rows = rows.into_iter().enumerate().map(|(ix, row)| {
-                let trigger = trigger.clone();
+                let at = (trigger.clone(), row.pick.clone());
                 let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if Some(ix) != active {
-                        this.suggestion_menu.active = Some((trigger.clone(), ix));
+                        this.suggestion_menu.active = Some(at.clone());
                         cx.notify();
                     }
                 });
@@ -845,7 +865,7 @@ mod tests {
             view.read_with(cx, |view, cx| {
                 let trigger = view.suggestion_trigger(cx).unwrap();
                 let rows = view.suggestions(&trigger, cx);
-                let active = view.active_suggestion(&trigger, &rows);
+                let active = view.active_suggestion(&trigger, &rows, cx);
                 (rows[0].label.clone(), active)
             })
         };
@@ -891,6 +911,19 @@ mod tests {
         assert_eq!(picks(cx).1, Some(2));
         press(&["backspace", "/"], cx);
         assert_eq!(picks(cx).1, Some(0));
+        // Nor does the highlight outlive the message it was in.
+        press(&["down", "down"], cx);
+        write("/", cx);
+        assert_eq!(picks(cx).1, Some(0));
+        // The letters of "model" in a message are not the model picker.
+        for typed in ["train in /ml", "mount /dl"] {
+            write(typed, cx);
+            assert_eq!(picks(cx), ("/model".to_string(), None), "{typed}");
+        }
+        write("/ode", cx);
+        press(&["enter"], cx);
+        assert_eq!(text(cx), "/model ");
+        assert!(!view.read_with(cx, |view, _| view.model_menu_open));
     }
 
     #[gpui_kit::test]
