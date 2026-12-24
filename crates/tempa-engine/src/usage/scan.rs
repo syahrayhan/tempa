@@ -516,33 +516,48 @@ fn write(history: &Path, cache: &Cache) -> Result<()> {
         .map_err(|e| Error::Invalid(format!("saving the usage history failed: {e}")))
 }
 
+/// The agents that may be read now. `Err` when that cannot be told, which must
+/// not be taken as "none": it would delete the history.
+pub(super) type Allowed<'a> = &'a dyn Fn() -> Result<Vec<UsageProvider>>;
+
+/// Asks again, and removes from disk at once what a refused agent left.
+fn drop_refused(
+    history: &Path,
+    cache: &mut Cache,
+    allowed: Allowed<'_>,
+) -> Result<Vec<UsageProvider>> {
+    let now = allowed()?;
+    let held = cache.files.len();
+    cache.files.retain(|_, file| now.contains(&file.provider));
+    if cache.files.len() != held {
+        write(history, cache)?;
+    }
+    Ok(now)
+}
+
 /// Drops everything kept for agents that are not in `allowed`.
-pub(super) fn purge(history: &Path, allowed: &dyn Fn() -> Vec<UsageProvider>) -> Result<()> {
+pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
     let _one_at_a_time = lock();
     if !history.exists() {
         return Ok(());
     }
     let mut cache = load(history);
     cache.version = VERSION;
-    let allowed = allowed();
-    cache
-        .files
-        .retain(|_, file| allowed.contains(&file.provider));
-    write(history, &cache)
+    drop_refused(history, &mut cache, allowed).map(drop)
 }
 
 /// Updates the history at `history` from `sources` and returns every kept
 /// record of those agents. Records of a deleted file stay until they age out.
-/// `allowed` is asked before reading and again before anything is saved, so an
-/// agent refused in between leaves nothing behind.
+/// `allowed` is asked before each file and again before anything is saved: a
+/// refusal stops that agent's reading and removes what was kept of it.
 pub(super) fn scan(
     history: &Path,
     sources: &[Sources],
     cutoff: i64,
-    allowed: &dyn Fn() -> Vec<UsageProvider>,
+    allowed: Allowed<'_>,
 ) -> Result<(Vec<Record>, Vec<UsageSource>)> {
     let _one_at_a_time = lock();
-    let before = allowed();
+    let before = allowed()?;
     if before.is_empty() && !history.exists() {
         return Ok(Default::default());
     }
@@ -554,7 +569,10 @@ pub(super) fn scan(
         if !before.contains(provider) {
             continue;
         }
-        for root in roots {
+        'roots: for root in roots {
+            if !drop_refused(history, &mut cache, allowed)?.contains(provider) {
+                break;
+            }
             let mut source = UsageSource {
                 provider: *provider,
                 path: root.clone(),
@@ -572,6 +590,9 @@ pub(super) fn scan(
                 if !seen.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
                     continue;
                 }
+                if !drop_refused(history, &mut cache, allowed)?.contains(provider) {
+                    break 'roots;
+                }
                 let compressed = path.extension().is_some_and(|e| e == "zst");
                 if compressed || read(*provider, &path, cutoff, &mut cache.files).is_err() {
                     source.skipped += 1;
@@ -586,7 +607,7 @@ pub(super) fn scan(
             report.push(source);
         }
     }
-    let now = allowed();
+    let now = allowed()?;
     report.retain(|source| now.contains(&source.provider));
     cache.files.retain(|path, file| {
         if !now.contains(&file.provider) {
@@ -626,8 +647,12 @@ mod tests {
         }]
     }
 
-    fn all() -> Vec<UsageProvider> {
-        UsageProvider::ALL.to_vec()
+    fn all() -> Result<Vec<UsageProvider>> {
+        Ok(UsageProvider::ALL.to_vec())
+    }
+
+    fn none() -> Result<Vec<UsageProvider>> {
+        Ok(Vec::new())
     }
 
     /// A Claude folder with one request per `(file, id, time)`.
@@ -650,22 +675,55 @@ mod tests {
 
         scan(&history, &sources, i64::MIN, &all).unwrap();
         assert!(kept());
-        purge(&history, &Vec::new).unwrap();
+        purge(&history, &none).unwrap();
         assert!(!kept());
 
         scan(&history, &sources, i64::MIN, &all).unwrap();
         // A later scan without the agent drops it too, though it reads nothing.
-        scan(&history, &[], i64::MIN, &Vec::new).unwrap();
+        scan(&history, &[], i64::MIN, &none).unwrap();
         assert!(!kept());
 
         // Refused while the files were being read.
         let asked = std::cell::Cell::new(0);
         let once = || {
             asked.set(asked.get() + 1);
-            if asked.get() == 1 { all() } else { Vec::new() }
+            if asked.get() == 1 { all() } else { none() }
         };
         let (records, report) = scan(&history, &sources, i64::MIN, &once).unwrap();
         assert!(records.is_empty() && report.is_empty() && !kept());
+    }
+
+    #[test]
+    fn a_refusal_during_the_reading_opens_no_later_file_and_purges_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let day = "2026-01-02T03:04:05Z";
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", day)]);
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        claude_history(
+            dir.path(),
+            &[("b.jsonl", "m2", day), ("c.jsonl", "m3", day)],
+        );
+        let kept = |id| std::fs::read_to_string(&history).unwrap().contains(id);
+        // Asked before the scan, the folder, a.jsonl and then b.jsonl, where
+        // the answer is no. It is yes again afterwards, so a file read past the
+        // refusal would be kept.
+        let asked = std::cell::Cell::new(0);
+        let refused_once = || {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                4 => none(),
+                5 => {
+                    assert!(!kept("m1"), "purged before the scan ended");
+                    all()
+                }
+                _ => all(),
+            }
+        };
+        let (records, _) = scan(&history, &sources, i64::MIN, &refused_once).unwrap();
+        assert!(records.is_empty());
+        assert!(!kept("m1") && !kept("m2") && !kept("m3"));
+        assert_eq!(asked.get(), 5);
     }
 
     #[test]

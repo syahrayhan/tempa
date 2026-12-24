@@ -105,8 +105,8 @@ pub struct ModelTotals {
     pub tokens: u64,
     pub records: u64,
     pub unpriced_records: u64,
-    /// The names counted in this row, which "Map to" may make differ from
-    /// [`Self::model`].
+    /// Every name that counts in this row in any range, which "Map to" may
+    /// make differ from [`Self::model`].
     pub sources: Vec<String>,
 }
 
@@ -310,10 +310,6 @@ pub fn usage_report(
                 models.len() - 1
             });
         let model = &mut models[at];
-        let source = record.model.trim();
-        if !model.sources.iter().any(|held| held == source) {
-            model.sources.push(source.to_owned());
-        }
         model.cost += priced.cost;
         model.tokens = model.tokens.saturating_add(tokens);
         model.records += 1;
@@ -331,6 +327,24 @@ pub fn usage_report(
         (true, false) => Savings::Complete(saved),
         (true, true) => Savings::Partial(saved),
     };
+    // "Hide" must cover a row's names in every range, not only this one's: all
+    // kept records, and the aliases that lead to the row.
+    let names = records
+        .iter()
+        .map(|r| (Some(r.provider), r.model.as_str()))
+        .chain(settings.aliases.keys().map(|name| (None, name.as_str())));
+    for (provider, name) in names {
+        let target = resolve(&settings.aliases, name).unwrap_or(name);
+        let name = name.trim();
+        for model in &mut models {
+            if model.model == target
+                && provider.is_none_or(|p| p == model.provider)
+                && !model.sources.iter().any(|held| held == name)
+            {
+                model.sources.push(name.to_owned());
+            }
+        }
+    }
     let mut order: Vec<usize> = (0..models.len()).collect();
     order.sort_by(|&a, &b| {
         let (a, b) = (&models[a], &models[b]);
@@ -551,5 +565,19 @@ mod tests {
             UsageRange::Week,
         );
         assert_eq!(partial.totals.savings, Savings::Partial(9.));
+    }
+
+    #[test]
+    fn hiding_a_mapped_row_keeps_it_hidden_in_a_longer_range() {
+        let mut settings = UsageSettings::default();
+        settings.aliases.insert("old".into(), "big".into());
+        settings.aliases.insert("unused".into(), "old".into());
+        let records = [record("big", 1, 1, 0), record("old", 24 * 40, 1, 0)];
+        let week = report(&records, &settings, UsageRange::Week);
+        let row = &week.models[0];
+        assert!(row.sources.iter().any(|name| name == "unused"));
+        settings.model_filter.hide(row.provider, &row.sources);
+        let quarter = report(&records, &settings, UsageRange::Quarter);
+        assert!(quarter.models.is_empty());
     }
 }

@@ -268,7 +268,7 @@ impl Workspace {
             .iter()
             .filter(|choice| {
                 !choice.offline
-                    && !choice.needs_account
+                    && self.has_sign_in(choice)
                     && (choice.available || choice.account.is_some())
             })
             .map(|choice| {
@@ -469,6 +469,13 @@ impl Workspace {
         UsageProvider::from_id(provider).is_none_or(|p| self.settings.usage.allowed(p))
     }
 
+    /// Whether there is a sign-in to read limits of. Claude Code's terminal
+    /// sign-in has them, though its chats need a Tempa account.
+    fn has_sign_in(&self, choice: &AgentChoice) -> bool {
+        !choice.needs_account
+            || choice.provider == "claude-code" && self.quota_allowed("claude-code")
+    }
+
     /// Drops the limits of agents that are no longer allowed.
     pub(super) fn forget_refused_limits(&mut self) {
         let usage = &self.settings.usage;
@@ -504,7 +511,7 @@ impl Workspace {
         let mut keys: Vec<LimitsKey> = self
             .agents
             .iter()
-            .filter(|choice| !choice.offline && !choice.needs_account)
+            .filter(|choice| !choice.offline && self.has_sign_in(choice))
             .filter(|choice| {
                 UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
                     provider != UsageProvider::Codex && settings.allowed(provider)
@@ -835,6 +842,84 @@ mod tests {
             assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
         })
         .unwrap();
+    }
+
+    // Nothing is allowed in the stored settings, so no agent is ever started.
+    #[gpui_kit::test]
+    fn claude_terminal_limits_show_with_access_and_an_earlier_sign_ins_reading_is_dropped(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let key: LimitsKey = ("claude-code".into(), None);
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                this.agents = engine.workspace_agents();
+                this.agents
+                    .retain(|c| ["claude-code", "antigravity"].contains(&c.provider.as_str()));
+                for choice in &mut this.agents {
+                    assert!(choice.needs_account);
+                    choice.available = true;
+                }
+                let now = OffsetDateTime::now_utc();
+                assert!(this.usage_rows(&[], now).is_empty());
+                assert!(this.limits_keys().is_empty());
+
+                for provider in ["claude-code", "antigravity"] {
+                    this.settings.usage.access.insert(provider.into(), true);
+                }
+                assert_eq!(this.limits_keys(), std::slice::from_ref(&key));
+                this.agent_ix = this
+                    .agents
+                    .iter()
+                    .position(|c| c.provider == "claude-code")
+                    .unwrap();
+                this.run_slash(SlashCommand::UsageLimits, "", w, cx);
+                assert!(this.usage_overview.reading.contains(&key));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert!(this.usage_overview.readings.contains_key(&key));
+                let reading = ProviderUsage::Reported {
+                    source: "Claude account usage",
+                    windows: vec![UsageWindow {
+                        label: "Session".into(),
+                        amount: UsageAmount::UsedPercent(25.),
+                        window_minutes: Some(300),
+                        resets_at: None,
+                    }],
+                };
+                let now = OffsetDateTime::now_utc();
+                this.usage_overview
+                    .readings
+                    .insert(key.clone(), (now, reading));
+                let rows = this.usage_rows(&[], now);
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].title.ends_with("Terminal login"));
+                assert!(rows[0].blocks[0].lines[0].contains("Session: 25% used"));
+
+                // A sign-in changes while a read is on its way.
+                this.forget_limits();
+                this.read_limits(key.clone(), cx);
+                this.forget_limits();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| assert!(workspace.read(app).usage_overview.readings.is_empty()));
     }
 
     #[cfg(unix)]

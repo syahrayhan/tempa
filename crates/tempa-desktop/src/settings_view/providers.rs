@@ -516,9 +516,8 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                 }
-                if supported_named {
-                    cx.emit(SettingsEvent::AccountStatusChanged);
-                }
+                // Limits shown may belong to an earlier login.
+                cx.emit(SettingsEvent::AccountStatusChanged);
                 this.auth.insert(insert_key.clone(), result);
                 this.maybe_check_release(&insert_key, cx);
                 cx.notify();
@@ -624,6 +623,7 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
+        cx.emit(SettingsEvent::AccountStatusChanged);
         if self
             .auth_terminal_target
             .as_ref()
@@ -780,6 +780,7 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         self.usage.close_if(&target.key());
+        cx.emit(SettingsEvent::AccountStatusChanged);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let label = self.auth_target_label(&target);
@@ -859,6 +860,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        cx.emit(SettingsEvent::AccountStatusChanged);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
@@ -896,6 +898,7 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
+        cx.emit(SettingsEvent::AccountStatusChanged);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -2092,6 +2095,60 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn every_probe_and_the_start_of_a_sign_in_report_a_changed_account(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        use std::{cell::Cell, rc::Rc};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::open(data.path()).unwrap();
+        let account = engine.add_provider_account("antigravity", "Work").unwrap();
+        let mut settings = None;
+        cx.update(gpui_kit::init);
+        let frame = cx.open_window(size(px(1000.), px(720.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            settings = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let settings = settings.unwrap();
+        let changes = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|app| {
+            let changes = changes.clone();
+            app.subscribe(&settings, move |_, event: &SettingsEvent, _| {
+                if matches!(event, SettingsEvent::AccountStatusChanged) {
+                    changes.set(changes.get() + 1);
+                }
+            })
+        });
+        // The CLI target of a managed provider only looks its command up.
+        cx.update(|app| {
+            settings.update(app, |this, cx| {
+                let target = this.cli_target("antigravity");
+                this.probe_target(target, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(changes.get(), 1, "after a probe");
+        cx.update_window(frame.into(), |_, window, app| {
+            settings.update(app, |this, cx| {
+                let target = this.account_target(&account).unwrap();
+                let command = CliCommand {
+                    program: PathBuf::from("/bin/sleep"),
+                    args: vec!["20".into()],
+                    env: Vec::new(),
+                    env_remove: Vec::new(),
+                };
+                this.open_cli_terminal(target, command, window, cx);
+            });
+        })
+        .unwrap();
+        assert_eq!(changes.get(), 2, "when a sign-in starts");
+        cx.update(|app| settings.update(app, |this, cx| this.cancel_auth_terminal(cx)));
     }
 
     #[cfg(unix)]

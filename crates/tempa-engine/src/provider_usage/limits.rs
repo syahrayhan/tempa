@@ -2,10 +2,11 @@
 //! `claudeUsageLimits.ts`, `antigravityUsageLimits.ts` and OpenCode's
 //! `usageLimits.ts` (MIT). Only reached once the user allowed usage access.
 
+use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -102,15 +103,21 @@ pub(super) fn claude_request(id: &str, subtype: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":subtype}})
 }
 
-pub(super) fn kill(child: &mut Child) {
-    // Our child leads its own group; a wrapper may have left a helper behind.
-    #[cfg(unix)]
+/// Ends the group `pid` leads.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
     let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .args(["-KILL", "--", &format!("-{pid}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+pub(super) fn kill(child: &mut Child) {
+    // Our child leads its own group; a wrapper may have left a helper behind.
+    #[cfg(unix)]
+    kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -121,19 +128,24 @@ struct Run {
     stderr: String,
 }
 
-/// Runs `command` with `input` on stdin, bounded in time and output.
-fn run(mut command: Command, input: &str, timeout: Duration) -> Option<Run> {
+/// Runs `command`, started by `spawn`, with `input` on stdin, bounded in time
+/// and output.
+fn run(
+    mut command: Command,
+    input: &str,
+    timeout: Duration,
+    spawn: impl FnOnce(&mut Command) -> Option<Child>,
+) -> Option<Run> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped());
+    let mut child = spawn(&mut command)?;
     let deadline = Instant::now() + timeout;
     // The inputs are a header line at most, so this cannot block.
     if let Some(mut stdin) = child.stdin.take() {
@@ -220,23 +232,143 @@ pub(super) fn parse_antigravity(output: &str) -> ProviderUsage {
     reported("Antigravity account usage", windows)
 }
 
-/// A private folder removed on drop.
-struct TempHome(PathBuf);
+/// The throwaway homes `agy` runs in, all under one private folder of Tempa's
+/// data folder, so a copy of a sign-in left behind can be found and removed.
+///
+/// Each home is locked by the process that made it for as long as it is used:
+/// an unlocked one was left behind, and a second Tempa keeps off a locked one.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) struct AgyHomes {
+    root: PathBuf,
+    running: Mutex<Running>,
+}
 
-impl TempHome {
-    fn new() -> Option<Self> {
-        let dir = std::env::temp_dir().join(format!("tempa-agy-{}", uuid::Uuid::now_v7()));
-        let mut builder = std::fs::DirBuilder::new();
+#[derive(Default)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Running {
+    quitting: bool,
+    /// This process's homes, with their `agy` once it runs.
+    homes: HashMap<PathBuf, Option<u32>>,
+}
+
+/// Locks the folder `dir` until the returned handle is dropped.
+#[cfg(unix)]
+fn locked(dir: &Path, operation: rustix::fs::FlockOperation) -> Option<std::fs::File> {
+    let handle = std::fs::File::open(dir).ok()?;
+    rustix::fs::flock(&handle, operation).ok()?;
+    Some(handle)
+}
+
+impl AgyHomes {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            running: Mutex::default(),
+        }
+    }
+
+    fn running(&self) -> MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Removes the homes that no running Tempa holds.
+    pub(crate) fn sweep(&self) {
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).ok()?;
-        Some(Self(dir))
+        {
+            use rustix::fs::FlockOperation::{LockExclusive, NonBlockingLockExclusive};
+            // No home is made while this looks at them.
+            let Some(_one_at_a_time) = locked(&self.root, LockExclusive) else {
+                return;
+            };
+            for entry in std::fs::read_dir(&self.root)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if let Some(_unused) = locked(&entry.path(), NonBlockingLockExclusive) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
+
+    /// Stops every running `agy` and removes its home. None starts afterwards.
+    pub(crate) fn quit(&self) {
+        {
+            let mut running = self.running();
+            running.quitting = true;
+            for (home, agy) in running.homes.drain() {
+                #[cfg(unix)]
+                if let Some(pid) = agy {
+                    kill_group(pid);
+                }
+                #[cfg(not(unix))]
+                let _ = agy;
+                let _ = std::fs::remove_dir_all(home);
+            }
+        }
+        self.sweep();
+    }
+
+    /// A new home, removed when dropped.
+    #[cfg(unix)]
+    fn home(&self) -> Option<TempHome<'_>> {
+        use rustix::fs::FlockOperation::{LockExclusive, NonBlockingLockExclusive};
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let mut builder = std::fs::DirBuilder::new();
+        builder
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.root)
+            .ok()?;
+        std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700)).ok()?;
+        let _one_at_a_time = locked(&self.root, LockExclusive)?;
+        let dir = self.root.join(uuid::Uuid::now_v7().to_string());
+        builder.recursive(false).create(&dir).ok()?;
+        let home = TempHome {
+            lock: locked(&dir, NonBlockingLockExclusive)?,
+            homes: self,
+            dir,
+        };
+        let mut running = self.running();
+        if running.quitting {
+            drop(running);
+            return None;
+        }
+        running.homes.insert(home.dir.clone(), None);
+        drop(running);
+        Some(home)
     }
 }
 
-impl Drop for TempHome {
+#[cfg(unix)]
+struct TempHome<'a> {
+    homes: &'a AgyHomes,
+    dir: PathBuf,
+    #[expect(dead_code, reason = "held for its lock")]
+    lock: std::fs::File,
+}
+
+#[cfg(unix)]
+impl TempHome<'_> {
+    /// Starts `command` as this home's `agy`, unless Tempa is quitting.
+    fn spawn(&self, command: &mut Command) -> Option<Child> {
+        // Held across the start, so quitting cannot miss the child.
+        let mut running = self.homes.running();
+        if running.quitting {
+            return None;
+        }
+        let child = command.spawn().ok()?;
+        running.homes.insert(self.dir.clone(), Some(child.id()));
+        Some(child)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempHome<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.dir);
+        self.homes.running().homes.remove(&self.dir);
     }
 }
 
@@ -244,7 +376,12 @@ impl Drop for TempHome {
 /// account's sign-in, as T3 does, so `agy` cannot write to the real one. The
 /// copy goes with the folder on every path.
 #[cfg(unix)]
-pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> ProviderUsage {
+pub(super) fn antigravity(
+    homes: &AgyHomes,
+    account: &Path,
+    agy: &Path,
+    timeout: Duration,
+) -> ProviderUsage {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     const LEGACY: &str = "antigravity-oauth-token";
     const UNIFIED: &str = "antigravity-oauth-token-unified";
@@ -272,10 +409,10 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
     let Ok(signed_in) = std::fs::read(&original) else {
         return AGY_FAILED;
     };
-    let Some(home) = TempHome::new() else {
+    let Some(home) = homes.home() else {
         return AGY_FAILED;
     };
-    let dir = home.0.join(".gemini/antigravity-cli");
+    let dir = home.dir.join(".gemini/antigravity-cli");
     let copied = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -298,13 +435,13 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
     let mut command = Command::new(agy);
     command
         .args(["--log-file"])
-        .arg(home.0.join("usage.log"))
+        .arg(home.dir.join("usage.log"))
         .args(["usage", "--json"])
-        .current_dir(&home.0)
+        .current_dir(&home.dir)
         .env_clear()
         .env("PATH", tempa_acp::login_path())
-        .env("HOME", &home.0)
-        .env("USERPROFILE", &home.0)
+        .env("HOME", &home.dir)
+        .env("USERPROFILE", &home.dir)
         .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -321,7 +458,7 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
             command.env(key, value);
         }
     }
-    let Some(run) = run(command, "", timeout) else {
+    let Some(run) = run(command, "", timeout, |c| home.spawn(c)) else {
         return AGY_FAILED;
     };
     // A session may have signed in again meanwhile: that answer is not ours.
@@ -341,7 +478,7 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
 }
 
 #[cfg(not(unix))]
-pub(super) fn antigravity(_: &Path, _: &Path, _: Duration) -> ProviderUsage {
+pub(super) fn antigravity(_: &AgyHomes, _: &Path, _: &Path, _: Duration) -> ProviderUsage {
     ProviderUsage::Unsupported
 }
 
@@ -490,7 +627,8 @@ pub(super) fn opencode(auth: &OpenCodeAuth, curl: &Path, timeout: Duration) -> P
             .arg(timeout.as_secs().max(1).to_string())
             .args(["--header", "@-", "--write-out", "\n%{http_code}", URL]);
         let input = format!("Authorization: Bearer {key}\n");
-        let Some(run) = run(command, &input, timeout + Duration::from_secs(1)) else {
+        let limit = timeout + Duration::from_secs(1);
+        let Some(run) = run(command, &input, limit, |c| c.spawn().ok()) else {
             return UNAVAILABLE;
         };
         let Some((body, status)) = run.stdout.rsplit_once('\n') else {

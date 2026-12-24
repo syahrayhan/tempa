@@ -30,6 +30,8 @@ pub(crate) struct Inner {
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
+    /// Throwaway homes `agy` reads its limits in.
+    pub(crate) agy: crate::provider_usage::AgyHomes,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -271,6 +273,7 @@ impl Engine {
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 builtin_mcp: Mutex::new(None),
+                agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
     }

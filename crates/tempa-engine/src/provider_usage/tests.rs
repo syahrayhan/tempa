@@ -239,6 +239,7 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"t
 fn antigravity_limits_use_a_private_copy_of_the_sign_in() {
     let temp = tempfile::tempdir().unwrap();
     let account = temp.path().join("account");
+    let homes = limits::AgyHomes::new(temp.path().join("agy-temp"));
     std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
     let cli = fixture(
         temp.path(),
@@ -253,13 +254,13 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
     );
     let timeout = Duration::from_secs(10);
     assert!(matches!(
-        limits::antigravity(&account, &cli, timeout),
+        limits::antigravity(&homes, &account, &cli, timeout),
         ProviderUsage::Unavailable { reason } if reason.starts_with("Sign in")
     ));
     let token = account.join("antigravity-acp/antigravity-oauth-token");
     std::fs::write(&token, "synthetic").unwrap();
     assert_eq!(
-        limits::antigravity(&account, &cli, timeout),
+        limits::antigravity(&homes, &account, &cli, timeout),
         ProviderUsage::Reported {
             source: "Antigravity account usage",
             windows: vec![
@@ -274,7 +275,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
         r#"echo 'error: unexpected argument "usage"' >&2; exit 2"#,
     );
     assert!(matches!(
-        limits::antigravity(&account, &old, timeout),
+        limits::antigravity(&homes, &account, &old, timeout),
         ProviderUsage::Unavailable { reason } if reason.starts_with("Update")
     ));
 }
@@ -284,6 +285,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
 fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported() {
     let temp = tempfile::tempdir().unwrap();
     let account = temp.path().join("account");
+    let homes = limits::AgyHomes::new(temp.path().join("agy-temp"));
     std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
     let token = account.join("antigravity-acp/antigravity-oauth-token");
     std::fs::write(&token, "synthetic").unwrap();
@@ -297,7 +299,7 @@ fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported(
     for (end, timeout) in [("exit 1", 10_000), ("sleep 30", 2_000)] {
         let cli = fixture(temp.path(), &format!("{note}\n{end}"));
         assert!(matches!(
-            limits::antigravity(&account, &cli, Duration::from_millis(timeout)),
+            limits::antigravity(&homes, &account, &cli, Duration::from_millis(timeout)),
             ProviderUsage::Unavailable { .. }
         ));
         assert!(gone(), "{end}");
@@ -311,7 +313,7 @@ fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported(
         ),
     );
     assert!(matches!(
-        limits::antigravity(&account, &cli, Duration::from_secs(10)),
+        limits::antigravity(&homes, &account, &cli, Duration::from_secs(10)),
         ProviderUsage::Unavailable { .. }
     ));
     assert!(gone());
@@ -349,6 +351,84 @@ fn nothing_is_started_before_access_is_allowed_or_after_it_is_refused() {
             .unwrap();
     }
     read_all();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_behind_sign_in_copy_is_swept_a_used_one_is_not_and_quitting_removes_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let homes = engine.data_dir().join("agy-temp");
+    let stale = homes.join("stale");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("antigravity-oauth-token"), "synthetic").unwrap();
+    engine.sweep_sign_in_copies();
+    assert!(!stale.exists());
+
+    let account = engine.add_provider_account("antigravity", "Work").unwrap();
+    let dir = engine.provider_account_dir(&account).unwrap();
+    std::fs::create_dir_all(dir.join("antigravity-acp")).unwrap();
+    std::fs::write(
+        dir.join("antigravity-acp/antigravity-oauth-token"),
+        "synthetic",
+    )
+    .unwrap();
+    allow(&engine, crate::UsageProvider::Antigravity);
+    let started = temp.path().join("started");
+    let cli = fixture(
+        temp.path(),
+        &format!(
+            "sleep 60 &\necho \"$HOME $!\" > '{0}.new'\nmv '{0}.new' '{0}'\nwait",
+            started.display()
+        ),
+    );
+    let reading = {
+        let (engine, id, cli) = (engine.clone(), account.id.clone(), cli.clone());
+        std::thread::spawn(move || engine.provider_usage("antigravity", Some(&id), &cli))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !started.exists() {
+        assert!(std::time::Instant::now() < deadline, "agy never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let said = std::fs::read_to_string(&started).unwrap();
+    let (home, helper) = said.trim().rsplit_once(' ').unwrap();
+    let home = Path::new(home);
+    assert!(home.starts_with(&homes));
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&homes).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    // A second Tempa on the same data folder starts while this one reads.
+    Engine::open(temp.path()).unwrap().sweep_sign_in_copies();
+    assert!(home.exists());
+
+    let asked = std::time::Instant::now();
+    engine.stop_usage_reads();
+    assert!(!home.exists());
+    assert!(matches!(
+        reading.join().unwrap(),
+        ProviderUsage::Unavailable { .. }
+    ));
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "agy kept running"
+    );
+    let alive = || {
+        Command::new("/bin/kill")
+            .args(["-0", helper])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    while alive() {
+        assert!(asked.elapsed() < Duration::from_secs(20), "helper survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Nothing starts while quitting.
+    std::fs::remove_file(&started).unwrap();
+    engine.provider_usage("antigravity", Some(&account.id), &cli);
+    assert!(!started.exists());
 }
 
 #[test]

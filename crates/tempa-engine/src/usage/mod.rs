@@ -278,7 +278,7 @@ impl Engine {
     /// call it off the UI thread.
     pub fn scan_usage(&self) -> Result<UsageScan> {
         let settings = self.settings()?.usage;
-        // Asked again around the scan: the user may refuse an agent meanwhile.
+        // Asked again during the scan: the user may refuse an agent meanwhile.
         let allowed = || self.allowed_usage();
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -305,19 +305,17 @@ impl Engine {
         Ok(UsageScan { records, sources })
     }
 
-    fn allowed_usage(&self) -> Vec<UsageProvider> {
-        let settings = self.settings().map(|s| s.usage).unwrap_or_default();
-        UsageProvider::ALL
+    fn allowed_usage(&self) -> Result<Vec<UsageProvider>> {
+        let settings = self.settings()?.usage;
+        Ok(UsageProvider::ALL
             .into_iter()
             .filter(|p| settings.allowed(*p))
-            .collect()
+            .collect())
     }
 
     /// Removes the stored history of agents that are no longer allowed. It
     /// waits for a running scan, so call it off the UI thread.
     pub fn purge_usage(&self) -> Result<()> {
-        // A failed read must not look like every agent was refused.
-        self.settings()?;
         scan::purge(&self.data_dir().join(HISTORY_FILE), &|| {
             self.allowed_usage()
         })
@@ -386,38 +384,57 @@ mod tests {
         assert!(scan.records.is_empty() && scan.sources.is_empty());
     }
 
-    #[test]
-    fn purging_after_a_refusal_removes_that_agents_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path()).unwrap();
-        let project = dir.path().join("claude/projects/p");
+    /// An engine whose stored history holds one Claude request, `kept-id`.
+    fn engine_with_history(dir: &std::path::Path) -> Engine {
+        let engine = Engine::open(dir).unwrap();
+        let project = dir.join("claude/projects/p");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("a.jsonl"),
             r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","message":{"id":"kept-id","model":"m","usage":{"output_tokens":1}}}"#,
         )
         .unwrap();
-        let history = engine.data_dir().join(HISTORY_FILE);
         let sources = [scan::Sources {
             provider: UsageProvider::Claude,
-            roots: vec![dir.path().join("claude")],
+            roots: vec![dir.join("claude")],
         }];
-        scan::scan(&history, &sources, i64::MIN, &|| {
-            vec![UsageProvider::Claude]
-        })
+        scan::scan(
+            &engine.data_dir().join(HISTORY_FILE),
+            &sources,
+            i64::MIN,
+            &|| Ok(vec![UsageProvider::Claude]),
+        )
         .unwrap();
-        let kept = || {
-            std::fs::read_to_string(&history)
-                .unwrap()
-                .contains("kept-id")
-        };
-        assert!(kept());
+        engine
+    }
+
+    fn keeps(engine: &Engine) -> bool {
+        std::fs::read_to_string(engine.data_dir().join(HISTORY_FILE))
+            .unwrap()
+            .contains("kept-id")
+    }
+
+    #[test]
+    fn purging_after_a_refusal_removes_that_agents_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine_with_history(dir.path());
+        assert!(keeps(&engine));
         engine
             .update_usage_settings(|usage| {
                 usage.access.insert("claude-code".into(), false);
             })
             .unwrap();
         engine.purge_usage().unwrap();
-        assert!(!kept());
+        assert!(!keeps(&engine));
+    }
+
+    #[test]
+    fn unreadable_settings_delete_no_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine_with_history(dir.path());
+        engine.store().set_setting("app_settings", "{").unwrap();
+        assert!(engine.scan_usage().is_err());
+        assert!(engine.purge_usage().is_err());
+        assert!(keeps(&engine));
     }
 }

@@ -5,6 +5,8 @@
 
 mod limits;
 
+pub(crate) use limits::AgyHomes;
+
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
@@ -97,6 +99,18 @@ pub fn limits_cli(provider: &str) -> Option<PathBuf> {
 }
 
 impl Engine {
+    /// Removes the copies of Antigravity sign-ins that an earlier run left.
+    /// Call it at startup, before any limits are read.
+    pub fn sweep_sign_in_copies(&self) {
+        self.inner.agy.sweep();
+    }
+
+    /// Stops the running `agy` and removes its copy of the sign-in. Call it
+    /// when the app quits.
+    pub fn stop_usage_reads(&self) {
+        self.inner.agy.quit();
+    }
+
     /// Blocking, read-only, explicitly requested quota of one sign-in. `None` selects
     /// only the terminal account. No cache, active-account lookup or cross-profile fallback.
     /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode).
@@ -165,7 +179,9 @@ impl Engine {
                 codex_probe(cmd, TIMEOUT)
             }
             (UsageProvider::Claude, dir) => claude_probe(claude_command(dir, cli), SLOW_TIMEOUT),
-            (UsageProvider::Antigravity, Some(dir)) => limits::antigravity(dir, cli, SLOW_TIMEOUT),
+            (UsageProvider::Antigravity, Some(dir)) => {
+                limits::antigravity(&self.inner.agy, dir, cli, SLOW_TIMEOUT)
+            }
             (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
             (UsageProvider::OpenCode, dir) => {
                 let curl = if cfg!(unix) { "/usr/bin/curl" } else { "curl" };

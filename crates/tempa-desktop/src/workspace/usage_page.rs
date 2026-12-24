@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::{switch::Switch, tooltip::Tooltip};
-use gpui_kit::{Div, FocusHandle, Hsla, Stateful, relative};
+use gpui_kit::{Background, Div, FocusHandle, Stateful, pattern_slash, relative};
 use tempa_engine::{
     Savings, SourceState, UsageData, UsageProvider, UsageRange, UsageReport, UsageSettings,
     format_percent, format_tokens, format_usd,
@@ -93,8 +93,8 @@ pub(super) struct Page {
 const SHADES: [f32; CHART_MODELS] = [1., 0.68, 0.48, 0.34, 0.24];
 
 /// One colour per model row: its agent's, fainter for each further model. Rows
-/// past [`CHART_MODELS`] share the grey of "Other".
-fn model_colors(report: &UsageReport, cx: &App) -> Vec<Hsla> {
+/// past [`CHART_MODELS`] share the hatching of "Other".
+fn model_colors(report: &UsageReport, cx: &App) -> Vec<Background> {
     let background = cx.theme().background;
     (0..report.models.len())
         .map(|rank| {
@@ -104,13 +104,18 @@ fn model_colors(report: &UsageReport, cx: &App) -> Vec<Hsla> {
                 .filter(|m| m.provider == provider)
                 .count();
             match SHADES.get(nth) {
-                Some(shade) if rank < CHART_MODELS => {
-                    background.blend(theme::usage_color(provider, cx).opacity(*shade))
-                }
-                _ => cx.theme().muted_foreground,
+                Some(shade) if rank < CHART_MODELS => background
+                    .blend(theme::usage_color(provider, cx).opacity(*shade))
+                    .into(),
+                _ => other_fill(cx),
             }
         })
         .collect()
+}
+
+/// Hatched, so it cannot pass for one of Codex's greys.
+fn other_fill(cx: &App) -> Background {
+    pattern_slash(cx.theme().muted_foreground, 1.5, 3.)
 }
 
 fn card(cx: &App) -> Div {
@@ -927,7 +932,7 @@ fn usage_chart(report: &UsageReport, tokens: bool, cx: &App) -> Stateful<Div> {
         .map(|p| p.models.iter().map(value).sum::<f64>())
         .fold(0., f64::max);
     let colors = model_colors(report, cx);
-    let other = cx.theme().muted_foreground;
+    let other = other_fill(cx);
     let bars = report.periods.iter().enumerate().map(|(ix, period)| {
         let total: f64 = period.models.iter().map(value).sum();
         let rest: f64 = period.models.iter().skip(CHART_MODELS).map(value).sum();
