@@ -147,15 +147,23 @@ struct Cache {
     files: BTreeMap<PathBuf, Cached>,
 }
 
-fn load(path: &Path) -> Cache {
-    let cache = File::open(path)
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, Cache>(BufReader::new(file)).ok())
-        .unwrap_or_default();
-    if cache.version == VERSION {
-        cache
-    } else {
-        Cache::default()
+/// The stored history. Empty only when there is none worth keeping: no file, a
+/// damaged one or one of another version. `Err` when it cannot be read just
+/// now, and then it must not be written over.
+fn load(path: &Path) -> Result<Cache> {
+    let failed = |source| Error::Io {
+        context: "reading the usage history".into(),
+        source,
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Cache::default()),
+        Err(e) => return Err(failed(e)),
+    };
+    match serde_json::from_reader::<_, Cache>(BufReader::new(file)) {
+        Ok(cache) if cache.version == VERSION => Ok(cache),
+        Err(e) if e.is_io() => Err(failed(e.into())),
+        _ => Ok(Cache::default()),
     }
 }
 
@@ -550,7 +558,9 @@ fn drop_refused(
 
 /// Drops everything kept for agents that are not in `allowed`. The file is
 /// written even when nothing was read from it: one of another version or a
-/// damaged one can still hold a refused agent's history.
+/// damaged one can still hold a refused agent's history. On `Err` the file is
+/// as it was: the next launch purges again, and the next scan that can read it
+/// drops the same rows.
 pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
     let _one_at_a_time = lock();
     if !history.exists() {
@@ -561,7 +571,7 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
     if UsageProvider::ALL.iter().all(|p| now.contains(p)) {
         return Ok(());
     }
-    let mut cache = load(history);
+    let mut cache = load(history)?;
     cache.version = VERSION;
     cache.files.retain(|_, file| now.contains(&file.provider));
     write(history, &cache)
@@ -582,7 +592,7 @@ pub(super) fn scan(
     if before.is_empty() && !history.exists() {
         return Ok(Default::default());
     }
-    let mut cache = load(history);
+    let mut cache = load(history)?;
     cache.version = VERSION;
     let mut applied = None;
     let mut seen = HashSet::new();
@@ -777,6 +787,36 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_cannot_be_opened_is_left_alone_and_purged_later() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", "2026-01-02T03:04:05Z")]);
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        let before = std::fs::read(&history).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&history, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let failed = [
+            purge(&history, &none).is_err(),
+            scan(&history, &sources, i64::MIN, &all).is_err(),
+            scan(&history, &[], i64::MIN, &none).is_err(),
+        ];
+        mode(0o600);
+        assert_eq!(failed, [true; 3]);
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        // The next launch, or scan, removes the refused agent's rows.
+        let kept = || std::fs::read_to_string(&history).unwrap().contains("m1");
+        purge(&history, &none).unwrap();
+        assert!(!kept());
+        std::fs::write(&history, &before).unwrap();
+        scan(&history, &[], i64::MIN, &none).unwrap();
+        assert!(!kept());
+    }
+
     #[test]
     fn a_longer_retention_reads_again_and_keeps_what_cannot_be_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -823,7 +863,7 @@ mod tests {
         assert_eq!(malformed(i64::MAX), 0);
         std::fs::remove_file(&file).unwrap();
         scan(&history, &sources, i64::MAX, &all).unwrap();
-        assert!(load(&history).files.is_empty());
+        assert!(load(&history).unwrap().files.is_empty());
     }
 
     #[test]
