@@ -2,6 +2,7 @@
 use super::*;
 use crate::keybindings::{self, SHORTCUTS, Shortcut};
 use gpui_kit::base::Disableable as _;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
 
 pub(super) struct KeyboardEditor {
@@ -16,6 +17,33 @@ pub(super) struct Recording {
     item: Shortcut,
     candidate: Option<String>,
     problem: Option<String>,
+}
+
+/// The groups of the page and the id prefixes they hold. The last one takes
+/// every other shortcut.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Navigation",
+        &[
+            "navigation",
+            "view",
+            "rightPanel",
+            "threadPanel",
+            "workspace",
+        ],
+    ),
+    ("Threads", &["thread", "chat", "pullRequest"]),
+    ("Preview & diff", &["preview", "diff"]),
+    ("Appearance", &["theme", "appearance"]),
+    ("Other", &[]),
+];
+
+fn group_of(id: &str) -> usize {
+    let prefix = id.split('.').next().unwrap_or(id);
+    GROUPS
+        .iter()
+        .position(|(_, prefixes)| prefixes.contains(&prefix))
+        .unwrap_or(GROUPS.len() - 1)
 }
 
 impl KeyboardEditor {
@@ -175,42 +203,63 @@ impl SettingsView {
             .trim()
             .to_ascii_lowercase();
         let keys = keybindings::effective(&self.settings.keybindings, cx);
-        let rows = SHORTCUTS
-            .iter()
-            .copied()
-            .filter_map(|item| {
-                let current = keys[item.id];
-                item.matches(&query, current)
-                    .then(|| self.shortcut_row(item, current, &look, cx))
-            })
-            .collect::<Vec<_>>();
-        let description = format!(
-            "Record one {} combination, optionally with Shift. Text editing, terminal input, chat sending, and approvals keep their own keys.",
-            keybindings::primary_label()
-        );
-        let body = v_flex()
-            .gap_3()
-            .child(div().text_sm().text_color(look.muted).child(description))
-            .child(
-                Input::new(&self.keyboard.search)
-                    .w_full()
-                    .aria_label("Find a keybinding"),
-            )
-            // Keep an in-progress recorder visible and focused independently of the results.
-            .when_some(self.keyboard.pending.as_ref(), |body, recording| {
-                body.child(self.recording_panel(recording, &look, cx))
-            })
-            .child(if rows.is_empty() {
+        let pending = self.keyboard.pending.as_ref();
+        let mut found: Vec<(&str, Vec<AnyElement>)> =
+            GROUPS.iter().map(|(title, _)| (*title, vec![])).collect();
+        let mut recorder_shown = false;
+        for item in SHORTCUTS.iter().copied() {
+            let current = keys[item.id];
+            if !item.matches(&query, current) {
+                continue;
+            }
+            let row = match pending.filter(|recording| recording.item.id == item.id) {
+                Some(recording) => {
+                    recorder_shown = true;
+                    self.recording_panel(recording, &look, cx)
+                }
+                None => self.shortcut_row(item, current, &look, cx),
+            };
+            found[group_of(item.id)].1.push(row);
+        }
+        found.retain(|(_, rows)| !rows.is_empty());
+        let find = card(
+            &look,
+            vec![
                 div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(look.muted)
-                    .child("No matching shortcuts.")
-                    .into_any_element()
-            } else {
-                card(&look, rows)
-            })
-            .into_any_element();
+                    .p_3()
+                    .child(
+                        Input::new(&self.keyboard.search)
+                            .w_full()
+                            .aria_label("Find a keybinding"),
+                    )
+                    .into_any_element(),
+            ],
+        );
+        let none = found.is_empty().then(|| {
+            div()
+                .px_4()
+                .py_12()
+                .text_center()
+                .text_sm()
+                .text_color(look.muted)
+                .child("No keybindings match your search.")
+                .into_any_element()
+        });
+        let body =
+            v_flex()
+                .gap_8()
+                .child(find)
+                // A recorder stays visible and focused when the search leaves its row out.
+                .children(
+                    pending.filter(|_| !recorder_shown).map(|recording| {
+                        card(&look, vec![self.recording_panel(recording, &look, cx)])
+                    }),
+                )
+                .children(found.into_iter().map(|(title, rows)| {
+                    section_with_action(&look, title, None, card(&look, rows))
+                }))
+                .children(none.map(|none| card(&look, vec![none])))
+                .into_any_element();
         vec![(
             Group::Keybindings,
             section_with_action(&look, Group::Keybindings.title(), None, body),
@@ -224,69 +273,84 @@ impl SettingsView {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current_label =
-            current.map_or_else(|| "Unassigned".to_owned(), keybindings::display_chord);
+        let custom = self.settings.keybindings.contains_key(item.id);
+        let assigned = current.is_some();
+        let shown = current.map_or_else(|| "Unassigned".to_owned(), keybindings::display_chord);
+        let key = match current.and_then(|chord| keybindings::keystroke(chord, cx)) {
+            Some(key) => Kbd::new(key).into_any_element(),
+            None => div()
+                .text_sm()
+                .text_color(look.muted)
+                .child(shown.clone())
+                .into_any_element(),
+        };
+        let view = cx.weak_entity();
+        let menu = Button::new(SharedString::from(format!("shortcut-menu-{}", item.id)))
+            .small()
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("More for {}", item.label))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let act = |choice| {
+                    let view = view.clone();
+                    move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.persist_keybinding(item, choice, window, cx)
+                        });
+                    }
+                };
+                menu.when(custom, |menu| {
+                    menu.item(PopupMenuItem::new("Reset to default").on_click(act(Choice::Reset)))
+                })
+                .when(assigned, |menu| {
+                    menu.item(PopupMenuItem::new("Unassign").on_click(act(Choice::Unassign)))
+                })
+            });
         h_flex()
             .px_4()
             .py_3()
-            .gap_2()
+            .gap_1p5()
             .items_center()
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().text_sm().font_medium().child(item.label))
                     .child(
-                        div()
-                            .font_family(look.mono.clone())
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child(item.id),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_sm().font_medium().child(item.label))
+                            .when(custom, |row| {
+                                row.child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(look.border)
+                                        .text_xs()
+                                        .text_color(look.muted)
+                                        .child("Custom"),
+                                )
+                            }),
                     )
-                    .child(div().text_xs().text_color(look.muted).child(format!(
-                        "Default: {}",
-                        keybindings::display_chord(item.default)
-                    ))),
+                    .when(!assigned, |column| {
+                        column.child(
+                            div().text_xs().text_color(look.muted).child(
+                                "No keyboard shortcut assigned. Click Unassigned to set one.",
+                            ),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(look.mono.clone())
-                    .text_color(look.fg)
-                    .px_2()
-                    .child(current_label),
-            )
+            .child(menu)
             .child(
                 Button::new(SharedString::from(format!("record-shortcut-{}", item.id)))
                     .small()
-                    .outline()
-                    .label("Record")
-                    .accessibility_label(format!("Record shortcut for {}", item.label))
+                    .ghost()
+                    .accessibility_label(format!("Edit shortcut for {}: {shown}", item.label))
+                    .child(key)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_recording(item, window, cx)
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("unassign-shortcut-{}", item.id)))
-                    .small()
-                    .ghost()
-                    .label("Unassign")
-                    .accessibility_label(format!("Unassign shortcut for {}", item.label))
-                    .disabled(current.is_none())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.persist_keybinding(item, Choice::Unassign, window, cx)
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("reset-shortcut-{}", item.id)))
-                    .small()
-                    .ghost()
-                    .label("Reset")
-                    .accessibility_label(format!("Reset shortcut for {}", item.label))
-                    .disabled(!self.settings.keybindings.contains_key(item.id))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.persist_keybinding(item, Choice::Reset, window, cx)
                     })),
             )
             .into_any_element()
@@ -307,16 +371,8 @@ impl SettingsView {
         let can_save = candidate.is_some() && problem.is_none();
         v_flex()
             .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(look.border)
-            .rounded(look.radius)
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .child(format!("Record: {}", item.label)),
-            )
+            .p_4()
+            .child(div().text_sm().font_medium().child(item.label))
             .child(
                 div()
                     .id("shortcut-recording-control")
@@ -336,12 +392,10 @@ impl SettingsView {
                     .text_sm()
                     .child(candidate.unwrap_or_else(|| "Press a key combination…".to_owned())),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Esc cancels. Tab moves to Save or Cancel."),
-            )
+            .child(div().text_xs().text_color(look.muted).child(format!(
+                "One {} combination, optionally with Shift. Esc cancels.",
+                keybindings::primary_label()
+            )))
             .when_some(problem, |panel, problem| {
                 panel.child(div().text_sm().text_color(cx.theme().danger).child(problem))
             })
@@ -417,6 +471,14 @@ mod tests {
             check(window, app);
         })
         .unwrap();
+    }
+
+    /// Picks an item of the "…" menu a click just opened.
+    fn choose(cx: &mut TestAppContext, handle: WindowHandle<Root>, label: &str) {
+        frame(cx, handle, |window, app| {
+            choose_menu_item(window, label, app)
+        });
+        cx.run_until_parked();
     }
 
     fn primary(chord: &str) -> String {
@@ -551,8 +613,9 @@ mod tests {
             assert_eq!(host.read(app).hits, 0);
             w.press(&primary("shift-r"), app);
             assert_eq!(host.read(app).hits, 1);
-            w.click("unassign-shortcut-chat.new", app);
+            w.click("shortcut-menu-chat.new", app);
         });
+        choose(cx, handle, "Unassign");
         frame(cx, handle, |w, app| {
             assert!(
                 w.highest_precedence_binding_for_action_in_context(
@@ -565,8 +628,9 @@ mod tests {
             w.press(&primary("shift-r"), app);
             assert_eq!(host.read(app).hits, 1);
             assert_eq!(engine.settings().unwrap().keybindings["chat.new"], None);
-            w.click("reset-shortcut-chat.new", app);
+            w.click("shortcut-menu-chat.new", app);
         });
+        choose(cx, handle, "Reset to default");
         frame(cx, handle, |w, app| {
             w.focus(&host.read(app).focus.clone(), app);
             w.press(&primary("n"), app);

@@ -377,6 +377,9 @@ fn listed_themes(custom: &[CustomTheme]) -> Vec<Listed> {
     presets.chain(own).collect()
 }
 
+/// The least width of a theme card.
+const CARD_W: gpui_kit::Pixels = px(240.);
+
 /// A small drawing of the app in a theme's colours.
 fn wireframe(p: Preview) -> AnyElement {
     let line = gpui_kit::hsla(0., 0., 0.5, 0.25);
@@ -425,11 +428,11 @@ fn wireframe(p: Preview) -> AnyElement {
 }
 
 /// The wireframe in a frame; two panes split it light and dark.
-fn framed(panes: &[Preview], width: f32, border: Hsla) -> AnyElement {
+fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
     let frame = div()
         .relative()
-        .w(px(width))
-        .h(px(width * 0.52))
+        .w_full()
+        .h(px(height))
         .overflow_hidden()
         .rounded(px(6.))
         .border_1()
@@ -1017,9 +1020,10 @@ impl SettingsView {
             (Some(false), "Light", "Use light mode", vec![pane(false)]),
             (Some(true), "Dark", "Use dark mode", vec![pane(true)]),
         ];
-        h_flex()
+        div()
+            .grid()
+            .grid_cols(3)
             .gap_3()
-            .flex_wrap()
             .children(
                 tiles
                     .into_iter()
@@ -1035,9 +1039,10 @@ impl SettingsView {
                             .border_color(if selected { look.accent } else { look.border })
                             .child(
                                 v_flex()
+                                    .w_full()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(framed(&panes, 150., look.border))
+                                    .child(framed(&panes, 140., look.border))
                                     .child(
                                         div()
                                             .text_xs()
@@ -1129,14 +1134,15 @@ impl SettingsView {
                     .toggled(selected)
                     .h_auto()
                     .p_0()
-                    .child(framed(&panes, 196., look.border))
+                    .child(framed(&panes, 128., look.border))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_theme(&id, None, window, cx)
                     }))
             };
 
         v_flex()
-            .w(px(210.))
+            .flex_1()
+            .min_w(CARD_W)
             .p_1p5()
             .gap_1p5()
             .rounded(look.radius)
@@ -1428,10 +1434,12 @@ impl SettingsView {
             .collect();
         let grid = h_flex()
             .p_4()
-            .gap_2p5()
+            .gap_2()
             .flex_wrap()
             .items_start()
             .children(cards)
+            // Keep the cards of the last row as wide as the others.
+            .children((0..4).map(|_| div().flex_1().min_w(CARD_W)))
             .into_any_element();
         let actions = h_flex()
             .gap_2()

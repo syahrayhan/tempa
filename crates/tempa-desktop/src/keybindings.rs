@@ -278,6 +278,11 @@ fn native_chord(chord: &str) -> String {
     }
 }
 
+/// The chord as keys of this platform, for a key cap.
+pub(crate) fn keystroke(chord: &str, cx: &App) -> Option<Keystroke> {
+    Keystroke::parse_with_os(&native_chord(chord), cx.platform_info().os).ok()
+}
+
 pub(crate) fn display_chord(chord: &str) -> String {
     let alt = if cfg!(target_os = "macos") {
         "Option"
@@ -435,7 +440,7 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
             "That combination is reserved for editing, the terminal, or the system.".into(),
         );
     }
-    let key = Keystroke::parse_with_os(&native_chord(chord), cx.platform_info().os).ok()?;
+    let key = keystroke(chord, cx)?;
     let bindings = cx.key_bindings();
     let keymap = bindings.borrow();
     // Every configurable action shares the Tempa workspace. A known local editor,

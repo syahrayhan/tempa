@@ -1245,6 +1245,8 @@ impl SettingsView {
             .h_full()
             .p_2()
             .gap_2()
+            // Inside the card's border; a fill is not clipped to its corners.
+            .rounded_l(px(15.))
             .bg(look.sidebar)
             .border_r_1()
             .border_color(look.border)
