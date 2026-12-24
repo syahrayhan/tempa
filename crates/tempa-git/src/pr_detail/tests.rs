@@ -25,6 +25,7 @@ fn gitlab(changes: &str, jobs: Option<&str>) -> PrDetail {
         project: &fixture("gl_project.json"),
         user: r#"{"username":"me"}"#,
         commits: &fixture("gl_commits.json"),
+        more_commits: None,
         approvals: &fixture("gl_approvals.json"),
         jobs,
     })
@@ -99,6 +100,97 @@ fn github_other_states() {
     );
     // Merging now would work, so there is nothing for auto-merge to wait for.
     assert!(!github(r#"{"mergeStateStatus":"CLEAN"}"#).can_auto_merge);
+    // Not worked out yet, so it may turn out mergeable.
+    assert!(!github(r#"{"mergeStateStatus":"UNKNOWN"}"#).can_auto_merge);
+    assert!(github(r#"{"mergeStateStatus":"BLOCKED"}"#).can_auto_merge);
+}
+
+/// The fixtures with `event` as the event of the first `build` run.
+fn github_with_first_run_on(event: &str) -> PrDetail {
+    let repo = fixture("gh_repo.json").replacen(
+        r#""event":"pull_request""#,
+        &format!(r#""event":"{event}""#),
+        1,
+    );
+    github_detail(&fixture("gh_view.json"), &repo).unwrap()
+}
+
+#[test]
+fn a_pass_does_not_hide_the_failure_of_another_event() {
+    let builds = |pr: &PrDetail| -> Vec<CheckStatus> {
+        pr.checks
+            .iter()
+            .filter(|c| c.name == "build")
+            .map(|c| c.status)
+            .collect()
+    };
+    assert_eq!(
+        builds(&github_with_first_run_on("push")),
+        [CheckStatus::Failure, CheckStatus::Success]
+    );
+    // The same event again is a re-run.
+    assert_eq!(
+        builds(&github_with_first_run_on("pull_request")),
+        [CheckStatus::Success]
+    );
+    // Without the events, nothing replaces anything.
+    let mut repo = parse_json(&fixture("gh_repo.json")).unwrap();
+    repo["data"]["repository"]["pullRequest"]["head"] = serde_json::json!({ "nodes": [] });
+    let unknown = github_detail(&fixture("gh_view.json"), &repo.to_string()).unwrap();
+    assert_eq!(builds(&unknown).len(), 2);
+}
+
+#[test]
+fn a_partial_commit_list_says_so() {
+    assert!(!github("{}").commits_truncated);
+    let repo = fixture("gh_repo.json").replace(r#""totalCount":1,"#, r#""totalCount":101,"#);
+    let pr = github_detail(&fixture("gh_view.json"), &repo).unwrap();
+    assert!(pr.commits_truncated);
+
+    let mr = parse_json(&fixture("gl_mr.json")).unwrap();
+    let truncated = |second_page| {
+        gitlab_detail(&GitLabAnswers {
+            mr: &mr,
+            project: &fixture("gl_project.json"),
+            user: r#"{"username":"me"}"#,
+            commits: &fixture("gl_commits.json"),
+            more_commits: second_page,
+            approvals: &fixture("gl_approvals.json"),
+            jobs: None,
+        })
+        .unwrap()
+        .commits_truncated
+    };
+    assert!(!truncated(None));
+    assert!(!truncated(Some("[]")));
+    assert!(truncated(Some(r#"[{"id":"c0"}]"#)));
+}
+
+#[test]
+fn gitlab_is_not_approved_while_approvals_are_missing() {
+    let mr = parse_json(&fixture("gl_mr.json")).unwrap();
+    let decision = |approvals: &str| {
+        gitlab_detail(&GitLabAnswers {
+            mr: &mr,
+            project: &fixture("gl_project.json"),
+            user: r#"{"username":"me"}"#,
+            commits: &fixture("gl_commits.json"),
+            more_commits: None,
+            approvals,
+            jobs: None,
+        })
+        .unwrap()
+        .decision
+    };
+    let by_bob = r#""approved_by":[{"user":{"username":"bob"}}]"#;
+    assert_eq!(
+        decision(&format!(r#"{{{by_bob},"approvals_left":1}}"#)),
+        Some(ReviewDecision::ReviewRequired)
+    );
+    assert_eq!(
+        decision(&format!(r#"{{{by_bob},"approvals_left":0}}"#)),
+        Some(ReviewDecision::Approved)
+    );
 }
 
 #[test]

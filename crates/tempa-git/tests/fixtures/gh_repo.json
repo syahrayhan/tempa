@@ -1,2 +1,12 @@
 {"data":{"viewer":{"login":"me"},"repository":{"isPrivate":false,"mergeCommitAllowed":false,
- "squashMergeAllowed":true,"rebaseMergeAllowed":true,"autoMergeAllowed":true,"viewerPermission":"WRITE"}}}
+ "squashMergeAllowed":true,"rebaseMergeAllowed":true,"autoMergeAllowed":true,"viewerPermission":"WRITE",
+ "pullRequest":{
+  "latestReviews":{"nodes":[{"author":{"login":"bob"},"state":"CHANGES_REQUESTED",
+    "commit":{"oid":"cccccccccccccccccccccccccccccccccccccccc"}}]},
+  "commits":{"totalCount":1,"nodes":[{"commit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "messageHeadline":"Add x","committedDate":"2026-12-18T00:00:00Z",
+    "authors":{"nodes":[{"name":"Ann","user":{"login":"ann"}}]}}}]},
+  "head":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[
+    {"detailsUrl":"https://github.com/o/r/runs/1","checkSuite":{"workflowRun":{"event":"pull_request"}}},
+    {"detailsUrl":"https://github.com/o/r/runs/2","checkSuite":{"workflowRun":{"event":"pull_request"}}},
+    {}]}}}}]}}}}}

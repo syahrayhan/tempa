@@ -1,5 +1,6 @@
 //! One pull request (GitHub) or merge request (GitLab) by number, through `gh` and `glab`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -9,6 +10,7 @@ use crate::pr::{
     CLI_TIMEOUT, PrHost, PullRequestInfo, cli_failed, detect_pr_host, field, github_pr_from_value,
     gitlab_mr_from_value, json_array, num_field, opt_str, parse_json, run_cli_with_timeout,
 };
+use crate::pr_activity::nodes;
 use crate::{Error, Result};
 
 /// The repository a pull request lives in, taken from the web URL the host reported.
@@ -200,6 +202,8 @@ pub struct PrDetail {
     pub checks: Vec<DetailCheck>,
     /// Oldest first.
     pub commits: Vec<PrCommit>,
+    /// The host has more commits than `commits` holds (the newest 100).
+    pub commits_truncated: bool,
     /// Set while the host waits to merge this on its own.
     pub auto_merge: Option<MergeMethod>,
     /// Auto-merge can be turned on now and would wait rather than merge at once.
@@ -350,13 +354,21 @@ fn some_str(v: &Value, key: &str) -> Option<String> {
 
 const GITHUB_VIEW: &str = "number,title,url,state,isDraft,body,author,createdAt,updatedAt,\
     mergedAt,closedAt,headRefName,headRefOid,baseRefName,additions,deletions,changedFiles,\
-    labels,reviewRequests,latestReviews,reviewDecision,mergeable,mergeStateStatus,\
-    statusCheckRollup,autoMergeRequest,commits,isCrossRepository";
+    labels,reviewRequests,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,\
+    autoMergeRequest,isCrossRepository";
 
-/// Repository settings and the signed-in user; `gh repo view` has no auto-merge field.
-const GITHUB_REPO_QUERY: &str = "query=query($owner: String!, $repo: String!) { viewer { login } \
-    repository(owner: $owner, name: $repo) { isPrivate mergeCommitAllowed squashMergeAllowed \
-    rebaseMergeAllowed autoMergeAllowed viewerPermission } }";
+/// What `gh pr view` cannot say: repository settings and the signed-in user (`gh repo view` has
+/// no auto-merge field), the commit of each latest review, the newest commits with their total,
+/// and the event behind each check run.
+const GITHUB_QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!) { \
+    viewer { login } repository(owner: $owner, name: $repo) { isPrivate mergeCommitAllowed \
+    squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission \
+    pullRequest(number: $number) { \
+    latestReviews(first: 100) { nodes { state author { login } commit { oid } } } \
+    commits(last: 100) { totalCount nodes { commit { oid messageHeadline committedDate \
+    authors(first: 1) { nodes { name user { login } } } } } } \
+    head: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(last: 100) { nodes { \
+    ... on CheckRun { detailsUrl checkSuite { workflowRun { event } } } } } } } } } } } }";
 
 fn github_check(v: &Value) -> CheckStatus {
     let status = opt_str(v, "status");
@@ -375,20 +387,42 @@ fn github_check(v: &Value) -> CheckStatus {
     }
 }
 
+/// The event (`push`, `pull_request`, ...) of each GitHub Actions run, by its details URL.
+fn check_events(pr: &Value) -> HashMap<String, String> {
+    nodes(pr, "head")
+        .filter_map(|head| head.pointer("/commit/statusCheckRollup"))
+        .flat_map(|rollup| nodes(rollup, "contexts"))
+        .filter_map(|run| {
+            let event = run.pointer("/checkSuite/workflowRun/event")?.as_str()?;
+            Some((some_str(run, "detailsUrl")?, event.to_string()))
+        })
+        .collect()
+}
+
 /// `statusCheckRollup` entries, check runs and commit statuses alike. Of the runs that share a
-/// workflow and name, the latest one counts.
-fn github_checks(v: &Value) -> Vec<DetailCheck> {
-    let mut runs: Vec<((String, String), String, DetailCheck)> = Vec::new();
+/// workflow, event and name, the latest one counts.
+fn github_checks(v: &Value, events: &HashMap<String, String>) -> Vec<DetailCheck> {
+    let mut runs: Vec<((String, String, String), String, DetailCheck)> = Vec::new();
     for raw in array(v, "statusCheckRollup") {
         let Some(name) = some_str(raw, "name").or_else(|| some_str(raw, "context")) else {
             continue;
         };
-        let key = (opt_str(raw, "workflowName"), name.clone());
+        let workflow = opt_str(raw, "workflowName");
+        let link = some_str(raw, "detailsUrl").unwrap_or_else(|| opt_str(raw, "targetUrl"));
+        // A workflow run whose event is unknown stands alone, so that nothing hides it.
+        let event = events.get(&link).cloned().unwrap_or_else(|| {
+            if workflow.is_empty() {
+                String::new()
+            } else {
+                link.clone()
+            }
+        });
+        let key = (workflow, event, name.clone());
         let started = opt_str(raw, "startedAt");
         let check = DetailCheck {
             name,
             status: github_check(raw),
-            link: some_str(raw, "detailsUrl").unwrap_or_else(|| opt_str(raw, "targetUrl")),
+            link,
         };
         match runs.iter_mut().find(|run| run.0 == key) {
             Some(run) if started >= run.1 => *run = (key, started, check),
@@ -399,8 +433,9 @@ fn github_checks(v: &Value) -> Vec<DetailCheck> {
     runs.into_iter().map(|run| run.2).collect()
 }
 
-fn github_reviewers(v: &Value, head: &str) -> Vec<Reviewer> {
-    let mut reviewers: Vec<Reviewer> = array(v, "latestReviews")
+/// `v` is what `gh pr view` said and `pr` the pull request of [`GITHUB_QUERY`].
+fn github_reviewers(v: &Value, pr: &Value, head: &str) -> Vec<Reviewer> {
+    let mut reviewers: Vec<Reviewer> = nodes(pr, "latestReviews")
         .filter_map(|review| {
             let outcome = ReviewOutcome::from_github(&opt_str(review, "state"))?;
             let commit = review
@@ -439,6 +474,27 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
     let answer = parse_json(repo_answer)?;
     let data = field(&answer, "data")?;
     let repo = field(data, "repository")?;
+    let pr = field(repo, "pullRequest")?;
+    let commits: Vec<PrCommit> = nodes(pr, "commits")
+        .filter_map(|node| node.get("commit"))
+        .map(|c| PrCommit {
+            oid: opt_str(c, "oid"),
+            subject: opt_str(c, "messageHeadline"),
+            author: nodes(c, "authors")
+                .next()
+                .and_then(|a| {
+                    a.get("user")
+                        .and_then(|u| some_str(u, "login"))
+                        .or_else(|| some_str(a, "name"))
+                })
+                .unwrap_or_else(|| "ghost".to_string()),
+            at: opt_str(c, "committedDate"),
+        })
+        .collect();
+    let total_commits = pr
+        .pointer("/commits/totalCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let state = match info.state.as_str() {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
@@ -479,7 +535,7 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
                 color: some_str(l, "color"),
             })
             .collect(),
-        reviewers: github_reviewers(&v, &info.head_sha),
+        reviewers: github_reviewers(&v, pr, &info.head_sha),
         decision: match opt_str(&v, "reviewDecision").as_str() {
             "APPROVED" => Some(ReviewDecision::Approved),
             "CHANGES_REQUESTED" => Some(ReviewDecision::ChangesRequested),
@@ -492,18 +548,9 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
             _ => Mergeability::Unknown,
         },
         behind_base: merge_state == "BEHIND",
-        checks: github_checks(&v),
-        commits: array(&v, "commits")
-            .map(|c| PrCommit {
-                oid: opt_str(c, "oid"),
-                subject: opt_str(c, "messageHeadline"),
-                author: array(c, "authors")
-                    .next()
-                    .and_then(|a| some_str(a, "login").or_else(|| some_str(a, "name")))
-                    .unwrap_or_else(|| "ghost".to_string()),
-                at: opt_str(c, "committedDate"),
-            })
-            .collect(),
+        checks: github_checks(&v, &check_events(pr)),
+        commits_truncated: total_commits > commits.len() as u64,
+        commits,
         auto_merge: v.get("autoMergeRequest").filter(|a| !a.is_null()).map(|a| {
             match opt_str(a, "mergeMethod").as_str() {
                 "SQUASH" => MergeMethod::Squash,
@@ -511,8 +558,9 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
                 _ => MergeMethod::Merge,
             }
         }),
+        // Only states that do wait; `UNKNOWN` may turn out mergeable.
         can_auto_merge: flag(repo, "autoMergeAllowed")
-            && !matches!(merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE"),
+            && matches!(merge_state.as_str(), "BLOCKED" | "BEHIND"),
         merge_methods,
         can_write: matches!(
             opt_str(repo, "viewerPermission").as_str(),
@@ -580,6 +628,8 @@ struct GitLabAnswers<'a> {
     project: &'a str,
     user: &'a str,
     commits: &'a str,
+    /// The second page of commits, read when the first is full.
+    more_commits: Option<&'a str>,
     approvals: &'a str,
     jobs: Option<&'a str>,
 }
@@ -651,6 +701,10 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         })
         .collect();
     commits.reverse();
+    let commits_truncated = match raw.more_commits {
+        Some(page) => !json_array(page)?.is_empty(),
+        None => false,
+    };
     Ok(PrDetail {
         state,
         repository,
@@ -680,7 +734,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         reviewers,
         decision: if merge_status == "requested_changes" {
             Some(ReviewDecision::ChangesRequested)
-        } else if merge_status == "not_approved" {
+        } else if merge_status == "not_approved" || count(&approvals, "approvals_left") > 0 {
             Some(ReviewDecision::ReviewRequired)
         } else {
             (!approved.is_empty()).then_some(ReviewDecision::Approved)
@@ -697,6 +751,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
         can_auto_merge: checks_state(&checks) == Some(ChecksState::Pending),
         checks,
         commits,
+        commits_truncated,
         merge_methods,
         can_write: mr
             .get("user")
@@ -733,11 +788,13 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
                     &repo.domain,
                     "graphql",
                     "-f",
-                    GITHUB_REPO_QUERY,
+                    GITHUB_QUERY,
                     "-f",
                     &format!("owner={owner}"),
                     "-f",
                     &format!("repo={name}"),
+                    "-F",
+                    &format!("number={number}"),
                 ],
             )?;
             github_detail(&view, &answer)
@@ -760,11 +817,19 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
                 }
                 None => None,
             };
+            // Newest first, so a full first page is the last 100.
+            let commits = api(&format!("{base}/commits?per_page=100"))?;
+            let more_commits = if json_array(&commits)?.len() >= 100 {
+                Some(api(&format!("{base}/commits?per_page=100&page=2"))?)
+            } else {
+                None
+            };
             gitlab_detail(&GitLabAnswers {
                 mr: &mr,
                 project: &api(&project)?,
                 user: &api("user")?,
-                commits: &api(&format!("{base}/commits?per_page=100"))?,
+                commits: &commits,
+                more_commits: more_commits.as_deref(),
                 approvals: &api(&format!("{base}/approvals"))?,
                 jobs: jobs.as_deref(),
             })

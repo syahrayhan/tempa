@@ -173,11 +173,19 @@ pub(crate) fn run_command_with_timeout(
 }
 
 /// Keeps at most `limit` + 1 bytes of `pipe` and discards the rest, so a longer answer can be
-/// told apart from a full one without the child blocking or memory growing.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> thread::JoinHandle<Vec<u8>> {
+/// told apart from a full one without the child blocking or memory growing. With `tail` it
+/// keeps the last `limit` bytes instead.
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: u64,
+    tail: bool,
+) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut p) = pipe {
+            if tail {
+                return drain_tail(p, usize::try_from(limit).unwrap_or(usize::MAX));
+            }
             let _ = p
                 .by_ref()
                 .take(limit.saturating_add(1))
@@ -188,6 +196,34 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> thread::JoinH
     })
 }
 
+fn drain_tail(mut pipe: impl Read, limit: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        // Cut only now and then, so that each byte is moved about once.
+        if buf.len() / 2 > limit {
+            buf.drain(..buf.len() - limit);
+        }
+    }
+    buf.drain(..buf.len().saturating_sub(limit));
+    buf
+}
+
+/// [`run_command_with_timeout`] that keeps only the last `limit` bytes of each output, for logs.
+pub(crate) fn run_keeping_tail(
+    cmd: &mut Command,
+    timeout: Duration,
+    limit: u64,
+) -> io::Result<std::process::Output> {
+    run_child(cmd, None, timeout, limit, true)
+}
+
 /// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread and
 /// keeps at most `limit` + 1 bytes of each output.
 pub(crate) fn run_with_input(
@@ -195,6 +231,16 @@ pub(crate) fn run_with_input(
     input: Option<Vec<u8>>,
     timeout: Duration,
     limit: u64,
+) -> io::Result<std::process::Output> {
+    run_child(cmd, input, timeout, limit, false)
+}
+
+fn run_child(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    limit: u64,
+    tail: bool,
 ) -> io::Result<std::process::Output> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
@@ -207,8 +253,8 @@ pub(crate) fn run_with_input(
     }
     let mut child = cmd.spawn()?;
     let pid = child.id();
-    let out_t = drain(child.stdout.take(), limit);
-    let err_t = drain(child.stderr.take(), limit);
+    let out_t = drain(child.stdout.take(), limit, tail);
+    let err_t = drain(child.stderr.take(), limit, tail);
     if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
         thread::spawn(move || {
             let _ = pipe.write_all(&data);
@@ -388,6 +434,16 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
+    }
+
+    #[test]
+    fn keeping_the_tail_drops_the_start() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 1000000 /dev/zero; printf 'the end'"])
+            .stdin(Stdio::null());
+        let out = run_keeping_tail(&mut cmd, Duration::from_secs(10), 100).unwrap();
+        assert_eq!(out.stdout.len(), 100);
+        assert!(out.stdout.ends_with(b"\0the end"));
     }
 
     #[test]

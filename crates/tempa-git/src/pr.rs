@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::git::{Git, absolute, run_with_input};
+use crate::git::{Git, absolute, run_keeping_tail, run_with_input};
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
@@ -214,7 +214,7 @@ pub fn parse_github_pr_checks(json: &str) -> Result<Vec<PrCheck>> {
 /// Time limit for one `gh` / `glab` call.
 pub(crate) const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Most bytes one `gh` / `glab` call may print.
+/// Most bytes one `gh` / `glab` call may print; of a longer log, the end is kept.
 const CLI_OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct CliOutput {
@@ -242,6 +242,28 @@ pub(crate) fn run_cli_input(
     input: Option<String>,
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    let input = input.map(String::into_bytes);
+    match run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT) {
+        Ok(o) if o.stdout.len() as u64 > CLI_OUTPUT_LIMIT => Err(Error::Parse(format!(
+            "`{program}` printed more than {CLI_OUTPUT_LIMIT} bytes"
+        ))),
+        result => cli_output(result),
+    }
+}
+
+/// [`run_cli_with_timeout`] for logs: of more than [`CLI_OUTPUT_LIMIT`] bytes, the end is kept.
+pub(crate) fn run_cli_tail(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT))
+}
+
+fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -254,11 +276,11 @@ pub(crate) fn run_cli_input(
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         cmd.env_remove(var);
     }
-    let input = input.map(String::into_bytes);
-    match run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT) {
-        Ok(o) if o.stdout.len() as u64 > CLI_OUTPUT_LIMIT => Err(Error::Parse(format!(
-            "`{program}` printed more than {CLI_OUTPUT_LIMIT} bytes"
-        ))),
+    cmd
+}
+
+fn cli_output(result: std::io::Result<std::process::Output>) -> Result<Option<CliOutput>> {
+    match result {
         Ok(o) => Ok(Some(CliOutput {
             code: o.status.code(),
             stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),

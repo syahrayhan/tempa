@@ -74,7 +74,7 @@ const QUERY: &str = "query=query($owner: String!, $repo: String!, $number: Int!)
 /// Most pages of 100 GitLab discussions read for one merge request.
 const DISCUSSION_PAGES: usize = 5;
 
-fn nodes<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn nodes<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v.get(key)
         .and_then(|c| c.get("nodes"))
         .and_then(Value::as_array)

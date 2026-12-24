@@ -1,10 +1,11 @@
 //! Changes to a pull request on the remote. Text a person typed travels on stdin as JSON,
 //! percent-encoded inside an API path, or glued to its flag with `=`, so it is never read as a
-//! flag; merge, auto-merge and approval only apply to the head commit the caller saw.
+//! flag. Merge and auto-merge only apply to the head commit the caller saw: the host checks it.
+//! An approval is recorded on that commit, and on GitHub it is refused when the head has moved.
 
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::git::{NETWORK_TIMEOUT, absolute};
 use crate::pr::{CliOutput, PrHost, cli_failed, opt_str, parse_json, run_cli_input};
@@ -19,7 +20,8 @@ pub enum PrAction {
         method: MergeMethod,
         head: String,
     },
-    /// Lets the host merge once its requirements are met.
+    /// Lets the host merge once its requirements are met. It never merges at once on GitHub:
+    /// the host refuses when nothing is left to wait for.
     EnableAutoMerge {
         method: MergeMethod,
         head: String,
@@ -44,12 +46,15 @@ pub enum PrAction {
     RemoveLabel(String),
     AskReview(String),
     UnaskReview(String),
+    /// Refused when the thread is not one of this pull request's.
     ResolveThread {
         id: String,
         resolved: bool,
     },
     /// Deletes the head branch on the remote (GitHub only). Refused unless the pull request is
-    /// merged or closed, comes from the same repository and really has this head branch.
+    /// merged or closed, comes from the same repository and has this head branch, the branch
+    /// still ends at its head commit, it is neither the default branch nor `main`, `master`,
+    /// `trunk` or `develop`, and no open pull request uses it as head or base.
     DeleteBranch(String),
 }
 
@@ -160,7 +165,8 @@ pub(crate) fn comment_command(host: PrHost, number: u64, body: &str) -> Result<C
     }
 }
 
-fn github_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
+/// `node_id` is the pull request's GraphQL id, which only auto-merge needs.
+fn github_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) -> Result<CliCall> {
     let n = number.to_string();
     let slug = format!("{}/{}", repo.domain, repo.path);
     let base = format!("repos/{}", repo.path);
@@ -191,11 +197,27 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
                 &[method_flag(*method)?, "--match-head-commit", head],
             )
         }
+        // Not `gh pr merge --auto`, which merges at once when nothing is left to wait for.
         PrAction::EnableAutoMerge { method, head } => {
             check_sha(head)?;
-            pr(
-                "merge",
-                &["--auto", method_flag(*method)?, "--match-head-commit", head],
+            let method = match method {
+                MergeMethod::Merge => "MERGE",
+                MergeMethod::Squash => "SQUASH",
+                MergeMethod::Rebase => "REBASE",
+                MergeMethod::FastForward => {
+                    return Err(invalid("GitHub has no fast-forward merge"));
+                }
+            };
+            graphql_call(
+                repo,
+                "mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) \
+                 { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: $method}) { clientMutationId } }",
+                &[
+                    format!("id={}", filled(node_id, "pull request id")?),
+                    format!("head={head}"),
+                    format!("method={method}"),
+                ],
             )
         }
         PrAction::DisableAutoMerge => pr("merge", &["--disable-auto"]),
@@ -248,27 +270,17 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
                 "unresolveReviewThread"
             };
             let query = format!(
-                "query=mutation($id: ID!) {{ {mutation}(input: {{threadId: $id}}) \
+                "mutation($id: ID!) {{ {mutation}(input: {{threadId: $id}}) \
                  {{ thread {{ id }} }} }}"
             );
-            let id = format!("id={}", thread_id(id)?);
-            CliCall::new(
-                "gh",
-                &[
-                    "api",
-                    "--hostname",
-                    &repo.domain,
-                    "graphql",
-                    "-f",
-                    &query,
-                    "-f",
-                    &id,
-                ],
-            )
+            graphql_call(repo, &query, &[format!("id={}", thread_id(id)?)])
         }
         PrAction::DeleteBranch(branch) => {
             let branch = filled(branch, "branch name")?;
-            if is_protected_branch(branch) || branch.split('/').any(|p| p == "..") {
+            if is_protected_branch(branch)
+                || branch == "develop"
+                || branch.split('/').any(|p| p == "..")
+            {
                 return Err(invalid(&format!("refusing to delete {branch}")));
             }
             api(
@@ -278,6 +290,19 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
             )
         }
     })
+}
+
+/// A GraphQL mutation with string variables, each as `name=value`.
+fn graphql_call(repo: &RepoId, query: &str, variables: &[String]) -> CliCall {
+    let query = format!("query={query}");
+    let mut call = CliCall::new(
+        "gh",
+        &["api", "--hostname", &repo.domain, "graphql", "-f", &query],
+    );
+    for variable in variables {
+        call.args.extend(["-f".into(), variable.clone()]);
+    }
+    call
 }
 
 fn thread_id(id: &str) -> Result<&str> {
@@ -366,9 +391,9 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
 }
 
 /// The call for `action`. Pure.
-fn action_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
+fn action_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) -> Result<CliCall> {
     match repo.host {
-        PrHost::GitHub => github_command(repo, number, action),
+        PrHost::GitHub => github_command(repo, number, action, node_id),
         PrHost::GitLab => gitlab_command(repo, number, action),
         _ => Err(invalid("not a GitHub or GitLab repository")),
     }
@@ -391,27 +416,96 @@ pub(crate) fn run_call(dir: &Path, call: &CliCall) -> Result<CliOutput> {
     Ok(out)
 }
 
-/// Reads the pull request again so that only its own, finished branch can be deleted.
-fn check_deletable(dir: &Path, repo: &RepoId, number: u64, branch: &str) -> Result<()> {
+/// A GraphQL read; `variables` are `-f` / `-F` pairs.
+fn query(dir: &Path, repo: &RepoId, number: u64, query: &str, variables: &[&str]) -> Result<Value> {
+    let query = format!("query={query}");
+    let mut args = vec!["api", "--hostname", &repo.domain, "graphql", "-f", &query];
+    args.extend_from_slice(variables);
+    parse_json(&read_cli(dir, "gh", &args, number)?)
+}
+
+/// The id, state and head commit the host holds right now.
+fn read_live(dir: &Path, repo: &RepoId, number: u64) -> Result<Value> {
     let n = number.to_string();
     let slug = format!("{}/{}", repo.domain, repo.path);
-    let fields = "headRefName,isCrossRepository,state";
-    let answer = parse_json(&read_cli(
+    let args = [
+        "pr",
+        "view",
+        &n,
+        "-R",
+        &slug,
+        "--json",
+        "id,state,headRefOid",
+    ];
+    parse_json(&read_cli(dir, "gh", &args, number)?)
+}
+
+const THREAD_QUERY: &str = "query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread \
+    { pullRequest { number repository { nameWithOwner } } } } }";
+
+/// Refuses a thread of another pull request, which the mutation would change just the same.
+fn check_thread(dir: &Path, repo: &RepoId, number: u64, id: &str) -> Result<()> {
+    let answer = query(
         dir,
-        "gh",
-        &["pr", "view", &n, "-R", &slug, "--json", fields],
+        repo,
         number,
-    )?)?;
-    let same_repo = answer
-        .get("isCrossRepository")
-        .and_then(serde_json::Value::as_bool)
-        == Some(false);
-    let finished = matches!(opt_str(&answer, "state").as_str(), "MERGED" | "CLOSED");
-    if !same_repo || !finished || opt_str(&answer, "headRefName") != branch {
-        return Err(invalid(&format!(
-            "{branch} is not the finished branch of #{number} in {}",
+        THREAD_QUERY,
+        &["-f", &format!("id={id}")],
+    )?;
+    let pr = answer.pointer("/data/node/pullRequest");
+    let same = pr.is_some_and(|pr| {
+        pr.get("number").and_then(Value::as_u64) == Some(number)
+            && pr
+                .pointer("/repository/nameWithOwner")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(&repo.path))
+    });
+    if same {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "that thread is not part of #{number} in {}",
             repo.path
-        )));
+        )))
+    }
+}
+
+const DELETABLE_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!, \
+    $branch: String!) { repository(owner: $owner, name: $repo) { defaultBranchRef { name } \
+    onBase: pullRequests(baseRefName: $branch, states: OPEN) { totalCount } \
+    pullRequest(number: $number) { state isCrossRepository headRefName headRefOid \
+    headRef { target { oid } associatedPullRequests(states: OPEN) { totalCount } } } } }";
+
+/// Why `branch` has to stay, judged on the answer of [`DELETABLE_QUERY`]. Anything the answer
+/// does not say counts against deleting.
+fn check_deletable(answer: &Value, number: u64, branch: &str) -> Result<()> {
+    let repo = answer.pointer("/data/repository");
+    let at = |path: &str| repo.and_then(|r| r.pointer(path));
+    let text = |path: &str| at(path).and_then(Value::as_str).unwrap_or_default();
+    let none_open = |path: &str| at(path).and_then(Value::as_u64) == Some(0);
+    let refuse = |why: String| Err(invalid(&format!("refusing to delete {branch}: {why}")));
+    let finished = matches!(text("/pullRequest/state"), "MERGED" | "CLOSED");
+    let same_repo = at("/pullRequest/isCrossRepository").and_then(Value::as_bool) == Some(false);
+    if !finished || !same_repo || text("/pullRequest/headRefName") != branch {
+        return refuse(format!("it is not the finished branch of #{number}"));
+    }
+    let default = text("/defaultBranchRef/name");
+    if default.is_empty() || default == branch {
+        return refuse("it is the default branch".into());
+    }
+    let tip = text("/pullRequest/headRef/target/oid");
+    if tip.is_empty() {
+        return refuse("it is already gone".into());
+    }
+    if tip != text("/pullRequest/headRefOid") {
+        return refuse(format!(
+            "it has moved since #{number}, which would lose commits"
+        ));
+    }
+    if !none_open("/pullRequest/headRef/associatedPullRequests/totalCount")
+        || !none_open("/onBase/totalCount")
+    {
+        return refuse("another open pull request uses it".into());
     }
     Ok(())
 }
@@ -431,9 +525,57 @@ pub fn run_pr_change(
     action: &PrAction,
 ) -> Result<()> {
     let dir = absolute(dir)?;
-    let call = action_command(repository, number, action)?;
-    if let PrAction::DeleteBranch(branch) = action {
-        check_deletable(&dir, repository, number, branch)?;
+    let github = repository.host == PrHost::GitHub;
+    let node_id = match action {
+        PrAction::EnableAutoMerge { .. } if github => {
+            opt_str(&read_live(&dir, repository, number)?, "id")
+        }
+        _ => String::new(),
+    };
+    // Refuses bad input before anything else is read.
+    let call = action_command(repository, number, action, &node_id)?;
+    match action {
+        // `gh` exits 0 for a merged pull request, whatever its head.
+        PrAction::Merge { .. } if github => {
+            if opt_str(&read_live(&dir, repository, number)?, "state") == "MERGED" {
+                return Err(invalid(&format!("#{number} is already merged")));
+            }
+        }
+        // The host takes a review of an older commit, so the head is compared here.
+        PrAction::Approve { head } if github => {
+            if opt_str(&read_live(&dir, repository, number)?, "headRefOid") != *head {
+                return Err(invalid(&format!(
+                    "#{number} has new commits; refresh it before approving"
+                )));
+            }
+        }
+        // GitLab's path already names the merge request.
+        PrAction::ResolveThread { id, .. } if github => {
+            check_thread(&dir, repository, number, id)?;
+        }
+        PrAction::DeleteBranch(branch) => {
+            let (owner, name) = repository.path.split_once('/').unwrap_or_default();
+            let answer = query(
+                &dir,
+                repository,
+                number,
+                DELETABLE_QUERY,
+                &[
+                    "-f",
+                    &format!("owner={owner}"),
+                    "-f",
+                    &format!("repo={name}"),
+                    "-F",
+                    &format!("number={number}"),
+                    "-f",
+                    &format!("branch={branch}"),
+                ],
+            )?;
+            // shortcut: GitHub's ref delete takes no expected commit, so a push between this
+            // read and the delete is lost; use `updateRefs` with `beforeOid` if that bites.
+            check_deletable(&answer, number, branch)?;
+        }
+        _ => {}
     }
     run_call(&dir, &call)?;
     Ok(())
