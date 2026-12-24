@@ -15,6 +15,7 @@ mod portable;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
+pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod tabs;
@@ -61,6 +62,8 @@ pub enum AccountStatus {
         provider: String,
         key: String,
         status: AuthStatus,
+        /// The user asked for this check: "Refresh" or "Check status".
+        asked: bool,
     },
 }
 
@@ -482,6 +485,8 @@ pub struct SettingsView {
     auth_tasks: HashMap<String, Task<()>>,
     /// Auth keys currently being probed.
     probing: HashSet<String>,
+    /// Of those, the ones the user asked for.
+    asked: HashSet<String>,
     /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
     /// Tempa's own accounts per managed provider id.
@@ -753,6 +758,7 @@ impl SettingsView {
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
+            asked: HashSet::new(),
             confirm_signout: None,
             accounts: HashMap::new(),
             confirm_remove: None,

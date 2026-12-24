@@ -157,7 +157,7 @@ fn remove_confirm_label(status: Option<&AuthStatus>) -> &'static str {
 
 /// Extracts a connected email address from a signed-in status detail, e.g.
 /// `"me@x.dev"` or `"me@x.dev (Google OAuth)"`.
-fn extract_email(status: &AuthStatus) -> Option<String> {
+pub(crate) fn extract_email(status: &AuthStatus) -> Option<String> {
     let AuthStatus::SignedIn {
         detail: Some(detail),
     } = status
@@ -382,6 +382,13 @@ impl SettingsView {
         }
     }
 
+    /// Marks the running probes of the keys `of` accepts as asked for by the
+    /// user.
+    fn mark_asked(&mut self, of: impl Fn(&str) -> bool) {
+        let asked = self.probing.iter().filter(|key| of(key)).cloned();
+        self.asked.extend(asked);
+    }
+
     /// Re-reads the account status of every account of provider `id`.
     fn probe_provider(&mut self, id: &str, cx: &mut Context<Self>) {
         if is_managed_provider(id) {
@@ -528,6 +535,7 @@ impl SettingsView {
                     provider,
                     key: insert_key.clone(),
                     status: result.status.clone(),
+                    asked: this.asked.remove(&insert_key),
                 }));
                 this.auth.insert(insert_key.clone(), result);
                 this.maybe_check_release(&insert_key, cx);
@@ -1143,7 +1151,10 @@ impl SettingsView {
                             .icon(IconName::RefreshCw)
                             .accessibility_label("Check status")
                             .on_click(
-                                cx.listener(move |this, _, _, cx| this.probe_provider(&id, cx)),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.probe_provider(&id, cx);
+                                    this.mark_asked(|key| key.split('/').next() == Some(&id));
+                                }),
                             ),
                     )
                 },
@@ -1250,163 +1261,163 @@ impl SettingsView {
             logout_command(&account.provider_id, cli, &target.profile()).is_some()
                 || account.provider_id == "antigravity"
         });
-        let row =
-            h_flex()
-                .flex_wrap()
-                .pl_7()
-                .pr_3p5()
-                .py_2()
-                .gap_2()
-                .items_center()
-                .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .child(div().text_sm().truncate().child(display_name))
-                        .when(managed && active, |row| {
-                            row.child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(look.added.opacity(0.14))
-                                    .text_xs()
-                                    .text_color(look.added)
-                                    .child("Default"),
-                            )
-                        }),
-                )
-                .when(!confirming_any, |row| {
-                    row.child(div().text_xs().text_color(color).child(badge))
-                })
-                .when(
-                    managed && !active && is_signed_in(status) && !confirming_any,
-                    |row| {
-                        let account = account.clone();
+        let row = h_flex()
+            .flex_wrap()
+            .pl_7()
+            .pr_3p5()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().truncate().child(display_name))
+                    .when(managed && active, |row| {
                         row.child(
-                            Button::new(SharedString::from(format!("use-account-{key}")))
-                                .ghost()
-                                .small()
-                                .label("Set default")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.use_account(&account, cx)
-                                })),
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(look.added.opacity(0.14))
+                                .text_xs()
+                                .text_color(look.added)
+                                .child("Default"),
                         )
-                    },
-                )
-                .when_some(
-                    cli.filter(|_| {
-                        !confirming_any
-                            && can_show_sign_in(&account.provider_id, status, is_signing_out)
-                    })
-                    .map(Path::to_path_buf),
-                    |row, cli| {
-                        let target = target.clone();
-                        let label = sign_in_button_label(&account.provider_id, status);
-                        row.child(
-                            Button::new(SharedString::from(format!("account-signin-{key}")))
-                                .outline()
-                                .small()
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.sign_in(target.clone(), &cli, window, cx)
-                                })),
-                        )
-                    },
-                )
-                .when(
-                    can_show_sign_out(can_logout, status, is_probing, is_signing_out)
-                        && !confirming_any,
-                    |row| {
-                        let key = key.clone();
-                        row.child(
-                            Button::new(SharedString::from(format!("account-signout-{key}")))
-                                .ghost()
-                                .small()
-                                .label("Sign out")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.confirm_remove = None;
-                                    this.confirm_signout = Some(key.clone());
-                                    cx.notify();
-                                })),
-                        )
-                    },
-                )
-                .when(confirming_signout && !is_signing_out, |row| {
-                    let target = target.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-signout-confirm-{key}")))
-                            .danger()
-                            .small()
-                            .label("Sign out")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sign_out(target.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("account-signout-cancel-{key}")))
-                            .ghost()
-                            .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_signout = None;
-                                cx.notify();
-                            })),
-                    )
-                })
-                .when(!confirming_any && !is_signing_out, |row| {
-                    let key = key.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-remove-{key}")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .accessibility_label("Remove account")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_signout = None;
-                                this.confirm_remove = Some(key.clone());
-                                cx.notify();
-                            })),
-                    )
-                })
-                .when(confirming_remove && !is_signing_out, |row| {
+                    }),
+            )
+            .when(!confirming_any, |row| {
+                row.child(div().text_xs().text_color(color).child(badge))
+            })
+            .when(
+                managed && !active && is_signed_in(status) && !confirming_any,
+                |row| {
                     let account = account.clone();
                     row.child(
-                        Button::new(SharedString::from(format!("account-remove-confirm-{key}")))
-                            .danger()
-                            .small()
-                            .label(remove_confirm_label(status))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_account(account.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("account-remove-cancel-{key}")))
+                        Button::new(SharedString::from(format!("use-account-{key}")))
                             .ghost()
                             .small()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .label("Set default")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.use_account(&account, cx)),
+                            ),
+                    )
+                },
+            )
+            .when_some(
+                cli.filter(|_| {
+                    !confirming_any
+                        && can_show_sign_in(&account.provider_id, status, is_signing_out)
+                })
+                .map(Path::to_path_buf),
+                |row, cli| {
+                    let target = target.clone();
+                    let label = sign_in_button_label(&account.provider_id, status);
+                    row.child(
+                        Button::new(SharedString::from(format!("account-signin-{key}")))
+                            .outline()
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sign_in(target.clone(), &cli, window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                can_show_sign_out(can_logout, status, is_probing, is_signing_out)
+                    && !confirming_any,
+                |row| {
+                    let key = key.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("account-signout-{key}")))
+                            .ghost()
+                            .small()
+                            .label("Sign out")
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm_remove = None;
+                                this.confirm_signout = Some(key.clone());
                                 cx.notify();
                             })),
                     )
-                })
-                .when(!confirming_any && !is_probing && !is_signing_out, |row| {
-                    let target = target.clone();
-                    row.child(
-                        Button::new(SharedString::from(format!("account-check-{key}")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .accessibility_label("Check status")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.probe_target(target.clone(), cx)
-                            })),
-                    )
-                });
+                },
+            )
+            .when(confirming_signout && !is_signing_out, |row| {
+                let target = target.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-signout-confirm-{key}")))
+                        .danger()
+                        .small()
+                        .label("Sign out")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.sign_out(target.clone(), window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("account-signout-cancel-{key}")))
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_signout = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!confirming_any && !is_signing_out, |row| {
+                let key = key.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-remove-{key}")))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .accessibility_label("Remove account")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_signout = None;
+                            this.confirm_remove = Some(key.clone());
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(confirming_remove && !is_signing_out, |row| {
+                let account = account.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-remove-confirm-{key}")))
+                        .danger()
+                        .small()
+                        .label(remove_confirm_label(status))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.remove_account(account.clone(), window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("account-remove-cancel-{key}")))
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_remove = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!confirming_any && !is_probing && !is_signing_out, |row| {
+                let target = target.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("account-check-{key}")))
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("Check status")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.probe_target(target.clone(), cx);
+                            this.mark_asked(|key| key == target.key());
+                        })),
+                )
+            });
         v_flex().child(row).into_any_element()
     }
 
@@ -1466,6 +1477,7 @@ impl SettingsView {
                 this.confirm_remove = None;
                 this.refresh_agents();
                 this.probe_all_auth(cx);
+                this.mark_asked(|_| true);
                 cx.notify();
             }))
             .into_any_element();
@@ -2108,6 +2120,44 @@ mod tests {
             .into_iter()
             .find(|p| p.id == id)
             .expect("preset exists")
+    }
+
+    // Claude Code is managed, so only its command is looked up.
+    #[gpui_kit::test]
+    fn a_probe_says_whether_the_user_asked_for_it(cx: &mut gpui_kit::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .add_window(|window, cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+        let settings = window.root(cx).unwrap();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|app| {
+            let asked = asked.clone();
+            app.subscribe(&settings, move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::AccountStatusChanged(AccountStatus::Probed {
+                    asked: by_user,
+                    ..
+                }) = event
+                {
+                    asked.borrow_mut().push(*by_user);
+                }
+            })
+        });
+        for by_user in [false, true, false] {
+            cx.update(|app| {
+                settings.update(app, |this, cx| {
+                    this.probe_provider("claude-code", cx);
+                    if by_user {
+                        this.mark_asked(|_| true);
+                    }
+                })
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(*asked.borrow(), [false, true, false]);
     }
 
     #[cfg(unix)]

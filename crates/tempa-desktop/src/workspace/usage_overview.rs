@@ -2,7 +2,7 @@
 //! reads verified Codex logins, profile-bound live ACP connections, and the
 //! agents the user gave usage access.
 use super::*;
-use crate::settings_view::{AccountStatus, VerifiedCodex};
+use crate::settings_view::{AccountStatus, VerifiedCodex, extract_email};
 use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
 use tempa_acp::{AccountQuotaSnapshot, AuthStatus};
 use tempa_engine::{ProviderUsage, UsageAmount, UsageProvider, limits_cli};
@@ -534,7 +534,8 @@ impl Workspace {
     }
 
     /// From Settings or onboarding. A probe clears the agent's limits, and
-    /// reads them again, only when it found something else than the last one.
+    /// reads them again, when it found something else than the last one, or
+    /// when the user asked for it and it names no account to compare.
     pub(super) fn account_status_changed(
         &mut self,
         status: &AccountStatus,
@@ -546,12 +547,15 @@ impl Workspace {
                 provider,
                 key,
                 status,
-            } if !matches!(status, AuthStatus::Unknown { .. }) => {
-                let before = self
-                    .usage_overview
-                    .sign_ins
-                    .insert(key.clone(), status.clone());
-                if before.is_some_and(|before| before != *status) {
+                asked,
+            } => {
+                let changed = !matches!(status, AuthStatus::Unknown { .. })
+                    && self
+                        .usage_overview
+                        .sign_ins
+                        .insert(key.clone(), status.clone())
+                        .is_some_and(|before| before != *status);
+                if changed || *asked && extract_email(status).is_none() {
                     let shown: Vec<LimitsKey> = self
                         .usage_overview
                         .readings
@@ -571,7 +575,6 @@ impl Workspace {
                     }
                 }
             }
-            AccountStatus::Probed { .. } => {}
         }
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         cx.notify();
@@ -1011,12 +1014,23 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let other: LimitsKey = ("antigravity".into(), None);
-        let probe = |email: &str| AccountStatus::Probed {
+        // What Settings sends: the terminal sign-in's status is never read,
+        // and a Tempa account's names it.
+        let terminal = |asked| AccountStatus::Probed {
             provider: "claude-code".into(),
             key: "claude-code".into(),
+            status: AuthStatus::Unknown {
+                reason: "the terminal account is not used".into(),
+            },
+            asked,
+        };
+        let account = |email: &str, asked| AccountStatus::Probed {
+            provider: "claude-code".into(),
+            key: "claude-code/work".into(),
             status: AuthStatus::SignedIn {
                 detail: Some(email.into()),
             },
+            asked,
         };
         cx.update_window(window.into(), |_, _, app| {
             workspace.update(app, |this, cx| {
@@ -1026,21 +1040,13 @@ mod tests {
                     other.clone(),
                     (OffsetDateTime::now_utc(), ProviderUsage::Unsupported),
                 );
-                // The first probe, and one that finds the same or nothing,
-                // keep what is shown and a read on its way.
-                this.account_status_changed(&probe("a@x.dev"), cx);
+                // Probes Settings made itself, and ones naming the same
+                // account, keep what is shown and a read on its way.
+                this.account_status_changed(&account("a@x.dev", false), cx);
                 this.read_limits(key.clone(), cx);
-                this.account_status_changed(&probe("a@x.dev"), cx);
-                this.account_status_changed(
-                    &AccountStatus::Probed {
-                        provider: "claude-code".into(),
-                        key: "claude-code".into(),
-                        status: AuthStatus::Unknown {
-                            reason: "timed out".into(),
-                        },
-                    },
-                    cx,
-                );
+                this.account_status_changed(&account("a@x.dev", false), cx);
+                this.account_status_changed(&account("a@x.dev", true), cx);
+                this.account_status_changed(&terminal(false), cx);
                 assert_eq!(this.usage_overview.readings.len(), 2);
             });
         })
@@ -1050,8 +1056,20 @@ mod tests {
             workspace.update(app, |this, cx| {
                 assert_eq!(this.usage_overview.reads, 3);
                 assert_eq!(this.usage_overview.readings.len(), 2);
+                // The user's check cannot tell whose terminal sign-in it is.
+                this.account_status_changed(&terminal(true), cx);
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 4);
+                assert!(this.usage_overview.readings.contains_key(&key));
                 // Another login: only that agent's limits go and are read again.
-                this.account_status_changed(&probe("b@x.dev"), cx);
+                this.account_status_changed(&account("b@x.dev", false), cx);
                 assert!(!this.usage_overview.readings.contains_key(&key));
                 assert!(this.usage_overview.readings.contains_key(&other));
             });
@@ -1061,7 +1079,7 @@ mod tests {
         // A sign-in from onboarding reaches the limits too.
         cx.update_window(window.into(), |_, w, app| {
             workspace.update(app, |this, cx| {
-                assert_eq!(this.usage_overview.reads, 4);
+                assert_eq!(this.usage_overview.reads, 5);
                 assert!(this.usage_overview.readings.contains_key(&key));
                 this.open_onboarding(w, cx);
                 let onboarding = this.onboarding.as_ref().unwrap().0.clone();
