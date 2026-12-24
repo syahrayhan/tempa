@@ -1,5 +1,5 @@
-//! Closing the window asks first when it would lose a typed commit message, or leave a git
-//! step running with no way to stop it or see its result.
+//! Closing the window asks first when it would lose a typed commit message or pull request
+//! text, or leave a git step running with no way to stop it or see its result.
 
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{App, Context, Global, WeakEntity, Window};
@@ -45,15 +45,19 @@ impl Workspace {
             .reviews
             .iter()
             .any(|(_, view)| view.read(cx).has_commit_message(cx));
+        let pr_text = self
+            .pull_requests
+            .iter()
+            .any(|(_, view)| view.read(cx).has_typed_text(cx));
         // Elsewhere than macOS, closing the last window quits (see `main.rs`).
         let quits = !cfg!(target_os = "macos");
-        let Some(why) = close_warning(running, typed, quits) else {
+        let Some(why) = close_warning(running, typed, pr_text, quits) else {
             return true;
         };
         crate::motion::alert(window, cx, move |alert, _, _| {
             alert
                 .title("Close the window?")
-                .description(why)
+                .description(why.clone())
                 .confirm()
                 .ok_text("Close window")
                 .ok_variant(ButtonVariant::Danger)
@@ -68,27 +72,20 @@ impl Workspace {
 
 /// What closing the window would lose, if anything. `quits` where that ends Tempa, and so
 /// may end a git step with it.
-fn close_warning(running: bool, typed: bool, quits: bool) -> Option<&'static str> {
-    Some(match (running, typed, quits) {
-        (false, false, _) => return None,
-        (false, true, _) => "The commit message you typed will be lost.",
-        (true, false, false) => {
-            "A git step is still running. It keeps running, but you can't cancel it or see its \
-             result."
-        }
-        (true, true, false) => {
-            "A git step is still running. It keeps running, but you can't cancel it or see its \
-             result. The commit message you typed will be lost."
-        }
-        (true, false, true) => {
-            "A git step is still running. Closing the window quits Tempa, so the step may stop \
-             partway and you won't see its result."
-        }
-        (true, true, true) => {
-            "A git step is still running. Closing the window quits Tempa, so the step may stop \
-             partway and you won't see its result. The commit message you typed will be lost."
-        }
-    })
+fn close_warning(running: bool, typed: bool, pr_text: bool, quits: bool) -> Option<String> {
+    let step = running.then_some(if quits {
+        "A git step is still running. Closing the window quits Tempa, so the step may stop \
+         partway and you won't see its result."
+    } else {
+        "A git step is still running. It keeps running, but you can't cancel it or see its \
+         result."
+    });
+    let lost = [
+        typed.then_some("The commit message you typed will be lost."),
+        pr_text.then_some("The pull request text you typed will be lost."),
+    ];
+    let why: Vec<_> = step.into_iter().chain(lost.into_iter().flatten()).collect();
+    (!why.is_empty()).then(|| why.join(" "))
 }
 
 #[cfg(test)]
@@ -98,13 +95,13 @@ mod tests {
     #[test]
     fn a_step_is_only_said_to_keep_running_where_tempa_stays_open() {
         for typed in [false, true] {
-            let stays = close_warning(true, typed, false).unwrap();
-            let quits = close_warning(true, typed, true).unwrap();
+            let stays = close_warning(true, typed, false, false).unwrap();
+            let quits = close_warning(true, typed, false, true).unwrap();
             assert!(stays.contains("keeps running"), "{stays}");
             assert!(!quits.contains("keeps running"), "{quits}");
             assert!(quits.contains("quits Tempa"), "{quits}");
             assert_eq!(quits.contains("commit message"), typed);
         }
-        assert_eq!(close_warning(false, false, true), None);
+        assert_eq!(close_warning(false, false, false, true), None);
     }
 }

@@ -3,7 +3,10 @@
 //!
 //! Drive it from a script (screenshots, clicks) with the `driver` feature:
 //! `GPUI_KIT_DRIVER=stdin cargo run -p tempa-desktop --features driver --example workspace < script.txt`
-//! Set `TEMPA_THEME=light` for the light theme.
+//! Set `TEMPA_THEME=light` for the light theme, and `TEMPA_PR=ready` for a pull request on the
+//! opened chat's branch (see `pr_fixture` for the other states).
+
+mod pr_fixture;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -276,8 +279,24 @@ fn main() {
     let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     std::fs::create_dir_all(&data_dir).expect("create data folder");
+    // Before the engine, which starts threads.
+    let pr = pr_fixture::state();
+    if let Some(state) = &pr {
+        pr_fixture::install(&root, state);
+    }
     let engine = Engine::open(&data_dir).expect("open the data folder");
     seed(&engine, &root);
+    if pr.is_some() {
+        git(
+            &root.join("harbor"),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.example.invalid/harbor/app.git",
+            ],
+        );
+    }
     let mut settings = engine.settings().unwrap_or_default();
     settings.onboarding_completed = true;
     let mode = match std::env::var("TEMPA_THEME").as_deref() {

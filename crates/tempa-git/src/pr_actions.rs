@@ -54,7 +54,8 @@ pub enum PrAction {
     /// Deletes the head branch on the remote (GitHub only). Refused unless the pull request is
     /// merged or closed, comes from the same repository and has this head branch, the branch
     /// still ends at its head commit, it is neither the default branch nor `main`, `master`,
-    /// `trunk` or `develop`, and no open pull request uses it as head or base.
+    /// `trunk` or `develop`, and no open pull request uses it as head or base. The host deletes
+    /// it only if it still ends at that commit.
     DeleteBranch(String),
 }
 
@@ -103,11 +104,11 @@ impl CliCall {
     }
 }
 
-/// Percent-encodes `text` for one place in an API path; `keep_slash` for branch names.
-pub(crate) fn encode(text: &str, keep_slash: bool) -> String {
+/// Percent-encodes `text` for one place in an API path.
+pub(crate) fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_~".contains(&byte) || (keep_slash && byte == b'/') {
+        if byte.is_ascii_alphanumeric() || b"-_~".contains(&byte) {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));
@@ -165,8 +166,29 @@ pub(crate) fn comment_command(host: PrHost, number: u64, body: &str) -> Result<C
     }
 }
 
-/// `node_id` is the pull request's GraphQL id, which only auto-merge needs.
-fn github_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) -> Result<CliCall> {
+/// The refusals that need nothing from the host.
+fn deletable_name(branch: &str) -> Result<&str> {
+    let branch = filled(branch, "branch name")?;
+    if is_protected_branch(branch) || branch == "develop" || branch.split('/').any(|p| p == "..") {
+        return Err(invalid(&format!("refusing to delete {branch}")));
+    }
+    Ok(branch)
+}
+
+/// What only the host knows and a mutation needs: a GraphQL id (of the pull request for
+/// auto-merge, of the repository for a branch delete) and the commit that branch ends at.
+#[derive(Debug, Default)]
+pub(crate) struct Live {
+    id: String,
+    head: String,
+}
+
+/// `updateRefs` deletes a ref given an all-zero `afterOid`, and only while it is at `beforeOid`.
+const DELETE_REF: &str = "mutation($repo: ID!, $ref: GitRefname!, $head: GitObjectID!) \
+    { updateRefs(input: {repositoryId: $repo, refUpdates: [{name: $ref, beforeOid: $head, \
+    afterOid: \"0000000000000000000000000000000000000000\"}]}) { clientMutationId } }";
+
+fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) -> Result<CliCall> {
     let n = number.to_string();
     let slug = format!("{}/{}", repo.domain, repo.path);
     let base = format!("repos/{}", repo.path);
@@ -214,7 +236,7 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) 
                  { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, \
                  mergeMethod: $method}) { clientMutationId } }",
                 &[
-                    format!("id={}", filled(node_id, "pull request id")?),
+                    format!("id={}", filled(&live.id, "pull request id")?),
                     format!("head={head}"),
                     format!("method={method}"),
                 ],
@@ -257,7 +279,7 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) 
             "DELETE",
             format!(
                 "{base}/issues/{n}/labels/{}",
-                encode(filled(label, "label")?, false)
+                encode(filled(label, "label")?)
             ),
             None,
         ),
@@ -276,17 +298,16 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) 
             graphql_call(repo, &query, &[format!("id={}", thread_id(id)?)])
         }
         PrAction::DeleteBranch(branch) => {
-            let branch = filled(branch, "branch name")?;
-            if is_protected_branch(branch)
-                || branch == "develop"
-                || branch.split('/').any(|p| p == "..")
-            {
-                return Err(invalid(&format!("refusing to delete {branch}")));
-            }
-            api(
-                "DELETE",
-                format!("{base}/git/refs/heads/{}", encode(branch, true)),
-                None,
+            let branch = deletable_name(branch)?;
+            check_sha(&live.head)?;
+            graphql_call(
+                repo,
+                DELETE_REF,
+                &[
+                    format!("repo={}", filled(&live.id, "repository id")?),
+                    format!("ref=refs/heads/{branch}"),
+                    format!("head={}", live.head),
+                ],
             )
         }
     })
@@ -320,10 +341,7 @@ fn thread_id(id: &str) -> Result<&str> {
 fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
     let n = number.to_string();
     let url = format!("https://{}/{}", repo.domain, repo.path);
-    let base = format!(
-        "projects/{}/merge_requests/{number}",
-        encode(&repo.path, false)
-    );
+    let base = format!("projects/{}/merge_requests/{number}", encode(&repo.path));
     let mr = |verb: &str, extra: &[&str]| {
         let mut args = vec!["mr", verb, &n, "-R", &url];
         args.extend_from_slice(extra);
@@ -391,9 +409,9 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
 }
 
 /// The call for `action`. Pure.
-fn action_command(repo: &RepoId, number: u64, action: &PrAction, node_id: &str) -> Result<CliCall> {
+fn action_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) -> Result<CliCall> {
     match repo.host {
-        PrHost::GitHub => github_command(repo, number, action, node_id),
+        PrHost::GitHub => github_command(repo, number, action, live),
         PrHost::GitLab => gitlab_command(repo, number, action),
         _ => Err(invalid("not a GitHub or GitLab repository")),
     }
@@ -471,7 +489,7 @@ fn check_thread(dir: &Path, repo: &RepoId, number: u64, id: &str) -> Result<()> 
 }
 
 const DELETABLE_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!, \
-    $branch: String!) { repository(owner: $owner, name: $repo) { defaultBranchRef { name } \
+    $branch: String!) { repository(owner: $owner, name: $repo) { id defaultBranchRef { name } \
     onBase: pullRequests(baseRefName: $branch, states: OPEN) { totalCount } \
     pullRequest(number: $number) { state isCrossRepository headRefName headRefOid \
     headRef { target { oid } associatedPullRequests(states: OPEN) { totalCount } } } } }";
@@ -510,6 +528,39 @@ fn check_deletable(answer: &Value, number: u64, branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads and judges `branch`, and returns what deleting it at that commit takes.
+fn read_deletable(dir: &Path, repo: &RepoId, number: u64, branch: &str) -> Result<Live> {
+    let (owner, name) = repo.path.split_once('/').unwrap_or_default();
+    let answer = query(
+        dir,
+        repo,
+        number,
+        DELETABLE_QUERY,
+        &[
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("repo={name}"),
+            "-F",
+            &format!("number={number}"),
+            "-f",
+            &format!("branch={branch}"),
+        ],
+    )?;
+    check_deletable(&answer, number, branch)?;
+    let text = |path: &str| {
+        answer
+            .pointer(path)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(Live {
+        id: text("/data/repository/id"),
+        head: text("/data/repository/pullRequest/headRefOid"),
+    })
+}
+
 /// Applies `action` to pull request / merge request `number` of `repository` (as
 /// [`pr_detail`](crate::pr_detail) reported it, or [`RepoId::from_pr_url`]).
 ///
@@ -526,14 +577,18 @@ pub fn run_pr_change(
 ) -> Result<()> {
     let dir = absolute(dir)?;
     let github = repository.host == PrHost::GitHub;
-    let node_id = match action {
-        PrAction::EnableAutoMerge { .. } if github => {
-            opt_str(&read_live(&dir, repository, number)?, "id")
+    let live = match action {
+        PrAction::EnableAutoMerge { .. } if github => Live {
+            id: opt_str(&read_live(&dir, repository, number)?, "id"),
+            ..Live::default()
+        },
+        PrAction::DeleteBranch(branch) if github => {
+            read_deletable(&dir, repository, number, deletable_name(branch)?)?
         }
-        _ => String::new(),
+        _ => Live::default(),
     };
     // Refuses bad input before anything is changed.
-    let call = action_command(repository, number, action, &node_id)?;
+    let call = action_command(repository, number, action, &live)?;
     match action {
         // `gh` exits 0 for a merged pull request, whatever its head.
         PrAction::Merge { .. } if github => {
@@ -552,28 +607,6 @@ pub fn run_pr_change(
         // GitLab's path already names the merge request.
         PrAction::ResolveThread { id, .. } if github => {
             check_thread(&dir, repository, number, id)?;
-        }
-        PrAction::DeleteBranch(branch) => {
-            let (owner, name) = repository.path.split_once('/').unwrap_or_default();
-            let answer = query(
-                &dir,
-                repository,
-                number,
-                DELETABLE_QUERY,
-                &[
-                    "-f",
-                    &format!("owner={owner}"),
-                    "-f",
-                    &format!("repo={name}"),
-                    "-F",
-                    &format!("number={number}"),
-                    "-f",
-                    &format!("branch={branch}"),
-                ],
-            )?;
-            // shortcut: GitHub's ref delete takes no expected commit, so a push between this
-            // read and the delete is lost; use `updateRefs` with `beforeOid` if that bites.
-            check_deletable(&answer, number, branch)?;
         }
         _ => {}
     }

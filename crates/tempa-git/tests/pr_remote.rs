@@ -97,7 +97,7 @@ const ACTIVITY: &str = r#"{"data":{"repository":{"pullRequest":{
      "authorAssociation":"NONE","author":{"__typename":"User","login":"eve"}}]}
 }}}}"#;
 
-const DELETABLE: &str = r#"{"data":{"repository":{"defaultBranchRef":{"name":"main"},
+const DELETABLE: &str = r#"{"data":{"repository":{"id":"R_1","defaultBranchRef":{"name":"main"},
   "onBase":{"totalCount":0},"pullRequest":{"state":"MERGED","isCrossRepository":false,
   "headRefName":"feat/x","headRefOid":"aaaaaaa",
   "headRef":{"target":{"oid":"aaaaaaa"},"associatedPullRequests":{"totalCount":0}}}}}}"#;
@@ -238,12 +238,17 @@ fn drive(fake: &Path) {
         )
     };
     assert!(delete("other").is_err());
-    assert!(!calls(fake).contains("DELETE"));
+    assert!(!calls(fake).contains("updateRefs"));
     delete("feat/x").unwrap();
-    assert!(calls(fake).contains("[DELETE] [repos/o/r/git/refs/heads/feat/x]"));
+    let log = calls(fake);
+    assert!(log.contains("updateRefs"), "{log}");
+    assert!(
+        log.contains("[-f] [repo=R_1] [-f] [ref=refs/heads/feat/x] [-f] [head=aaaaaaa]"),
+        "{log}"
+    );
     set("deletable.json", &DELETABLE.replace("false", "true"));
     assert!(delete("feat/x").is_err());
-    assert!(!calls(fake).contains("DELETE"));
+    assert!(!calls(fake).contains("updateRefs"));
 
     // The list and branch reads now ask for the head commit the merge button pins.
     assert_eq!(current_pr(&t.root).unwrap().unwrap().head_sha, head);
