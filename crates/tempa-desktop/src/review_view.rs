@@ -1025,9 +1025,11 @@ impl ReviewView {
     /// Commits everything or only the staged changes, or pushes the current branch, off the UI
     /// thread. Both commits refuse to run on a protected branch.
     fn run_git(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.committing || self.generating.is_some() {
+        if self.committing {
             return;
         }
+        // A press goes on: the message still being written is given up.
+        self.stop_generating();
         let push = action == GitAction::Push;
         let message = self.commit_message.read(cx).value().trim().to_string();
         let writer = self.writer.clone();
@@ -2510,6 +2512,20 @@ index 444..0000000
     fn a_commit_first_writes_what_was_just_typed(cx: &mut gpui_kit::TestAppContext) {
         let (repo, window, view) = editing_review(cx);
         commit_all_from_the_bar(window, &view, cx);
+        assert_eq!(
+            git_out(repo.path(), &["show", "HEAD:a.txt"]),
+            "typed changed\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_stops_the_message_being_written(cx: &mut gpui_kit::TestAppContext) {
+        let (repo, window, view) = editing_review(cx);
+        let cancel: Arc<AtomicBool> = Arc::default();
+        view.update(cx, |review, _| review.generating = Some(cancel.clone()));
+        commit_all_from_the_bar(window, &view, cx);
+        assert!(cancel.load(Ordering::Relaxed));
+        view.read_with(cx, |review, _| assert!(review.generating.is_none()));
         assert_eq!(
             git_out(repo.path(), &["show", "HEAD:a.txt"]),
             "typed changed\n"
