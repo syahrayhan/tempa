@@ -611,6 +611,10 @@ impl Workspace {
             out.push(interrupted);
         }
 
+        if let Some(missing) = self.render_missing_folder(open, cx) {
+            out.push(missing);
+        }
+
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }

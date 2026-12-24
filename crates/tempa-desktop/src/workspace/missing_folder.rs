@@ -1,0 +1,215 @@
+//! A chat whose folder is gone: sending waits until it is back or another one
+//! is chosen.
+
+use std::path::Path;
+
+use super::*;
+
+/// What the chooser replaces.
+#[derive(Clone, Copy)]
+enum Replace {
+    Project,
+    Chat,
+}
+
+impl Workspace {
+    /// Notes whether `folder` of the chat `thread_id` exists.
+    pub(super) fn check_folder(&mut self, thread_id: &ThreadId, folder: &Path) -> bool {
+        let found = folder.is_dir();
+        if !found {
+            self.missing_folder = Some(thread_id.clone());
+        } else if self.missing_folder.as_ref() == Some(thread_id) {
+            self.missing_folder = None;
+        }
+        found
+    }
+
+    fn check_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (thread, folder) = (open.thread.id.clone(), open.workdir.clone());
+        if self.check_folder(&thread, &folder) {
+            // Reopen so the chat reads the folder's repository again.
+            self.open_thread(&thread, window, cx);
+        } else {
+            self.notice = Some("The folder is still missing.".into());
+        }
+        cx.notify();
+    }
+
+    fn choose_missing_folder(
+        &mut self,
+        replace: Replace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let (thread, project) = (open.thread.id.clone(), open.project.id.clone());
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let changed = match replace {
+                    Replace::Project => this.engine.change_project_folder(&project, &path),
+                    Replace::Chat => this.engine.choose_chat_folder(&thread, &path),
+                };
+                this.after_folder_change(&thread, changed, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn after_folder_change(
+        &mut self,
+        thread_id: &ThreadId,
+        changed: tempa_engine::Result<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match changed {
+            Ok(()) => {
+                // The agent process still points at the old folder.
+                self.live.retain(|_, live| live.thread_id != *thread_id);
+                self.reload_projects();
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.thread.id == *thread_id)
+                {
+                    self.open_thread(thread_id, window, cx);
+                }
+                self.notice = Some("Thread workspace updated.".into());
+            }
+            Err(error) => self.fail("Could not change the workspace", error),
+        }
+        cx.notify();
+    }
+
+    /// The warning under a conversation whose folder is missing.
+    pub(super) fn render_missing_folder(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.missing_folder.as_ref() != Some(&open.thread.id) {
+            return None;
+        }
+        let palette = theme::palette(cx);
+        let change_project = self
+            .engine
+            .uses_project_folder(&open.thread.id)
+            .unwrap_or(false);
+        let scratch = self.engine.is_scratch_project(&open.project);
+        let can_leave = self.engine.scratch_available();
+        let replace = if change_project && !scratch {
+            Replace::Project
+        } else {
+            Replace::Chat
+        };
+        let thread = open.thread.id.clone();
+        let card = v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().warning)
+            .bg(cx.theme().warning.opacity(0.08))
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .child("Workspace folder missing"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(palette.text_secondary)
+                    .child(open.workdir.display().to_string()),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .child(
+                        Button::new("folder-choose")
+                            .primary()
+                            .xsmall()
+                            .label(match replace {
+                                Replace::Project => "Change project folder",
+                                Replace::Chat => "Choose folder",
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_missing_folder(replace, window, cx)
+                            })),
+                    )
+                    .when(can_leave, |row| {
+                        row.child(
+                            Button::new("folder-leave")
+                                .outline()
+                                .xsmall()
+                                .label("Continue without project")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let changed = this.engine.continue_without_project(&thread);
+                                    this.after_folder_change(&thread, changed, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("folder-check")
+                            .ghost()
+                            .xsmall()
+                            .label("Check again")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.check_again(window, cx)),
+                            ),
+                    ),
+            );
+        Some(card.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn sending_waits_until_the_folder_is_back(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let folder = owner.read_with(cx, |owner, _| owner.open.as_ref().unwrap().workdir.clone());
+        let moved = folder.with_extension("moved");
+        std::fs::rename(&folder, &moved).unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner
+                    .composer
+                    .update(cx, |state, cx| state.set_value("hello", window, cx));
+                owner.send(window, cx);
+                assert_eq!(owner.composer.read(cx).value(), "hello");
+                assert!(owner.missing_folder.is_some());
+            });
+            window.render_frame(app);
+            assert!(window.try_find("folder-check").is_some());
+        })
+        .unwrap();
+        std::fs::rename(&moved, &folder).unwrap();
+        cx.update_window(window, |_, window, app| {
+            window.click("folder-check", app);
+            window.render_frame(app);
+            assert!(window.try_find("folder-check").is_none());
+        })
+        .unwrap();
+        owner.read_with(cx, |owner, _| assert_eq!(owner.missing_folder, None));
+    }
+}

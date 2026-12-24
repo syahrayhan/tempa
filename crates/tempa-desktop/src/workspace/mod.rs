@@ -457,6 +457,8 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// The chat whose folder was last found missing.
+    missing_folder: Option<ThreadId>,
     clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
@@ -599,6 +601,7 @@ mod interrupted;
 mod markers;
 mod mentions;
 mod merged;
+mod missing_folder;
 mod move_project;
 mod multitask;
 mod needs_you;
@@ -924,6 +927,7 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            missing_folder: None,
             clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
@@ -1133,6 +1137,7 @@ impl Workspace {
             .engine
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
+        self.check_folder(&view.thread.id, &workdir);
         // A turn may have kept running while another thread was on screen.
         let running = self
             .live
