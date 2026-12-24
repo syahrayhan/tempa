@@ -142,6 +142,14 @@ impl Shown {
     }
 }
 
+/// The checkpoints of `worktree`, oldest first. The repository's other folders have their
+/// own: comparing with one of those, or restoring it, would mix two folders.
+fn checkpoints_of(worktree: &Path) -> Vec<tempa_git::Checkpoint> {
+    let mut checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
+    checkpoints.retain(|checkpoint| checkpoint.taken_in(worktree) != Some(false));
+    checkpoints
+}
+
 /// Reads the files and diffs of `scope`. Runs on the background executor.
 pub(super) fn read_scope(
     worktree: &Path,
@@ -155,7 +163,7 @@ pub(super) fn read_scope(
         .to_path_buf();
     let turn = match (scope, thread) {
         (DiffScope::LatestTurn | DiffScope::Turn(_), Some(thread)) => {
-            let checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
+            let checkpoints = checkpoints_of(worktree);
             let mut turns = turns(&checkpoints, thread);
             match scope {
                 DiffScope::Turn(number) => turns.into_iter().find(|turn| turn.number == *number),
@@ -285,7 +293,7 @@ pub(super) struct RepoFacts {
 }
 
 pub(super) fn read_facts(worktree: &Path, thread: Option<&str>) -> RepoFacts {
-    let checkpoints = tempa_git::list_checkpoints(worktree).unwrap_or_default();
+    let checkpoints = checkpoints_of(worktree);
     let (commits, commits_truncated) = tempa_git::branch_commits(worktree).unwrap_or_default();
     let branch = tempa_git::Repo::discover(worktree)
         .and_then(|repo| repo.current_branch())
@@ -353,12 +361,47 @@ impl ReviewView {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_checkpoints_of_the_open_folder_are_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir(&main).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@localhost"])
+                .args(args)
+                .current_dir(&main)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["worktree", "add", "-q", "../other"]);
+        let other = dir.path().join("other");
+        std::fs::write(other.join("theirs.txt"), "theirs").unwrap();
+        tempa_git::create_checkpoint(&main, "run-1 t").unwrap();
+        tempa_git::create_checkpoint(&other, "run-2 t").unwrap();
+        let labels = |folder: &Path| {
+            let found = read_facts(folder, Some("t"));
+            let turns: Vec<u32> = found.turns.iter().map(|turn| turn.number).collect();
+            (
+                found.checkpoints[0].label.clone(),
+                found.checkpoints.len(),
+                turns,
+            )
+        };
+        assert_eq!(labels(&main), ("run-1 t".to_string(), 1, vec![1]));
+        assert_eq!(labels(&other), ("run-2 t".to_string(), 1, vec![2]));
+    }
+
     fn checkpoint(id: &str, label: &str) -> tempa_git::Checkpoint {
         tempa_git::Checkpoint {
             id: id.into(),
             reference: String::new(),
             label: label.into(),
             created_at_ms: 0,
+            folder: None,
         }
     }
 

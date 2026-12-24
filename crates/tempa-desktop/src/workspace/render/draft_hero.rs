@@ -12,15 +12,24 @@ pub(super) const LIFT: f32 = 80.;
 /// Narrower than this the question and the project take a line each.
 const ONE_LINE_W: f32 = 640.;
 
-/// A line of the project menu; the one without a project adds a folder.
+/// What a line of the project menu does.
+#[derive(Clone, PartialEq, Debug)]
+enum Choice {
+    Project(ProjectId),
+    NoProject,
+    Add,
+}
+
+/// A line of the project menu.
 #[derive(Clone, PartialEq)]
 struct Pick {
-    project: Option<ProjectId>,
+    project: Choice,
     name: SharedString,
+    icon: Option<tempa_engine::ProjectIcon>,
 }
 
 impl SearchableListItem for Pick {
-    type Value = Option<ProjectId>;
+    type Value = Choice;
 
     fn title(&self) -> SharedString {
         self.name.clone()
@@ -35,14 +44,18 @@ impl SearchableListItem for Pick {
             .min_w_0()
             .gap_2()
             .child(match self.project {
-                Some(_) => identity::project_tile(&self.name, 16., cx).into_any_element(),
-                None => Icon::new(IconName::FolderPlus).small().into_any_element(),
+                Choice::Project(_) => {
+                    identity::project_tile(&self.name, self.icon.as_ref(), 16., cx)
+                        .into_any_element()
+                }
+                Choice::NoProject => Icon::new(IconName::SquarePen).small().into_any_element(),
+                Choice::Add => Icon::new(IconName::FolderPlus).small().into_any_element(),
             })
             .child(div().min_w_0().truncate().child(self.name.clone()))
     }
 
     fn matches(&self, query: &str) -> bool {
-        self.project.is_some() && self.name.to_lowercase().contains(&query.to_lowercase())
+        self.project != Choice::Add && self.name.to_lowercase().contains(&query.to_lowercase())
     }
 }
 
@@ -67,10 +80,17 @@ impl ProjectPicker {
                     // The chat on screen decides what is picked, not the menu.
                     this.project_picker.listed.clear();
                     match picks.first() {
-                        Some(Some(project)) => this.move_draft_to(&project.clone(), window, cx),
-                        Some(None) => {
+                        Some(Choice::Project(project)) => {
+                            this.move_draft_to(&project.clone(), window, cx)
+                        }
+                        Some(Choice::NoProject) => {
+                            if let Some(project) = this.scratch_project() {
+                                this.move_draft_to(&project, window, cx)
+                            }
+                        }
+                        Some(Choice::Add) => {
                             let draft = this.open.as_ref().map(|open| open.thread.id.clone());
-                            this.open_folder_with(draft, window, cx)
+                            this.open_add_project(draft, window, cx)
                         }
                         None => {}
                     }
@@ -100,20 +120,34 @@ impl Workspace {
         let mut picks: Vec<Pick> = self
             .projects
             .iter()
+            .filter(|entry| !entry.meta.archived || entry.project.id == open.project.id)
+            .filter(|entry| !entry.scratch)
             .map(|entry| Pick {
-                project: Some(entry.project.id.clone()),
+                project: Choice::Project(entry.project.id.clone()),
                 name: entry.project.name.clone().into(),
+                icon: entry.meta.icon.clone(),
             })
             .collect();
-        picks.sort_by_key(|pick| pick.project.as_ref() != Some(&open.project.id));
+        let current = if self.engine.is_scratch_project(&open.project) {
+            Choice::NoProject
+        } else {
+            Choice::Project(open.project.id.clone())
+        };
         picks.push(Pick {
-            project: None,
+            project: Choice::NoProject,
+            name: tempa_engine::SCRATCH_PROJECT_NAME.into(),
+            icon: None,
+        });
+        picks.sort_by_key(|pick| pick.project != current);
+        picks.push(Pick {
+            project: Choice::Add,
             name: "Add project".into(),
+            icon: None,
         });
         if self.project_picker.listed == picks {
             return;
         }
-        let current = [Some(open.project.id.clone())];
+        let current = [current];
         self.project_picker.listed.clone_from(&picks);
         self.project_picker.menu.update(cx, |menu, cx| {
             menu.set_items(SearchableVec::new(picks), window, cx);
@@ -158,15 +192,15 @@ impl Workspace {
 
     /// The question over the composer of a blank chat. It fills the space
     /// down to where the composer starts; suggestions float over it.
-    pub(super) fn render_draft_hero(
-        &self,
-        open: &OpenThread,
-        suggestions: Vec<AnyElement>,
-    ) -> AnyElement {
+    pub(super) fn render_draft_hero(&self, open: &OpenThread) -> AnyElement {
         let width = f32::from(self.chat_area.get() - self.details_inset());
         // Zero before the first layout; wide windows are the common case.
         let one_line = width <= 0. || width >= ONE_LINE_W;
         let name: SharedString = open.project.name.clone().into();
+        let scratch = self
+            .projects
+            .iter()
+            .any(|entry| entry.scratch && entry.project.id == open.project.id);
         let size = if one_line { px(30.) } else { px(16.) };
         let picker = Combobox::new(&self.project_picker.menu)
             .appearance(false)
@@ -221,7 +255,15 @@ impl Workspace {
             .flex_col()
             .justify_end()
             .items_center()
-            .child(if one_line {
+            .child(if scratch {
+                v_flex()
+                    .max_w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(ask("What should we work on?"))
+                    .child(div().max_w_full().child(picker))
+                    .into_any_element()
+            } else if one_line {
                 h_flex()
                     .max_w_full()
                     .items_center()
@@ -237,19 +279,6 @@ impl Workspace {
                     .child(ask("What should we build?").text_size(px(24.)))
                     .child(div().max_w_full().child(picker))
                     .into_any_element()
-            })
-            .when(!suggestions.is_empty(), |hero| {
-                hero.child(
-                    v_flex()
-                        .absolute()
-                        .top_0()
-                        .bottom(px(LIFT + 10.))
-                        .left_0()
-                        .right_0()
-                        .px_6()
-                        .justify_end()
-                        .children(suggestions),
-                )
             })
             .into_any_element()
     }
@@ -291,9 +320,10 @@ mod tests {
             assert!(w.try_find("draft-hero").is_some());
             workspace.update(app, |ws, cx| {
                 let listed = &ws.project_picker.listed;
-                assert_eq!(listed.len(), 3);
-                assert_eq!(listed[0].project.as_ref(), Some(&first.0));
-                assert_eq!(listed[2].project, None);
+                assert_eq!(listed.len(), 4);
+                assert_eq!(listed[0].project, Choice::Project(first.0.clone()));
+                assert_eq!(listed[2].project, Choice::NoProject);
+                assert_eq!(listed[3].project, Choice::Add);
                 ws.move_draft_to(&second.0, w, cx);
                 let open = ws.open.as_ref().unwrap();
                 assert_eq!(open.thread.id, second.1);

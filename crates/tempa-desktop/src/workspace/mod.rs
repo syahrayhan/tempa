@@ -82,6 +82,7 @@ gpui_kit::actions!(
     [
         ToggleTerminal,
         NewChat,
+        NewScratchChat,
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
@@ -132,6 +133,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    clone_jobs::init(cx);
     crate::review_view::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
@@ -153,6 +155,9 @@ struct ProjectEntry {
     threads: Vec<Thread>,
     /// Other repositories linked to the project.
     repos: Vec<tempa_engine::LinkedRepo>,
+    meta: tempa_engine::ProjectMeta,
+    /// The "No project" entry.
+    scratch: bool,
 }
 
 /// A running agent process and the turn it is working on, if any.
@@ -474,6 +479,11 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// The chat whose folder was last found missing.
+    missing_folder: Option<ThreadId>,
+    /// Projects whose folder is being looked through for repositories.
+    scanning: HashSet<ProjectId>,
+    clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -531,6 +541,9 @@ pub struct Workspace {
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
+    suggestion_menu: suggestions::SuggestionMenu,
+    /// The sent message the up arrow brought back into the composer.
+    recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
     resumes: HashMap<ThreadId, resume::PendingResume>,
     /// Chats whose last turn Tempa's closing cut off, until it is continued
@@ -598,6 +611,7 @@ pub struct Workspace {
 }
 
 mod account_quota;
+mod add_project;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
@@ -606,6 +620,7 @@ mod board;
 mod browser;
 mod checks;
 mod ci;
+mod clone_jobs;
 mod close_guard;
 mod compare;
 mod composer_attachments;
@@ -613,6 +628,7 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod discover;
 mod drafts;
 mod drag;
 mod focus;
@@ -625,13 +641,19 @@ mod interrupted;
 mod markers;
 mod mentions;
 mod merged;
+mod missing_folder;
+mod move_project;
 mod multitask;
 mod needs_you;
 mod open_in;
 mod panels;
 mod plan;
 mod proactive;
+mod project_actions;
 mod project_defaults;
+mod project_icon;
+mod prompt_history;
+mod publish_repository;
 mod queue;
 mod references;
 mod render;
@@ -642,6 +664,7 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_panel;
+mod scratch;
 mod scripts;
 mod scroll;
 mod ship;
@@ -652,6 +675,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod suggestions;
 mod thread_find;
 mod threads;
 mod transcript;
@@ -684,6 +708,7 @@ struct ProjectKey {
     name: String,
     created_at: i64,
     last_used: i64,
+    meta: tempa_engine::ProjectMeta,
 }
 
 impl Workspace {
@@ -788,11 +813,7 @@ impl Workspace {
                     }
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
-                        let typed = this.composer.read(cx).value().to_string();
-                        if mentions::mention_query(&typed).is_some() {
-                            this.load_mention_files(cx);
-                        }
-                        this.load_skills(&typed, cx);
+                        this.composer_word_changed(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -991,6 +1012,9 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            missing_folder: None,
+            scanning: HashSet::new(),
+            clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
@@ -1026,6 +1050,8 @@ impl Workspace {
             reference_picker: None,
             mention_files: None,
             mention_loading: None,
+            suggestion_menu: Default::default(),
+            recalled_prompt: None,
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
@@ -1129,13 +1155,18 @@ impl Workspace {
                     .map(|project| {
                         let threads = self.engine.threads(&project.id).unwrap_or_default();
                         let repos = self.engine.linked_repos(&project.id).unwrap_or_default();
+                        let meta = self.engine.project_meta(&project.id).unwrap_or_default();
                         ProjectEntry {
+                            scratch: self.engine.is_scratch_project(&project),
                             project,
                             threads,
                             repos,
+                            meta,
                         }
                     })
                     .collect();
+                // Pinned projects come first in every picker.
+                self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
                 if self.panel == Panel::Board {
                     self.refresh_board_failures();
@@ -1203,6 +1234,8 @@ impl Workspace {
             .engine
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
+        self.check_folder(&view.thread.id, &workdir);
+        self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self
             .live

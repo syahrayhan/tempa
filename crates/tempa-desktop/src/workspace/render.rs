@@ -13,68 +13,60 @@ mod timeline;
 mod transcript_actions;
 
 use super::*;
-use crate::motion::{FadeIn as _, Row};
+use crate::motion::Row;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The right panel leaves the chat at least this much room.
 const CHAT_MIN_W: Pixels = px(300.);
-/// How tall the commands and files offered over the composer may get.
-const MENU_MAX_H: f32 = 288.;
 
 impl Workspace {
+    /// Shown while no chat is open.
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
-            .px_6()
-            .py_8()
+            .p_12()
             .items_center()
             .justify_center()
             .text_center()
-            .gap_3()
-            .child(
-                img(theme::logo_image())
-                    .size(px(72.))
-                    .rounded(px(16.))
-                    .shadow_md(),
-            )
-            .child(div().mt_2().text_2xl().font_semibold().child("Tempa"))
             .child(
                 div()
-                    .text_lg()
-                    .font_medium()
-                    .child("Open a folder to start"),
+                    .text_size(px(30.))
+                    .font_semibold()
+                    .child("What should we work on?"),
             )
             .child(
                 div()
-                    .max_w(px(420.))
+                    .mt_1()
                     .text_sm()
-                    .text_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Each chat works in its own git worktree, and its history follows you \
-                         when you switch agents mid-thread.",
-                    ),
+                    .child("Add a project, or start without one."),
             )
             .child(
                 h_flex()
-                    .mt_4()
-                    .gap_3()
+                    .mt_6()
+                    .gap_2()
                     .child(
-                        Button::new("welcome-open")
+                        Button::new("welcome-add")
                             .primary()
-                            .label("Open folder…")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
-                            ),
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add project")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_project(None, window, cx)
+                            })),
                     )
                     .child(
-                        Button::new("welcome-demo")
+                        Button::new("welcome-scratch")
                             .outline()
-                            .label("Try the demo project")
+                            .small()
+                            .icon(IconName::MessageSquareDashed)
+                            .label("Start without a project")
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.open_demo(window, cx)),
+                                cx.listener(|this, _, window, cx| {
+                                    this.new_scratch_chat(window, cx)
+                                }),
                             ),
                     ),
             )
@@ -412,173 +404,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Commands and files that complete the word being typed.
-    fn render_suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let palette = theme::palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
-        let mut out: Vec<AnyElement> = Vec::new();
-
-        if self.settings.show_slash_menu {
-            let typed = self.composer.read(cx).value().to_string();
-            let workflows: Vec<(String, String, String)> =
-                tempa_engine::workflows_matching(&self.settings.workflows, &typed)
-                    .into_iter()
-                    .filter_map(|w| Some((w.slash()?, w.name.clone(), w.expand(""))))
-                    .collect();
-            // A workflow with a built-in's name replaces it, as on Enter.
-            let commands: Vec<SlashCommand> = slash_matches(&typed)
-                .into_iter()
-                .filter(|command| {
-                    !workflows
-                        .iter()
-                        .any(|(slash, _, _)| slash == command.name())
-                })
-                .collect();
-            let mut agent = self.agent_command_rows(&typed, cx);
-            agent.extend(self.skill_rows(&typed, cx));
-            if !commands.is_empty() || !workflows.is_empty() || !agent.is_empty() {
-                out.push(
-                    v_flex()
-                        .id("slash-suggestions")
-                        .max_h(px(MENU_MAX_H))
-                        .overflow_y_scroll()
-                        .occlude()
-                        .p_1()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(palette.surface)
-                        .shadow_md()
-                        .children(commands.into_iter().map(|command| {
-                            ListItem::new(SharedString::from(format!("slash-{}", command.name())))
-                                .h(px(28.))
-                                .flex_none()
-                                .px_2()
-                                .rounded(cx.theme().radius)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.run_slash(command, "", window, cx)
-                                }))
-                                .child(
-                                    h_flex()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .min_w(px(112.))
-                                                .whitespace_nowrap()
-                                                .flex_none()
-                                                .text_sm()
-                                                .font_family(mono.clone())
-                                                .child(command.name()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(command.description()),
-                                        ),
-                                )
-                        }))
-                        .children(workflows.into_iter().map(|(slash, name, prompt)| {
-                            ListItem::new(SharedString::from(format!("workflow-{slash}")))
-                                .h(px(28.))
-                                .flex_none()
-                                .px_2()
-                                .rounded(cx.theme().radius)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.run_workflow_here(prompt.clone(), window, cx)
-                                }))
-                                .child(
-                                    h_flex()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .min_w(px(112.))
-                                                .whitespace_nowrap()
-                                                .flex_none()
-                                                .text_sm()
-                                                .font_family(mono.clone())
-                                                .child(slash),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("Workflow: {name}")),
-                                        ),
-                                )
-                        }))
-                        .children(agent)
-                        .reveal("slash-suggestions-enter"),
-                );
-            }
-        }
-
-        if let Some(matches) = self.mention_matches(cx) {
-            out.push(
-                v_flex()
-                    .id("mention-suggestions")
-                    .max_h(px(MENU_MAX_H))
-                    .overflow_y_scroll()
-                    .occlude()
-                    .p_1()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(palette.surface)
-                    .shadow_md()
-                    .children(matches.into_iter().enumerate().map(|(ix, path)| {
-                        let (dir, name) = match path.rsplit_once('/') {
-                            Some((dir, name)) => (dir.to_string(), name.to_string()),
-                            None => (String::new(), path.clone()),
-                        };
-                        let pick = path.clone();
-                        ListItem::new(SharedString::from(format!("mention-{ix}")))
-                            .h(px(28.))
-                            .flex_none()
-                            .px_2()
-                            .rounded(cx.theme().radius)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.accept_mention(&pick, window, cx)
-                            }))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(Icon::new(IconName::File).xsmall())
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_sm()
-                                            .font_family(mono.clone())
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(dir),
-                                    )
-                                    .when(ix == 0, |this| {
-                                        this.child(
-                                            div()
-                                                .ml_auto()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Enter"),
-                                        )
-                                    }),
-                            )
-                    }))
-                    .reveal("mention-suggestions-enter"),
-            );
-        }
-
-        out
-    }
-
     /// What the chat needs a decision on, one card each.
     pub(super) fn render_composer_extras(
         &self,
@@ -602,6 +427,10 @@ impl Workspace {
 
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
+        }
+
+        if let Some(missing) = self.render_missing_folder(open, cx) {
+            out.push(missing);
         }
 
         if let Some(queue) = self.render_queue(open, cx) {
@@ -972,7 +801,7 @@ impl Workspace {
                     .h(relative(0.5))
                     .mb(px(-draft_hero::LIFT))
                     .child(div().flex_1())
-                    .child(self.render_draft_hero(open, self.render_suggestions(cx)))
+                    .child(self.render_draft_hero(open))
                     .child(div().flex_1().min_w(inset))
                     .into_any_element()
             } else {
@@ -1058,10 +887,9 @@ impl Workspace {
                             .pb_5()
                             .gap_2p5()
                             // A blank chat keeps the composer where it is: notices go
-                            // under it and suggestions float over the question.
+                            // under it.
                             .when(!blank, |lane| {
                                 lane.children(self.render_composer_extras(open, cx))
-                                    .children(self.render_suggestions(cx))
                             })
                             .child(self.render_composer(open, cx))
                             .when(blank, |lane| {
@@ -1705,6 +1533,11 @@ impl Render for Workspace {
                 this.cycle_terminal_tab(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewScratchChat, window, cx| {
+                    this.new_scratch_chat(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
                 this.toggle_appearance(window, cx)
@@ -1826,6 +1659,7 @@ impl Render for Workspace {
                     .children(floating_device)
                     .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
+                    .children(self.render_clone_jobs(cx))
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
