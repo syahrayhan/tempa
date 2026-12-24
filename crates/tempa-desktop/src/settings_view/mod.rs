@@ -17,6 +17,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 mod providers;
 mod registry;
 mod tabs;
+mod usage_access;
 
 use crate::motion::Button;
 use std::collections::{HashMap, HashSet};

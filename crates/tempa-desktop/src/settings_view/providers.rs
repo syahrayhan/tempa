@@ -2068,7 +2068,11 @@ impl SettingsView {
                 .into_any_element(),
         );
 
-        let section_providers = self.render_agents_section(cx);
+        let section_providers = v_flex()
+            .gap_4()
+            .child(self.render_agents_section(cx))
+            .child(self.render_usage_access(cx))
+            .into_any_element();
         vec![
             (Group::Providers, section_providers),
             (Group::Custom, custom_section),
