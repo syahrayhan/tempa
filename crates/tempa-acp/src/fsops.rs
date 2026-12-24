@@ -103,10 +103,37 @@ pub fn path_in_folders(cwd: &Path, extra: &[PathBuf], path: &str) -> bool {
     inside(&full) && inside(&lexical)
 }
 
-/// Folders whose files can run code later or loosen what an agent may do.
-const PROTECTED_FOLDERS: [&str; 6] = [".git", ".claude", ".codex", ".vscode", ".idea", ".husky"];
+/// Folders whose files can run code later or loosen what an agent may do:
+/// git, editors and hooks, what the agents Tempa starts read from a project
+/// (Claude Code, Codex, OpenCode, Gemini CLI and Antigravity, Cursor, Kiro,
+/// Pi, Fx), and `node_modules`, where `npx` looks for an agent's adapter.
+const PROTECTED_FOLDERS: [&str; 15] = [
+    ".git",
+    ".claude",
+    ".codex",
+    ".vscode",
+    ".idea",
+    ".husky",
+    ".opencode",
+    ".gemini",
+    ".agents",
+    ".agent",
+    ".cursor",
+    ".kiro",
+    ".pi",
+    ".fx",
+    "node_modules",
+];
 /// Files that do the same, wherever they are.
-const PROTECTED_FILES: [&str; 2] = [".mcp.json", ".envrc"];
+const PROTECTED_FILES: [&str; 7] = [
+    ".mcp.json",
+    ".envrc",
+    ".env",
+    ".npmrc",
+    "opencode.json",
+    "opencode.jsonc",
+    "tempa.json",
+];
 
 /// A name as a file system that folds case and forms may read it. Fullwidth
 /// letters and dot look-alikes become ASCII; any other character outside ASCII
@@ -123,11 +150,38 @@ fn folded(name: &str) -> Vec<Option<char>> {
         .collect()
 }
 
+/// `name` with only the characters known to stand for ASCII ones read as
+/// them. For names with no leading dot to go by, where any other rule would
+/// protect every name written in another script.
+fn plain(name: &str) -> String {
+    let mut read = String::new();
+    for c in name.chars() {
+        match c {
+            '\u{17f}' => read.push('s'),
+            '\u{212a}' => read.push('k'),
+            '\u{df}' | '\u{1e9e}' => read.push_str("ss"),
+            '\u{fb05}' | '\u{fb06}' => read.push_str("st"),
+            '\u{2024}' | '\u{fe52}' => read.push('.'),
+            '\u{ff01}'..='\u{ff5e}' => {
+                read.extend(char::from_u32(c as u32 - 0xfee0).map(|c| c.to_ascii_lowercase()));
+            }
+            // Ignored in names: soft hyphen, joiners, marks of direction.
+            '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' => {}
+            '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' => {}
+            c => read.push(c.to_ascii_lowercase()),
+        }
+    }
+    read
+}
+
 /// Whether `name` could be read as `wanted`, which is ASCII. A name that does
 /// not show the leading dot of `wanted` is not it.
 fn may_be(name: &str, wanted: &str) -> bool {
+    if !wanted.starts_with('.') {
+        return plain(name) == wanted;
+    }
     let name = folded(name);
-    if wanted.starts_with('.') && name.iter().flatten().next() != Some(&'.') {
+    if name.iter().flatten().next() != Some(&'.') {
         return false;
     }
     // Which lengths of `wanted` the characters so far can spell.
@@ -404,6 +458,47 @@ mod tests {
             &cwd.join("src/a.rs").display().to_string(),
         ] {
             assert!(!protected(path), "{path}");
+        }
+    }
+
+    /// What an agent reads from a project and runs, or obeys, in a later
+    /// session.
+    #[test]
+    fn what_agents_load_from_a_project_is_protected_at_any_depth_and_case() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            "opencode.json",
+            "a/b/OpenCode.JSONC",
+            ".opencode/plugin/x.js",
+            "sub/.OpenCode/agent/a.md",
+            ".gemini/settings.json",
+            ".cursor/mcp.json",
+            ".codex/config.toml",
+            ".claude/settings.local.json",
+            ".agents/hooks.json",
+            ".agent/workflows/a.md",
+            ".kiro/settings/mcp.json",
+            ".pi/extensions/x.ts",
+            ".fx/config.json",
+            "x/.MCP.json",
+            "Tempa.json",
+            ".env",
+            ".npmrc",
+            "node_modules/@scope/adapter/package.json",
+            "opencode.j\u{17f}on",
+            "open\u{200c}code.json",
+        ] {
+            assert!(is_protected_path(dir.path(), path), "{path}");
+        }
+        for path in [
+            "package.json",
+            "opencode.md",
+            "my-opencode.json",
+            "docs/tempa.json.md",
+            "\u{8a2d}\u{5b9a}.ts",
+            "\u{43a}\u{43e}\u{434}.ts",
+        ] {
+            assert!(!is_protected_path(dir.path(), path), "{path}");
         }
     }
 }
