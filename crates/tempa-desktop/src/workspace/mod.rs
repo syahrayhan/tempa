@@ -958,6 +958,11 @@ impl Workspace {
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
         this.ensure_model_list(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async { read_local_offset() }).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         this
     }
 

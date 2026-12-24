@@ -517,6 +517,7 @@ impl Workspace {
             open.transcript.changed(open.items.len().saturating_sub(1));
             open.running = Some(key);
             open.thread.status = ThreadStatus::Running;
+            open.keep_reader_in_turn(&self.transcript_scroll);
         }
         self.reload_projects();
         started
@@ -587,6 +588,7 @@ impl Workspace {
         let mut changes = Vec::new();
         let mut finished = false;
         if let Some(recorder) = live.recorder.as_mut() {
+            recorder.stop_requested(live.stop_requested);
             changes = recorder.apply(&event);
             finished = recorder.is_finished();
         }
@@ -799,6 +801,7 @@ impl Workspace {
                     open.transcript.changed(open.items.len().saturating_sub(1));
                     open.running = None;
                     open.permission = None;
+                    open.keep_reader_in_turn(&self.transcript_scroll);
                 }
             }
             // Native tail-follow pauses while the reader is in earlier history.

@@ -1088,7 +1088,8 @@ impl Workspace {
                 });
                 let thread = open.thread.id.clone();
                 // Rows can't ask the list for its size while it lays them out.
-                let roomy = timeline::is_roomy(self.transcript_scroll.viewport_bounds().size.width);
+                let width = self.transcript_scroll.viewport_bounds().size.width;
+                let roomy = timeline::is_roomy(width, max_width, inset);
                 let scroll = gpui_kit::list(
                     self.transcript_scroll.clone(),
                     cx.processor(move |this, ix, window, cx| {
