@@ -464,6 +464,10 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
+        // A second save would start from rows the first has yet to report.
+        if !self.page.saving_env.insert(provider.clone()) {
+            return;
+        }
         self.catch_up(window, cx);
         // What the rows are an edit of: the engine applies only that edit.
         let base = self.instance.loaded.env.clone();
@@ -476,6 +480,7 @@ impl SettingsView {
                 .background_spawn(async move { engine.merge_provider_env(&id, &base, rows) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.page.saving_env.remove(&provider);
                 match result {
                     Ok(saved) => {
                         let vars = saved.provider_env;
@@ -725,6 +730,8 @@ impl SettingsView {
     }
 
     pub(super) fn render_environment(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let provider = self.instance.provider.as_ref();
+        let saving = provider.is_some_and(|id| self.page.saving_env.contains(id));
         let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
         v_flex()
             .gap_3()
@@ -745,7 +752,7 @@ impl SettingsView {
                         .primary()
                         .small()
                         .label("Save environment")
-                        .disabled(self.form_removed())
+                        .disabled(saving || self.form_removed())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.save_instance_env(window, cx)),
                         ),
@@ -901,8 +908,9 @@ mod tests {
                 secret.sensitive = true;
                 this.instance.env = VarRows::new(&[secret.clone()], false, window, cx);
                 this.save_instance_env(window, cx);
-                // Added while the Keychain asks.
+                // Added while the Keychain asks; saving again has to wait.
                 this.instance.env = VarRows::new(&[secret, plain("MEANWHILE")], false, window, cx);
+                this.save_instance_env(window, cx);
             });
         })
         .unwrap();
@@ -914,6 +922,7 @@ mod tests {
             // The saved secret is not shown again.
             assert!(rows.iter().all(|v| v.value != "sk-typed"));
             assert!(this.instance.typed(app));
+            assert!(this.page.saving_env.is_empty());
         })
         .unwrap();
         assert_eq!(

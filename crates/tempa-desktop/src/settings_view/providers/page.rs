@@ -32,6 +32,8 @@ pub(in crate::settings_view) struct ProviderPage {
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
+    /// Agents whose environment is being written.
+    pub(in crate::settings_view) saving_env: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,
