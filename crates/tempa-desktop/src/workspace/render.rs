@@ -1481,11 +1481,7 @@ impl Render for Workspace {
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
         let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
-        let sidebar_w = match self.columns.read(cx).sizes().first() {
-            _ if !self.sidebar_open => px(0.),
-            Some(width) => *width,
-            None => theme::layout::sidebar_w(),
-        };
+        let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
@@ -1627,9 +1623,9 @@ impl Render for Workspace {
                     this.new_scratch_chat(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 if !this.covered(cx) {
-                    this.toggle_sidebar(cx)
+                    this.toggle_sidebar(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
@@ -2004,5 +2000,24 @@ mod motion_tests {
         let leaving = step(cx, 100).unwrap();
         assert!(leaving > there && leaving < px(1200.));
         assert!(step(cx, 100).is_none(), "gone");
+
+        // A last tab that is closed leaves nothing that could slide out.
+        cx.update_window(frame, |_, window, app| {
+            ws.update(app, |this, cx| {
+                this.open_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        assert!(step(cx, 200).is_some());
+        cx.update_window(frame, |_, window, app| {
+            ws.update(app, |this, cx| {
+                this.close_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+            assert!(window.try_find("surface-launcher").is_none());
+            assert!(window.try_find("right-panel").is_none());
+        })
+        .unwrap();
     }
 }
