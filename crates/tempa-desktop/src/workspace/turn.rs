@@ -1563,14 +1563,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Pins or unpins the model on screen in the model picker.
-    pub(super) fn toggle_favorite_model(&mut self, cx: &mut Context<Self>) {
-        let (Some(choice), Some(model)) = (self.agents.get(self.agent_ix), self.active_model())
-        else {
-            return;
-        };
-        let key = favorite_key(&choice.provider, &model);
-        match self.engine.toggle_favorite_model(&key) {
+    /// Stars or unstars a model in the model picker.
+    pub(super) fn toggle_favorite_model(&mut self, key: &str, cx: &mut Context<Self>) {
+        match self.engine.toggle_favorite_model(key) {
             Ok(settings) => self.settings = settings,
             Err(error) => self.fail("Couldn't save the favorite", error),
         }

@@ -1,16 +1,18 @@
 //! Rendering of the workspace and its parts.
 
 mod child_threads;
+mod composer;
 mod composer_controls;
 #[cfg(test)]
 mod compound_rows_test;
 pub(super) mod context_menu;
+pub(super) mod details_card;
+mod model_picker;
 mod timeline;
 mod transcript_actions;
 
 use super::*;
 use crate::motion::{FadeIn as _, Row};
-use composer_controls::{Controls, Primary};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
@@ -405,699 +407,6 @@ impl Workspace {
     }
 
     /// A ghost dropdown button that picks one of `choices` and calls `on_select`.
-    pub(super) fn selector(
-        id: impl Into<SharedString>,
-        face: PickerFace,
-        choices: Vec<MenuChoice>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-        on_select: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let owner = cx.entity().downgrade();
-        let on_select = Rc::new(on_select);
-        let mut button = Button::new(id.into())
-            .ghost()
-            .small()
-            .label(face.label)
-            .dropdown_caret(true)
-            .disabled(disabled)
-            .tooltip(face.tooltip);
-        if let Some(icon) = face.icon {
-            button = button.icon(icon);
-        }
-        button
-            .dropdown_menu(move |mut menu, _, _| {
-                for choice in &choices {
-                    let owner = owner.clone();
-                    let on_select = on_select.clone();
-                    let value = choice.value.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(choice.label.clone())
-                            .checked(choice.checked)
-                            .disabled(choice.disabled)
-                            .on_click(move |_, _, cx| {
-                                let _ =
-                                    owner.update(cx, |this, cx| on_select(this, value.clone(), cx));
-                            }),
-                    );
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    /// The model picker: a menu with a search box, since some agents (OpenCode)
-    /// offer dozens of models.
-    fn model_picker(
-        &self,
-        label: String,
-        choices: Vec<MenuChoice>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let accent = cx.theme().accent;
-        let muted = cx.theme().muted_foreground;
-        let rows: Vec<AnyElement> = choices
-            .into_iter()
-            .filter(|choice| {
-                choice.value == TOGGLE_FAVORITE
-                    || matches_search(&self.model_query, &[&choice.label, &choice.value])
-            })
-            .map(|choice| {
-                let value = choice.value.clone();
-                let row_id = if value == TOGGLE_FAVORITE {
-                    SharedString::from("model-toggle-favorite")
-                } else {
-                    SharedString::from(format!("model-choice-{value}"))
-                };
-                Row::new(h_flex(), row_id, accent.opacity(0.), accent)
-                    .disabled(choice.disabled)
-                    .w_full()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_sm()
-                    .when(choice.disabled, |row| row.opacity(0.5))
-                    .when(!choice.disabled, |row| {
-                        row.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.model_menu_open = false;
-                                this.model_search
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                if value == TOGGLE_FAVORITE {
-                                    this.toggle_favorite_model(cx);
-                                } else {
-                                    this.select_model(value.clone(), cx);
-                                    this.remember_pick();
-                                }
-                            }))
-                    })
-                    .child(div().w_4().flex_none().when(choice.checked, |cell| {
-                        cell.child(Icon::new(IconName::Check).xsmall())
-                    }))
-                    .child(div().min_w_0().truncate().child(choice.label))
-                    .into_any_element()
-            })
-            .collect();
-        // Only the pin row left: nothing matched the search.
-        let empty = rows.len() <= 1 && !self.model_query.is_empty();
-        let label = if label.is_empty() {
-            "Model".into()
-        } else {
-            label
-        };
-        let frame = self.motion.model_picker.current_frame();
-        Popover::new("model-picker")
-            // Grows upward from the button, so filtering never moves it.
-            .anchor(gpui_kit::Anchor::BottomLeft)
-            .open(self.model_menu_open && !disabled)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.model_menu_open = *open;
-                cx.notify();
-            }))
-            .track_focus(&self.model_search.focus_handle(cx))
-            .trigger(
-                Button::new("model-picker-button")
-                    .ghost()
-                    .small()
-                    .accessibility_label(format!("Choose model: {label}"))
-                    .label(label)
-                    .dropdown_caret(true)
-                    .disabled(disabled)
-                    .tooltip("Choose a model for this chat"),
-            )
-            .appearance(false)
-            .child(
-                v_flex()
-                    .id("model-picker-surface")
-                    .test_support()
-                    .relative()
-                    .opacity(frame.opacity())
-                    .popover_style(cx)
-                    .p_2()
-                    .gap_2()
-                    .w(px(340.))
-                    .child(Input::new(&self.model_search).cleanable(true).px_3())
-                    .child(
-                        v_flex()
-                            .id("model-choices")
-                            .mt_1()
-                            .max_h(px(360.))
-                            .overflow_y_scroll()
-                            .children(rows)
-                            .when(empty, |list| {
-                                list.child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child("No models match"),
-                                )
-                            }),
-                    )
-                    .child(frame.capture()),
-            )
-            .into_any_element()
-    }
-
-    /// The branch indicator: a menu of branches and push when the thread has git.
-    pub(super) fn render_branch(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let mono = cx.theme().mono_font_family.clone();
-        let location = match &open.thread.branch {
-            Some(branch) => branch.clone(),
-            None => "project folder".to_string(),
-        };
-        if open.branches.is_empty() {
-            return h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1p5()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::GitBranch).xsmall())
-                .child(div().min_w_0().truncate().font_family(mono).child(location))
-                .into_any_element();
-        }
-        let branches: Vec<(String, SharedString, bool)> = open
-            .branches
-            .iter()
-            .map(|branch| {
-                let mut label = branch.name.clone();
-                if branch.ahead > 0 {
-                    label.push_str(&format!("  \u{2191}{}", branch.ahead));
-                }
-                if branch.behind > 0 {
-                    label.push_str(&format!("  \u{2193}{}", branch.behind));
-                }
-                (branch.name.clone(), label.into(), branch.is_current)
-            })
-            .collect();
-        let running = open.running.is_some() || self.preparing_open();
-        let owner = cx.entity().downgrade();
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .child(
-                Button::new("branch-picker")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::GitBranch)
-                    .label(location)
-                    .dropdown_caret(true)
-                    .disabled(running)
-                    .tooltip("Switch branch or push")
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu.max_h(px(320.)).scrollable(true);
-                        for (name, label, current) in &branches {
-                            let owner = owner.clone();
-                            let name = name.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(label.clone())
-                                    .checked(*current)
-                                    .disabled(*current)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = owner
-                                            .update(cx, |this, cx| this.checkout(name.clone(), cx));
-                                    }),
-                            );
-                        }
-                        let (new_owner, fetch_owner, push_owner, pr_owner) =
-                            (owner.clone(), owner.clone(), owner.clone(), owner.clone());
-                        menu.separator()
-                            .item(PopupMenuItem::new("New branch…").on_click(
-                                move |_, window, cx| {
-                                    let _ = new_owner
-                                        .update(cx, |this, cx| this.toggle_branch_bar(window, cx));
-                                },
-                            ))
-                            .item(
-                                PopupMenuItem::new("Fetch origin").on_click(move |_, _, cx| {
-                                    let _ =
-                                        fetch_owner.update(cx, |this, cx| this.fetch_origin(cx));
-                                }),
-                            )
-                            .item(PopupMenuItem::new("Push branch").on_click(move |_, _, cx| {
-                                let _ = push_owner.update(cx, |this, cx| this.push_branch(cx));
-                            }))
-                            .item(PopupMenuItem::new("Create PR").on_click(move |_, _, cx| {
-                                let _ = pr_owner.update(cx, |this, cx| this.create_pr(cx));
-                            }))
-                    }),
-            )
-            .when_some(open.current_pr.clone(), |this, pr| {
-                this.child(
-                    Button::new("current-pr")
-                        .ghost()
-                        .xsmall()
-                        .label(pr_badge(pr.number, &open.pr_checks))
-                        .tooltip(pr.title.clone())
-                        .on_click(move |_, _, cx| cx.open_url(&pr.url)),
-                )
-            })
-            .when_some(merged::merged_archive_button(open, cx), |this, button| {
-                this.child(button)
-            })
-            .when_some(spotlight::spotlight_buttons(open, cx), |this, buttons| {
-                this.child(buttons)
-            })
-            .into_any_element()
-    }
-
-    pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
-        let controls = Controls::new(
-            self.preparing_open(),
-            open.running.is_some(),
-            self.settings.queue_follow_ups,
-            self.composer.read(cx).text().chars(),
-        );
-        let busy = controls.primary != Primary::Send;
-        let account_missing = self.blocked_named_scope.is_some();
-        let choice = (!account_missing)
-            .then(|| self.agents.get(self.agent_ix))
-            .flatten();
-        let agent_choices: Vec<MenuChoice> = self
-            .agents
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, agent)| {
-                let scope = agent.provider_scope();
-                if !self.composer_scopes.contains(&scope) {
-                    return None;
-                }
-                Some(MenuChoice {
-                    value: scope,
-                    label: agent.label.clone().into(),
-                    checked: !account_missing && ix == self.agent_ix,
-                    disabled: false,
-                })
-            })
-            .collect();
-        let usage = choice.and_then(|choice| {
-            open.sessions
-                .iter()
-                .find(|session| {
-                    session.provider == choice.provider
-                        && session.account_id.as_deref() == choice.account_id()
-                        && session.model == choice.model
-                })
-                .and_then(|session| Some((session.used_tokens?, session.context_window?)))
-        });
-
-        let active_model = self.active_model().unwrap_or_default();
-        let provider = choice
-            .map(|choice| choice.provider.clone())
-            .unwrap_or_default();
-        let models = arrange_models(
-            self.model_choices(),
-            &self.settings.favorite_models,
-            &provider,
-        );
-        let model_label = models
-            .iter()
-            .find(|(id, _, _)| *id == active_model)
-            .map(|(_, label, _)| label.clone())
-            .unwrap_or_else(|| model_label(&active_model));
-        let active_is_favorite = self
-            .settings
-            .favorite_models
-            .contains(&favorite_key(&provider, &active_model));
-        let mut model_choices: Vec<MenuChoice> = models
-            .into_iter()
-            .map(|(id, label, favorite)| MenuChoice {
-                checked: id == active_model,
-                value: id,
-                label: if favorite {
-                    format!("\u{2605} {label}")
-                } else {
-                    label
-                }
-                .into(),
-                disabled: false,
-            })
-            .collect();
-        model_choices.push(MenuChoice {
-            value: TOGGLE_FAVORITE.to_string(),
-            label: if active_is_favorite {
-                "\u{2605} Unpin current model"
-            } else {
-                "\u{2605} Pin current model"
-            }
-            .into(),
-            checked: false,
-            disabled: active_model.is_empty(),
-        });
-
-        let options = if account_missing {
-            Vec::new()
-        } else {
-            self.option_specs()
-        };
-        let runtime_choices: Vec<MenuChoice> = RuntimeMode::ALL
-            .iter()
-            .map(|mode| MenuChoice {
-                value: mode.id().to_string(),
-                label: format!("{}: {}", mode.label(), mode.description()).into(),
-                checked: *mode == self.runtime_mode,
-                disabled: false,
-            })
-            .collect();
-
-        let agent_picker = if agent_choices.is_empty() {
-            Button::new("connect-provider")
-                .small()
-                .outline()
-                .label(if account_missing {
-                    "Reconnect provider"
-                } else {
-                    "Connect provider"
-                })
-                .tooltip("Open Settings → Providers")
-                .on_click(cx.listener(|this, _, window, cx| this.open_provider_setup(window, cx)))
-                .into_any_element()
-        } else {
-            Self::selector(
-                "agent-picker",
-                PickerFace::new(
-                    choice
-                        .map(|choice| choice.label.clone())
-                        .unwrap_or_else(|| {
-                            if account_missing {
-                                "Account disconnected".into()
-                            } else {
-                                "No agent".into()
-                            }
-                        }),
-                    "Agent. Switching agents hands the thread's history over",
-                ),
-                agent_choices,
-                busy,
-                cx,
-                |this, value, cx| {
-                    // Menus can outlive a settings refresh; never resolve an old
-                    // row index to a different account after a reorder or removal.
-                    if let Some(ix) = this.agents.iter().position(|agent| {
-                        agent.provider_scope() == value
-                            && composer_pick_allowed(&this.engine, agent)
-                    }) {
-                        this.select_agent(ix, cx);
-                        this.remember_pick();
-                    } else {
-                        this.composer_scopes.remove(&value);
-                        cx.notify();
-                    }
-                },
-            )
-        };
-
-        // The left group says who answers and how: agent, model and its tuning.
-        // On a narrow chat column, the toolbar wraps cleanly into two horizontal rows
-        // instead of crushing the pickers into a narrow vertical stack.
-        let mut pickers = h_flex()
-            .min_w_0()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("attach")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Paperclip)
-                    .label("Attach")
-                    .accessibility_label("Attach files")
-                    .tooltip("Choose files, or paste a file or image into the message")
-                    .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
-            )
-            .child(agent_picker)
-            .child(self.model_picker(model_label, model_choices, busy || account_missing, cx));
-        for spec in options {
-            let id = spec.id.clone();
-            let choices = spec
-                .values
-                .iter()
-                .map(|(value, label)| MenuChoice {
-                    value: value.clone(),
-                    label: label.clone().into(),
-                    checked: *value == spec.current,
-                    disabled: false,
-                })
-                .collect();
-            let current = spec
-                .values
-                .iter()
-                .find(|(value, _)| *value == spec.current)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_else(|| spec.current.clone());
-            // The value alone keeps the row short; a gauge marks it as tuning and the
-            // option's own name is the tooltip.
-            pickers = pickers.child(Self::selector(
-                format!("option-{}", spec.id),
-                PickerFace::new(current, spec.label.clone()).icon(IconName::Gauge),
-                choices,
-                busy,
-                cx,
-                move |this, value, cx| this.select_option(id.clone(), value, cx),
-            ));
-        }
-
-        let planning = self.interaction_mode == InteractionMode::Plan;
-        let stop_requested = open
-            .running
-            .as_ref()
-            .and_then(|key| self.live.get(key))
-            .is_some_and(|live| live.stop_requested);
-        let actions = h_flex()
-            .max_w_full()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap_1p5()
-            .child(
-                Button::new("plan-toggle")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ListTodo)
-                    .label(if planning { "Plan on" } else { "Plan" })
-                    .selected(planning)
-                    .toggled(planning)
-                    // An outline on top of the selected fill, so "on" reads at a glance.
-                    .when(planning, |this| this.outline())
-                    .tooltip(if planning {
-                        "Plan mode is on: the agent plans before it edits"
-                    } else {
-                        "Ask the agent for a plan before it edits"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_interaction_mode(
-                            if planning {
-                                InteractionMode::Default
-                            } else {
-                                InteractionMode::Plan
-                            },
-                            cx,
-                        )
-                    })),
-            )
-            .child(Self::selector(
-                "runtime-mode",
-                PickerFace::new(
-                    self.runtime_mode.label(),
-                    "Permission mode: choose which actions need approval",
-                )
-                .icon(permission_icon(self.runtime_mode)),
-                runtime_choices,
-                false,
-                cx,
-                |this, value, cx| this.set_runtime_mode(RuntimeMode::from_id(&value), cx),
-            ))
-            .when(controls.show_follow_ups, |this| {
-                this.child(
-                    Button::new("queue")
-                        .outline()
-                        .small()
-                        .label("Queue")
-                        .disabled(!controls.has_draft)
-                        .tooltip("Send this when the agent finishes")
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                )
-                .child(
-                    Button::new("steer")
-                        .outline()
-                        .small()
-                        .label("Steer")
-                        .disabled(!controls.has_draft)
-                        .tooltip("Stop the agent and send this now")
-                        .on_click(cx.listener(|this, _, window, cx| this.steer(window, cx))),
-                )
-            })
-            .child(crate::motion::ChangeFade::new(
-                SharedString::from(format!("primary-action-{}", open.thread.id)),
-                (controls.primary, stop_requested),
-                match controls.primary {
-                    Primary::Stop => Button::new("stop")
-                        .outline()
-                        .small()
-                        .icon(IconName::Square)
-                        .label(if stop_requested {
-                            "Stop requested"
-                        } else {
-                            "Stop"
-                        })
-                        .tooltip(if stop_requested {
-                            "Waiting for the agent to stop. Click to request again."
-                        } else {
-                            "Stop the current turn and hold queued messages"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                    Primary::Starting => Button::new("starting-turn")
-                        .small()
-                        .loading(true)
-                        .disabled(true)
-                        .label("Starting…"),
-                    Primary::Send => Button::new("send")
-                        .primary()
-                        .small()
-                        .icon(IconName::ArrowUp)
-                        .label("Send")
-                        .disabled(!controls.has_draft)
-                        .tooltip("Send message")
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                },
-            ));
-
-        let input = v_flex()
-            .px_4()
-            .pt_3p5()
-            .pb_3()
-            .gap_3()
-            .rounded(cx.theme().radius_lg)
-            .border_1()
-            .border_color(cx.theme().input)
-            .bg(palette.surface)
-            .shadow_xs()
-            .when_some(self.render_pending_attachments(cx), |this, attachments| {
-                this.child(attachments)
-            })
-            .children(self.render_reply_draft(cx))
-            .when_some(self.render_chat_references(cx), |this, panel| {
-                this.child(panel)
-            })
-            .child(Textarea::new(&self.composer).appearance(false).on_paste({
-                let workspace = cx.entity().downgrade();
-                move |item, _, cx| {
-                    let mut images = Vec::new();
-                    let mut paths = Vec::new();
-                    for entry in item.entries() {
-                        match entry {
-                            gpui_kit::ClipboardEntry::Image(image) => {
-                                images.push((image.format.extension(), image.bytes.clone()))
-                            }
-                            gpui_kit::ClipboardEntry::ExternalPaths(external) => {
-                                paths.extend(external.paths().iter().cloned())
-                            }
-                            _ => {}
-                        }
-                    }
-                    if images.is_empty() && paths.is_empty() {
-                        return item.text().is_some_and(|text| {
-                            workspace
-                                .update(cx, |this, cx| this.paste_chat_reference(&text, cx))
-                                .unwrap_or(false)
-                        });
-                    }
-                    workspace
-                        .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
-                        .unwrap_or(false)
-                }
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(pickers)
-                    .child(actions.ml_auto()),
-            );
-
-        // Where the turn runs and how full the context is: quiet facts, so they
-        // sit in a small grey line under the box rather than among the controls.
-        let status = h_flex()
-            .w_full()
-            .min_w_0()
-            .flex_wrap()
-            .px_1p5()
-            .pt_0p5()
-            .gap_x_3()
-            .gap_y_1()
-            .items_center()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(self.render_branch(open, cx))
-            .children(self.render_live_quota(cx))
-            .when_some(usage, |this, (used, window_size)| {
-                let percent = (used as f64 / window_size.max(1) as f64 * 100.).round();
-                let tight = percent >= 80.;
-                this.child(
-                    div()
-                        .id("context-meter")
-                        .flex_none()
-                        .font_family(mono.clone())
-                        .when(tight, |this| this.text_color(theme::palette(cx).warning))
-                        .tooltip({
-                            let text = format!(
-                                "{} of {} tokens in this agent's context{}",
-                                compact(used as u64),
-                                compact(window_size as u64),
-                                if tight {
-                                    ". It will start forgetting soon; a fork or a new thread starts fresh."
-                                } else {
-                                    ""
-                                }
-                            );
-                            move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(text.clone())
-                                    .build(window, cx)
-                            }
-                        })
-                        .child(format!("{percent:.0}% context")),
-                )
-            })
-            .when_some(thread_cost(&open.sessions), |this, (micros, currency)| {
-                this.child(
-                    div()
-                        .id("cost-meter")
-                        .flex_none()
-                        .font_family(mono.clone())
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
-                                "What this thread's agents have reported spending so far",
-                            )
-                            .build(window, cx)
-                        })
-                        .child(format_cost(micros, &currency)),
-                )
-            })
-            .child(div().ml_auto().child(controls.hint(
-                !self.attached_files.is_empty(),
-                self.settings.send_shortcut == SendShortcut::Enter,
-                cfg!(target_os = "macos"),
-            )));
-
-        v_flex()
-            .gap_1()
-            .child(input)
-            .child(status)
-            .children(self.render_live_quota_details(cx))
-            .into_any_element()
-    }
-
     /// Cards that sit right above the composer: the slash menu, the queued
     /// follow-up and the new-branch bar.
     pub(super) fn render_composer_extras(
@@ -1607,7 +916,17 @@ impl Workspace {
         use transcript::Row;
         let width = self.chat_max_width();
         let gap = px(theme::layout::TRANSCRIPT_GAP_PX);
-        let column = |el: AnyElement| v_flex().w_full().max_w(width).mx_auto().px_6().child(el);
+        let inset = self.details_inset();
+        // The card's room is taken from the empty side first.
+        let lane = move |el: gpui_kit::Div| {
+            h_flex()
+                .items_start()
+                .w_full()
+                .child(div().flex_1())
+                .child(el)
+                .child(div().flex_1().min_w(inset))
+        };
+        let column = |el: AnyElement| v_flex().w_full().max_w(width).px_6().child(el);
         let indented = |el| div().pl(px(18.)).child(el).into_any_element();
         if let Some(&row) = rows.entries.get(ix) {
             let el = match row {
@@ -1639,12 +958,14 @@ impl Workspace {
                 .when(ix != 0, |el| {
                     el.pt(self.row_gap(open, rows.entries[ix - 1], row))
                 })
-                .child(column(el).when(found, |el| el.bg(theme::palette(cx).accent_surface)))
+                .child(lane(
+                    column(el).when(found, |el| el.bg(theme::palette(cx).accent_surface)),
+                ))
                 .into_any_element();
         }
 
         let preparing = self.preparing_open();
-        let row = |el: AnyElement| div().w_full().child(column(el));
+        let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
         if preparing && open.running.is_none() {
             let label = self
@@ -1679,11 +1000,6 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let max_width = self.chat_max_width();
-        let column = || v_flex().w_full().max_w(max_width).mx_auto();
-        let empty = open.items.is_empty() && !self.preparing_open();
-        let rows = open.transcript.sync(open, &self.transcript_scroll);
-
         let child_threads = self.render_child_threads(open, cx);
         v_flex()
             .id("chat-drop")
@@ -1707,8 +1023,27 @@ impl Workspace {
             }))
             .children(child_threads)
             .children(self.render_thread_find(open, cx))
+            .child(self.render_conversation(open, cx))
+            .into_any_element()
+    }
+
+    /// The messages, the composer under them and the details card beside both.
+    fn render_conversation(&self, open: &OpenThread, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let max_width = self.chat_max_width();
+        let inset = self.details_inset();
+        let empty = open.items.is_empty() && !self.preparing_open();
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
             .child(if empty {
-                self.render_start_screen(open, cx)
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_start_screen(open, cx))
+                    .child(div().flex_none().w(inset))
+                    .into_any_element()
             } else {
                 let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
                 let scrolled_y =
@@ -1779,14 +1114,24 @@ impl Workspace {
                     .into_any_element()
             })
             .child(
-                column()
-                    .px_6()
-                    .pb_5()
-                    .gap_2p5()
-                    .children(self.render_composer_extras(open, cx))
-                    .child(self.render_composer(open, cx)),
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .child(div().flex_1())
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(max_width)
+                            .px_6()
+                            .pb_5()
+                            .gap_2p5()
+                            .children(self.render_composer_extras(open, cx))
+                            .child(self.render_composer(open, cx)),
+                    )
+                    .child(div().flex_1().min_w(inset)),
             )
-            .into_any_element()
+            .child(self.measure_chat(cx))
+            .children(self.render_details_card(open, cx))
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.
@@ -2577,30 +1922,8 @@ impl Render for Workspace {
     }
 }
 
-/// What a composer picker shows: its label, an optional leading icon and its tooltip.
-pub(super) struct PickerFace {
-    label: SharedString,
-    icon: Option<IconName>,
-    tooltip: SharedString,
-}
-
-impl PickerFace {
-    fn new(label: impl Into<SharedString>, tooltip: impl Into<SharedString>) -> Self {
-        Self {
-            label: label.into(),
-            icon: None,
-            tooltip: tooltip.into(),
-        }
-    }
-
-    fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-}
-
 /// The icon beside the permission picker: the looser the mode, the more open the shield.
-fn permission_icon(mode: RuntimeMode) -> IconName {
+pub(super) fn permission_icon(mode: RuntimeMode) -> IconName {
     match mode {
         RuntimeMode::ApprovalRequired => IconName::ShieldCheck,
         RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,

@@ -164,7 +164,7 @@ fn change_rows(changes: &[(String, u32, u32)], open: &dyn Fn(&str) -> bool) -> V
 }
 
 /// `+71 −2`, leaving out a side without lines.
-fn diff_stat(additions: u64, deletions: u64, cx: &App) -> gpui_kit::Div {
+pub(super) fn diff_stat(additions: u64, deletions: u64, cx: &App) -> gpui_kit::Div {
     let palette = theme::palette(cx);
     h_flex()
         .flex_none()
