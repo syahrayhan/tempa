@@ -4,9 +4,9 @@
 //! A side chat reads the thread as it stands when the question is asked, the
 //! turn in progress included, but writes nothing: no run, no item, no session
 //! and no handoff is stored, so the thread's history and the agent working on
-//! it never see the side conversation. The side agent is started with file
-//! writes turned off on Tempa's side, is asked for a read-only session mode,
-//! and has every permission request except reading and searching turned down
+//! it never see the side conversation. The side agent is asked nothing until
+//! its session says it is in a read-only mode (see [`side_chat_gate`]), and
+//! has every permission request except reading and searching turned down
 //! (see [`side_chat_permission`]).
 
 use std::collections::HashSet;
@@ -24,6 +24,8 @@ use tempa_handoff::{
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
+use crate::permission_modes::{ModeStanding, mode_standing};
+use crate::settings::{InteractionMode, RuntimeMode};
 use crate::worktree_setup::with_env;
 
 /// What the side agent is told before the thread and the first question.
@@ -44,8 +46,7 @@ const READ_ONLY_KINDS: [ToolKind; 4] = [
 impl Engine {
     /// Starts a separate agent process for a side chat about `thread_id`,
     /// working in `workdir` with the thread's `TEMPA_*` variables, like
-    /// [`Engine::connect_thread`]. Tempa refuses the agent's file writes on
-    /// this connection.
+    /// [`Engine::connect_thread`].
     pub fn connect_side_chat(
         &self,
         thread_id: &ThreadId,
@@ -161,6 +162,42 @@ pub fn side_chat_allows(kind: Option<ToolKind>) -> bool {
     kind.is_some_and(|kind| READ_ONLY_KINDS.contains(&kind))
 }
 
+/// What must happen before the side agent is asked anything.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SideGate {
+    Send,
+    /// The session has to be in this mode first, and say so.
+    Switch(String),
+    /// It can't be confirmed read-only: nothing is sent.
+    Refuse,
+}
+
+/// The gate of a chat in Supervised, with the side chat's read-only mode: a
+/// mode the agent offers for it must be the one the session says it is in.
+pub fn side_chat_gate(provider: &str, config: Option<&SessionConfig>) -> SideGate {
+    let Some(config) = config.filter(|config| !config.available_modes.is_empty()) else {
+        return SideGate::Send;
+    };
+    let current = config.current_mode_id.as_deref();
+    match side_chat_mode(config) {
+        Some(mode) if current == Some(mode.as_str()) => SideGate::Send,
+        Some(mode) => SideGate::Switch(mode),
+        None => {
+            let standing = mode_standing(
+                provider,
+                RuntimeMode::ApprovalRequired,
+                InteractionMode::Default,
+                config,
+                current,
+            );
+            match standing {
+                ModeStanding::Within => SideGate::Send,
+                _ => SideGate::Refuse,
+            }
+        }
+    }
+}
+
 /// The session mode a side chat asks the agent for: a planning or read-only
 /// mode when it has one, else the mode that asks before acting. ACP defines
 /// no standard mode ids, so modes are matched by keyword in id and name.
@@ -265,6 +302,31 @@ mod tests {
                 .collect(),
             ..SessionConfig::default()
         }
+    }
+
+    #[test]
+    fn nothing_is_sent_until_the_session_is_confirmed_read_only() {
+        let in_mode = |current: &str, modes: &[(&str, &str)]| SessionConfig {
+            current_mode_id: Some(current.into()),
+            ..config(modes)
+        };
+        let claude: &[(&str, &str)] = &[("default", "Default"), ("plan", "Plan")];
+        for (current, modes, gate) in [
+            ("plan", claude, SideGate::Send),
+            ("default", claude, SideGate::Switch("plan".into())),
+            ("yolo", &[("yolo", "YOLO")][..], SideGate::Refuse),
+            ("agent", &[("agent", "Agent")][..], SideGate::Refuse),
+        ] {
+            let config = in_mode(current, modes);
+            assert_eq!(
+                side_chat_gate("cursor", Some(&config)),
+                gate,
+                "{current} {modes:?}"
+            );
+        }
+        // An agent with no modes, as in a chat.
+        assert_eq!(side_chat_gate("cursor", None), SideGate::Send);
+        assert_eq!(side_chat_gate("cursor", Some(&config(&[]))), SideGate::Send);
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub(super) const ENDED: &str =
 pub(super) const NOT_SENT: &str = "Not sent:";
 
 /// Whether the agent's error says a mode switch failed.
-pub(super) fn is_mode_failure(message: &str) -> bool {
+pub(in crate::workspace) fn is_mode_failure(message: &str) -> bool {
     message.starts_with("session/set_mode failed")
 }
 

@@ -25,7 +25,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 }
 
 mod plan_hold;
-pub(super) use plan_hold::{ModeState, PromptGate};
+pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
