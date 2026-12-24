@@ -861,8 +861,15 @@ impl Engine {
 
     /// Adds `provider` under an id no other has, and returns that id.
     pub fn add_custom_provider(&self, mut provider: CustomProviderConfig) -> Result<String> {
+        let _secrets = self.secrets_write();
+        // An id that still has variables stays taken, so no new agent gets them.
+        let used: Vec<String> = self.settings()?.provider_env.into_keys().collect();
         self.update_custom_providers(|list| {
-            let taken: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+            let taken: Vec<&str> = list
+                .iter()
+                .map(|p| p.id.as_str())
+                .chain(used.iter().map(String::as_str))
+                .collect();
             provider.id = crate::mcp_config::new_id(&taken, "custom", "acp", &provider.label);
             let id = provider.id.clone();
             list.push(provider);
@@ -901,8 +908,10 @@ impl Engine {
 
     /// Removes a custom ACP provider by `id`.
     pub fn remove_custom_provider(&self, id: &str) -> Result<()> {
-        self.update_custom_providers(|list| list.retain(|p| p.id != id))?;
-        self.forget_provider_instance(id)
+        let _secrets = self.secrets_write();
+        // Cleared first: if that fails the agent stays listed, to remove again.
+        self.forget_provider_instance(id)?;
+        self.update_custom_providers(|list| list.retain(|p| p.id != id))
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.
@@ -1275,6 +1284,104 @@ mod tests {
             assert_eq!(InteractionMode::from_id(mode.id()), *mode);
             assert!(!mode.label().is_empty());
         }
+    }
+
+    #[test]
+    fn a_new_agent_never_gets_a_removed_agents_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let agent = || CustomProviderConfig {
+            id: String::new(),
+            label: "Mine".into(),
+            program: "mine".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            default_model: "default".into(),
+            enabled: true,
+            registry: None,
+        };
+        let secret = |value: &str| crate::EnvVar {
+            name: "KEY".into(),
+            value: value.into(),
+            sensitive: true,
+            ..crate::EnvVar::default()
+        };
+        let listed = |engine: &Engine, id: &str| {
+            engine
+                .custom_providers()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == id)
+        };
+        let rows = |engine: &Engine| engine.settings().unwrap().provider_env;
+        let first = engine.add_custom_provider(agent()).unwrap();
+
+        // The secret store refuses: the agent and its rows stay.
+        engine
+            .set_provider_env(&first, vec![secret(crate::secrets::FAIL_DELETE)])
+            .unwrap();
+        assert!(engine.remove_custom_provider(&first).is_err());
+        assert!(listed(&engine, &first));
+        assert!(rows(&engine).contains_key(&first));
+
+        // So does a failed settings write.
+        engine
+            .set_provider_env(&first, vec![secret("sk-first")])
+            .unwrap();
+        let mut settings = engine.settings().unwrap();
+        settings
+            .custom_models
+            .insert("codex".into(), vec![FAIL_SETTINGS_WRITE.into()]);
+        engine
+            .inner
+            .store
+            .set_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+        assert!(engine.remove_custom_provider(&first).is_err());
+        assert!(listed(&engine, &first));
+        assert!(rows(&engine).contains_key(&first));
+        settings.custom_models.clear();
+        engine
+            .inner
+            .store
+            .set_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+
+        // Quitting between the two steps leaves a listed agent with nothing.
+        engine.forget_provider_instance(&first).unwrap();
+        assert!(listed(&engine, &first));
+        assert!(!rows(&engine).contains_key(&first));
+        assert_ne!(engine.add_custom_provider(agent()).unwrap(), first);
+        engine.remove_custom_provider(&first).unwrap();
+
+        // Rows left without an agent keep their id taken.
+        for id in engine.custom_providers().unwrap() {
+            engine.remove_custom_provider(&id.id).unwrap();
+        }
+        engine
+            .set_provider_env(&first, vec![secret("sk-old")])
+            .unwrap();
+        let second = engine.add_custom_provider(agent()).unwrap();
+        assert_ne!(second, first);
+        assert!(!rows(&engine).contains_key(&second));
+
+        // A removed id comes back clean, and its new variables stay.
+        engine.remove_custom_provider(&first).unwrap();
+        engine.remove_custom_provider(&second).unwrap();
+        let third = engine.add_custom_provider(agent()).unwrap();
+        assert_eq!(third, first);
+        assert!(!rows(&engine).contains_key(&third));
+        engine
+            .set_provider_env(&third, vec![secret("sk-new")])
+            .unwrap();
+        let saved = rows(&engine)[&third].clone();
+        assert_eq!(
+            engine
+                .load_vars(&format!("env/{third}"), &saved)
+                .map(|vars| vars.len())
+                .ok(),
+            Some(1)
+        );
     }
 
     #[test]

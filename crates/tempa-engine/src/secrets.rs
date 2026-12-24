@@ -128,19 +128,15 @@ impl Secrets {
     }
 
     #[cfg(target_os = "macos")]
-    fn delete(&self, account: &str) {
+    fn delete(&self, account: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => {
-                if let Err(e) =
-                    security_framework::passwords::delete_generic_password(SERVICE, account)
-                    && e.code() != NOT_FOUND
-                {
-                    log::warn!("removing a saved secret failed: {e}");
+                match security_framework::passwords::delete_generic_password(SERVICE, account) {
+                    Err(e) if e.code() != NOT_FOUND => Err(e.to_string()),
+                    _ => Ok(()),
                 }
             }
-            Self::Memory(map) => {
-                lock(map).remove(account);
-            }
+            Self::Memory(map) => fake_delete(map, account),
         }
     }
 
@@ -163,12 +159,29 @@ impl Secrets {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn delete(&self, account: &str) {
-        if let Self::Memory(map) = self {
-            lock(map).remove(account);
+    fn delete(&self, account: &str) -> std::result::Result<(), String> {
+        match self {
+            Self::Keychain => Ok(()),
+            Self::Memory(map) => fake_delete(map, account),
         }
     }
 }
+
+fn fake_delete(
+    map: &Mutex<HashMap<String, String>>,
+    account: &str,
+) -> std::result::Result<(), String> {
+    #[cfg(test)]
+    if lock(map).get(account).is_some_and(|v| v == FAIL_DELETE) {
+        return Err("the fake store refused".to_owned());
+    }
+    lock(map).remove(account);
+    Ok(())
+}
+
+/// A value the fake store won't delete.
+#[cfg(test)]
+pub(crate) const FAIL_DELETE: &str = "fail-this-delete";
 
 fn fake_set(
     map: &Mutex<HashMap<String, String>>,
@@ -326,10 +339,26 @@ impl Engine {
             .collect();
         for var in old.iter().filter(|o| o.sensitive) {
             let account = self.secret_account(scope, var);
-            if !kept.contains(&account) {
-                self.inner.secrets.delete(&account);
+            if !kept.contains(&account)
+                && let Err(e) = self.inner.secrets.delete(&account)
+            {
+                log::warn!("removing a saved secret failed: {e}");
             }
         }
+    }
+
+    /// Removes the secret-store entries of the sensitive rows in `vars`, and
+    /// says when one stays behind.
+    pub(crate) fn delete_secrets(&self, scope: &str, vars: &[EnvVar]) -> Result<()> {
+        for var in vars.iter().filter(|v| v.sensitive) {
+            self.inner
+                .secrets
+                .delete(&self.secret_account(scope, var))
+                .map_err(|e| {
+                    Error::Invalid(format!("Couldn't remove the saved {}: {e}.", var.name))
+                })?;
+        }
+        Ok(())
     }
 
     /// The `(name, value)` pairs behind `vars`, secrets filled in. Only for

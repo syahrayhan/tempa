@@ -164,10 +164,17 @@ impl Engine {
         Ok(())
     }
 
-    /// Forgets everything set for a provider that was removed.
+    /// Forgets everything set for a provider that is being removed. Secrets go
+    /// first, so a failure keeps the rows that name them. The caller holds
+    /// [`Engine::secrets_write`].
     pub(crate) fn forget_provider_instance(&self, provider: &str) -> Result<()> {
-        self.set_provider_env(provider, Vec::new())?;
-        self.set_custom_models(provider, Vec::new())?;
+        if let Some(rows) = self.settings()?.provider_env.get(provider) {
+            self.delete_secrets(&scope(provider), rows)?;
+        }
+        self.update_settings(|s| {
+            s.provider_env.remove(provider);
+            s.custom_models.remove(provider);
+        })?;
         Ok(())
     }
 }
