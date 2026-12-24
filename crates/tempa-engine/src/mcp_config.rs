@@ -1,6 +1,9 @@
 //! The user's MCP servers: saving them, and turning them into what an agent
 //! session is given.
 
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
 use tempa_acp::McpServerSpec;
 
 use crate::engine::Engine;
@@ -98,12 +101,67 @@ fn new_id(servers: &[McpServerConfig], name: &str) -> String {
         .unwrap_or(base)
 }
 
-/// The variable as the app or the user's login shell has it.
-fn environment(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .or_else(|| tempa_acp::login_var(name))
+/// The variables as the app or the user's login shell has them. The shell is
+/// started once, for all the names the app doesn't have.
+fn environment(names: &BTreeSet<String>) -> HashMap<String, String> {
+    let mut found: HashMap<String, String> = names
+        .iter()
+        .filter_map(|name| Some((name.clone(), std::env::var(name).ok()?)))
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|name| !found.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        found.extend(tempa_acp::login_vars(&missing));
+    }
+    found
+}
+
+/// Every variable `spec` refers to.
+fn referenced(spec: &McpServerSpec, names: &mut BTreeSet<String>) {
+    let names = RefCell::new(names);
+    let record = |name: &str| {
+        names.borrow_mut().insert(name.to_owned());
+        Some(String::new())
+    };
+    let pairs = spec.env.iter().chain(&spec.headers).map(|(_, value)| value);
+    for text in [&spec.command, &spec.url]
+        .into_iter()
+        .chain(&spec.args)
+        .chain(pairs)
+    {
+        // Only the names matter here; a missing value is reported on filling.
+        let _ = expand(text, &record);
+    }
+}
+
+/// `spec` with its references filled in, ready to hand to an agent.
+fn filled(
+    mut spec: McpServerSpec,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> std::result::Result<McpServerSpec, String> {
+    let fill = |text: &mut String| {
+        *text = expand(text, lookup)
+            .map_err(|name| format!("environment variable {name} is not set"))?;
+        Ok::<_, String>(())
+    };
+    fill(&mut spec.command)?;
+    fill(&mut spec.url)?;
+    spec.args.iter_mut().try_for_each(fill)?;
+    spec.env.iter_mut().try_for_each(|(_, v)| fill(v))?;
+    for (name, value) in &mut spec.headers {
+        fill(value)?;
+        // A variable can bring in what the saved value was checked against.
+        if value.contains(['\r', '\n', '\0']) {
+            return Err(format!(
+                "header {name} has characters that can't be sent once its variables are filled in"
+            ));
+        }
+    }
+    Ok(spec)
 }
 
 /// What the enabled servers come to for one session.
@@ -203,47 +261,48 @@ impl Engine {
         Ok(settings)
     }
 
-    fn mcp_spec(
-        &self,
-        server: &McpServerConfig,
-        lookup: &dyn Fn(&str) -> Option<String>,
-    ) -> std::result::Result<McpServerSpec, String> {
-        let fill = |text: &str| {
-            expand(text, lookup).map_err(|name| format!("environment variable {name} is not set"))
-        };
-        let pairs = |scope: String, vars: &[EnvVar]| {
-            self.load_vars(&scope, vars)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|(name, value)| Ok((name, fill(&value)?)))
-                .collect::<std::result::Result<Vec<_>, String>>()
+    /// `server` as saved, its secrets read; references are not filled in yet.
+    fn mcp_spec(&self, server: &McpServerConfig) -> std::result::Result<McpServerSpec, String> {
+        let load = |scope: String, vars: &[EnvVar]| {
+            self.load_vars(&scope, vars).map_err(|e| e.to_string())
         };
         Ok(McpServerSpec {
             name: server.name.clone(),
-            command: fill(&server.command)?,
-            args: server
-                .args
-                .iter()
-                .map(|a| fill(a))
-                .collect::<std::result::Result<_, _>>()?,
-            env: pairs(env_scope(&server.id), &server.env)?,
-            url: fill(&server.url)?,
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env: load(env_scope(&server.id), &server.env)?,
+            url: server.url.clone(),
             sse: server.sse,
-            headers: pairs(header_scope(&server.id), &server.headers)?,
+            headers: load(header_scope(&server.id), &server.headers)?,
         })
     }
 
-    fn mcp_launch_with(&self, lookup: &dyn Fn(&str) -> Option<String>) -> McpLaunch {
+    fn mcp_launch_with(
+        &self,
+        resolve: &dyn Fn(&BTreeSet<String>) -> HashMap<String, String>,
+    ) -> McpLaunch {
         let Ok(settings) = self.settings() else {
             return McpLaunch::default();
         };
         let mut launch = McpLaunch::default();
-        for server in settings.mcp_servers.iter().filter(|m| m.enabled) {
-            match self.mcp_spec(server, lookup) {
+        let loaded: Vec<_> = settings
+            .mcp_servers
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|server| (&server.name, self.mcp_spec(server)))
+            .collect();
+        let mut names = BTreeSet::new();
+        for spec in loaded.iter().filter_map(|(_, spec)| spec.as_ref().ok()) {
+            referenced(spec, &mut names);
+        }
+        let values = resolve(&names);
+        let lookup = |name: &str| values.get(name).cloned();
+        for (name, spec) in loaded {
+            match spec.and_then(|spec| filled(spec, &lookup)) {
                 Ok(spec) => launch.servers.push(spec),
                 Err(why) => launch
                     .problems
-                    .push(format!("MCP server {} was left out: {why}.", server.name)),
+                    .push(format!("MCP server {name} was left out: {why}.")),
             }
         }
         if settings.share_chats_with_agents || settings.agents_manage_chats {
@@ -295,6 +354,13 @@ mod tests {
         (name == "TOKEN").then(|| "t0ken".to_owned())
     }
 
+    fn resolve(names: &BTreeSet<String>) -> HashMap<String, String> {
+        names
+            .iter()
+            .filter_map(|name| Some((name.clone(), lookup(name)?)))
+            .collect()
+    }
+
     #[test]
     fn references_are_filled_in_or_name_what_is_missing() {
         assert_eq!(
@@ -323,7 +389,7 @@ mod tests {
         assert!(!saved.contains("very-secret"), "{saved}");
         assert!(saved.contains("${TOKEN}"));
 
-        let launch = engine.mcp_launch_with(&lookup);
+        let launch = engine.mcp_launch_with(&resolve);
         assert!(launch.problems.is_empty());
         assert_eq!(
             launch.servers[0].headers,
@@ -355,7 +421,7 @@ mod tests {
         for s in [broken, fine, off] {
             engine.save_mcp_server(s).unwrap();
         }
-        let launch = engine.mcp_launch_with(&lookup);
+        let launch = engine.mcp_launch_with(&resolve);
         assert_eq!(launch.servers.len(), 1);
         assert_eq!(launch.servers[0].command, "t0ken");
         assert_eq!(launch.servers[0].env[0].1, "t0ken");
@@ -409,6 +475,37 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(ids, ["mcp-server", "mcp-server-2", "mcp-a-b-2", "mcp-a-b"]);
+    }
+
+    #[test]
+    fn variables_are_resolved_in_one_go_and_checked_again_in_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for (id, reference) in [("a", "${ONE}"), ("b", "${TWO}")] {
+            let mut web = server(id);
+            web.url = "https://example.test/mcp".into();
+            web.headers = vec![var("X-Key", reference, false)];
+            engine.save_mcp_server(web).unwrap();
+        }
+        let calls = RefCell::new(Vec::new());
+        let launch = engine.mcp_launch_with(&|names| {
+            calls.borrow_mut().push(names.clone());
+            HashMap::from([
+                ("ONE".to_owned(), "fine".to_owned()),
+                ("TWO".to_owned(), "very-secret\r\nY: z".to_owned()),
+            ])
+        });
+        assert_eq!(
+            calls.into_inner(),
+            [["ONE", "TWO"].map(String::from).into()]
+        );
+        assert_eq!(launch.servers.len(), 1);
+        assert_eq!(
+            launch.problems,
+            [
+                "MCP server b was left out: header X-Key has characters that can't be sent once its variables are filled in."
+            ]
+        );
     }
 
     #[test]

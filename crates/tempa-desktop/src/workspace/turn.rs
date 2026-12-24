@@ -334,13 +334,21 @@ impl Workspace {
                     let bound_quota = needs_connection
                         .then(|| account_quota::LiveQuota::bind(&turn_choice, &engine))
                         .flatten();
+                    // Read once, for a restore and a new session alike.
+                    let mut mcp = None;
                     let connection = if needs_connection {
                         // The agent sees the thread's TEMPA_PORT and friends, so
                         // the servers it starts use the worktree's own ports.
                         let connection = engine.connect_thread(&planned, &turn_choice, &agent_dir);
                         if let Ok((agent, _)) = &connection {
                             native_alive = engine
-                                .restore_native_session(&planned, &turn_choice, agent, &agent_dir)
+                                .restore_native_session(
+                                    &planned,
+                                    &turn_choice,
+                                    agent,
+                                    &agent_dir,
+                                    &mut mcp,
+                                )
                                 .is_some();
                         }
                         Some(connection)
@@ -363,7 +371,7 @@ impl Workspace {
                     // secrets happens here, off the UI thread.
                     let mcp = if needs_connection || plan.needs_new_native_session || !native_alive
                     {
-                        engine.mcp_launch()
+                        mcp.unwrap_or_else(|| engine.mcp_launch())
                     } else {
                         Default::default()
                     };
