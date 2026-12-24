@@ -548,6 +548,25 @@ pub(super) mod tests {
         cx.update(|app| assert_eq!(owner.read(app).right_dock, Some(RightDockTab::Files)));
     }
 
+    #[gpui_kit::test]
+    fn the_right_panel_first_opens_at_its_own_width(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let width = cx
+            .update_window(window, |_, window, app| {
+                window.render_frame(app);
+                owner.update(app, |view, cx| {
+                    view.open_dock_tab(RightDockTab::Files, window, cx)
+                });
+                window.render_frame(app);
+                window.render_frame(app);
+                let room = window.viewport_size().width - theme::layout::sidebar_w();
+                assert!(room > theme::layout::right_dock_w() + px(300.));
+                owner.read(app).columns.read(app).sizes()[2]
+            })
+            .unwrap();
+        assert_eq!(width, theme::layout::right_dock_w());
+    }
+
     #[test]
     fn cycling_wraps_at_both_ends() {
         assert_eq!(cycled(Some(0), 3, true), Some(1));

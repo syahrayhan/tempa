@@ -7,6 +7,7 @@ use gpui_kit::RenderImage;
 use url::Url;
 
 mod native;
+pub(super) use native::capture;
 
 const MAX_PIXELS: u32 = 8_388_608;
 const MAX_IMAGE_BYTES: usize = (MAX_PIXELS as usize) * 8 + 65_536;

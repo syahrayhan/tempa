@@ -7,6 +7,7 @@ mod composer_controls;
 mod compound_rows_test;
 pub(super) mod context_menu;
 pub(super) mod details_card;
+pub(super) mod draft_hero;
 mod model_picker;
 mod timeline;
 mod transcript_actions;
@@ -16,6 +17,11 @@ use crate::motion::{FadeIn as _, Row};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
 use gpui_kit::{Animation, AnimationExt as _, relative};
+
+/// The right panel leaves the chat at least this much room.
+const CHAT_MIN_W: Pixels = px(300.);
+/// How tall the commands and files offered over the composer may get.
+const MENU_MAX_H: f32 = 288.;
 
 impl Workspace {
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -406,21 +412,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A ghost dropdown button that picks one of `choices` and calls `on_select`.
-    /// Cards that sit right above the composer: the slash menu, the queued
-    /// follow-up and the new-branch bar.
-    pub(super) fn render_composer_extras(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// Commands and files that complete the word being typed.
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
         let mut out: Vec<AnyElement> = Vec::new();
-
-        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
-            out.push(recovery);
-        }
 
         if self.settings.show_slash_menu {
             let typed = self.composer.read(cx).value().to_string();
@@ -441,6 +437,10 @@ impl Workspace {
             if !commands.is_empty() || !workflows.is_empty() {
                 out.push(
                     v_flex()
+                        .id("slash-suggestions")
+                        .max_h(px(MENU_MAX_H))
+                        .overflow_y_scroll()
+                        .occlude()
                         .p_1()
                         .rounded(cx.theme().radius_lg)
                         .border_1()
@@ -450,6 +450,7 @@ impl Workspace {
                         .children(commands.into_iter().map(|command| {
                             ListItem::new(SharedString::from(format!("slash-{}", command.name())))
                                 .h(px(28.))
+                                .flex_none()
                                 .px_2()
                                 .rounded(cx.theme().radius)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -460,7 +461,8 @@ impl Workspace {
                                         .gap_3()
                                         .child(
                                             div()
-                                                .w(px(84.))
+                                                .min_w(px(112.))
+                                                .whitespace_nowrap()
                                                 .flex_none()
                                                 .text_sm()
                                                 .font_family(mono.clone())
@@ -477,6 +479,7 @@ impl Workspace {
                         .children(workflows.into_iter().map(|(slash, name, prompt)| {
                             ListItem::new(SharedString::from(format!("workflow-{slash}")))
                                 .h(px(28.))
+                                .flex_none()
                                 .px_2()
                                 .rounded(cx.theme().radius)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -487,7 +490,8 @@ impl Workspace {
                                         .gap_3()
                                         .child(
                                             div()
-                                                .w(px(84.))
+                                                .min_w(px(112.))
+                                                .whitespace_nowrap()
                                                 .flex_none()
                                                 .text_sm()
                                                 .font_family(mono.clone())
@@ -509,6 +513,10 @@ impl Workspace {
         if let Some(matches) = self.mention_matches(cx) {
             out.push(
                 v_flex()
+                    .id("mention-suggestions")
+                    .max_h(px(MENU_MAX_H))
+                    .overflow_y_scroll()
+                    .occlude()
                     .p_1()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
@@ -523,6 +531,7 @@ impl Workspace {
                         let pick = path.clone();
                         ListItem::new(SharedString::from(format!("mention-{ix}")))
                             .h(px(28.))
+                            .flex_none()
                             .px_2()
                             .rounded(cx.theme().radius)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -562,6 +571,22 @@ impl Workspace {
                     }))
                     .reveal("mention-suggestions-enter"),
             );
+        }
+
+        out
+    }
+
+    /// What the chat needs a decision on, one card each.
+    pub(super) fn render_composer_extras(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let palette = theme::palette(cx);
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
+            out.push(recovery);
         }
 
         if let Some(trust) = self.render_script_trust(open, cx) {
@@ -798,112 +823,6 @@ impl Workspace {
         out
     }
 
-    /// The empty-chat start screen: guardrail pill and starter prompts.
-    pub(super) fn render_start_screen(
-        &self,
-        open: &OpenThread,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let muted = cx.theme().muted_foreground;
-        let branch = open
-            .branches
-            .iter()
-            .find(|branch| branch.is_current)
-            .map(|branch| branch.name.clone())
-            .or_else(|| open.thread.branch.clone())
-            .unwrap_or_else(|| "project folder".to_string());
-        // The same icon and words as the permission picker in the composer, so
-        // the guardrail reads as one setting; Plan shows only while it is on.
-        let mut guardrail = self.runtime_mode.label().to_string();
-        if self.interaction_mode == InteractionMode::Plan {
-            guardrail.push_str(" \u{b7} Plan");
-        }
-        let pill = h_flex()
-            .gap_1p5()
-            .items_center()
-            .px_2p5()
-            .py_1()
-            .rounded(px(999.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.surface)
-            .text_xs()
-            .text_color(palette.text_secondary)
-            .child(Icon::new(permission_icon(self.runtime_mode)).xsmall())
-            .child(guardrail);
-        let cards = STARTER_PROMPTS
-            .iter()
-            .enumerate()
-            .map(|(ix, (icon, prompt))| {
-                let text = *prompt;
-                Row::new(
-                    h_flex(),
-                    SharedString::from(format!("starter-{ix}")),
-                    palette.surface,
-                    palette.accent_surface,
-                )
-                .cursor_pointer()
-                .gap_2p5()
-                .items_center()
-                .p_3p5()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
-                .hover(|this| this.border_color(palette.accent))
-                .child(Icon::new(*icon).small().text_color(palette.accent))
-                .child(div().flex_1().min_w_0().text_sm().child(text))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.composer.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                        state.focus(window, cx);
-                    });
-                    this.schedule_composer_draft_save(cx);
-                }))
-            });
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .px_6()
-            .py_6()
-            .child(img(theme::logo_image()).size(px(40.)).rounded(px(10.)))
-            .child(
-                div()
-                    .text_xl()
-                    .font_semibold()
-                    .child("What should we forge?"),
-            )
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(open.project.name.clone())
-                    .child(Icon::new(IconName::GitBranch).xsmall())
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(branch),
-                    ),
-            )
-            .child(pill)
-            .child(
-                div()
-                    .mt_2()
-                    .w_full()
-                    .max_w(px(600.))
-                    .grid()
-                    .grid_cols(2)
-                    .gap_3()
-                    .children(cards),
-            )
-            .into_any_element()
-    }
-
     fn render_transcript_row(
         &self,
         open: &OpenThread,
@@ -1035,18 +954,20 @@ impl Workspace {
             // Messages wrap at another width; heights kept from before are off.
             self.transcript_scroll.remeasure();
         }
-        let empty = open.items.is_empty() && !self.preparing_open();
+        let blank = self.is_blank(open);
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         v_flex()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(if empty {
+            .child(if blank {
                 h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_start_screen(open, cx))
-                    .child(div().flex_none().w(inset))
+                    .flex_none()
+                    .h(relative(0.5))
+                    .mb(px(-draft_hero::LIFT))
+                    .child(div().flex_1())
+                    .child(self.render_draft_hero(open, self.render_suggestions(cx)))
+                    .child(div().flex_1().min_w(inset))
                     .into_any_element()
             } else {
                 let max_y = f32::from(self.transcript_scroll.max_offset_for_scrollbar().y);
@@ -1130,8 +1051,16 @@ impl Workspace {
                             .px_6()
                             .pb_5()
                             .gap_2p5()
-                            .children(self.render_composer_extras(open, cx))
-                            .child(self.render_composer(open, cx)),
+                            // A blank chat keeps the composer where it is: notices go
+                            // under it and suggestions float over the question.
+                            .when(!blank, |lane| {
+                                lane.children(self.render_composer_extras(open, cx))
+                                    .children(self.render_suggestions(cx))
+                            })
+                            .child(self.render_composer(open, cx))
+                            .when(blank, |lane| {
+                                lane.children(self.render_composer_extras(open, cx))
+                            }),
                     )
                     .child(div().flex_1().min_w(inset)),
             )
@@ -1674,6 +1603,7 @@ impl Render for Workspace {
         use crate::motion::Edge;
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
+        self.sync_project_picker(window, cx);
         self.note_closed_panels();
         self.areas.note_focused_row(window, cx);
         let browser = self.right_dock == Some(RightDockTab::Browser);
@@ -1748,6 +1678,17 @@ impl Render for Workspace {
         };
         let terminal = self.render_terminal(cx);
         let right_dock = self.render_right_dock(window, cx);
+        // A panel that starts hidden comes back at its smallest size, so these
+        // two join the layout only when they first open.
+        let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
+        let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
+        let sidebar_w = match self.columns.read(cx).sizes().first() {
+            _ if !self.sidebar_open => px(0.),
+            Some(width) => *width,
+            None => theme::layout::sidebar_w(),
+        };
+        let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
+            .max(theme::layout::right_dock_min_w());
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()
@@ -1800,6 +1741,12 @@ impl Render for Workspace {
                     this.toggle_terminal(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
+                this.cycle_terminal_tab(1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
+                this.cycle_terminal_tab(-1, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
@@ -1854,6 +1801,7 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .child(
                         h_resizable("tempa-layout")
+                            .with_state(&self.columns)
                             .child(
                                 resizable_panel()
                                     .visible(self.sidebar_open)
@@ -1866,7 +1814,7 @@ impl Render for Workspace {
                                     .child(sidebar_frame.present(sidebar)),
                             )
                             .child(
-                                resizable_panel().size_range(px(300.)..px(8000.)).child(
+                                resizable_panel().size_range(CHAT_MIN_W..px(8000.)).child(
                                     v_flex()
                                         .size_full()
                                         .min_w_0()
@@ -1883,6 +1831,7 @@ impl Render for Workspace {
                                         .child(
                                             div().flex_1().min_h_0().child(
                                                 v_resizable("tempa-terminal-split")
+                                                    .with_state(&self.rows)
                                                     .child(
                                                         resizable_panel()
                                                             .size_range(px(160.)..px(8000.))
@@ -1897,45 +1846,47 @@ impl Render for Workspace {
                                                                     ),
                                                             ),
                                                     )
-                                                    .child(
-                                                        resizable_panel()
-                                                            .visible(terminal.is_some())
-                                                            .size(px(240.))
-                                                            .size_range(px(140.)..px(560.))
-                                                            .children(terminal.map(|body| {
-                                                                div()
-                                                                    .size_full()
-                                                                    .track_focus(
-                                                                        &self.areas.terminal,
-                                                                    )
-                                                                    .child(
-                                                                        terminal_frame
-                                                                            .present(body),
-                                                                    )
-                                                            })),
-                                                    ),
+                                                    .when(terminal_mounted, |rows| {
+                                                        rows.child(
+                                                            resizable_panel()
+                                                                .visible(terminal.is_some())
+                                                                .size(px(280.))
+                                                                .size_range(px(140.)..px(560.))
+                                                                .children(terminal.map(|body| {
+                                                                    div()
+                                                                        .size_full()
+                                                                        .track_focus(
+                                                                            &self.areas.terminal,
+                                                                        )
+                                                                        .child(
+                                                                            terminal_frame
+                                                                                .present(body),
+                                                                        )
+                                                                })),
+                                                        )
+                                                    }),
                                             ),
                                         ),
                                 ),
                             )
-                            .child(
-                                resizable_panel()
-                                    .visible(right_dock.is_some())
-                                    .size(theme::layout::right_dock_w())
-                                    .fixed()
-                                    .size_range(
-                                        theme::layout::right_dock_min_w()
-                                            ..theme::layout::right_dock_max_w(),
-                                    )
-                                    .children(right_dock.map(|body| {
-                                        let area = div().size_full().track_focus(&self.areas.dock);
-                                        if browser {
-                                            area.child(body)
-                                        } else {
-                                            area.child(dock_frame.present(body))
-                                        }
-                                    })),
-                            ),
+                            .when(dock_mounted, |columns| {
+                                columns.child(
+                                    resizable_panel()
+                                        .visible(right_dock.is_some())
+                                        .size(theme::layout::right_dock_w().min(dock_max_w))
+                                        .fixed()
+                                        .size_range(theme::layout::right_dock_min_w()..dock_max_w)
+                                        .children(right_dock.map(|body| {
+                                            let area =
+                                                div().size_full().track_focus(&self.areas.dock);
+                                            if browser {
+                                                area.child(body)
+                                            } else {
+                                                area.child(dock_frame.present(body))
+                                            }
+                                        })),
+                                )
+                            }),
                     )
                     .children(sidebar_frame.seam(Edge::Right, accent))
                     .children(terminal_frame.seam(Edge::Top, accent))

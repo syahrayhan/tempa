@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
+- Choose a terminal shell in Settings; fish no longer waits on its terminal query.
+- Browser: find on page, page zoom, page appearance, search from the address bar, and viewport presets.
+- Choose where chat and terminal links open with "Open links in".
+- Annotate a region of your local preview and attach it to the chat.
 - Keyboard shortcuts for jumping between threads, back and forward, stopping a turn, themes, appearance, reopening panels and copying pull request links.
 - Snooze chats until a chosen time, and undo sidebar actions for five seconds.
 - Drag chats to reorder or move them, and drop files on a chat to attach them.
@@ -36,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
 - New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Tempa Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
 - Composer, laid out like T3 Code's: one card with the text on top and attach, model and a round Send button below. The model button opens one popup with the agents down the left, a search over every agent's models, stars for favorites, the model's effort and other options on the right, and the permission mode along the bottom. It stays open while you set things up.
 - Thread details card beside the chat (or over it in a narrow window; the list button in the header toggles it): where the chat runs, Open in editor for the editors installed on this computer, the run script, the branch and its menu, the next git step as one click ("Commit, push & PR", then "Commit & push" or "Push"), the changes, spotlight, and context, cost and account limits. Right-click it to choose what it shows.

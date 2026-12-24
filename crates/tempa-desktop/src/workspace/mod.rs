@@ -24,7 +24,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     spinner::Spinner,
     text::TextView,
     v_flex,
@@ -61,7 +61,7 @@ use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
 
 pub(crate) use shortcuts::{
@@ -203,14 +203,6 @@ impl Live {
         })
     }
 }
-
-/// Starter prompts offered on an empty chat.
-const STARTER_PROMPTS: [(IconName, &str); 4] = [
-    (IconName::FileText, "Explain this codebase architecture"),
-    (IconName::GitBranch, "Review recent git changes & diff"),
-    (IconName::CircleAlert, "Find potential bugs in this project"),
-    (IconName::Play, "Write unit tests for recent code"),
-];
 
 /// A permission decision the agent is waiting for.
 #[derive(Clone)]
@@ -405,6 +397,10 @@ pub struct Workspace {
     right_dock: Option<RightDockTab>,
     /// The tab the right panel opens on.
     last_dock_tab: RightDockTab,
+    /// Widths of the sidebar, the chat and the right panel.
+    columns: Entity<ResizableState>,
+    /// Heights of the chat and the terminal under it.
+    rows: Entity<ResizableState>,
     /// Pages the user chose in the browser pane, per working directory; a
     /// directory without one shows its own app.
     browser_urls: HashMap<PathBuf, String>,
@@ -456,6 +452,9 @@ pub struct Workspace {
     /// The search box of the model picker, its lower-cased text, and whether
     /// the picker is open.
     model_search: Entity<InputState>,
+    project_picker: render::draft_hero::ProjectPicker,
+    /// The blank chat whose message moves to the one being opened.
+    moving_draft: Option<ThreadId>,
     model_query: String,
     model_menu_open: bool,
     /// What the picker's rail shows instead of the picked agent's models:
@@ -883,6 +882,8 @@ impl Workspace {
             browser: None,
             right_dock: None,
             last_dock_tab: RightDockTab::Files,
+            columns: cx.new(|_| ResizableState::default()),
+            rows: cx.new(|_| ResizableState::default()),
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
@@ -912,6 +913,8 @@ impl Workspace {
             known_configs: HashMap::new(),
             probing_models: HashSet::new(),
             model_search,
+            project_picker: render::draft_hero::ProjectPicker::new(window, cx),
+            moving_draft: None,
             model_query: String::new(),
             model_menu_open: false,
             model_rail: None,
