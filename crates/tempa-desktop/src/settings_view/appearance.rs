@@ -947,10 +947,10 @@ impl SettingsView {
         self.appearance.background_change += 1;
         let change = self.appearance.background_change;
         // A removal shows at once; its images go after any copy still running.
-        let removed = pick.is_none() && {
+        if pick.is_none() {
             self.settings.background_image = None;
-            self.try_save_settings(cx)
-        };
+            self.try_save_settings(cx);
+        }
         let previous = std::mem::replace(&mut self.appearance.background_task, Task::ready(()));
         let engine = self.engine.clone();
         self.appearance.background_task = cx.spawn(async move |this, cx| {
@@ -959,38 +959,31 @@ impl SettingsView {
             if !this.read_with(cx, |this, _| latest(this)).unwrap_or(false) {
                 return;
             }
-            let keep = match pick {
-                // A failed save keeps the images: the settings still name one.
-                None if removed => None,
-                None => return,
-                Some(path) => {
-                    let copier = engine.clone();
-                    let stored = cx
-                        .background_spawn(async move {
-                            copier.set_background_image(&path, attachment_preview::check_background)
-                        })
-                        .await;
-                    let shown = this.update(cx, |this, cx| {
-                        if !latest(this) {
-                            return None;
-                        }
-                        match stored {
-                            Ok(name) => {
-                                this.settings.background_image = Some(name.clone());
-                                this.try_save_settings(cx).then_some(name)
-                            }
-                            Err(error) => {
-                                this.notice = Some(error.to_string().into());
-                                cx.notify();
-                                None
-                            }
-                        }
-                    });
-                    let Ok(Some(name)) = shown else {
-                        return;
-                    };
-                    Some(name)
-                }
+            if let Some(path) = pick {
+                let copier = engine.clone();
+                let stored = cx
+                    .background_spawn(async move {
+                        copier.set_background_image(&path, attachment_preview::check_background)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| match stored {
+                    _ if !latest(this) => {}
+                    Ok(name) => {
+                        this.settings.background_image = Some(name);
+                        this.try_save_settings(cx);
+                    }
+                    Err(error) => {
+                        this.notice = Some(error.to_string().into());
+                        cx.notify();
+                    }
+                });
+            }
+            // Only the image the saved settings name stays, whatever went wrong above.
+            let kept = this.read_with(cx, |this, _| {
+                latest(this).then(|| this.saved_settings.background_image.clone())
+            });
+            let Ok(Some(keep)) = kept else {
+                return;
             };
             cx.background_spawn(async move { engine.remove_background_images(keep.as_deref()) })
                 .await;
@@ -1644,6 +1637,16 @@ mod tests {
         // Removed while the next pick is still being read.
         pick(cx, Some(&first));
         pick(cx, None);
+        cx.run_until_parked();
+        assert_eq!(engine.settings().unwrap().background_image, None);
+        assert_eq!(stored(), 0);
+
+        // A pick that fails right after a removal still leaves nothing behind.
+        pick(cx, Some(&first));
+        cx.run_until_parked();
+        assert_eq!(stored(), 1);
+        pick(cx, None);
+        pick(cx, Some(&data.path().join("missing.png")));
         cx.run_until_parked();
         assert_eq!(engine.settings().unwrap().background_image, None);
         assert_eq!(stored(), 0);

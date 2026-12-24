@@ -306,7 +306,13 @@ impl SettingsView {
                 .map_err(|_| "Could not read local settings.")?;
             let custom = self.engine.custom_themes().unwrap_or_default();
             let before = PortablePreset::from_settings(&latest, &custom, cx);
-            let changes = target.changes(&before, cx);
+            let mut changes = target.changes(&before, cx);
+            // The preset names a mode, which ends following the system.
+            if latest.follow_system_appearance {
+                changes.retain(|row| !row.starts_with("Color mode: "));
+                let mode = if target.dark_mode { "Dark" } else { "Light" };
+                changes.insert(0, format!("Color mode: System → {mode}"));
+            }
             Ok::<_, &'static str>(Preview {
                 target,
                 before,
@@ -575,6 +581,11 @@ mod tests {
             window.render_frame(app);
             window.click("preview-portable-preferences", app);
             let changes = &view.read(app).portable.preview.as_ref().unwrap().changes;
+            // The preset names a mode, so the system's no longer decides.
+            assert!(
+                changes[0].starts_with("Color mode: System → "),
+                "{changes:?}"
+            );
             // `mod-shift-b` is another action's today, which loses it.
             assert!(
                 changes.iter().any(|row| row.ends_with("→ Unassigned")),

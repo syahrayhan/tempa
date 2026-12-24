@@ -448,7 +448,12 @@ pub fn migrate_custom_colors(
         return Ok(());
     }
     let custom = engine.custom_themes()?;
-    let base = theme_for(settings, &custom, settings.dark_mode).to_owned();
+    // These colours were chosen on the theme an older version showed. One with a
+    // single mode was just moved to that mode, which need not be the one shown now.
+    let base = match (&settings.theme_light, &settings.theme_dark) {
+        (Some(moved), None) | (None, Some(moved)) => moved.clone(),
+        _ => theme_for(settings, &custom, settings.dark_mode).to_owned(),
+    };
     let (light, dark) = theme_modes(&base, &custom);
     let overrides: [(&str, &[&str]); 5] = [
         (&old.background, &["canvas", "chrome", "toolbar"]),
@@ -1683,6 +1688,30 @@ mod tests {
             let mut next = engine.settings().unwrap();
             adopt_older_settings(&engine, &mut next).unwrap();
             assert_eq!(next.dark_mode, !own, "{id}");
+        }
+    }
+
+    #[test]
+    fn overrides_stay_on_the_single_mode_theme_they_were_made_for() {
+        for (id, own) in [("solarized-light", false), ("one-dark", true)] {
+            let data = tempfile::tempdir().unwrap();
+            let engine = Engine::open(data.path()).unwrap();
+            let mut settings = AppSettings {
+                theme_preset: id.into(),
+                follow_system_appearance: true,
+                dark_mode: !own,
+                ..AppSettings::default()
+            };
+            settings.custom_theme_colors.accent = "#445566".into();
+            adopt_older_settings(&engine, &mut settings).unwrap();
+            migrate_custom_colors(&engine, &mut settings).unwrap();
+            let custom = engine.custom_themes().unwrap();
+            assert_eq!(theme_for(&settings, &custom, own), "custom:my-colors");
+            assert_eq!(theme_for(&settings, &custom, !own), "tempa");
+            let after = look("custom:my-colors", &custom, own).unwrap().scheme;
+            let before = preset_scheme(ThemePreset::from_id(id), own);
+            assert_eq!(after.accent, 0x445566, "{id}");
+            assert_eq!(after.background, before.background, "{id}");
         }
     }
 
