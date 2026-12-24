@@ -10,8 +10,9 @@ use std::path::Path;
 use std::process::Command;
 
 use tempa_git::{
-    Error, MergeMethod, PrAction, PrCheck, PrHost, ReviewOutcome, current_pr, failed_check_logs,
-    pr_activity, pr_comment, pr_detail, run_pr_change,
+    DraftComment, Error, MergeMethod, PrAction, PrCheck, PrHost, ReviewOutcome, ReviewSubmission,
+    Verdict, current_pr, failed_check_logs, pr_activity, pr_comment, pr_detail, pr_diff,
+    reply_to_thread, run_pr_change, submit_review,
 };
 
 const CHILD: &str = "TEMPA_FAKE_CLI";
@@ -25,6 +26,9 @@ case "$*" in
   "pr view 5 -R "*) cat "$dir/live.json" ;;
   "run view"*) head -c 34000000 /dev/zero | tr '\0' 'x'; printf '\nthe end of the log\n' ;;
   "pr view"*) cat "$dir/gh_view.json" ;;
+  "pr diff"*) printf 'diff --git a/a b/a\n@@ -1,2 +1,2 @@\n-a\n+b\n \n' ;;
+  "mr approve"*) ;;
+  *"/discussions --input"*) if [ -f "$dir/once" ]; then echo refused >&2; exit 1; fi; touch "$dir/once" ;;
   *"graphql"*"reviewThreads"*) cat "$dir/activity.json" ;;
   *"graphql"*"node(id"*) cat "$dir/thread.json" ;;
   *"graphql"*"defaultBranchRef"*) cat "$dir/deletable.json" ;;
@@ -250,6 +254,41 @@ fn drive(fake: &Path) {
     assert!(delete("feat/x").is_err());
     assert!(!calls(fake).contains("updateRefs"));
 
+    // A diff keeps its last context line, and says which commit it is of.
+    set("live.json", &live("OPEN", 'a'));
+    let diff = pr_diff(&t.root, &detail.repository, 5, None).unwrap();
+    assert!(diff.patch.ends_with("+b\n \n"), "{:?}", diff.patch);
+    assert_eq!(diff.head, "a".repeat(40));
+    assert!(calls(fake).contains("[pr] [diff] [5] [-R] [github.com/o/r]"));
+
+    reply_to_thread(&t.root, &detail.repository, 5, "PRRT_1", "ok").unwrap_err();
+    set("thread.json", THREAD);
+    reply_to_thread(&t.root, &detail.repository, 5, "PRRT_1", "ok").unwrap();
+    assert!(calls(fake).contains("addPullRequestReviewThreadReply"));
+
+    let draft = |id| DraftComment {
+        id,
+        path: "src/a.rs".into(),
+        line: 3,
+        body: "no".into(),
+        ..DraftComment::default()
+    };
+    let mut review = ReviewSubmission {
+        verdict: Verdict::Approve,
+        body: "fine".into(),
+        comments: vec![draft(1), draft(2)],
+        head: "a".repeat(40),
+    };
+    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    assert_eq!((sent.posted.len(), sent.error), (2, None));
+    assert!(calls(fake).contains("[repos/o/r/pulls/5/reviews]"));
+    // An approval of a commit that is no longer the head is not sent.
+    set("live.json", &live("OPEN", 'd'));
+    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    assert!(sent.posted.is_empty());
+    assert!(sent.error.unwrap().message.contains("new commits"));
+    assert!(!calls(fake).contains("reviews]"));
+
     // The list and branch reads now ask for the head commit the merge button pins.
     assert_eq!(current_pr(&t.root).unwrap().unwrap().head_sha, head);
     assert!(calls(fake).contains("headRefOid]"));
@@ -270,6 +309,18 @@ fn drive(fake: &Path) {
     );
     pr_activity(&t.root, &detail.repository, 5).unwrap();
     assert!(calls(fake).contains("discussions?per_page=100&page=1"));
+
+    // GitLab posts one comment at a time: what did not get through is not claimed.
+    review.head = detail.info.head_sha.clone();
+    let sent = submit_review(&t.root, &detail.repository, 5, &review).unwrap();
+    assert_eq!(sent.posted, [1]);
+    assert!(!sent.body_posted);
+    assert!(sent.error.unwrap().message.contains("refused"));
+    let log = calls(fake);
+    assert!(
+        !log.contains("/notes]") && !log.contains("[approve]"),
+        "{log}"
+    );
     pr_comment(&t.root, 5, "-x").unwrap();
     assert_eq!(
         calls(fake),

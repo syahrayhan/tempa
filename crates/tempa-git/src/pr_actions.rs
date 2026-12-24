@@ -68,7 +68,7 @@ pub(crate) struct CliCall {
 }
 
 impl CliCall {
-    fn new(program: &'static str, args: &[&str]) -> Self {
+    pub(crate) fn new(program: &'static str, args: &[&str]) -> Self {
         Self {
             program,
             args: args.iter().map(|a| a.to_string()).collect(),
@@ -76,8 +76,20 @@ impl CliCall {
         }
     }
 
+    /// The command line and what goes to stdin, for tests.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (String, Option<&str>) {
+        let line = format!("{} {}", self.program, self.args.join(" "));
+        (line, self.stdin.as_deref())
+    }
+
     /// `gh api` / `glab api` with an optional JSON body on stdin.
-    fn api(repo: &RepoId, method: &str, path: &str, body: Option<serde_json::Value>) -> Self {
+    pub(crate) fn api(
+        repo: &RepoId,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Self {
         let program = if repo.host == PrHost::GitHub {
             "gh"
         } else {
@@ -121,7 +133,7 @@ fn invalid(message: &str) -> Error {
     Error::InvalidInput(message.to_string())
 }
 
-fn check_sha(head: &str) -> Result<()> {
+pub(crate) fn check_sha(head: &str) -> Result<()> {
     if (7..=64).contains(&head.len()) && head.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(())
     } else {
@@ -326,7 +338,7 @@ fn graphql_call(repo: &RepoId, query: &str, variables: &[String]) -> CliCall {
     call
 }
 
-fn thread_id(id: &str) -> Result<&str> {
+pub(crate) fn thread_id(id: &str) -> Result<&str> {
     if !id.is_empty()
         && id
             .chars()
@@ -443,7 +455,7 @@ fn query(dir: &Path, repo: &RepoId, number: u64, query: &str, variables: &[&str]
 }
 
 /// The id, state and head commit the host holds right now.
-fn read_live(dir: &Path, repo: &RepoId, number: u64) -> Result<Value> {
+pub(crate) fn read_live(dir: &Path, repo: &RepoId, number: u64) -> Result<Value> {
     let n = number.to_string();
     let slug = format!("{}/{}", repo.domain, repo.path);
     let args = [
@@ -462,7 +474,7 @@ const THREAD_QUERY: &str = "query($id: ID!) { node(id: $id) { ... on PullRequest
     { pullRequest { number repository { nameWithOwner } } } } }";
 
 /// Refuses a thread of another pull request, which the mutation would change just the same.
-fn check_thread(dir: &Path, repo: &RepoId, number: u64, id: &str) -> Result<()> {
+pub(crate) fn check_thread(dir: &Path, repo: &RepoId, number: u64, id: &str) -> Result<()> {
     let answer = query(
         dir,
         repo,

@@ -244,11 +244,36 @@ pub(crate) fn run_cli_input(
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args);
     let input = input.map(String::into_bytes);
-    match run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT) {
+    cli_output(
+        limited(
+            program,
+            run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT),
+        )?,
+        true,
+    )
+}
+
+/// [`run_cli_with_timeout`] keeping stdout as printed, for diffs whose trailing spaces count.
+pub(crate) fn run_cli_raw(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    cli_output(
+        limited(
+            program,
+            run_with_input(&mut cmd, None, CLI_TIMEOUT, CLI_OUTPUT_LIMIT),
+        )?,
+        false,
+    )
+}
+
+fn limited(
+    program: &str,
+    result: std::io::Result<std::process::Output>,
+) -> Result<std::io::Result<std::process::Output>> {
+    match result {
         Ok(o) if o.stdout.len() as u64 > CLI_OUTPUT_LIMIT => Err(Error::Parse(format!(
             "`{program}` printed more than {CLI_OUTPUT_LIMIT} bytes"
         ))),
-        result => cli_output(result),
+        result => Ok(result),
     }
 }
 
@@ -260,7 +285,7 @@ pub(crate) fn run_cli_tail(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args);
-    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT))
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
 fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
@@ -279,11 +304,17 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
     cmd
 }
 
-fn cli_output(result: std::io::Result<std::process::Output>) -> Result<Option<CliOutput>> {
+fn cli_output(
+    result: std::io::Result<std::process::Output>,
+    trim: bool,
+) -> Result<Option<CliOutput>> {
     match result {
         Ok(o) => Ok(Some(CliOutput {
             code: o.status.code(),
-            stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            stdout: {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if trim { text.trim() } else { &text }.to_string()
+            },
             stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
         })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

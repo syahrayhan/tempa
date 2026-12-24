@@ -1,0 +1,393 @@
+//! Reviews and replies: a review with its line comments, a reply to a conversation, and who and
+//! what can be picked for a pull request. Typed text travels on stdin, never as an argument.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::git::absolute;
+use crate::patch::{DiffLineKind, Hunk};
+use crate::pr::{PrHost, json_array, opt_str, parse_json};
+use crate::pr_actions::{
+    CliCall, PrAction, check_sha, check_thread, encode, run_call, run_pr_change, thread_id,
+};
+use crate::pr_detail::{PrLabel, RepoId, read_cli};
+use crate::{Error, Result};
+
+/// A line comment that waits to be sent with a review.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftComment {
+    /// Tells drafts apart on this machine.
+    pub id: u64,
+    pub path: String,
+    /// The name before a rename.
+    pub old_path: Option<String>,
+    /// The last commented line.
+    pub line: u32,
+    /// `line` is in the old version of the file.
+    pub old_side: bool,
+    /// The first line of a range.
+    pub start_line: Option<u32>,
+    pub start_old_side: bool,
+    /// The number `line` has in the other version, for an unchanged line. GitLab needs both.
+    pub other_line: Option<u32>,
+    pub body: String,
+}
+
+impl DraftComment {
+    /// `src/lib.rs:12`, or `src/lib.rs:4-7` for a range.
+    pub fn place(&self) -> String {
+        match self.start_line {
+            Some(start) => format!("{}:{start}-{}", self.path, self.line),
+            None => format!("{}:{}", self.path, self.line),
+        }
+    }
+}
+
+/// Where a comment on the lines from `start` to `end` of a file goes, each a line number with
+/// `true` for the old version. `None` unless both are lines of one hunk.
+pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Option<DraftComment> {
+    // Each row with its hunk and its number in each version.
+    let mut rows = Vec::new();
+    for (index, hunk) in hunks.iter().enumerate() {
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        for line in &hunk.lines {
+            let in_old = line.kind != DiffLineKind::Add;
+            let in_new = line.kind != DiffLineKind::Remove;
+            rows.push((index, in_old.then_some(old), in_new.then_some(new)));
+            old += u32::from(in_old);
+            new += u32::from(in_new);
+        }
+    }
+    let find = |(old_side, line): (bool, u32)| {
+        rows.iter()
+            .position(|(_, old, new)| if old_side { *old } else { *new } == Some(line))
+    };
+    let (a, b) = (find(start)?, find(end)?);
+    let ((first_at, first), (last_at, last)) = if a <= b {
+        ((a, start), (b, end))
+    } else {
+        ((b, end), (a, start))
+    };
+    if rows[first_at].0 != rows[last_at].0 {
+        return None;
+    }
+    let (_, old, new) = rows[last_at];
+    let (old_side, line) = last;
+    let other_line = if old_side { new } else { old };
+    let range = first_at != last_at;
+    Some(DraftComment {
+        line,
+        old_side,
+        start_line: range.then_some(first.1),
+        start_old_side: range && first.0,
+        other_line,
+        ..DraftComment::default()
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Verdict {
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReviewSubmission {
+    pub verdict: Verdict,
+    pub body: String,
+    pub comments: Vec<DraftComment>,
+    /// The commit the reader saw and the line comments were written on.
+    pub head: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewError {
+    pub message: String,
+    /// The host was given no time to answer, so it may have taken what was sent.
+    pub unsure: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewResult {
+    /// Line comments the host has now.
+    pub posted: Vec<u64>,
+    /// The host has the summary now.
+    pub body_posted: bool,
+    /// Why the rest, verdict included, was not submitted.
+    pub error: Option<ReviewError>,
+}
+
+fn failure(error: Error) -> ReviewError {
+    let unsure = matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut);
+    let message = match error {
+        Error::InvalidInput(message) => message,
+        other => other.to_string(),
+    };
+    ReviewError { message, unsure }
+}
+
+fn invalid(message: &str) -> Error {
+    Error::InvalidInput(message.to_string())
+}
+
+fn side(old: bool) -> &'static str {
+    if old { "LEFT" } else { "RIGHT" }
+}
+
+/// GitHub takes a review and its comments as one request.
+fn github_review(repo: &RepoId, number: u64, review: &ReviewSubmission) -> CliCall {
+    let comments: Vec<Value> = review
+        .comments
+        .iter()
+        .map(|c| {
+            let mut comment = json!({
+                "path": c.path, "line": c.line, "side": side(c.old_side), "body": c.body,
+            });
+            if let Some(start) = c.start_line {
+                comment["start_line"] = json!(start);
+                comment["start_side"] = json!(side(c.start_old_side));
+            }
+            comment
+        })
+        .collect();
+    let event = match review.verdict {
+        Verdict::Comment => "COMMENT",
+        Verdict::Approve => "APPROVE",
+        Verdict::RequestChanges => "REQUEST_CHANGES",
+    };
+    let path = format!("repos/{}/pulls/{number}/reviews", repo.path);
+    let body = json!({
+        "commit_id": review.head, "event": event, "body": review.body, "comments": comments,
+    });
+    CliCall::api(repo, "POST", &path, Some(body))
+}
+
+/// The position GitLab wants for one line. A range goes to its last line and says so.
+fn gitlab_discussion(repo: &RepoId, number: u64, comment: &DraftComment, refs: &Value) -> CliCall {
+    let mut position = json!({
+        "position_type": "text",
+        "base_sha": opt_str(refs, "base_sha"),
+        "start_sha": opt_str(refs, "start_sha"),
+        "head_sha": opt_str(refs, "head_sha"),
+        "old_path": comment.old_path.as_ref().unwrap_or(&comment.path),
+        "new_path": comment.path,
+    });
+    let (mine, other) = if comment.old_side {
+        ("old_line", "new_line")
+    } else {
+        ("new_line", "old_line")
+    };
+    position[mine] = json!(comment.line);
+    if let Some(line) = comment.other_line {
+        position[other] = json!(line);
+    }
+    let body = match comment.start_line {
+        Some(start) => format!("Lines {start} to {}:\n\n{}", comment.line, comment.body),
+        None => comment.body.clone(),
+    };
+    let path = format!(
+        "projects/{}/merge_requests/{number}/discussions",
+        encode(&repo.path)
+    );
+    CliCall::api(
+        repo,
+        "POST",
+        &path,
+        Some(json!({ "body": body, "position": position })),
+    )
+}
+
+/// GitLab has no review: line comments go one by one, then the summary, then the approval. The
+/// first refusal stops the rest.
+fn submit_gitlab(
+    dir: &Path,
+    repo: &RepoId,
+    number: u64,
+    review: &ReviewSubmission,
+    result: &mut ReviewResult,
+) -> Result<()> {
+    if review.verdict == Verdict::RequestChanges {
+        return Err(invalid("GitLab has no request for changes"));
+    }
+    let base = format!("projects/{}/merge_requests/{number}", encode(&repo.path));
+    let args = ["api", "--hostname", &repo.domain, &base];
+    let mr = parse_json(&read_cli(dir, "glab", &args, number)?)?;
+    if opt_str(&mr, "sha") != review.head {
+        return Err(invalid(&format!(
+            "!{number} has new commits; load them before you submit"
+        )));
+    }
+    let refs = mr.get("diff_refs").cloned().unwrap_or_default();
+    for comment in &review.comments {
+        run_call(dir, &gitlab_discussion(repo, number, comment, &refs))?;
+        result.posted.push(comment.id);
+    }
+    if !review.body.trim().is_empty() {
+        let note = json!({ "body": review.body });
+        run_call(
+            dir,
+            &CliCall::api(repo, "POST", &format!("{base}/notes"), Some(note)),
+        )?;
+        result.body_posted = true;
+    }
+    if review.verdict == Verdict::Approve {
+        let head = review.head.clone();
+        run_pr_change(dir, repo, number, &PrAction::Approve { head })?;
+    }
+    Ok(())
+}
+
+fn submit_github(dir: &Path, repo: &RepoId, number: u64, review: &ReviewSubmission) -> Result<()> {
+    // GitHub takes an approval of an older commit, so the head is compared here.
+    if review.verdict == Verdict::Approve {
+        let live = crate::pr_actions::read_live(dir, repo, number)?;
+        if opt_str(&live, "headRefOid") != review.head {
+            return Err(invalid(&format!(
+                "#{number} has new commits; load them before you approve"
+            )));
+        }
+    }
+    run_call(dir, &github_review(repo, number, review))?;
+    Ok(())
+}
+
+/// Submits `review` of pull request `number`. Nothing is retried: what did not get through is
+/// in the answer.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when nothing was sent because the input or repository is unusable.
+pub fn submit_review(
+    dir: &Path,
+    repository: &RepoId,
+    number: u64,
+    review: &ReviewSubmission,
+) -> Result<ReviewResult> {
+    let dir = absolute(dir)?;
+    check_sha(&review.head)?;
+    let empty = review.body.trim().is_empty() && review.comments.is_empty();
+    if empty && review.verdict != Verdict::Approve {
+        return Err(invalid("the review is empty"));
+    }
+    let mut result = ReviewResult::default();
+    let sent = match repository.host {
+        PrHost::GitHub => submit_github(&dir, repository, number, review).map(|()| {
+            result.posted = review.comments.iter().map(|c| c.id).collect();
+            result.body_posted = true;
+        }),
+        PrHost::GitLab => submit_gitlab(&dir, repository, number, review, &mut result),
+        _ => Err(invalid("not a GitHub or GitLab repository")),
+    };
+    result.error = sent.err().map(failure);
+    Ok(result)
+}
+
+const REPLY: &str = "mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(\
+    input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } } }";
+
+fn reply_command(repo: &RepoId, number: u64, thread: &str, body: &str) -> Result<CliCall> {
+    if body.trim().is_empty() {
+        return Err(invalid("empty reply"));
+    }
+    let id = thread_id(thread)?;
+    match repo.host {
+        PrHost::GitHub => {
+            let request = json!({ "query": REPLY, "variables": { "id": id, "body": body } });
+            Ok(CliCall::api(repo, "POST", "graphql", Some(request)))
+        }
+        PrHost::GitLab => {
+            let path = format!(
+                "projects/{}/merge_requests/{number}/discussions/{id}/notes",
+                encode(&repo.path)
+            );
+            Ok(CliCall::api(
+                repo,
+                "POST",
+                &path,
+                Some(json!({ "body": body })),
+            ))
+        }
+        _ => Err(invalid("not a GitHub or GitLab repository")),
+    }
+}
+
+/// Replies to conversation `thread` of pull request `number`. Never retried.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the thread is not this pull request's or the host refuses.
+pub fn reply_to_thread(
+    dir: &Path,
+    repository: &RepoId,
+    number: u64,
+    thread: &str,
+    body: &str,
+) -> Result<()> {
+    let dir = absolute(dir)?;
+    let call = reply_command(repository, number, thread, body)?;
+    // GitLab's path already names the merge request.
+    if repository.host == PrHost::GitHub {
+        check_thread(&dir, repository, number, thread)?;
+    }
+    run_call(&dir, &call)?;
+    Ok(())
+}
+
+/// The first 100 of a repository's `list`, and whether that may not be all of them.
+fn first_page(dir: &Path, repo: &RepoId, github: &str, gitlab: &str) -> Result<(Vec<Value>, bool)> {
+    let dir = absolute(dir)?;
+    let (program, path) = match repo.host {
+        PrHost::GitHub => ("gh", format!("repos/{}/{github}?per_page=100", repo.path)),
+        PrHost::GitLab => (
+            "glab",
+            format!("projects/{}/{gitlab}?per_page=100", encode(&repo.path)),
+        ),
+        _ => return Err(invalid("not a GitHub or GitLab repository")),
+    };
+    let args = ["api", "--hostname", &repo.domain, &path];
+    let items = json_array(&read_cli(&dir, program, &args, 0)?)?;
+    let more = items.len() >= 100;
+    Ok((items, more))
+}
+
+/// Who can be asked for a review, and whether there may be more.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the CLI is missing or the host refuses.
+pub fn pr_collaborators(dir: &Path, repository: &RepoId) -> Result<(Vec<String>, bool)> {
+    let (items, more) = first_page(dir, repository, "collaborators", "members/all")?;
+    let key = if repository.host == PrHost::GitHub {
+        "login"
+    } else {
+        "username"
+    };
+    let logins = items
+        .iter()
+        .map(|user| opt_str(user, key))
+        .filter(|login| !login.is_empty())
+        .collect();
+    Ok((logins, more))
+}
+
+/// The repository's labels, and whether there may be more.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the CLI is missing or the host refuses.
+pub fn pr_labels(dir: &Path, repository: &RepoId) -> Result<(Vec<PrLabel>, bool)> {
+    let (items, more) = first_page(dir, repository, "labels", "labels")?;
+    let labels = items
+        .iter()
+        .map(|label| PrLabel {
+            name: opt_str(label, "name"),
+            color: Some(opt_str(label, "color").trim_start_matches('#').to_string())
+                .filter(|color| !color.is_empty()),
+        })
+        .filter(|label| !label.name.is_empty())
+        .collect();
+    Ok((labels, more))
+}
+
+#[cfg(test)]
+mod tests;
