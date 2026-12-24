@@ -1,10 +1,11 @@
 //! Unified-diff parsing and hunk-level revert.
 
+use std::ops::Range;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::changes::diff_file;
+use crate::changes::diff_file_bytes;
 use crate::git::Git;
 use crate::repo::Repo;
 use crate::{Error, Result};
@@ -43,8 +44,10 @@ pub struct Hunk {
     pub new_start: u32,
     /// Number of new-file lines covered.
     pub new_lines: u32,
-    /// The hunk body. `\ No newline at end of file` markers are not represented.
+    /// The hunk body, without its `\ No newline at end of file` markers.
     pub lines: Vec<DiffLine>,
+    /// Which of `lines` are followed by a `\ No newline at end of file` marker.
+    pub unterminated: Vec<usize>,
 }
 
 /// All hunks of one file in a patch.
@@ -66,16 +69,16 @@ pub fn parse_patch(patch: &str) -> Vec<FilePatch> {
     parse_raw(patch).into_iter().map(|f| f.file).collect()
 }
 
-/// A parsed file plus the verbatim text needed to rebuild single-hunk patches.
-pub(crate) struct RawFile<'a> {
-    pub file: FilePatch,
+/// A parsed file plus where its lines are in the patch, to rebuild single-hunk patches.
+struct RawFile {
+    file: FilePatch,
     /// Header lines from `diff --git` up to the first hunk.
-    pub header: Vec<&'a str>,
-    /// Verbatim lines of each hunk (header line, body, `\` markers).
-    pub hunk_text: Vec<Vec<&'a str>>,
+    header: Range<usize>,
+    /// The lines of each hunk (header line, body, `\` markers).
+    hunk_text: Vec<Range<usize>>,
 }
 
-pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
+fn parse_raw(patch: &str) -> Vec<RawFile> {
     let mut lines: Vec<&str> = patch.split('\n').collect();
     if lines.last() == Some(&"") {
         lines.pop();
@@ -88,7 +91,7 @@ pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
             continue;
         };
         let mut path = parse_git_header(rest).unwrap_or_default();
-        let mut header = vec![lines[i]];
+        let header = i;
         i += 1;
         let (mut rename_from, mut rename_to, mut minus, mut plus) = (None, None, None, None);
         while i < lines.len()
@@ -105,9 +108,9 @@ pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
             } else if let Some(v) = l.strip_prefix("+++ ") {
                 plus = header_path(v, "b/");
             }
-            header.push(l);
             i += 1;
         }
+        let header = header..i;
         let mut old_path = None;
         if let Some(to) = rename_to {
             path = to;
@@ -131,6 +134,7 @@ pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
                 new_start: ns,
                 new_lines: nl,
                 lines: Vec::new(),
+                unterminated: Vec::new(),
             };
             i += 1;
             let (mut old_rem, mut new_rem) = (ol, nl);
@@ -151,15 +155,16 @@ pub(crate) fn parse_raw(patch: &str) -> Vec<RawFile<'_>> {
                         hunk.lines.push(line(DiffLineKind::Add, &l[1..]));
                         new_rem = new_rem.saturating_sub(1);
                     }
-                    Some(b'\\') => {}
+                    Some(b'\\') => hunk.unterminated.push(hunk.lines.len()),
                     Some(_) => break,
                 }
                 i += 1;
             }
             while i < lines.len() && lines[i].starts_with('\\') {
+                hunk.unterminated.push(hunk.lines.len());
                 i += 1;
             }
-            hunk_text.push(lines[start..i].to_vec());
+            hunk_text.push(start..i);
             hunks.push(hunk);
         }
         files.push(RawFile {
@@ -300,9 +305,7 @@ fn unquote(s: &str) -> String {
 ///
 /// The hunk is taken from [`diff_file`] and reverse-applied to the work tree with
 /// `git apply -R` fed on stdin; other hunks and the index are left alone. Hunk indices follow
-/// the order of [`parse_patch`] for that diff, so re-fetch the diff after every revert. Hunks
-/// of files with non-UTF-8 content may fail to apply; git then rejects the patch without
-/// touching the file.
+/// the order of [`parse_patch`] for that diff, so re-fetch the diff after every revert.
 ///
 /// `seen` is the hunk as the user saw it. A hunk that differs is left alone: the file changed
 /// since, or it was renamed, where [`diff_file`] shows one whole new file.
@@ -318,8 +321,8 @@ pub fn revert_hunk(
     seen: Option<&Hunk>,
 ) -> Result<()> {
     let root = Repo::discover(worktree)?.root().to_path_buf();
-    let patch = diff_file(&root, path)?;
-    let files = parse_raw(&patch);
+    let patch = diff_file_bytes(&root, path)?;
+    let files = parse_raw(&String::from_utf8_lossy(&patch));
     let not_found = || Error::HunkNotFound {
         path: path.to_string(),
         index: hunk_index,
@@ -329,18 +332,25 @@ pub fn revert_hunk(
         .find(|f| f.file.path == path)
         .or(files.first())
         .ok_or_else(not_found)?;
-    let hunk = file.hunk_text.get(hunk_index).ok_or_else(not_found)?;
+    let hunk = file
+        .hunk_text
+        .get(hunk_index)
+        .cloned()
+        .ok_or_else(not_found)?;
     if seen.is_some_and(|seen| file.file.hunks.get(hunk_index) != Some(seen)) {
         return Err(not_found());
     }
 
-    let mut payload = String::new();
-    for l in file.header.iter().chain(hunk.iter()) {
-        payload.push_str(l);
-        payload.push('\n');
+    // From the bytes git wrote: a line that is not UTF-8 goes back as it was. Reading it
+    // lossily keeps every line break, so the line numbers are the same.
+    let lines: Vec<&[u8]> = patch.split(|byte| *byte == b'\n').collect();
+    let mut payload = Vec::new();
+    for line in lines[file.header.clone()].iter().chain(&lines[hunk]) {
+        payload.extend_from_slice(line);
+        payload.push(b'\n');
     }
     Git::new(&root, ["apply", "-R", "--whitespace=nowarn", "-"])
-        .stdin(payload.into_bytes())
+        .stdin(payload)
         .run()?;
     Ok(())
 }

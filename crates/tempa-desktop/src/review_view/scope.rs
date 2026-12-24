@@ -203,7 +203,8 @@ pub(super) fn read_scope(
     let parsed = file_diff_from_patch(&patch).map(|mut parsed| {
         if ignore_whitespace {
             // Reverting numbers the hunks of the full patch, whatever is on screen.
-            parsed.hunks = hunk_summaries(&full);
+            let shown = std::mem::replace(&mut parsed.hunks, hunk_summaries(&full));
+            mark_hidden_whitespace(&mut parsed.hunks, &shown);
             let shown: HashSet<String> = parsed
                 .files
                 .iter()
@@ -232,6 +233,23 @@ pub(super) fn read_scope(
         patch,
         diff: parsed,
     })
+}
+
+/// Marks the hunks that change more lines than the same hunk on screen, in `shown`.
+fn mark_hidden_whitespace(
+    hunks: &mut HashMap<String, Arc<Vec<HunkSummary>>>,
+    shown: &HashMap<String, Arc<Vec<HunkSummary>>>,
+) {
+    fn changed(hunk: &HunkSummary) -> Vec<&tempa_git::DiffLine> {
+        let changes = |line: &&tempa_git::DiffLine| line.kind != DiffLineKind::Context;
+        hunk.hunk.lines.iter().filter(changes).collect()
+    }
+    for (path, hunks) in hunks {
+        let shown = shown.get(path).map_or(&[][..], |shown| shown.as_slice());
+        for hunk in Arc::make_mut(hunks) {
+            hunk.hides_whitespace = !shown.iter().any(|seen| changed(seen) == changed(hunk));
+        }
+    }
 }
 
 /// `patch` without its hunks: every changed file, and nothing about its lines.

@@ -144,6 +144,11 @@ pub fn status(worktree: &Path) -> Result<Vec<FileChange>> {
 /// the diff is limited to this single path, a rename shows up as an addition or a deletion
 /// here; use [`diff_all`] to see renames. Returns an empty string when the path is unchanged.
 pub fn diff_file(worktree: &Path, path: &str) -> Result<String> {
+    Ok(String::from_utf8_lossy(&diff_file_bytes(worktree, path)?).into_owned())
+}
+
+/// [`diff_file`] as git wrote it, with bytes that are not UTF-8 untouched.
+pub(crate) fn diff_file_bytes(worktree: &Path, path: &str) -> Result<Vec<u8>> {
     if path.is_empty() {
         return Err(Error::InvalidInput("empty path".to_string()));
     }
@@ -155,7 +160,9 @@ pub fn diff_file(worktree: &Path, path: &str) -> Result<String> {
         .unwrap_or(path);
     let base = diff_base(&root)?;
     let tree = snapshot_tree(&root)?;
-    patch_between(&root, &base, &tree, Some(rel))
+    Ok(diff_command(&root, &base, &tree, Some(rel), false)
+        .run()?
+        .stdout)
 }
 
 /// The text `path` has at `HEAD`, or `None` when `HEAD` has no file there (a new file, or a
@@ -254,7 +261,9 @@ pub fn diff_range(
             (parent, id.to_string())
         }
     };
-    patch_with(&dir, &from, &to, None, ignore_whitespace)
+    Ok(diff_command(&dir, &from, &to, None, ignore_whitespace)
+        .run()?
+        .raw_text())
 }
 
 /// Unified patch for every change of the work tree against `HEAD`, with rename detection.
@@ -273,21 +282,21 @@ pub fn diff_between(worktree: &Path, from_ref: &str, to_ref: &str) -> Result<Str
         }
     }
     let dir = absolute(worktree)?;
-    patch_between(&dir, from_ref, to_ref, None)
+    patch_between(&dir, from_ref, to_ref)
 }
 
-/// Runs a deterministic `git diff <a> <b> [-- path]` between two tree-ish values.
-pub(crate) fn patch_between(dir: &Path, a: &str, b: &str, path: Option<&str>) -> Result<String> {
-    patch_with(dir, a, b, path, false)
+/// Runs a deterministic `git diff <a> <b>` between two tree-ish values.
+pub(crate) fn patch_between(dir: &Path, a: &str, b: &str) -> Result<String> {
+    Ok(diff_command(dir, a, b, None, false).run()?.raw_text())
 }
 
-fn patch_with(
-    dir: &Path,
+fn diff_command<'a>(
+    dir: &'a Path,
     a: &str,
     b: &str,
     path: Option<&str>,
     ignore_whitespace: bool,
-) -> Result<String> {
+) -> Git<'a> {
     let mut git = Git::new(
         dir,
         [
@@ -309,7 +318,7 @@ fn patch_with(
     if let Some(p) = path {
         git = git.arg(p);
     }
-    Ok(git.run()?.raw_text())
+    git
 }
 
 struct NameStatus {

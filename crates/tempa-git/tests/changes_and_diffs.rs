@@ -421,6 +421,29 @@ fn revert_hunk_leaves_a_hunk_that_was_not_seen_alone() {
 }
 
 #[test]
+fn revert_hunk_sees_the_last_line_break_and_bytes_that_are_not_utf_8() {
+    let Some(t) = two_hunk_setup() else { return };
+    // Only the last line break went after the diff was read.
+    t.write("end.txt", "one\ntwo\n");
+    commit_all(&t.root, "end").unwrap();
+    t.write("end.txt", "one\nchanged\n");
+    let seen = parse_patch(&diff_file(&t.root, "end.txt").unwrap())[0].hunks[0].clone();
+    t.write("end.txt", "one\nchanged");
+    assert!(matches!(
+        revert_hunk(&t.root, "end.txt", 0, Some(&seen)),
+        Err(Error::HunkNotFound { .. })
+    ));
+    assert_eq!(t.read("end.txt"), "one\nchanged");
+    // A Latin-1 line comes back byte for byte.
+    let file = t.root.join("latin.txt");
+    std::fs::write(&file, b"caf\xe9\n").unwrap();
+    commit_all(&t.root, "latin").unwrap();
+    std::fs::write(&file, "tea\n").unwrap();
+    revert_hunk(&t.root, "latin.txt", 0, None).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"caf\xe9\n");
+}
+
+#[test]
 fn revert_hunk_picks_the_second_hunk_and_leaves_the_index_alone() {
     let Some(t) = two_hunk_setup() else { return };
     t.git(&["add", "README.md"]);

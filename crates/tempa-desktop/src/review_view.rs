@@ -195,6 +195,8 @@ enum Phase {
 struct HunkSummary {
     /// The hunk as it was read, so that no other text is reverted in its place.
     hunk: Arc<Hunk>,
+    /// It changes whitespace that the diff on screen leaves out.
+    hides_whitespace: bool,
     additions: usize,
     deletions: usize,
 }
@@ -841,10 +843,19 @@ impl ReviewView {
         self.changes.iter().find(|change| &change.path == path)
     }
 
-    fn revert_hunk(&mut self, index: usize, seen: Arc<Hunk>, cx: &mut Context<Self>) {
+    fn revert_hunk(&mut self, index: usize, hunk: &HunkSummary, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else {
             return;
         };
+        if hunk.hides_whitespace {
+            self.action_error = Some(
+                "This hunk also changes whitespace that is hidden. Show whitespace changes to see all of it, then revert it."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let seen = hunk.hunk.clone();
         self.run_revert(
             move |worktree| match tempa_git::revert_hunk(&worktree, &path, index, Some(&seen)) {
                 Err(tempa_git::Error::HunkNotFound { .. }) => {
@@ -1652,6 +1663,7 @@ fn hunk_summaries(patch: &str) -> HashMap<String, Arc<Vec<HunkSummary>>> {
                         .filter(|line| line.kind == DiffLineKind::Remove)
                         .count(),
                     hunk: Arc::new(hunk),
+                    hides_whitespace: false,
                 })
                 .collect();
             (file.path, Arc::new(hunks))
@@ -2005,11 +2017,49 @@ mod tests {
             assert_eq!(hunks.len(), 2);
             // Even asked for, it does not take the whole new file for the hunk.
             view.selected = Some("new.txt".into());
-            view.revert_hunk(0, hunks[0].hunk.clone(), cx);
+            view.revert_hunk(0, &hunks[0], cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert!(view.action_error.is_some()));
         assert!(repo.path().join("new.txt").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_hunk_with_hidden_whitespace_is_not_reverted_unseen(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        let lines = |of: &dyn Fn(usize) -> String| (1..40).map(of).collect::<String>();
+        std::fs::write(repo.path().join("a.txt"), lines(&|n| format!("line {n}\n"))).unwrap();
+        git_out(repo.path(), &["commit", "-qam", "long"]);
+        let edited = lines(&|n| match n {
+            3 | 30 => format!("edit {n}\n"),
+            // The user's own, next to the agent's.
+            28 => format!("    line {n}\n"),
+            _ => format!("line {n}\n"),
+        });
+        std::fs::write(repo.path().join("a.txt"), &edited).unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        assert!(view.read_with(cx, |view, _| view.ignore_whitespace));
+        let revert = |index: usize, cx: &mut gpui_kit::TestAppContext| {
+            view.update(cx, |view, cx| {
+                view.selected = Some("a.txt".into());
+                let hunk = view.hunks["a.txt"][index].clone();
+                view.revert_hunk(index, &hunk, cx);
+            });
+            cx.run_until_parked();
+            let error = view.read_with(cx, |view, _| view.action_error.is_some());
+            let text = std::fs::read_to_string(repo.path().join("a.txt")).unwrap();
+            (error, text)
+        };
+        assert_eq!(revert(1, cx), (true, edited.clone()));
+        // The hunk that is shown whole goes back.
+        assert_eq!(
+            revert(0, cx),
+            (false, edited.replace("edit 3\n", "line 3\n"))
+        );
+        // So does the other one once its whitespace is on screen.
+        view.update(cx, |view, cx| view.set_ignore_whitespace(false, cx));
+        cx.run_until_parked();
+        assert_eq!(revert(0, cx), (false, lines(&|n| format!("line {n}\n"))));
     }
 
     #[gpui_kit::test]
