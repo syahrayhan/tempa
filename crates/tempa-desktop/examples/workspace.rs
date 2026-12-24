@@ -280,13 +280,16 @@ fn main() {
     seed(&engine, &root);
     let mut settings = engine.settings().unwrap_or_default();
     settings.onboarding_completed = true;
-    engine.save_settings(&settings).expect("save settings");
-    eprintln!("data folder: {}", data_dir.display());
-
     let mode = match std::env::var("TEMPA_THEME").as_deref() {
         Ok("light") => ThemeMode::Light,
         _ => ThemeMode::Dark,
     };
+    // A screenshot's mode must not follow the machine's.
+    settings.follow_system_appearance = false;
+    settings.dark_mode = mode == ThemeMode::Dark;
+    engine.save_settings(&settings).expect("save settings");
+    eprintln!("data folder: {}", data_dir.display());
+
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
