@@ -66,6 +66,7 @@ mod settings;
 mod sha256;
 mod ship;
 mod side_chat;
+mod sidebar;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -130,6 +131,7 @@ pub use settings::{
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
+pub use sidebar::Placement;
 pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};
 pub use spec::{
     SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,

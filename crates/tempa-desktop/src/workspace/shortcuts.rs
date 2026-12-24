@@ -4,6 +4,7 @@
 use gpui_kit::{Div, Modifiers, ModifiersChangedEvent, Stateful, WindowAppearance};
 
 use super::*;
+use gpui_kit::component::input as edit;
 
 gpui_kit::actions!(
     tempa,
@@ -26,7 +27,8 @@ gpui_kit::actions!(
         NavigateForward,
         ChangeTheme,
         CycleAppearance,
-        ReopenClosedPanel
+        ReopenClosedPanel,
+        UndoThreadAction
     ]
 );
 
@@ -142,6 +144,21 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
         }))
+        .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| {
+            if this.undo.pending() && !this.terminal_focused(window, cx) {
+                this.undo_last(window, cx);
+            } else {
+                cx.propagate();
+            }
+        }))
+        // A new notice owns the text fields' Undo too, until another key.
+        .capture_action(cx.listener(|this, _: &edit::Undo, window, cx| {
+            if this.undo.pending() && this.undo.claims_undo {
+                this.undo_last(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
         .on_modifiers_changed(cx.listener(
             |this, event: &ModifiersChangedEvent, window, cx| {
                 this.set_jump_hints(event.modifiers, window, cx)

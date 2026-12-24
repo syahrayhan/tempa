@@ -3088,6 +3088,7 @@ impl Render for Workspace {
                     .children(split_frame.seam(Edge::Left, accent))
                     .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
+                    .children(self.render_undo(cx))
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }

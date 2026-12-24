@@ -116,8 +116,13 @@ impl Workspace {
         until: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        let before = self.settings.placement(thread_id.as_str());
         match self.engine.snooze_thread(thread_id.as_str(), until) {
-            Ok(settings) => self.settings = settings,
+            Ok(settings) => {
+                self.settings = settings;
+                let revert = undo::Revert::Place(thread_id.clone(), before);
+                self.offer_undo("Snoozed", revert, cx);
+            }
             Err(error) => self.fail("Couldn't snooze the thread", error),
         }
         cx.notify();

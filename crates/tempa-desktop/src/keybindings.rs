@@ -13,7 +13,7 @@ use crate::workspace::{
     JumpThread9, KEY_CONTEXT, MinimizeWindow, NavigateBack, NavigateForward, NewChat, NextThread,
     OpenCommandPalette, OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
     ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, ZoomWindow,
+    ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -188,6 +188,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Cycle Appearance",
         default: "mod-alt-shift-a",
         action: &CycleAppearance,
+    },
+    Shortcut {
+        id: "thread.undo",
+        label: "Undo Thread Action",
+        default: "mod-z",
+        action: &UndoThreadAction,
     },
     Shortcut {
         id: "rightPanel.reopen",

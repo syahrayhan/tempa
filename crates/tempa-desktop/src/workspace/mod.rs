@@ -67,6 +67,7 @@ pub(crate) use shortcuts::{
     ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, JumpThread1, JumpThread2,
     JumpThread3, JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9,
     NavigateBack, NavigateForward, NextThread, PreviousThread, ReopenClosedPanel, StopTurn,
+    UndoThreadAction,
 };
 
 gpui_kit::actions!(
@@ -474,6 +475,7 @@ pub struct Workspace {
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
     keys: shortcuts::KeyState,
+    undo: undo::UndoState,
     settings: AppSettings,
     /// Next run of each scheduled workflow; only ticks while the app is open.
     scheduler: WorkflowScheduler,
@@ -597,6 +599,7 @@ mod thread_find;
 mod threads;
 mod transcript;
 mod turn;
+mod undo;
 mod usage_overview;
 mod util;
 mod view_position;
@@ -944,6 +947,7 @@ impl Workspace {
             split: None,
             settings,
             keys: Default::default(),
+            undo: Default::default(),
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
             _subscriptions: subscriptions,

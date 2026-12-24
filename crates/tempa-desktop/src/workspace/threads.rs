@@ -323,8 +323,18 @@ impl Workspace {
     }
 
     pub(super) fn toggle_pin(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        let before = self.settings.placement(thread_id.as_str());
         match self.engine.toggle_pin_thread(thread_id.as_str()) {
-            Ok(settings) => self.settings = settings,
+            Ok(settings) => {
+                let pinned = settings
+                    .pinned_threads
+                    .iter()
+                    .any(|id| id == thread_id.as_str());
+                let verb = if pinned { "Pinned" } else { "Unpinned" };
+                self.settings = settings;
+                let revert = undo::Revert::Place(thread_id.clone(), before);
+                self.offer_undo(verb, revert, cx);
+            }
             Err(error) => self.fail("Couldn't pin the thread", error),
         }
         cx.notify();
@@ -337,8 +347,15 @@ impl Workspace {
         settled: bool,
         cx: &mut Context<Self>,
     ) {
+        let before = self.settings.placement(thread_id.as_str());
         match self.engine.settle_threads(&[thread_id.as_str()], settled) {
-            Ok(settings) => self.settings = settings,
+            Ok(settings) => {
+                self.settings = settings;
+                if settled {
+                    let revert = undo::Revert::Place(thread_id.clone(), before);
+                    self.offer_undo("Settled", revert, cx);
+                }
+            }
             Err(error) => self.fail("Couldn't settle the thread", error),
         }
         cx.notify();
@@ -572,6 +589,10 @@ impl Workspace {
         }
         let engine = self.engine.clone();
         let target = thread_id.clone();
+        let was_open = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -589,6 +610,9 @@ impl Workspace {
                         if delete {
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
+                        } else {
+                            let revert = undo::Revert::Archive(thread_id.clone(), was_open);
+                            this.offer_undo("Archived", revert, cx);
                         }
                     }
                     Err(error) => this.fail(
