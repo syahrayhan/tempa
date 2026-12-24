@@ -1881,6 +1881,50 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn load_anyway_cuts_a_line_too_long_to_lay_out(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        // One line over the editor's 2 MiB, with a two-byte character across the cap.
+        let line = format!("a{}", "é".repeat(2 * 1024 * 1024));
+        std::fs::write(dir.path().join("one.json"), line).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        macro_rules! step {
+            ($w:ident, $app:ident, $code:block) => {{
+                cx.update_window(handle.into(), |_, $w, $app| {
+                    $w.render_frame($app);
+                    $code
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }};
+        }
+        step!(w, app, {
+            view.update(app, |files, cx| files.select_file("one.json", w, cx));
+        });
+        step!(w, app, {});
+        step!(w, app, {
+            w.click("file-load-anyway", app);
+        });
+        step!(w, app, {
+            assert!(w.try_find("file-lines-cut").is_some(), "says so");
+        });
+        view.read_with(cx, |files, _| {
+            let lines = files.whole_lines("one.json").unwrap();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].len(), PREVIEW_BYTES as usize - 1);
+        });
+    }
+
+    #[gpui_kit::test]
     fn load_anyway_reads_a_file_the_editor_refuses(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::base::Root;
         use gpui_kit::test::TestWindowExt as _;

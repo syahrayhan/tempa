@@ -39,6 +39,8 @@ pub(super) struct Chrome {
     pub want_focus: bool,
     /// All the lines of a file too large for the editor, when the user asked for them.
     pub whole: Option<(FileKey, Arc<Vec<SharedString>>)>,
+    /// Some of those lines are too long to lay out and were cut.
+    pub whole_cut: bool,
 }
 
 /// How a file can be looked at.
@@ -164,7 +166,10 @@ impl FileExplorerView {
                     return;
                 }
                 match read {
-                    Ok(lines) => this.chrome.whole = Some((key, Arc::new(lines))),
+                    Ok((lines, cut)) => {
+                        this.chrome.whole = Some((key, Arc::new(lines)));
+                        this.chrome.whole_cut = cut;
+                    }
                     Err(error) => this.edit_error = Some(error),
                 }
                 cx.notify();
@@ -401,7 +406,8 @@ impl FileExplorerView {
         let path = rel.to_string();
         let lines = matches!(self.preview, Some(Preview::Text { .. }));
         let whole = editor.is_some()
-            || self.whole_lines(rel).is_some()
+            // Cut lines are not the file: nothing to copy as its contents.
+            || (self.whole_lines(rel).is_some() && !self.chrome.whole_cut)
             || matches!(
                 self.preview,
                 Some(Preview::Text {
@@ -621,6 +627,16 @@ impl FileExplorerView {
         }
         if let Some(lines) = self.whole_lines(rel) {
             return column
+                .when(self.chrome.whole_cut, |column| {
+                    column.child(
+                        note(
+                            "Lines longer than 64 KiB are cut.".to_string(),
+                            palette.text_faint,
+                        )
+                        .id("file-lines-cut")
+                        .test_support(),
+                    )
+                })
                 // shortcut: the list draws lines of one height, so comment boxes sit
                 // above it.
                 .children(self.comment_boxes(rel, None, cx))
@@ -776,7 +792,9 @@ impl FileExplorerView {
     }
 }
 
-fn read_whole(path: &Path) -> Result<Vec<SharedString>, String> {
+/// The lines of the file, and whether any was cut: a line is laid out whole, so it gets
+/// no longer than the first read's cap, [`PREVIEW_BYTES`].
+fn read_whole(path: &Path) -> Result<(Vec<SharedString>, bool), String> {
     let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
     if !meta.is_file() {
         return Err("Not a regular file".into());
@@ -791,10 +809,16 @@ fn read_whole(path: &Path) -> Result<Vec<SharedString>, String> {
     if bytes.len() as u64 > WHOLE_BYTES {
         return Err("This file is over the 32 MiB limit.".into());
     }
-    Ok(String::from_utf8_lossy(&bytes)
+    let mut cut = false;
+    let lines = String::from_utf8_lossy(&bytes)
         .lines()
-        .map(|line| SharedString::from(line.to_string()))
-        .collect())
+        .map(|line| {
+            let end = line.floor_char_boundary(PREVIEW_BYTES as usize);
+            cut |= end < line.len();
+            SharedString::from(line[..end].to_string())
+        })
+        .collect();
+    Ok((lines, cut))
 }
 
 /// Lists a folder a breadcrumb menu was opened on before it was read.
