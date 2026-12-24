@@ -44,6 +44,7 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod file_copy;
 mod file_link;
 pub mod file_log;
 mod fork;
@@ -131,6 +132,7 @@ pub use devices::{
 };
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
+pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, parse_file_link};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};

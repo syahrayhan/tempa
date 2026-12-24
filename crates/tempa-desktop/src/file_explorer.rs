@@ -719,7 +719,7 @@ impl FileExplorerView {
                 return;
             };
             let copied = cx
-                .background_spawn(async move { std::fs::copy(source, target).map(|_| ()) })
+                .background_spawn(async move { tempa_engine::copy_file_over(&source, &target) })
                 .await;
             if let Err(error) = copied {
                 let _ = this.update(cx, |this, cx| {
@@ -1768,6 +1768,26 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
             "theirs"
         );
+    }
+
+    #[gpui_kit::test]
+    fn download_onto_the_file_itself_keeps_it(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "keep me").unwrap();
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            FileExplorerView::new(dir.path().into(), vec![], w, cx)
+        });
+        handle
+            .update(cx, |files, _, cx| files.save_copy("a.txt", cx))
+            .unwrap();
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        handle
+            .update(cx, |files, _, _| assert!(files.new_file_error.is_some()))
+            .unwrap();
     }
 
     #[gpui_kit::test]
