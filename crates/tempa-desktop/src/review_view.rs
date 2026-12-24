@@ -363,6 +363,26 @@ impl ReviewView {
         self.set_worktree(worktree, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn commit_message(&self) -> &Entity<InputState> {
+        &self.commit_message
+    }
+
+    /// Whether dropping this view would lose something the user typed or has not seen.
+    pub(crate) fn holds_state(&self, cx: &App) -> bool {
+        let unsaved = self.editing.as_ref().is_some_and(|edit| {
+            let copy = edit.working.read(cx);
+            copy.dirty || copy.saving
+        });
+        unsaved
+            || self.committing
+            || self.commit_status.is_some()
+            || !self.comments.is_empty()
+            || [&self.commit_message, &self.comment_input]
+                .into_iter()
+                .any(|input| !input.read(cx).value().is_empty())
+    }
+
     /// Reads the status and the selected diff again. The selection is kept when the file still
     /// has changes.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

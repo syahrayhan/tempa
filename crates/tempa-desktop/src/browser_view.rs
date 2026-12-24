@@ -990,6 +990,12 @@ async fn listen(
     }
 }
 
+/// The site of `url`, to name the pane by.
+pub(crate) fn host(url: &str) -> Option<SharedString> {
+    let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_owned().into())
+}
+
 /// The text of an error the page reported over IPC, if the message is one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn page_error(body: &str) -> Option<String> {

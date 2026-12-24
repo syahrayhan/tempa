@@ -34,31 +34,14 @@ gpui_kit::actions!(
     ]
 );
 
-/// A panel the user closed, to open again with [`ReopenClosedPanel`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClosedPanel {
-    Dock(RightDockTab),
-    Page(Panel),
-}
-
 /// What the shortcuts remember between frames.
 #[derive(Default)]
 pub(super) struct KeyState {
     /// The main modifier is held, so sidebar rows show their jump numbers.
     pub(super) jump_hints: bool,
-    /// The chat and panels on screen in the last frame.
-    shown: Option<(ThreadId, Option<RightDockTab>, Option<Panel>)>,
-    /// Closed panels, newest last, with the chat they were open beside.
-    closed: Vec<(ThreadId, ClosedPanel)>,
-}
-
-/// The pages that open beside a chat, as opposed to the app's own pages.
-fn chat_page(panel: Panel) -> Option<Panel> {
-    matches!(
-        panel,
-        Panel::Review | Panel::Prs | Panel::Devices | Panel::Preview
-    )
-    .then_some(panel)
+    /// Closed panel tabs, newest last, with the chat they were open beside
+    /// and the file of a file's tab.
+    pub(super) closed: Vec<(ThreadId, Surface, Option<PathBuf>)>,
 }
 
 /// The next or previous item of `len`, wrapping around; `None` when empty.
@@ -180,6 +163,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.set_jump_hints(Modifiers::default(), window, cx)
             }),
+            cx.on_focus_lost(window, Self::restore_focus),
         ]);
         self.match_system_appearance(window, cx);
     }
@@ -273,6 +257,8 @@ impl Workspace {
             && self.palette.is_none()
             && !self.model_menu_open
             && self.thread_find.is_none()
+            // There Escape puts the panel away first.
+            && !self.right_panel_floats(window)
         {
             self.stop(cx);
         } else {
@@ -375,48 +361,22 @@ impl Workspace {
         }
     }
 
-    /// Remembers panels that closed since the last frame. Switching chats
-    /// closes panels too, so only a change within one chat counts.
-    pub(super) fn note_closed_panels(&mut self) {
-        let Some(open) = &self.open else {
-            self.keys.shown = None;
-            return;
-        };
-        let thread = open.thread.id.clone();
-        let (dock, page) = (self.right_dock, chat_page(self.panel));
-        let shown = self.keys.shown.replace((thread.clone(), dock, page));
-        let Some((_, was_dock, was_page)) = shown.filter(|shown| shown.0 == thread) else {
-            return;
-        };
-        if let (Some(tab), None) = (was_dock, dock) {
-            let closed = ClosedPanel::Dock(tab);
-            self.keys.closed.push((thread.clone(), closed));
-        }
-        if let Some(was) = was_page.filter(|was| Some(*was) != page) {
-            self.keys.closed.push((thread, ClosedPanel::Page(was)));
-        }
-    }
-
     fn reopen_closed_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.behind_palette(cx) {
+        if self.behind_palette(cx) || self.panel != Panel::Chat {
             return;
         }
         let Some(open) = &self.open else { return };
         let thread = open.thread.id.clone();
-        while let Some(ix) = self.keys.closed.iter().rposition(|(id, _)| *id == thread) {
-            let (_, panel) = self.keys.closed.remove(ix);
-            match panel {
-                ClosedPanel::Dock(tab) if self.right_dock != Some(tab) => {
-                    self.open_dock_tab(tab, window, cx)
-                }
-                ClosedPanel::Page(page) if self.panel != page => match page {
-                    Panel::Review => self.open_review(window, cx),
-                    Panel::Prs => self.open_prs(window, cx),
-                    Panel::Devices => self.open_devices(window, cx),
-                    _ => self.open_preview(None, window, cx),
-                },
-                // Already on screen again; try the one closed before it.
-                _ => continue,
+        while let Some(ix) = self.keys.closed.iter().rposition(|(id, ..)| *id == thread) {
+            let (_, tab, file) = self.keys.closed.remove(ix);
+            // Already on screen again; try the one closed before it.
+            if self.surface() == Some(tab) {
+                continue;
+            }
+            if tab == Surface::Preview {
+                self.open_preview(file, window, cx);
+            } else if self.offer_surface(tab, cx) {
+                self.open_surface(tab, window, cx);
             }
             break;
         }
@@ -534,15 +494,17 @@ pub(super) mod tests {
         };
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                view.open_dock_tab(RightDockTab::Files, window, cx)
+                view.open_surface(Surface::Files, window, cx)
             });
             window.render_frame(app);
-            owner.update(app, |view, cx| view.close_right_dock(window, cx));
+            owner.update(app, |view, cx| {
+                view.close_surface(Surface::Files, window, cx)
+            });
             window.render_frame(app);
         })
         .unwrap();
         press(cx, (&owner, window), &format!("{main}-shift-t"));
-        cx.update(|app| assert_eq!(owner.read(app).right_dock, Some(RightDockTab::Files)));
+        cx.update(|app| assert_eq!(owner.read(app).surface(), Some(Surface::Files)));
     }
 
     #[gpui_kit::test]
@@ -552,7 +514,7 @@ pub(super) mod tests {
             .update_window(window, |_, window, app| {
                 window.render_frame(app);
                 owner.update(app, |view, cx| {
-                    view.open_dock_tab(RightDockTab::Files, window, cx)
+                    view.open_surface(Surface::Files, window, cx)
                 });
                 window.render_frame(app);
                 window.render_frame(app);

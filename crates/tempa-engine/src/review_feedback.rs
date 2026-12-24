@@ -241,6 +241,7 @@ mod tests {
             is_draft: false,
             head_branch: "feat".into(),
             base_branch: "main".into(),
+            head_sha: String::new(),
         }
     }
 

@@ -16,6 +16,7 @@ fn pr(state: &str) -> PullRequestInfo {
         is_draft: false,
         head_branch: "fix-login".into(),
         base_branch: "main".into(),
+        head_sha: String::new(),
     }
 }
 
