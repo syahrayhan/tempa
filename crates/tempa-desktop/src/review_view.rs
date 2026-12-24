@@ -17,7 +17,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     scroll::Scrollbar,
     spinner::Spinner,
@@ -97,6 +97,8 @@ enum DiffScope {
     /// Everything the branch changed since it left this base (commits and
     /// uncommitted work). Read-only.
     Branch(String),
+    /// What one local commit changed. Read-only.
+    Commit { id: String, subject: String },
 }
 
 /// The git action behind the commit bar.
@@ -191,6 +193,10 @@ pub struct ReviewView {
     /// What the worktree's branch is measured against, when it is not the
     /// default branch itself; reloaded with the change list.
     branch_base: Option<String>,
+    /// The branch's local commits, newest first; reloaded with the change list.
+    commits: Arc<Vec<tempa_git::CommitInfo>>,
+    /// Older commits were left out of `commits`.
+    commits_truncated: bool,
     scope: DiffScope,
     /// The patch of each file for a checkpoint or branch scope; empty for the working tree.
     scope_patches: Arc<HashMap<String, String>>,
@@ -284,6 +290,8 @@ impl ReviewView {
             compare: None,
             checkpoints: Vec::new(),
             branch_base: None,
+            commits: Arc::default(),
+            commits_truncated: false,
             scope: DiffScope::WorkingTree,
             scope_patches: Arc::default(),
             revision: 0,
@@ -312,6 +320,8 @@ impl ReviewView {
         self.changes = Arc::default();
         self.checkpoints.clear();
         self.branch_base = None;
+        self.commits = Arc::default();
+        self.commits_truncated = false;
         self.scope = DiffScope::WorkingTree;
         self.scope_patches = Arc::default();
         self.selected = None;
@@ -446,6 +456,9 @@ impl ReviewView {
                                 .map(|patch| changes_from_patch(&patch))
                                 .map_err(|error| error.to_string())
                         }
+                        DiffScope::Commit { id, .. } => tempa_git::commit_diff(&worktree, &id)
+                            .map(|patch| changes_from_patch(&patch))
+                            .map_err(|error| error.to_string()),
                     }
                 })
                 .await;
@@ -453,11 +466,12 @@ impl ReviewView {
         });
         self._checkpoints_task = cx.spawn(async move |this, cx| {
             // A failed listing just hides the menu; the change list reports real git problems.
-            let (checkpoints, branch_base) = cx
+            let (checkpoints, branch_base, (commits, truncated)) = cx
                 .background_spawn(async move {
                     (
                         tempa_git::list_checkpoints(&checkpoint_worktree).unwrap_or_default(),
                         tempa_git::branch_base(&checkpoint_worktree).ok().flatten(),
+                        tempa_git::branch_commits(&checkpoint_worktree).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -465,6 +479,8 @@ impl ReviewView {
                 if this.revision == revision {
                     this.checkpoints = checkpoints;
                     this.branch_base = branch_base;
+                    this.commits = Arc::new(commits);
+                    this.commits_truncated = truncated;
                     cx.notify();
                 }
             });
@@ -547,7 +563,7 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         // Checkpoint scope reads the cached patch; the working tree asks git.
         let cached = match self.scope {
-            DiffScope::Checkpoint(_) | DiffScope::Branch(_) => {
+            DiffScope::Checkpoint(_) | DiffScope::Branch(_) | DiffScope::Commit { .. } => {
                 Some(self.scope_patches.get(&path).cloned().unwrap_or_default())
             }
             DiffScope::WorkingTree => None,
@@ -1051,6 +1067,8 @@ impl ReviewView {
         let checkpoints = self.checkpoints.clone();
         let scope_checkpoints = self.checkpoints.clone();
         let scope_base = self.branch_base.clone();
+        let commits = self.commits.clone();
+        let commits_truncated = self.commits_truncated;
         // The newest turn's checkpoint, whatever thread took it.
         let last_turn = self
             .checkpoints
@@ -1157,74 +1175,72 @@ impl ReviewView {
                         .on_click(cx.listener(|this, _, _, cx| this.send_comments(cx))),
                 )
             })
-            .when(
-                !scope_checkpoints.is_empty() || scope_base.is_some(),
-                |this| {
-                    this.child(
-                        Button::new("review-scope")
-                            .ghost()
-                            .small()
-                            .label(scope_name)
-                            .dropdown_caret(true)
-                            .disabled(busy)
-                            .tooltip("Choose what the diff compares against")
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let now = tempa_core::now_ms().max(0) as u64;
-                                let mut menu =
-                                    menu.min_w(px(300.)).accessibility_label("Diff scope");
-                                let owner = scope_owner.clone();
-                                menu = menu.item(PopupMenuItem::new("Working tree").on_click(
-                                    move |_, _, cx| {
+            .child(
+                Button::new("review-scope")
+                    .ghost()
+                    .small()
+                    .label(scope_name)
+                    .dropdown_caret(true)
+                    .disabled(busy)
+                    .tooltip("Choose what the diff compares against")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        let now = tempa_core::now_ms().max(0) as u64;
+                        let mut menu = menu.min_w(px(300.)).accessibility_label("Diff scope");
+                        let owner = scope_owner.clone();
+                        menu = menu.item(PopupMenuItem::new("Working tree").on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_scope(DiffScope::WorkingTree, cx)
+                                });
+                            },
+                        ));
+                        if let Some(base) = scope_base.clone() {
+                            let owner = scope_owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("Whole branch (since {base})"))
+                                    .on_click(move |_, _, cx| {
+                                        let base = base.clone();
                                         let _ = owner.update(cx, |this, cx| {
-                                            this.set_scope(DiffScope::WorkingTree, cx)
+                                            this.set_scope(DiffScope::Branch(base), cx)
                                         });
-                                    },
-                                ));
-                                if let Some(base) = scope_base.clone() {
-                                    let owner = scope_owner.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(format!("Whole branch (since {base})"))
-                                            .on_click(move |_, _, cx| {
-                                                let base = base.clone();
-                                                let _ = owner.update(cx, |this, cx| {
-                                                    this.set_scope(DiffScope::Branch(base), cx)
-                                                });
-                                            }),
-                                    );
-                                }
-                                if let Some(id) = last_turn.clone() {
-                                    let owner = scope_owner.clone();
-                                    menu = menu.item(PopupMenuItem::new("Last turn").on_click(
-                                        move |_, _, cx| {
-                                            let id = id.clone();
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.set_scope(DiffScope::Checkpoint(id), cx)
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu = menu.separator();
-                                for checkpoint in scope_checkpoints.iter() {
-                                    let owner = scope_owner.clone();
-                                    let id = checkpoint.id.clone();
-                                    menu =
-                                        menu.item(
-                                            PopupMenuItem::new(format!(
-                                                "Since {}",
-                                                checkpoint_label(checkpoint, now)
-                                            ))
-                                            .on_click(move |_, _, cx| {
-                                                let id = id.clone();
-                                                let _ = owner.update(cx, |this, cx| {
-                                                    this.set_scope(DiffScope::Checkpoint(id), cx)
-                                                });
-                                            }),
-                                        );
-                                }
-                                menu
-                            }),
-                    )
-                },
+                                    }),
+                            );
+                        }
+                        if let Some(id) = last_turn.clone() {
+                            let owner = scope_owner.clone();
+                            menu = menu.item(PopupMenuItem::new("Last turn").on_click(
+                                move |_, _, cx| {
+                                    let id = id.clone();
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.set_scope(DiffScope::Checkpoint(id), cx)
+                                    });
+                                },
+                            ));
+                        }
+                        let owner = scope_owner.clone();
+                        let commits = commits.clone();
+                        menu = menu.submenu("Commits", window, cx, move |menu, _, _| {
+                            commit_menu(menu, &commits, commits_truncated, &owner)
+                        });
+                        menu = menu.separator();
+                        for checkpoint in scope_checkpoints.iter() {
+                            let owner = scope_owner.clone();
+                            let id = checkpoint.id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!(
+                                    "Since {}",
+                                    checkpoint_label(checkpoint, now)
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    let id = id.clone();
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.set_scope(DiffScope::Checkpoint(id), cx)
+                                    });
+                                }),
+                            );
+                        }
+                        menu
+                    }),
             )
             .when(!checkpoints.is_empty(), |this| {
                 this.child(
@@ -2233,7 +2249,52 @@ fn scope_label(scope: &DiffScope) -> String {
         DiffScope::WorkingTree => "Working tree".to_string(),
         DiffScope::Checkpoint(id) => format!("Since checkpoint {}", short_id(id)),
         DiffScope::Branch(base) => format!("Whole branch (since {base})"),
+        DiffScope::Commit { subject, .. } => subject.clone(),
     }
+}
+
+/// The "Commits" submenu: one commit at a time, newest first.
+fn commit_menu(
+    menu: PopupMenu,
+    commits: &[tempa_git::CommitInfo],
+    truncated: bool,
+    owner: &WeakEntity<ReviewView>,
+) -> PopupMenu {
+    let now = tempa_core::now_ms().max(0) as u64;
+    let mut menu = menu
+        .min_w(px(320.))
+        .max_w(px(480.))
+        .max_h(px(420.))
+        .scrollable(true)
+        .accessibility_label("Commits");
+    if commits.is_empty() {
+        return menu.item(PopupMenuItem::new("No commits on this branch.").disabled(true));
+    }
+    for commit in commits {
+        let owner = owner.clone();
+        let scope = DiffScope::Commit {
+            id: commit.id.clone(),
+            subject: commit.subject.clone(),
+        };
+        menu = menu.item(
+            PopupMenuItem::new(format!(
+                "{}  {}  {}",
+                commit.subject,
+                relative_age(now, commit.committed_at_ms),
+                short_id(&commit.id)
+            ))
+            .on_click(move |_, _, cx| {
+                let scope = scope.clone();
+                let _ = owner.update(cx, |this, cx| this.set_scope(scope, cx));
+            }),
+        );
+    }
+    if truncated {
+        menu = menu.item(
+            PopupMenuItem::new(format!("Showing latest {} commits", commits.len())).disabled(true),
+        );
+    }
+    menu
 }
 
 /// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
@@ -2410,6 +2471,80 @@ mod tests {
             assert_eq!(view.read(app).diff.read(app).mode(), DiffMode::Unified);
         })
         .unwrap();
+    }
+
+    /// A throwaway repository on a feature branch with one commit of its own.
+    fn feature_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args([
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "initial"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "three\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "add files"]);
+        dir
+    }
+
+    fn open_review(
+        worktree: &Path,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (gpui_kit::AnyWindowHandle, Entity<ReviewView>) {
+        use gpui_kit::{base::Root, size};
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let worktree = worktree.to_path_buf();
+        let frame = cx.open_window(size(px(1380.), px(940.)), |window, cx| {
+            let review = cx.new(|cx| ReviewView::new(worktree, window, cx));
+            view = Some(review.clone());
+            Root::new(review, window, cx)
+        });
+        cx.run_until_parked();
+        (frame.into(), view.unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn the_commits_scope_shows_one_commit(cx: &mut gpui_kit::TestAppContext) {
+        let repo = feature_repo();
+        // Uncommitted work is not part of a commit.
+        std::fs::write(repo.path().join("c.txt"), "later\n").unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        let commit = view.read_with(cx, |view, _| {
+            assert_eq!(view.commits.len(), 1);
+            view.commits[0].clone()
+        });
+        view.update(cx, |view, cx| {
+            view.set_scope(
+                DiffScope::Commit {
+                    id: commit.id,
+                    subject: commit.subject,
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let paths: Vec<_> = view.changes.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, ["a.txt", "b.txt"]);
+            assert_eq!(scope_label(&view.scope), "add files");
+        });
     }
 
     #[test]

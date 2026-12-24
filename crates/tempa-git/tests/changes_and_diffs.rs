@@ -1,7 +1,7 @@
 mod common;
 
 use tempa_git::{
-    ChangeKind, DiffLineKind, Error, FileChange, commit_all, diff_all, diff_between, diff_file,
+    ChangeKind, DiffLineKind, Error, FileChange, branch_commits, commit_all, commit_diff, diff_all, diff_between, diff_file,
     head_text, parse_patch, revert_hunk, status,
 };
 
@@ -491,4 +491,33 @@ fn branch_diff_covers_commits_and_uncommitted_work_since_the_base() {
     assert!(tempa_git::diff_since_branch_base(&t.root, "-x").is_err());
     t.git(&["checkout", "-q", "--detach"]);
     assert_eq!(tempa_git::branch_base(&t.root).unwrap(), None);
+}
+
+#[test]
+fn lists_branch_commits_and_diffs_each_one() {
+    let t = repo!(committed);
+    t.git(&["checkout", "-q", "-b", "feature"]);
+    t.write("a.txt", "one\n");
+    let first = t.commit_all("add a");
+    t.write("a.txt", "two\n");
+    let second = t.commit_all("change a");
+
+    let (commits, truncated) = branch_commits(&t.root).unwrap();
+    assert!(!truncated);
+    let ids: Vec<_> = commits.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, [second.as_str(), first.as_str()]);
+    assert_eq!(commits[0].subject, "change a");
+    assert!(commits[0].committed_at_ms > 0);
+
+    let patch = commit_diff(&t.root, &second).unwrap();
+    assert!(patch.contains("-one\n+two\n"), "{patch}");
+    assert!(commit_diff(&t.root, &first).unwrap().contains("new file mode"));
+
+    // The root commit is compared with an empty tree.
+    let root = t.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    assert!(commit_diff(&t.root, &root).unwrap().contains("+hello"));
+    assert!(matches!(
+        commit_diff(&t.root, "--output=x"),
+        Err(Error::InvalidInput(_))
+    ));
 }
