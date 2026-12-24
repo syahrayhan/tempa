@@ -1,6 +1,6 @@
 //! The [`Engine`] handle: opening, projects, agents, change review, search.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -29,6 +29,8 @@ pub(crate) struct Inner {
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
     pub(crate) injected_memories: Mutex<HashMap<ProviderSessionId, HashMap<MemoryId, u64>>>,
+    /// Sessions that began with an agent command and so have no preamble yet.
+    preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) secrets: crate::secrets::Secrets,
     /// How to start Tempa's own MCP server, when the host app can run it.
@@ -277,6 +279,7 @@ impl Engine {
                 account_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
+                preamble_owed: Mutex::default(),
                 secrets,
                 builtin_mcp: Mutex::new(None),
             }),
@@ -293,6 +296,23 @@ impl Engine {
 
     /// Records `(id, fingerprint)` pairs accounted for by `session`; `replace`
     /// resets the snapshot when a fresh native session starts.
+    /// Notes whether `session` still has to get its context preamble, and
+    /// returns whether it did before.
+    pub(crate) fn set_preamble_owed(&self, session: &ProviderSessionId, owed: bool) -> bool {
+        let mut sessions = self
+            .inner
+            .preamble_owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = sessions.contains(session);
+        if owed {
+            sessions.insert(session.clone());
+        } else {
+            sessions.remove(session);
+        }
+        before
+    }
+
     pub(crate) fn record_injected(
         &self,
         session: &ProviderSessionId,

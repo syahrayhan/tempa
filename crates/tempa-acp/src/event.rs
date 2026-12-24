@@ -290,6 +290,14 @@ pub struct UsageCost {
     pub currency: String,
 }
 
+/// One command an agent offers, named without its leading `/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Events arrive in the order the agent produced them. The last event is
 /// always [`AgentEvent::Exited`]; the channel closes right after it.
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +344,14 @@ pub enum AgentEvent {
         session_id: String,
         /// Id of the new mode.
         mode_id: String,
+    },
+    /// The slash commands the agent offers in this session, replacing any
+    /// earlier list.
+    CommandsUpdated {
+        /// Session the commands belong to.
+        session_id: String,
+        /// The full list.
+        commands: Vec<AgentCommand>,
     },
     /// A chunk of the agent's reply text.
     MessageChunk {

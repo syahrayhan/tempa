@@ -231,7 +231,13 @@ impl Workspace {
             }
             context = context.with_reply_to(reply.source.clone());
         }
-        let prompt = with_plan_prefix(&text, self.interaction_mode);
+        let commands = self.agent_commands(&thread_id, &choice);
+        let prompt = if agent_commands::is_command(&commands, &text) {
+            context = context.as_agent_command();
+            text.clone()
+        } else {
+            with_plan_prefix(&text, self.interaction_mode)
+        };
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
@@ -600,6 +606,12 @@ impl Workspace {
             for (id, value) in live.options.iter().filter(|(id, _)| known(id)) {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
+        }
+        if let AgentEvent::CommandsUpdated { commands, .. } = &event {
+            let thread = live.thread_id.clone();
+            self.remember_commands(&thread, key, commands);
+            cx.notify();
+            return;
         }
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();

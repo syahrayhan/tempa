@@ -1657,7 +1657,8 @@ impl Workspace {
                         .any(|(slash, _, _)| slash == command.name())
                 })
                 .collect();
-            if !commands.is_empty() || !workflows.is_empty() {
+            let agent = self.agent_command_rows(&typed, cx);
+            if !commands.is_empty() || !workflows.is_empty() || !agent.is_empty() {
                 out.push(
                     v_flex()
                         .p_1()
@@ -1720,6 +1721,7 @@ impl Workspace {
                                         ),
                                 )
                         }))
+                        .children(agent)
                         .reveal("slash-suggestions-enter"),
                 );
             }

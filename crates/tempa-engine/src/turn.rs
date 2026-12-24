@@ -25,11 +25,19 @@ pub struct UserMessageContext {
     reply_to: Option<ReplyContext>,
     attachments: Vec<SentAttachment>,
     more_attachments: usize,
+    as_typed: bool,
 }
 
 impl UserMessageContext {
     pub fn with_reply_to(mut self, source: ReplyContext) -> Self {
         self.reply_to = Some(source);
+        self
+    }
+
+    /// The message is one of the agent's own commands. Agents read a command
+    /// only when it is the whole prompt, so nothing is put around it.
+    pub fn as_agent_command(mut self) -> Self {
+        self.as_typed = true;
         self
     }
 
@@ -286,6 +294,7 @@ impl Engine {
 
         let mut new_items = Vec::new();
         let reply = context.reply_to.clone();
+        let as_typed = context.as_typed;
         let user_id = ItemId::generate();
         let user_item = Item {
             detail: context.into_detail(thread_id, &user_id),
@@ -363,15 +372,31 @@ impl Engine {
         }
 
         // 5. The prompt.
+        // A command with history to carry goes as an ordinary message instead,
+        // so the history is not lost.
+        let command = as_typed && reply.is_none() && selection.is_none();
         let body = match &selection {
             Some(selection) => render_inline(selection, &request),
             None => request.into_owned(),
         };
         let needs_new_native_session = session.native_session_id.is_none();
+        // A session that started with a command still has no preamble.
+        // shortcut: kept in memory, so a restart right after that command drops
+        // it; store it on the session if that shows up.
+        let owes_preamble = if command {
+            if needs_new_native_session {
+                self.set_preamble_owed(&session.id, true);
+            }
+            false
+        } else {
+            self.set_preamble_owed(&session.id, false) || needs_new_native_session
+        };
         let mut prompt_text = body;
         let mut memories_used = Vec::new();
         let mut pending_snapshot: Option<(Vec<(tempa_core::MemoryId, u64)>, bool)> = None;
-        if needs_new_native_session {
+        if command {
+            prompt_text = user_text.to_owned();
+        } else if owes_preamble {
             match self.context_preamble_with_snapshot(&thread.project_id, &workdir, user_text) {
                 Ok((preamble, snapshot)) => {
                     if !preamble.text.is_empty() {

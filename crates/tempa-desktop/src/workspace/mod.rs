@@ -439,6 +439,8 @@ pub struct Workspace {
     /// Last session config each provider reported, by provider id, so the
     /// model picker has a list before the chat's own agent starts.
     known_configs: HashMap<String, SessionConfig>,
+    /// Commands the agents offered, by project and provider scope.
+    known_commands: HashMap<String, Vec<tempa_acp::AgentCommand>>,
     /// Providers whose model list is being fetched in the background.
     probing_models: HashSet<String>,
     /// The search box of the model picker, its lower-cased text, and whether
@@ -543,6 +545,7 @@ pub struct Workspace {
 }
 
 mod account_quota;
+mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod board;
@@ -876,6 +879,7 @@ impl Workspace {
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
             known_configs: HashMap::new(),
+            known_commands: HashMap::new(),
             probing_models: HashSet::new(),
             model_search,
             model_query: String::new(),
