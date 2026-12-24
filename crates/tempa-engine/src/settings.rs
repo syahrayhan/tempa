@@ -496,6 +496,8 @@ pub struct AppSettings {
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     /// Model ids the user added per provider id.
     pub custom_models: BTreeMap<String, Vec<String>>,
+    /// Skill names left out of the pickers.
+    pub hidden_skills: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Hand agents Tempa's own MCP server, which searches and reads earlier
     /// Tempa chats in every project. Off unless the user turns it on, since
@@ -566,6 +568,7 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),
+            hidden_skills: Vec::new(),
             mcp_servers: Vec::new(),
             share_chats_with_agents: false,
             agents_manage_chats: false,

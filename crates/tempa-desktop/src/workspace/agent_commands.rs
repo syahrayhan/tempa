@@ -7,6 +7,13 @@ use tempa_acp::AgentCommand;
 /// Rows of agent commands the menu shows; typing narrows the list.
 const COMMAND_ROWS: usize = 10;
 
+/// The skills of one agent in one folder.
+#[derive(Default)]
+pub(super) struct SkillList {
+    key: String,
+    skills: Vec<tempa_engine::Skill>,
+}
+
 /// Commands vary by project as well as by agent and account.
 fn cache_key(project: &ProjectId, choice_scope: &str) -> String {
     format!("agent_commands:{project}:{choice_scope}")
@@ -33,6 +40,54 @@ pub(super) fn command_matches<'a>(
         .filter(|c| !taken(&format!("/{}", c.name)))
         .take(COMMAND_ROWS)
         .collect()
+}
+
+/// The skills `typed` could still become: `$` and part of a name. Skills the
+/// agent offers as `$name` commands count too; hidden ones never do.
+pub(super) fn skill_matches(
+    files: &[tempa_engine::Skill],
+    offered: &[AgentCommand],
+    hidden: &[String],
+    typed: &str,
+) -> Vec<AgentCommand> {
+    let Some(partial) = typed.trim_start().strip_prefix('$') else {
+        return Vec::new();
+    };
+    if partial.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let partial = partial.to_lowercase();
+    let files = files
+        .iter()
+        .map(|s| (s.name.as_str(), s.description.as_str()));
+    let offered = offered
+        .iter()
+        .filter_map(|c| Some((c.name.strip_prefix('$')?, c.description.as_str())));
+    let mut found: Vec<AgentCommand> = Vec::new();
+    for (name, description) in files.chain(offered) {
+        if name.to_lowercase().contains(&partial)
+            && !hidden.iter().any(|h| h == name)
+            && !found.iter().any(|c| c.name == name)
+        {
+            found.push(AgentCommand {
+                name: name.to_owned(),
+                description: description.to_owned(),
+            });
+        }
+    }
+    found.truncate(COMMAND_ROWS);
+    found
+}
+
+/// Claude runs a skill only as `/name` at the start of the prompt, so a
+/// message starting with `$name` for a known skill is rewritten to that.
+pub(super) fn claude_skill(skills: &[tempa_engine::Skill], text: &str) -> Option<String> {
+    let rest = text.strip_prefix('$')?;
+    let name = rest.split_whitespace().next()?;
+    skills
+        .iter()
+        .any(|s| s.name == name)
+        .then(|| format!("/{rest}"))
 }
 
 /// Whether `text` starts with one of `commands` as a slash command.
@@ -93,6 +148,110 @@ impl Workspace {
         self.known_commands.insert(key, commands.to_vec());
     }
 
+    /// Reads the picked agent's skills in the background, once per agent and
+    /// folder, when the composer first needs them.
+    pub(super) fn load_skills(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if !typed.trim_start().starts_with('$') {
+            // The next `$` reads the folders again.
+            self.skills.key.clear();
+            return;
+        }
+        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+            return;
+        };
+        let key = format!("{}:{}", choice.provider_scope(), open.workdir.display());
+        if self.skills.key == key {
+            return;
+        }
+        self.skills = SkillList {
+            key: key.clone(),
+            skills: Vec::new(),
+        };
+        let (engine, choice, workdir) = (self.engine.clone(), choice.clone(), open.workdir.clone());
+        cx.spawn(async move |this, cx| {
+            let skills = cx
+                .background_spawn(async move { engine.skills(&choice, &workdir) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.skills.key == key {
+                    this.skills.skills = skills;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The `$` menu: skills, each with a button that hides it.
+    pub(super) fn skill_rows(&self, typed: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !typed.trim_start().starts_with('$') {
+            return Vec::new();
+        }
+        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+            return Vec::new();
+        };
+        let offered = self.agent_commands(&open.thread.id, choice);
+        // Claude takes a skill as a slash command, Codex as `$name`.
+        let prefix = if choice.provider == "claude-code" {
+            "/"
+        } else {
+            "$"
+        };
+        skill_matches(
+            &self.skills.skills,
+            &offered,
+            &self.settings.hidden_skills,
+            typed,
+        )
+        .into_iter()
+        .map(|skill| {
+            let name = skill.name.clone();
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.command_row(prefix, &skill, cx)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("skill-hide-{name}")))
+                        .ghost()
+                        .xsmall()
+                        .label("Hide")
+                        .accessibility_label(format!("Hide the skill {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match this.engine.set_skill_hidden(&name, true) {
+                                Ok(saved) => {
+                                    this.settings.hidden_skills = saved.hidden_skills;
+                                }
+                                Err(error) => this.fail("Couldn't hide the skill", error),
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        })
+        .collect()
+    }
+
+    /// The text to send for a message that may start with a skill or command,
+    /// and whether the agent must get it as typed.
+    pub(super) fn as_agent_command(
+        &self,
+        thread: &ThreadId,
+        choice: &AgentChoice,
+        text: String,
+    ) -> (String, bool) {
+        if choice.provider == "claude-code"
+            && let Some(command) = claude_skill(&self.skills.skills, &text)
+        {
+            return (command, true);
+        }
+        let command = is_command(&self.agent_commands(thread, choice), &text);
+        (text, command)
+    }
+
     /// The `/` menu rows for the picked agent's commands. Picking one puts it
     /// in the composer, so arguments can follow.
     pub(super) fn agent_command_rows(
@@ -116,6 +275,7 @@ impl Workspace {
         };
         command_matches(&commands, typed, taken)
             .into_iter()
+            .filter(|command| !self.settings.hidden_skills.contains(&command.name))
             .map(|command| self.command_row("/", command, cx))
             .collect()
     }
@@ -196,5 +356,29 @@ mod tests {
         assert!(is_command(&offered, "/compact keep the plan"));
         assert!(!is_command(&offered, "/compactx"));
         assert!(!is_command(&offered, "about /compact"));
+    }
+
+    #[test]
+    fn skills_are_picked_with_a_dollar_and_reach_claude_as_commands() {
+        let files = [tempa_engine::Skill {
+            name: "deploy".into(),
+            description: String::new(),
+        }];
+        let offered = commands(&["compact", "$deploy", "$review-it"]);
+        let names = |typed: &str, hidden: &[String]| -> Vec<String> {
+            skill_matches(&files, &offered, hidden, typed)
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+        assert_eq!(names("$", &[]), ["deploy", "review-it"]);
+        assert_eq!(names("$view", &[]), ["review-it"]);
+        assert_eq!(names("$", &["deploy".into()]), ["review-it"]);
+        assert!(names("$deploy now", &[]).is_empty());
+        assert_eq!(
+            claude_skill(&files, "$deploy to staging").as_deref(),
+            Some("/deploy to staging")
+        );
+        assert_eq!(claude_skill(&files, "$5 is the price"), None);
     }
 }

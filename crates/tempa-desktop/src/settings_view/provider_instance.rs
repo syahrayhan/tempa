@@ -386,6 +386,59 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// Skills hidden from the composer's `$` picker, to bring back.
+    fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().child("Hidden skills"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(look.muted)
+                    .child("Left out of Tempa's pickers. The agent still has them."),
+            )
+            .children(self.settings.hidden_skills.iter().map(|name| {
+                let shown = name.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(look.mono.clone())
+                            .child(name.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("skill-show-{name}")))
+                            .outline()
+                            .small()
+                            .label("Show")
+                            .accessibility_label(format!("Show the skill {name}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match this.engine.set_skill_hidden(&shown, false) {
+                                    Ok(saved) => {
+                                        let hidden = saved.hidden_skills;
+                                        this.adopt_saved(
+                                            |s| s.hidden_skills.clone_from(&hidden),
+                                            cx,
+                                        );
+                                        this.notice = None;
+                                    }
+                                    Err(error) => {
+                                        this.notice =
+                                            Some(format!("Couldn't show the skill: {error}").into())
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn render_provider_instance(
         &self,
         look: &Look,
@@ -452,6 +505,9 @@ impl SettingsView {
                             ),
                         )
                         .child(self.render_custom_models(look, cx))
+                    })
+                    .when(!self.settings.hidden_skills.is_empty(), |body| {
+                        body.child(self.render_hidden_skills(look, cx))
                     })
                     .into_any_element()
             },

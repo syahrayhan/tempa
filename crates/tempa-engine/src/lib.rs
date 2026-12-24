@@ -70,6 +70,7 @@ mod settings;
 mod sha256;
 mod ship;
 mod side_chat;
+mod skills;
 mod spec;
 mod spotlight;
 mod threads;
@@ -82,6 +83,7 @@ pub use mcp_import::FoundMcpServer;
 pub use provider_instance::literal_args;
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
+pub use skills::Skill;
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,

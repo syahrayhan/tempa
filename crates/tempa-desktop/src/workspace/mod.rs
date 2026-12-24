@@ -441,6 +441,8 @@ pub struct Workspace {
     known_configs: HashMap<String, SessionConfig>,
     /// Commands the agents offered, by project and provider scope.
     known_commands: HashMap<String, Vec<tempa_acp::AgentCommand>>,
+    /// The picked agent's skills, read when the composer asks.
+    skills: agent_commands::SkillList,
     /// Providers whose model list is being fetched in the background.
     probing_models: HashSet<String>,
     /// The search box of the model picker, its lower-cased text, and whether
@@ -707,6 +709,7 @@ impl Workspace {
                         if mentions::mention_query(&typed).is_some() {
                             this.load_mention_files(cx);
                         }
+                        this.load_skills(&typed, cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -880,6 +883,7 @@ impl Workspace {
             view_positions: HashMap::new(),
             known_configs: HashMap::new(),
             known_commands: HashMap::new(),
+            skills: Default::default(),
             probing_models: HashSet::new(),
             model_search,
             model_query: String::new(),

@@ -231,10 +231,10 @@ impl Workspace {
             }
             context = context.with_reply_to(reply.source.clone());
         }
-        let commands = self.agent_commands(&thread_id, &choice);
-        let prompt = if agent_commands::is_command(&commands, &text) {
+        let (typed, command) = self.as_agent_command(&thread_id, &choice, text.clone());
+        let prompt = if command {
             context = context.as_agent_command();
-            text.clone()
+            typed
         } else {
             with_plan_prefix(&text, self.interaction_mode)
         };
