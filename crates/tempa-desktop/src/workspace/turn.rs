@@ -734,7 +734,9 @@ impl Workspace {
                 if live.native.is_none() && live.pending_prompt.take().is_some() =>
             {
                 if std::mem::take(&mut live.held_for_plan) {
-                    self.queue.pause(live.thread_id.clone());
+                    if !live.stop_requested {
+                        self.queue.pause(live.thread_id.clone());
+                    }
                     notice = Some(plan_hold::ENDED.into());
                 }
                 unsent = live.submitted_draft.take();

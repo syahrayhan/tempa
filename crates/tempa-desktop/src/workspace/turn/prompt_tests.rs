@@ -5,7 +5,8 @@ use gpui_kit::base::Root;
 use std::time::{Duration, Instant};
 
 /// Logs every request. The word in `<log>.how` says how it treats plan mode:
-/// `confirm` or `refuse` a switch, stay `silent` about it, or offer `noplan`.
+/// `confirm` or `refuse` a switch, stay `silent` about it, or offer `noplan`. A `mute`
+/// one never starts a session.
 const AGENT: &str = r#"while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
@@ -15,7 +16,7 @@ modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Defa
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
 *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
-*'"method":"session/new"'*) reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
+*'"method":"session/new"'*) [ "$how" = mute ] || reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
 *'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
 *'"method":"session/set_mode"'*) case "$how" in
     confirm) reply '"result":{}' ;;
@@ -307,4 +308,35 @@ fn a_restored_session_confirms_plan_mode_before_a_command(cx: &mut gpui_kit::Tes
     assert_eq!(fake.requests("session/new").len(), 1);
     let sent = fake.prompts().remove(1);
     assert!(sent.contains("\"text\":\"/deploy now\""), "{sent}");
+}
+
+#[gpui_kit::test]
+fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_kit::TestAppContext) {
+    for session_started in [false, true] {
+        let fake = Fake::new(cx);
+        fake.how("mute");
+        fake.deploy(cx);
+        fake.wait(cx, |ws| {
+            ws.live
+                .get(&fake.key)
+                .is_some_and(|live| live.held_for_plan)
+        });
+        fake.act(cx, |ws, w, cx| {
+            let id = ws.queue.push(fake.thread.clone(), "do this instead".into());
+            ws.steer_queued(id, w, cx);
+            // Its last words come before it is gone.
+            let live = ws.live.get_mut(&fake.key).unwrap();
+            assert!(live.stop_requested && live.held_for_plan);
+            let generation = live.generation;
+            if session_started {
+                live.native = Some("s1".into());
+                ws.drop_held_command(&fake.key, plan_hold::NOT_SWITCHED, cx);
+            } else {
+                let message = "too late".into();
+                ws.on_agent_event(&fake.key, generation, AgentEvent::Error { message }, cx);
+            }
+            assert!(!ws.queue.is_paused(&fake.thread));
+            ws.queue.clear();
+        });
+    }
 }

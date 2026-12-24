@@ -807,9 +807,11 @@ impl Engine {
             && valid_agent_id(&install.agent_id)
         {
             let root = self.registry_root(&install.agent_id);
-            if root.exists() {
-                std::fs::remove_dir_all(&root)
-                    .map_err(|e| Error::io(format!("removing {}", root.display()), e))?;
+            // The agent is gone either way; a new install replaces what is left.
+            if root.exists()
+                && let Err(e) = std::fs::remove_dir_all(&root)
+            {
+                log::warn!("could not remove {}: {e}", root.display());
             }
         }
         Ok(())
