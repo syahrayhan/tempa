@@ -1,9 +1,9 @@
 //! Threads, provider sessions and runs.
 
 use crate::convert::{parse_enum, parse_thread_status, thread_status_str};
-use crate::error::expect_changed;
+use crate::error::{StoreError, expect_changed};
 use crate::{Result, Store};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use tempa_core::{
     ProjectId, ProviderSession, ProviderSessionId, Run, RunId, RunStatus, Thread, ThreadId,
     ThreadStatus, TimestampMs,
@@ -64,6 +64,34 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
     })
 }
 
+fn read_thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"),
+            [id.as_str()],
+            thread_from_row,
+        )
+        .optional()?)
+}
+
+fn write_thread(conn: &Connection, thread: &Thread) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE threads SET title = ?2, status = ?3, active_session_id = ?4,
+             worktree_path = ?5, branch = ?6, updated_at = ?7
+         WHERE id = ?1",
+        params![
+            thread.id.as_str(),
+            thread.title,
+            thread_status_str(thread.status),
+            thread.active_session_id.as_ref().map(|id| id.as_str()),
+            thread.worktree_path,
+            thread.branch,
+            thread.updated_at,
+        ],
+    )?;
+    expect_changed(changed, "thread", thread.id.as_str())
+}
+
 impl Store {
     // ---- threads ---------------------------------------------------------
 
@@ -95,24 +123,23 @@ impl Store {
     /// Writes the mutable fields of `thread` (title, status, active session,
     /// worktree path, branch, `updated_at`). Identity, project, fork lineage
     /// and `created_at` never change. Fails with `NotFound` if the thread
-    /// does not exist.
+    /// does not exist. A caller that holds the row for a while uses
+    /// [`Self::modify_thread`].
     pub fn update_thread(&self, thread: &Thread) -> Result<()> {
-        self.with_conn(|conn| {
-            let changed = conn.execute(
-                "UPDATE threads SET title = ?2, status = ?3, active_session_id = ?4,
-                     worktree_path = ?5, branch = ?6, updated_at = ?7
-                 WHERE id = ?1",
-                params![
-                    thread.id.as_str(),
-                    thread.title,
-                    thread_status_str(thread.status),
-                    thread.active_session_id.as_ref().map(|id| id.as_str()),
-                    thread.worktree_path,
-                    thread.branch,
-                    thread.updated_at,
-                ],
-            )?;
-            expect_changed(changed, "thread", thread.id.as_str())
+        self.with_conn(|conn| write_thread(conn, thread))
+    }
+
+    /// Changes a thread's row as it is now, in one transaction, so a title or
+    /// branch written meanwhile is not put back. Returns the new row.
+    pub fn modify_thread(&self, id: &ThreadId, change: impl FnOnce(&mut Thread)) -> Result<Thread> {
+        self.with_tx(|tx| {
+            let mut thread = read_thread(tx, id)?.ok_or_else(|| StoreError::NotFound {
+                entity: "thread",
+                id: id.as_str().to_owned(),
+            })?;
+            change(&mut thread);
+            write_thread(tx, &thread)?;
+            Ok(thread)
         })
     }
 
@@ -159,15 +186,7 @@ impl Store {
 
     /// The thread with this id, if any.
     pub fn get_thread(&self, id: &ThreadId) -> Result<Option<Thread>> {
-        self.with_conn(|conn| {
-            Ok(conn
-                .query_row(
-                    &format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"),
-                    [id.as_str()],
-                    thread_from_row,
-                )
-                .optional()?)
-        })
+        self.with_conn(|conn| read_thread(conn, id))
     }
 
     /// Threads of a project, most recently updated first.

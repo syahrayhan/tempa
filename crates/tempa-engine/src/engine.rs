@@ -163,7 +163,7 @@ impl Engine {
         let store = &self.inner.store;
         let mut settled = 0;
         for project in store.list_projects()? {
-            for mut thread in store.list_threads(&project.id)? {
+            for thread in store.list_threads(&project.id)? {
                 if !matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
@@ -234,9 +234,10 @@ impl Engine {
                     turn.interrupted_at = now;
                     self.remember_interrupted_turn(&turn)?;
                 }
-                thread.status = ThreadStatus::Idle;
-                thread.updated_at = now;
-                store.update_thread(&thread)?;
+                store.modify_thread(&thread.id, |thread| {
+                    thread.status = ThreadStatus::Idle;
+                    thread.updated_at = now;
+                })?;
                 settled += 1;
             }
         }
@@ -849,10 +850,10 @@ impl Engine {
     pub fn checkout_branch(&self, thread_id: &tempa_core::ThreadId, branch: &str) -> Result<()> {
         let dir = self.workdir_of(thread_id)?;
         tempa_git::checkout_branch(&dir, branch)?;
-        let mut thread = self.thread_of(thread_id)?;
-        thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
-        thread.updated_at = now_ms();
-        self.inner.store.update_thread(&thread)?;
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
+            thread.updated_at = now_ms();
+        })?;
         Ok(())
     }
 
@@ -865,10 +866,10 @@ impl Engine {
     ) -> Result<()> {
         let dir = self.workdir_of(thread_id)?;
         tempa_git::create_branch(&dir, name, start_point)?;
-        let mut thread = self.thread_of(thread_id)?;
-        thread.branch = Some(name.to_owned());
-        thread.updated_at = now_ms();
-        self.inner.store.update_thread(&thread)?;
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.branch = Some(name.to_owned());
+            thread.updated_at = now_ms();
+        })?;
         Ok(())
     }
 

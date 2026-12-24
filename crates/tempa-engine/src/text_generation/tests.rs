@@ -484,6 +484,38 @@ fn settings_changed_during_a_run_drop_its_answer_and_stop_the_retry() {
 
 #[cfg(unix)]
 #[test]
+fn a_title_written_while_a_worktree_is_removed_is_kept() {
+    let f = fixture();
+    let id = f.chat("codex", Isolation::Worktree);
+    // Git waits on a FIFO it has to include, so the archive stops half way.
+    let fifo = f.path("held");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = Path::new(&f.project.root_path).join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("[include]\n\tpath = {}\n", fifo.display()));
+    std::fs::write(&config, text).unwrap();
+
+    std::thread::scope(|scope| {
+        let archive = scope.spawn(|| f.engine.archive_thread(&id, true));
+        // Opens once git reads it, after the chat's row was read.
+        let held = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        std::fs::write(f.path("free"), "").unwrap();
+        std::fs::rename(f.path("free"), &fifo).unwrap();
+        assert!(f.engine.replace_title(&id, "New chat", "Written").unwrap());
+        drop(held);
+        archive.join().unwrap().unwrap();
+    });
+    assert_eq!(f.title(&id), "Written");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_run_can_be_cancelled() {
     let f = fixture();
     f.stand_in("codex", r#"{"title":"late"}"#, "sleep 30");
