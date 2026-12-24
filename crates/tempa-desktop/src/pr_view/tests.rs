@@ -906,10 +906,13 @@ fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_code_tab_draws(cx: &mut TestAppContext) {
+fn the_code_and_timeline_tabs_draw(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
-    update(window, cx, |_, app| {
+    update(window, cx, |window, app| {
         deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, _| view.reading.tab = DetailTab::Timeline);
+        window.render_frame(app);
+        assert!(window.try_find("pr-timeline-order").is_some());
         view.update(app, |view, cx| {
             view.reading.tab = DetailTab::Code;
             view.ensure_diff(cx);

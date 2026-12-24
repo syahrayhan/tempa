@@ -20,6 +20,7 @@ mod review;
 mod summary;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -124,6 +125,7 @@ struct Loaded {
 enum DetailTab {
     #[default]
     Summary,
+    Timeline,
     Code,
 }
 
@@ -135,6 +137,9 @@ struct Reading {
     /// The comment box shows the review form.
     review_mode: bool,
     tab: DetailTab,
+    timeline_oldest: bool,
+    /// Timeline events asked for beyond the first ones.
+    timeline_more: usize,
     description_closed: bool,
     checks_open: bool,
     comments_closed: bool,
@@ -1260,7 +1265,11 @@ impl PrView {
                 self.render_code(&detail, cx)
             } else {
                 self.fold();
-                let body = self.render_summary(&detail, cx);
+                let body = if self.reading.tab == DetailTab::Timeline {
+                    self.render_timeline(&detail, cx)
+                } else {
+                    self.render_summary(&detail, cx)
+                };
                 div()
                     .id("pr-body")
                     .flex_1()

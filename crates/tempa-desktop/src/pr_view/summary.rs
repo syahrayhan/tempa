@@ -74,6 +74,7 @@ impl PrView {
     pub(super) fn render_tab_bar(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
         let status = match self.reading.tab {
             DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
+            DetailTab::Timeline => Some(self.render_timeline_status(detail, cx)),
             // The diff has a toolbar of its own.
             DetailTab::Code => None,
         };
@@ -92,10 +93,12 @@ impl PrView {
                         .xsmall()
                         .selected_index(self.reading.tab as usize)
                         .child("Summary")
+                        .child("Timeline")
                         .child("Code")
                         .on_click(cx.listener(|this, ix: &usize, _, cx| {
                             this.reading.tab = match ix {
-                                1 => DetailTab::Code,
+                                1 => DetailTab::Timeline,
+                                2 => DetailTab::Code,
                                 _ => DetailTab::Summary,
                             };
                             // Each tab is read from its top.
