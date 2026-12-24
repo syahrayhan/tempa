@@ -361,6 +361,18 @@ fn describe(args: &[OsString]) -> String {
     }
 }
 
+/// Whether git ignores `path`, relative to the checkout at `dir`.
+pub fn is_ignored(dir: &Path, path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    Git::new(dir, ["check-ignore", "-q", "--", path])
+        // `check-ignore` refuses to run with literal pathspecs.
+        .env("GIT_LITERAL_PATHSPECS", "0")
+        .run()
+        .is_ok()
+}
+
 /// Returns true when a working `git` binary is on `PATH`.
 pub fn is_git_available() -> bool {
     run_command_with_timeout(

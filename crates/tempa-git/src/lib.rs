@@ -17,6 +17,7 @@ mod carry;
 mod changes;
 mod checkpoint;
 mod ci;
+mod clone;
 mod commit;
 mod error;
 mod feedback;
@@ -28,6 +29,7 @@ mod pr;
 mod pr_actions;
 mod pr_activity;
 mod pr_detail;
+mod publish;
 mod repo;
 mod spotlight;
 mod sync;
@@ -49,13 +51,17 @@ pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
+pub use clone::{
+    CloneProgress, CloneStage, clone_folder_name, clone_repository, parse_clone_url,
+    without_credentials,
+};
 pub use commit::{
     commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,
     fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
-pub use git::{cancellable, is_git_available};
+pub use git::{cancellable, is_git_available, is_ignored};
 pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
@@ -71,7 +77,8 @@ pub use pr_detail::{
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
     checks_state, pr_detail, primary_control,
 };
-pub use repo::{Repo, Worktree};
+pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use repo::{Repo, Worktree, repair_worktrees};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,

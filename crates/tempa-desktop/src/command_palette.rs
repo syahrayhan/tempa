@@ -23,8 +23,9 @@ use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
 use crate::workspace::{
-    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance,
-    ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, NewScratchChat, OpenSettings,
+    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
+    ToggleTerminal,
 };
 
 const PALETTE_CONTEXT: &str = "TempaCommandPalette";
@@ -46,7 +47,12 @@ pub enum PaletteEvent {
     Close,
     OpenThread(ThreadId),
     NewChat,
-    OpenFolder,
+    AddProject,
+    NewProject,
+    PublishRepository,
+    NewScratchChat,
+    InitializeGit,
+    MoveThread,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -74,6 +80,7 @@ impl PaletteEvent {
     fn shortcut_action(&self) -> Option<&dyn Action> {
         match self {
             Self::NewChat => Some(&NewChat),
+            Self::NewScratchChat => Some(&NewScratchChat),
             Self::ToggleFileExplorer => Some(&ToggleFileExplorer),
             Self::ToggleTerminal => Some(&ToggleTerminal),
             Self::ToggleBrowser => Some(&ToggleBrowser),
@@ -444,9 +451,34 @@ impl CommandPaletteView {
                 event: PaletteEvent::NewChat,
             },
             PaletteEntry::Command {
-                label: "Open project folder…",
-                icon: IconName::FolderOpen,
-                event: PaletteEvent::OpenFolder,
+                label: "Add project",
+                icon: IconName::FolderPlus,
+                event: PaletteEvent::AddProject,
+            },
+            PaletteEntry::Command {
+                label: "New project",
+                icon: IconName::FolderGit2,
+                event: PaletteEvent::NewProject,
+            },
+            PaletteEntry::Command {
+                label: "Publish repository",
+                icon: IconName::Globe,
+                event: PaletteEvent::PublishRepository,
+            },
+            PaletteEntry::Command {
+                label: "New chat without project",
+                icon: IconName::SquarePen,
+                event: PaletteEvent::NewScratchChat,
+            },
+            PaletteEntry::Command {
+                label: "Initialize Git",
+                icon: IconName::GitBranch,
+                event: PaletteEvent::InitializeGit,
+            },
+            PaletteEntry::Command {
+                label: "Move to project…",
+                icon: IconName::Folder,
+                event: PaletteEvent::MoveThread,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",
@@ -903,7 +935,7 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(
             events.borrow().as_slice(),
-            [PaletteEvent::OpenFolder]
+            [PaletteEvent::AddProject]
         ));
         cx.update_window(handle.into(), |_, window, app| {
             window.press("enter", app);
