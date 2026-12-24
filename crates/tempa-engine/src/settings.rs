@@ -443,6 +443,13 @@ pub struct AppSettings {
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
     pub favorite_models: Vec<String>,
+    // Thread details card
+    /// Whether the card shows beside the chat when there is room.
+    pub show_details: bool,
+    /// Ids of the card's items the user hid.
+    pub hidden_details: Vec<String>,
+    /// The editor "Open in editor" starts, by its label.
+    pub preferred_editor: Option<String>,
     // Threads & projects
     pub default_worktree: bool,
     pub confirm_archive: bool,
@@ -526,6 +533,9 @@ impl Default for AppSettings {
             default_provider_id: None,
             default_model_id: None,
             favorite_models: Vec::new(),
+            show_details: true,
+            hidden_details: Vec::new(),
+            preferred_editor: None,
             default_worktree: true,
             confirm_archive: false,
             confirm_delete: true,

@@ -140,8 +140,6 @@ impl Workspace {
                 .open
                 .as_ref()
                 .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
-        let has_run = self.has_run_script();
-        let run_running = has_run && self.run_script_running(cx);
         let content = h_flex()
             .when(!self.sidebar_open, |this| {
                 this.child(self.sidebar_toggle(cx))
@@ -160,26 +158,14 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.merge_back(window, cx))),
                 )
             })
-            .when(has_run, |this| {
+            .when(self.panel == Panel::Chat && self.open.is_some(), |this| {
                 this.child(
-                    Button::new("run-script")
-                        .ghost()
-                        .small()
-                        .h(px(28.))
-                        .icon(if run_running {
-                            IconName::CircleStop
-                        } else {
-                            IconName::Play
-                        })
-                        .label(if run_running { "Stop" } else { "Run" })
-                        .tooltip(if run_running {
-                            "Stop the run script"
-                        } else {
-                            "Start the project's run script (tempa.json)"
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_run_script(window, cx)),
-                        ),
+                    icon_button("toggle-details", IconName::SquareMenu)
+                        .toggled(self.details_shown())
+                        .selected(self.details_shown())
+                        .accessibility_label("Thread details")
+                        .tooltip("Thread details: folder, branch, changes and use")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                 )
             })
             .child(
