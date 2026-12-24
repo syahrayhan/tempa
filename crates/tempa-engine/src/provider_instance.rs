@@ -363,6 +363,16 @@ mod tests {
     }
 
     #[test]
+    fn no_override_is_saved_for_a_provider_that_is_not_there() {
+        let (_dir, engine) = engine();
+        let id = engine.add_custom_provider(custom("Mine")).unwrap();
+        engine.remove_custom_provider(&id).unwrap();
+        let args = vec!["--late".to_owned()];
+        assert!(engine.set_provider_override(&id, None, args).is_err());
+        assert!(engine.settings().unwrap().provider_overrides.is_empty());
+    }
+
+    #[test]
     fn a_provider_installed_again_starts_without_what_was_left_under_its_id() {
         let (_dir, engine) = engine();
         let mut agent = custom("Mine");
