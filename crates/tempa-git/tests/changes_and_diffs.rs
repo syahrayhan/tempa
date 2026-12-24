@@ -451,6 +451,13 @@ fn revert_hunk_sees_the_last_line_break_and_bytes_that_are_not_utf_8() {
         Err(Error::HunkNotUtf8)
     ));
     assert_eq!(std::fs::read(&file).unwrap(), b"th\xe8\n");
+    // Nor the mark an editor saved in its place.
+    std::fs::write(&file, "th\u{FFFD}\n").unwrap();
+    assert!(matches!(
+        revert_hunk(&t.root, "latin.txt", 0, Some(&before)),
+        Err(Error::HunkNotUtf8)
+    ));
+    assert_eq!(std::fs::read(&file).unwrap(), "th\u{FFFD}\n".as_bytes());
 }
 
 #[test]
