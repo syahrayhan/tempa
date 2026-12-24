@@ -4,6 +4,7 @@
 //! structs ignore unknown fields, and unknown or malformed `session/update`
 //! kinds produce no events instead of errors.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -14,6 +15,7 @@ use crate::event::{
     ModelOption, PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig,
     TerminalAuth, ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
+use crate::fsops::names_protected;
 
 /// Protocol version this client speaks.
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
@@ -336,7 +338,11 @@ fn changed_paths(call: &Value) -> Option<Vec<String>> {
     if !commands(call).is_empty() {
         return None;
     }
-    let (named, understood) = every_path(call);
+    let (mut found, understood) = every_path(call);
+    let maybe = std::mem::take(&mut found.maybe);
+    let maybe = maybe.into_iter().filter(|name| !found.paths.contains(name));
+    let mut named = maybe.collect::<Vec<_>>();
+    named.splice(0..0, found.paths);
     let paths = named
         .into_iter()
         .map(|path| checkable_path(&Value::from(path)))
@@ -382,18 +388,13 @@ const RAW_PATH_KEYS: [&str; 11] = [
     "uri",
 ];
 
-/// Keys that hold the text being written, or words about it: a slash in them
-/// names no other file.
-const TEXT_KEYS: [&str; 24] = [
-    "code",
+/// Keys that hold the text of the file being written, patch headers and all.
+const FILE_TEXT_KEYS: [&str; 14] = [
+    "after",
+    "before",
     "content",
     "contents",
-    "description",
-    "explanation",
     "filetext",
-    "instruction",
-    "instructions",
-    "message",
     "newcontent",
     "newsource",
     "newstr",
@@ -403,6 +404,16 @@ const TEXT_KEYS: [&str; 24] = [
     "oldstr",
     "oldstring",
     "oldtext",
+];
+
+/// Keys that hold words about the change, which may also be a patch.
+const TEXT_KEYS: [&str; 12] = [
+    "code",
+    "description",
+    "explanation",
+    "instruction",
+    "instructions",
+    "message",
     "prompt",
     "reason",
     "replace",
@@ -411,48 +422,166 @@ const TEXT_KEYS: [&str; 24] = [
     "title",
 ];
 
+/// Keys that hold an id: a slash in one names no file.
+const ID_KEYS: [&str; 9] = [
+    "approvalid",
+    "callid",
+    "cellid",
+    "itemid",
+    "sessionid",
+    "threadid",
+    "toolcallid",
+    "tooluseid",
+    "turnid",
+];
+
 /// Whether `text` could name a file, or is a patch that does.
 fn may_name_a_file(text: &str) -> bool {
     text.contains(['/', '\\']) || text.starts_with('~') || text == ".." || text.contains("*** ")
 }
 
+/// The files the headers of a patch in `text` name; `None` when it is no patch.
+fn patch_files(text: &str) -> Option<Vec<&str>> {
+    let (mut files, mut patch, mut git) = (Vec::new(), false, false);
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed == "*** Begin Patch" {
+            patch = true;
+        } else if let Some(name) = [
+            "*** Add File:",
+            "*** Update File:",
+            "*** Delete File:",
+            "*** Move to:",
+        ]
+        .iter()
+        .find_map(|header| trimmed.strip_prefix(header))
+        {
+            files.push(name.trim());
+        } else if let Some(sides) = line.strip_prefix("diff --git ") {
+            git = true;
+            match sides.split_once(" b/") {
+                Some((old, new)) => files.extend([old.strip_prefix("a/").unwrap_or(old), new]),
+                None => files.push(sides),
+            }
+        } else if let Some(name) = ["rename from ", "rename to ", "copy from ", "copy to "]
+            .iter()
+            .find_map(|header| line.strip_prefix(header).filter(|_| git))
+        {
+            files.push(name);
+        } else if let Some(old) = line.strip_prefix("--- ")
+            && let Some(new) = lines.peek().and_then(|next| next.strip_prefix("+++ "))
+        {
+            lines.next();
+            let [old, new] = [old, new].map(|side| side.split('\t').next().unwrap_or(side).trim());
+            // `a/` and `b/` are git's own marks only when both sides have them.
+            let marked = |side: &str, mark| side == "/dev/null" || side.starts_with(mark);
+            let marks = marked(old, "a/") && marked(new, "b/");
+            let sides = [old, new].into_iter().filter(|side| *side != "/dev/null");
+            files.extend(sides.map(|side| if marks { &side[2..] } else { side }));
+        }
+    }
+    (patch || !files.is_empty()).then_some(files)
+}
+
+/// The names a part of a tool call gives.
+#[derive(Default)]
+struct Found {
+    /// Files it says it names, and names of protected files wherever they are.
+    paths: Vec<String>,
+    /// Short texts under keys that are not known, which may be file names:
+    /// checked as paths of the change, but no permission rule reads them.
+    maybe: BTreeSet<String>,
+}
+
+impl Found {
+    /// A text of the raw input under a key that is not known. False when it
+    /// could name a file elsewhere.
+    fn unknown(&mut self, text: &str) -> bool {
+        // A patch that no path sits beside names files this does not check.
+        if let Some(files) = patch_files(text) {
+            self.paths
+                .extend(files.iter().map(|file| (*file).to_owned()));
+            return false;
+        }
+        let name = text.trim();
+        if !name.is_empty() && name.len() <= 255 && !name.contains(['\n', '\r']) {
+            if names_protected(std::path::Path::new(name)) {
+                self.paths.push(name.to_owned());
+            } else if !may_name_a_file(name) {
+                self.maybe.insert(name.to_owned());
+            }
+        }
+        !may_name_a_file(text)
+    }
+}
+
 /// Adds what `value` names under any key that holds paths, however deep.
 /// False when one of them has a shape that isn't understood, and in the raw
 /// input (`raw`), what the agent acts on, when a value under a key that is not
-/// known could name a file.
-fn walk_paths(value: &Value, paths: &mut Vec<String>, raw: bool) -> bool {
+/// known could name a file. `keyed` is the file a map of changes lists `value`
+/// under.
+fn walk_paths(value: &Value, found: &mut Found, raw: bool, keyed: Option<&str>) -> bool {
     let mut understood = true;
     match value {
         Value::Array(list) => {
             for item in list {
-                understood &= walk_paths(item, paths, raw);
+                understood &= walk_paths(item, found, raw, None);
             }
         }
-        Value::String(text) => understood = !(raw && may_name_a_file(text)),
+        Value::String(text) if raw => understood = found.unknown(text),
         Value::Object(map) => {
-            let names_a_path = map.keys().any(|key| {
-                let key = key.to_ascii_lowercase();
-                key.ends_with("path")
-            });
-            for (key, value) in map {
-                let key = key.replace(['_', '-'], "").to_ascii_lowercase();
+            let norm = |key: &str| key.replace(['_', '-'], "").to_ascii_lowercase();
+            // The paths that say which file a text beside them belongs to.
+            let beside: Vec<&str> = map
+                .iter()
+                .filter(|(key, _)| {
+                    let key = norm(key);
+                    key.ends_with("path") || matches!(key.as_str(), "file" | "filename")
+                })
+                .filter_map(|(_, value)| value.as_str())
+                .collect();
+            for (original, value) in map {
+                let key = norm(original);
+                if raw {
+                    // A map keyed by files names them too.
+                    understood &= !may_name_a_file(original);
+                    if names_protected(std::path::Path::new(original)) {
+                        found.paths.push(original.clone());
+                    }
+                }
                 let named = key.ends_with("path")
                     || matches!(key.as_str(), "file" | "filename" | "destination")
                     || raw && RAW_PATH_KEYS.contains(&key.as_str());
                 // A diff beside the path of its file is that file's text.
-                let is_text = TEXT_KEYS.contains(&key.as_str())
+                let words = TEXT_KEYS.contains(&key.as_str())
                     || key == "unifieddiff"
-                    || key == "diff" && names_a_path;
+                    || key == "diff" && !beside.is_empty();
                 match value {
                     Value::Null => {}
-                    Value::String(_) if is_text => {}
-                    Value::String(path) if named => paths.push(path.clone()),
+                    Value::String(_) if FILE_TEXT_KEYS.contains(&key.as_str()) => {}
+                    Value::String(_) if ID_KEYS.contains(&key.as_str()) => {}
+                    // A patch is only text when it changes the file it sits by.
+                    Value::String(text) if words => {
+                        if raw && let Some(files) = patch_files(text) {
+                            let own = |file: &str| beside.contains(&file) || keyed == Some(file);
+                            if (beside.is_empty() && keyed.is_none())
+                                || !files.iter().all(|file| own(file))
+                            {
+                                understood = false;
+                                found.paths.extend(files.iter().map(|f| (*f).to_owned()));
+                            }
+                        }
+                    }
+                    Value::String(path) if named => found.paths.push(path.clone()),
                     _ if key.ends_with("path") => understood = false,
                     Value::Array(list) if key == "files" || key.ends_with("paths") => {
                         for item in list {
                             match item {
-                                Value::String(path) => paths.push(path.clone()),
-                                Value::Object(_) => understood &= walk_paths(item, paths, raw),
+                                Value::String(path) => found.paths.push(path.clone()),
+                                Value::Object(_) => {
+                                    understood &= walk_paths(item, found, raw, None);
+                                }
                                 _ => understood = false,
                             }
                         }
@@ -460,21 +589,29 @@ fn walk_paths(value: &Value, paths: &mut Vec<String>, raw: bool) -> bool {
                     // Changes keyed by the file they change, or listed.
                     Value::Object(changes) if key == "changes" => {
                         for (path, change) in changes {
-                            paths.push(path.clone());
-                            understood &= walk_paths(change, paths, raw);
+                            found.paths.push(path.clone());
+                            understood &= walk_paths(change, found, raw, Some(path));
                         }
                     }
                     Value::Array(_) if key == "changes" => {
-                        understood &= walk_paths(value, paths, raw);
+                        understood &= walk_paths(value, found, raw, None);
                     }
                     // A patch in text names files this does not read.
                     _ if matches!(key.as_str(), "changes" | "files" | "patch" | "patchtext") => {
+                        if raw && let Value::String(text) = value {
+                            found.unknown(text);
+                        }
                         understood = false;
                     }
                     _ => {
-                        // A map keyed by files names them too.
-                        understood &= !(raw && may_name_a_file(&key));
-                        understood &= walk_paths(value, paths, raw);
+                        // The keys of a map under a key that is not known may
+                        // be the files it writes.
+                        if raw && let Value::Object(inner) = value {
+                            for inner in inner.keys() {
+                                understood &= found.unknown(inner);
+                            }
+                        }
+                        understood &= walk_paths(value, found, raw, None);
                     }
                 }
             }
@@ -485,20 +622,33 @@ fn walk_paths(value: &Value, paths: &mut Vec<String>, raw: bool) -> bool {
 }
 
 /// Every path any part of a tool call names, and whether all of it was read.
-fn every_path(call: &Value) -> (Vec<String>, bool) {
-    let mut paths = Vec::new();
+fn every_path(call: &Value) -> (Found, bool) {
+    let mut found = Found::default();
     let mut understood = true;
     for part in ["locations", "content", "rawInput", "rawOutput", "_meta"] {
-        if let Some(value) = call.get(part) {
-            understood &= walk_paths(value, &mut paths, part == "rawInput");
-        }
+        let Some(value) = call.get(part) else {
+            continue;
+        };
+        let raw = part == "rawInput";
+        // A command is no file name: [`commands`] reads it.
+        let input;
+        let value = match value.as_object().filter(|_| raw) {
+            Some(map) => {
+                let mut map = map.clone();
+                map.retain(|key, _| !COMMAND_KEYS.contains(&key.as_str()));
+                input = Value::Object(map);
+                &input
+            }
+            None => value,
+        };
+        understood &= walk_paths(value, &mut found, raw, None);
     }
-    (paths, understood)
+    (found, understood)
 }
 
 /// Every path any part of a tool call names, readable as a change or not.
 fn named_paths(call: &Value) -> Vec<String> {
-    let mut paths = every_path(call).0;
+    let mut paths = every_path(call).0.paths;
     paths.retain(|path| !path.is_empty());
     paths
 }
@@ -1148,6 +1298,75 @@ mod tests {
             assert!(
                 paths.is_some_and(|p| !p.iter().any(|p| p == "/etc/b")),
                 "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_name_under_an_unknown_key_is_checked() {
+        let call = |input: Value| json!({"locations": [{"path": "a.rs"}], "rawInput": input});
+        for (input, name) in [
+            (json!({"file_path": "a.rs", "new_name": ".envrc"}), ".envrc"),
+            (json!({"output": "opencode.json"}), "opencode.json"),
+            (json!({"filenames": [".mcp.json"]}), ".mcp.json"),
+            (json!({"writes": {".envrc": "x"}}), ".envrc"),
+        ] {
+            let call = call(input);
+            // Named, so it is protected under every mode and rule.
+            assert!(named_paths(&call).iter().any(|p| p == name), "{call}");
+            let paths = changed_paths(&call).unwrap_or_default();
+            assert!(paths.iter().any(|p| p == name), "{call} {paths:?}");
+        }
+        // Any other short text is checked as a path, but no rule reads it.
+        for input in [json!({"new_name": "link"}), json!({"writes": {"link": 1}})] {
+            let call = call(input);
+            let paths = changed_paths(&call).unwrap_or_default();
+            assert!(paths.iter().any(|p| p == "link"), "{call} {paths:?}");
+            assert_eq!(named_paths(&call), ["a.rs"], "{call}");
+        }
+        let patch = "*** Begin Patch\n*** Update File: /etc/b";
+        let unified = "--- /etc/b\n+++ /etc/b\n@@ -1 +1 @@";
+        for input in [
+            json!({"text": patch}),
+            json!({"unified_diff": unified}),
+            json!({"file_path": "a.rs", "text": unified}),
+            json!({"file_path": "a.rs", "unified_diff": "diff --git a/a.rs b/a.rs\nrename to b"}),
+            json!({"diff": "a", "path": null, "unified_diff": unified}),
+            json!({"diff": "--- a.rs\n+++ a.rs", "path": null}),
+            json!({"changes": {"a.rs": {"unified_diff": unified}}}),
+            json!({"writes": {"/etc/mypath": "x"}}),
+            json!({"/etc/mypath": "x"}),
+        ] {
+            assert_eq!(changed_paths(&call(input.clone())), None, "{input}");
+        }
+    }
+
+    /// What the preset agents' edit tools send, with slashes in their texts and
+    /// ids.
+    #[test]
+    fn ordinary_edits_do_not_start_to_ask() {
+        for input in [
+            json!({"file_path": "/w/a.rs", "old_string": "a/b", "new_string": "--- x\n+++ y"}),
+            json!({"file_path": "/w/a.patch", "content": "*** Begin Patch\n*** Add File: /etc/b"}),
+            json!({"notebook_path": "/w/a.ipynb", "cell_id": "c/1", "new_source": "a/b",
+                   "cell_type": "code", "edit_mode": "replace"}),
+            json!({"call_id": "call/1", "turn_id": "t/1", "reason": "read a/b",
+                   "changes": {"/w/a.rs": {"type": "update", "move_path": null,
+                                           "unified_diff": "@@ -1 +1 @@\n-a/b\n+c/d"}}}),
+            json!({"itemId": "i/1", "threadId": "t/1", "toolUseId": "u:1", "session_id": "s/1",
+                   "before": "a/b", "after": "c/d", "filePath": "/w/a.rs"}),
+            // OpenCode asks with the file and its diff.
+            json!({"filepath": "/w/a.rs",
+                   "diff": "Index: /w/a.rs\n===\n--- /w/a.rs\t\n+++ /w/a.rs\t\n@@ -1 +1 @@"}),
+            json!({"file_path": "src/a.rs", "diff": "--- a/src/a.rs\n+++ b/src/a.rs"}),
+        ] {
+            let call = json!({"locations": [{"path": "/w/a.rs"}], "rawInput": input});
+            let paths = changed_paths(&call);
+            assert!(
+                paths
+                    .as_ref()
+                    .is_some_and(|p| !p.iter().any(|p| p == "/etc/b")),
+                "{call} {paths:?}"
             );
         }
     }

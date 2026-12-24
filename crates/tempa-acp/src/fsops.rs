@@ -205,7 +205,7 @@ fn may_be(name: &str, wanted: &str) -> bool {
     spelled[wanted.len()]
 }
 
-fn names_protected(path: &Path) -> bool {
+pub(crate) fn names_protected(path: &Path) -> bool {
     let names: Vec<String> = path
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())

@@ -66,6 +66,8 @@ impl ToolChange {
         self.edit
             && !self.other_kind
             && !self.unreadable
+            // A text that only may be a file name does not make an edit known.
+            && !self.named.is_empty()
             && !self.paths.is_empty()
             && self
                 .paths
@@ -525,7 +527,8 @@ mod tests {
         let paths: Option<Vec<String>> =
             paths.map(|paths| paths.iter().map(|p| (*p).to_owned()).collect());
         let mut change = ToolChange::default();
-        change.add(kind, paths.as_deref(), &[]);
+        // What a call says it changes is also what it names.
+        change.add(kind, paths.as_deref(), paths.as_deref().unwrap_or_default());
         change
     }
 
@@ -627,6 +630,10 @@ mod tests {
         let mut unread = change(Some(ToolKind::Edit), Some(&["a.rs"]));
         unread.add(None, None, &[]);
         assert!(!unread.is_edit_inside(&work, &[]));
+        // Texts that only may be file names are no paths of the call's own.
+        let mut loose = ToolChange::default();
+        loose.add(Some(ToolKind::Edit), Some(&["a.rs".to_owned()]), &[]);
+        assert!(!loose.is_edit_inside(&work, &[]));
     }
 
     #[test]
