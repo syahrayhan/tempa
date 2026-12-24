@@ -382,10 +382,7 @@ mod tests {
         // Nor may the form's "keep" cross to another destination.
         web.headers[0].keep_saved = true;
         assert!(engine.save_mcp_server(web.clone()).is_err());
-        assert_eq!(
-            engine.mcp_launch().servers[0].url,
-            "https://good.test/mcp"
-        );
+        assert_eq!(engine.mcp_launch().servers[0].url, "https://good.test/mcp");
         web.url = "https://good.test/mcp".into();
         engine.save_mcp_server(web).unwrap();
         assert_eq!(
@@ -411,10 +408,7 @@ mod tests {
             .into_iter()
             .map(|m| m.id)
             .collect();
-        assert_eq!(
-            ids,
-            ["mcp-server", "mcp-server-2", "mcp-a-b-2", "mcp-a-b"]
-        );
+        assert_eq!(ids, ["mcp-server", "mcp-server-2", "mcp-a-b-2", "mcp-a-b"]);
     }
 
     #[test]

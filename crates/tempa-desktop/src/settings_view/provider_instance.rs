@@ -1,6 +1,8 @@
 //! Settings → Providers → Environment: what the user sets per agent. Also the
 //! name/value rows shared with the MCP server form.
 
+use std::collections::HashSet;
+
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -142,12 +144,23 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("{set:?}").to_lowercase();
+        // Names a named account removes from the agent's environment; the
+        // engine never puts them back.
+        let removed: HashSet<&String> = self
+            .agents
+            .iter()
+            .filter(|agent| {
+                set == RowSet::Provider && self.instance.provider.as_ref() == Some(&agent.provider)
+            })
+            .flat_map(|agent| &agent.launch.env_remove)
+            .collect();
         let lines: Vec<AnyElement> = rows
             .0
             .iter()
             .enumerate()
             .map(|(ix, row)| {
-                h_flex()
+                let name = row.name.read(cx).value().trim().to_owned();
+                let line = h_flex()
                     .gap_2()
                     .items_center()
                     .flex_wrap()
@@ -198,7 +211,18 @@ impl SettingsView {
                                 }
                                 cx.notify();
                             })),
-                    )
+                    );
+                v_flex()
+                    .gap_1()
+                    .child(line)
+                    .when(removed.contains(&name), |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(look.muted)
+                                .child("Not used when a named account is selected."),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();

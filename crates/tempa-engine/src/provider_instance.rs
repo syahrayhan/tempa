@@ -52,13 +52,26 @@ impl Engine {
     }
 
     /// Adds the user's variables for this agent to a launch that is about to
-    /// start. A Tempa account keeps the variables that point at its own folder.
+    /// start. A Tempa account keeps the variables that point at its own folder,
+    /// and never gets back the ones its isolation removes.
     pub(crate) fn apply_provider_env(
         &self,
         choice: &AgentChoice,
         launch: &mut AgentLaunch,
     ) -> Result<()> {
         let settings = self.settings().unwrap_or_default();
+        // What a named account relies on, before anything else is added: what
+        // points at its folder, and what its isolation removes.
+        let account_vars: Vec<String> = if choice.account.is_some() {
+            launch
+                .env
+                .iter()
+                .map(|(name, _)| name.clone())
+                .chain(launch.env_remove.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         // A variable of the same name set for this agent wins, below.
         if choice.provider == "claude-code"
             && let Some(window) = settings.claude_auto_compact_window
@@ -70,11 +83,6 @@ impl Engine {
         }
         let Some(vars) = settings.provider_env.get(&choice.provider) else {
             return Ok(());
-        };
-        let account_vars: Vec<String> = if choice.account.is_some() {
-            launch.env.iter().map(|(name, _)| name.clone()).collect()
-        } else {
-            Vec::new()
         };
         for (name, value) in self.load_vars(&scope(&choice.provider), vars)? {
             if account_vars.contains(&name) {
@@ -269,6 +277,42 @@ mod tests {
         );
         engine.forget_provider_instance("codex").unwrap();
         assert!(engine.settings().unwrap().custom_models.is_empty());
+    }
+
+    #[test]
+    fn a_named_account_keeps_its_isolation_and_the_users_window_still_wins() {
+        let (_dir, engine) = engine();
+        engine
+            .set_claude_auto_compact_window(Some(200_000))
+            .unwrap();
+        engine
+            .set_provider_env(
+                "claude-code",
+                vec![
+                    var("ANTHROPIC_API_KEY", "sk-user", true),
+                    var("CLAUDE_CONFIG_DIR", "/elsewhere", false),
+                    var(COMPACT_WINDOW_VAR, "150000", false),
+                ],
+            )
+            .unwrap();
+        let mut choice = codex(&engine);
+        choice.provider = "claude-code".into();
+        choice.account = Some(crate::ProviderAccount {
+            id: "work".into(),
+            provider_id: "claude-code".into(),
+            label: "Work".into(),
+        });
+        let mut launch = choice.launch.clone();
+        launch.env = vec![("CLAUDE_CONFIG_DIR".into(), "/account".into())];
+        launch.env_remove = vec!["ANTHROPIC_API_KEY".into()];
+        engine.apply_provider_env(&choice, &mut launch).unwrap();
+        assert_eq!(
+            launch.env,
+            [
+                ("CLAUDE_CONFIG_DIR".to_owned(), "/account".to_owned()),
+                (COMPACT_WINDOW_VAR.to_owned(), "150000".to_owned()),
+            ]
+        );
     }
 
     #[test]
