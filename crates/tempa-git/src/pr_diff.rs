@@ -4,8 +4,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::git::absolute;
-use crate::pr::{PrHost, cli_failed, json_array, opt_str, parse_json, run_cli_raw};
+use crate::git::{NETWORK_TIMEOUT, absolute};
+use crate::pr::{
+    PrHost, cli_failed, json_array, opt_str, parse_json, run_cli_raw, run_cli_with_timeout,
+};
 use crate::pr_actions::{check_sha, encode, read_live};
 use crate::pr_detail::{RepoId, read_cli};
 use crate::{Error, Result};
@@ -17,10 +19,22 @@ pub struct PrDiff {
     pub head: String,
     /// The host left files out.
     pub partial: bool,
+    /// Files that are listed without their lines, which the host did not send.
+    pub omitted: Vec<OmittedPatch>,
+}
+
+/// A changed file GitHub named but gave no patch for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OmittedPatch {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 /// Most files GitLab lists for one commit.
 const COMMIT_FILES: usize = 100;
+/// Most files GitHub lists for one pull request.
+const PULL_FILES: usize = 3000;
 
 /// Reads a command's output as printed: a diff's trailing spaces are lines.
 fn read_patch(dir: &Path, program: &str, args: &[&str], number: u64) -> Result<String> {
@@ -51,41 +65,55 @@ fn head_of(dir: &Path, repo: &RepoId, number: u64) -> Result<String> {
     Ok(opt_str(&parse_json(&answer)?, "sha"))
 }
 
-/// Builds a patch from GitLab's per-file answer. Files whose path would break a patch header are
-/// left out and reported as `true`.
-fn patch_from_gitlab(files: &[Value]) -> (String, bool) {
+/// One changed file as a host describes it.
+#[derive(Default)]
+struct Entry {
+    old: String,
+    new: String,
+    diff: String,
+    added: bool,
+    deleted: bool,
+    renamed: bool,
+    /// What the host says it holds, to tell when a file changed that came without its lines.
+    blob: String,
+}
+
+/// Builds a patch from per-file answers. Files whose path would break a patch header are left
+/// out and reported as `true`; the places in `files` of those without lines are listed.
+fn patch_of(files: &[Entry]) -> (String, bool, Vec<usize>) {
     let mut patch = String::new();
     let mut left_out = false;
-    for file in files {
-        let (old, new) = (opt_str(file, "old_path"), opt_str(file, "new_path"));
-        if [&old, &new]
+    let mut bare = Vec::new();
+    for (ix, file) in files.iter().enumerate() {
+        let Entry { old, new, diff, .. } = file;
+        if [old, new]
             .iter()
             .any(|p| p.is_empty() || p.chars().any(|c| c.is_control() || c == '"'))
         {
             left_out = true;
             continue;
         }
-        let diff = opt_str(file, "diff");
-        let flag = |key: &str| file.get(key).and_then(Value::as_bool).unwrap_or(false);
         patch.push_str(&format!("diff --git a/{old} b/{new}\n"));
-        if flag("new_file") {
+        if file.added {
             patch.push_str("new file mode 100644\n");
-        } else if flag("deleted_file") {
+        } else if file.deleted {
             patch.push_str("deleted file mode 100644\n");
-        } else if flag("renamed_file") {
+        } else if file.renamed {
             patch.push_str(&format!("rename from {old}\nrename to {new}\n"));
         }
         if diff.is_empty() {
-            // Too large or binary; a pure rename has no lines either.
-            left_out |= !flag("renamed_file");
+            if !file.blob.is_empty() && file.blob.chars().all(|c| c.is_ascii_hexdigit()) {
+                patch.push_str(&format!("index 0000000..{}\n", file.blob));
+            }
+            bare.push(ix);
             continue;
         }
-        let from = if flag("new_file") {
+        let from = if file.added {
             "/dev/null".to_string()
         } else {
             format!("a/{old}")
         };
-        let to = if flag("deleted_file") {
+        let to = if file.deleted {
             "/dev/null".to_string()
         } else {
             format!("b/{new}")
@@ -95,7 +123,85 @@ fn patch_from_gitlab(files: &[Value]) -> (String, bool) {
             patch.push('\n');
         }
     }
-    (patch, left_out)
+    (patch, left_out, bare)
+}
+
+/// GitLab's per-file answer as a patch, and whether something of it is missing.
+fn patch_from_gitlab(files: &[Value]) -> (String, bool) {
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|file| {
+            let flag = |key: &str| file.get(key).and_then(Value::as_bool).unwrap_or(false);
+            Entry {
+                old: opt_str(file, "old_path"),
+                new: opt_str(file, "new_path"),
+                diff: opt_str(file, "diff"),
+                added: flag("new_file"),
+                deleted: flag("deleted_file"),
+                renamed: flag("renamed_file"),
+                ..Entry::default()
+            }
+        })
+        .collect();
+    let (patch, left_out, bare) = patch_of(&entries);
+    // Too large or binary; a pure rename has no lines either.
+    let missing = bare.iter().any(|&ix| !entries[ix].renamed);
+    (patch, left_out || missing)
+}
+
+/// GitHub's list of a pull request's files as a diff.
+fn diff_from_github(files: &[Value]) -> (String, bool, Vec<OmittedPatch>) {
+    let count = |file: &Value, key: &str| {
+        let count = file.get(key).and_then(Value::as_u64).unwrap_or(0);
+        u32::try_from(count).unwrap_or(u32::MAX)
+    };
+    let entries: Vec<Entry> = files
+        .iter()
+        .map(|file| {
+            let (new, status) = (opt_str(file, "filename"), opt_str(file, "status"));
+            let old = Some(opt_str(file, "previous_filename"))
+                .filter(|old| !old.is_empty())
+                .unwrap_or_else(|| new.clone());
+            Entry {
+                old,
+                new,
+                diff: opt_str(file, "patch"),
+                added: status == "added",
+                deleted: status == "removed",
+                renamed: status == "renamed" || status == "copied",
+                blob: opt_str(file, "sha"),
+            }
+        })
+        .collect();
+    let (patch, left_out, bare) = patch_of(&entries);
+    let omitted = bare
+        .iter()
+        // A pure rename has no lines to leave out.
+        .filter(|&&ix| !(entries[ix].renamed && count(&files[ix], "changes") == 0))
+        .map(|&ix| OmittedPatch {
+            path: entries[ix].new.clone(),
+            additions: count(&files[ix], "additions"),
+            deletions: count(&files[ix], "deletions"),
+        })
+        .collect();
+    (patch, left_out || files.len() >= PULL_FILES, omitted)
+}
+
+/// Reads the files of a pull request page by page, for one too big to diff as a whole.
+fn github_files(dir: &Path, repo: &RepoId, number: u64) -> Result<Vec<Value>> {
+    let path = format!("repos/{}/pulls/{number}/files?per_page=100", repo.path);
+    let args = ["api", "--hostname", &repo.domain, "--paginate", &path].map(String::from);
+    let out = run_cli_with_timeout(dir, "gh", &args, NETWORK_TIMEOUT)?
+        .ok_or_else(|| Error::InvalidInput("`gh` CLI not found on PATH".to_string()))?;
+    if out.code != Some(0) {
+        return Err(cli_failed("gh", "api files", &out));
+    }
+    // One list, or one per page, one after the other.
+    let mut files = Vec::new();
+    for page in serde_json::Deserializer::from_str(&out.stdout).into_iter::<Vec<Value>>() {
+        files.extend(page.map_err(|error| Error::Parse(format!("bad list of files: {error}")))?);
+    }
+    Ok(files)
 }
 
 /// The diff of pull request `number`, or of one of its commits.
@@ -146,13 +252,26 @@ pub fn pr_diff(
             patch,
             head: sha.to_string(),
             partial,
+            omitted: Vec::new(),
         });
     }
     let before = head_of(&dir, repository, number)?;
+    let (mut partial, mut omitted) = (false, Vec::new());
     let patch = if github {
         let slug = format!("{domain}/{}", repository.path);
         let args = ["pr", "diff", &n, "-R", &slug, "--color", "never"];
-        read_patch(&dir, "gh", &args, number)?
+        match read_patch(&dir, "gh", &args, number) {
+            // GitHub refuses a diff of more than 20,000 lines or 300 files.
+            Err(Error::InvalidInput(why))
+                if why.contains("too_large") || why.contains("exceeded the maximum") =>
+            {
+                let files = github_files(&dir, repository, number)?;
+                let patch;
+                (patch, partial, omitted) = diff_from_github(&files);
+                patch
+            }
+            read => read?,
+        }
     } else {
         let url = format!("https://{domain}/{}", repository.path);
         let args = ["mr", "diff", &n, "-R", &url, "--raw", "--color=never"];
@@ -166,7 +285,8 @@ pub fn pr_diff(
     Ok(PrDiff {
         patch,
         head: before,
-        partial: false,
+        partial,
+        omitted,
     })
 }
 
@@ -193,5 +313,34 @@ mod tests {
         assert_eq!(paths, ["a.rs", "n.rs", "p.rs", "big"]);
         assert_eq!((changes[1].additions, changes[1].deletions), (1, 0));
         assert_eq!(changes[2].old_path.as_deref(), Some("o.rs"));
+    }
+
+    #[test]
+    fn github_files_make_a_patch_and_say_which_lines_are_missing() {
+        let files = json_array(
+            r#"[
+              {"filename":"a.rs","status":"modified","sha":"abc1","patch":"@@ -1 +1 @@\n-a\n+b"},
+              {"filename":"p.rs","previous_filename":"o.rs","status":"renamed","changes":0},
+              {"filename":"big.rs","status":"modified","sha":"abc2","additions":9000,
+               "deletions":2,"changes":9002},
+              {"filename":"gone.rs","status":"removed","patch":"@@ -1 +0,0 @@\n-x"}
+            ]"#,
+        )
+        .unwrap();
+        let (patch, partial, omitted) = diff_from_github(&files);
+        assert!(!partial);
+        let changes = crate::changes_from_patch(&patch);
+        let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "p.rs", "big.rs", "gone.rs"]);
+        assert_eq!(changes[1].old_path.as_deref(), Some("o.rs"));
+        assert_eq!(changes[3].kind, crate::ChangeKind::Deleted);
+        let big = OmittedPatch {
+            path: "big.rs".into(),
+            additions: 9000,
+            deletions: 2,
+        };
+        assert_eq!(omitted, [big]);
+        let many = vec![files[0].clone(); PULL_FILES];
+        assert!(diff_from_github(&many).1);
     }
 }

@@ -29,8 +29,9 @@ use gpui_kit::{
 };
 use tempa_engine::chat_lines_prompt;
 use tempa_git::{
-    ChangeKind, DraftComment, FileChange, PrDetail, PrDiff, PrHost, PrThread, changes_from_patch,
-    is_test_path, line_draft, parse_patch, split_patch_sections, without_whitespace_changes,
+    ChangeKind, DraftComment, FileChange, OmittedPatch, PrDetail, PrDiff, PrHost, PrThread,
+    changes_from_patch, is_test_path, line_draft, parse_patch, split_patch_sections,
+    without_whitespace_changes,
 };
 
 use super::comments::Conversation;
@@ -104,6 +105,18 @@ pub(super) fn prepare(
         }
     }
     prepared
+}
+
+impl Prepared {
+    /// Gives the files that came without their lines the counts the host has for them.
+    fn count_omitted(mut self, omitted: &[OmittedPatch]) -> Self {
+        for left in omitted {
+            if let Some(file) = self.files.iter_mut().find(|file| file.path == left.path) {
+                (file.additions, file.deletions) = (left.additions, left.deletions);
+            }
+        }
+        self
+    }
 }
 
 fn held(file: &FileChange, loaded: &HashSet<String>) -> bool {
@@ -254,7 +267,8 @@ impl PrView {
                     tempa_git::pr_diff(&dir, &repository, wanted.number, commit)
                         .map(|diff| {
                             let prepared =
-                                prepare(&diff.patch, hide_whitespace, hide_tests, &HashSet::new());
+                                prepare(&diff.patch, hide_whitespace, hide_tests, &HashSet::new())
+                                    .count_omitted(&diff.omitted);
                             (diff, prepared)
                         })
                         .map_err(error_text)
@@ -317,6 +331,7 @@ impl PrView {
             let prepared = cx
                 .background_spawn(async move {
                     prepare(&diff.patch, hide_whitespace, hide_tests, &loaded)
+                        .count_omitted(&diff.omitted)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -692,7 +707,9 @@ impl PrView {
         };
         let view = view.read(cx);
         let change = view.code.shown.files.iter().find(|c| c.path == path);
-        let is_held = change.is_some_and(|c| held(c, &view.code.loaded));
+        let omitted = matches!(&view.code.load, Load::Ready(diff)
+            if diff.omitted.iter().any(|left| left.path == path));
+        let is_held = !omitted && change.is_some_and(|c| held(c, &view.code.loaded));
         let viewed = view.is_viewed(number, &path, cx);
         let threads = match &view.activity {
             Load::Ready(activity) => activity.threads.iter().filter(|t| t.path == path).count(),
@@ -709,7 +726,9 @@ impl PrView {
             }
         });
         let (additions, deletions) = change.map_or((0, 0), |c| (c.additions, c.deletions));
-        let note = if is_held {
+        let note = if omitted {
+            Some("GitHub left out the diff of this file.")
+        } else if is_held {
             Some("Diff too large to display.")
         } else if change.is_some_and(|c| c.binary) {
             Some("No text diff for this file.")
@@ -1567,5 +1586,19 @@ mod tests {
         assert_eq!(prepared.shown.len(), 2);
         assert_eq!(prepared.shown[0].additions(), 5001);
         assert!(prepared.error.is_none());
+    }
+
+    #[test]
+    fn a_file_without_its_lines_is_listed_with_the_hosts_counts() {
+        let patch = "diff --git a/big.rs b/big.rs\nindex 0000000..abc\n";
+        let left = OmittedPatch {
+            path: "big.rs".into(),
+            additions: 9000,
+            deletions: 2,
+        };
+        let prepared = prepare(patch, false, false, &HashSet::new()).count_omitted(&[left]);
+        assert!(prepared.error.is_none(), "{:?}", prepared.error);
+        assert_eq!(prepared.shown.len(), 1);
+        assert_eq!(prepared.files[0].additions, 9000);
     }
 }

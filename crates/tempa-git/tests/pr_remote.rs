@@ -26,6 +26,8 @@ case "$*" in
   "pr view 5 -R "*) cat "$dir/live.json" ;;
   "run view"*) head -c 34000000 /dev/zero | tr '\0' 'x'; printf '\nthe end of the log\n' ;;
   "pr view"*) cat "$dir/gh_view.json" ;;
+  "pr diff 6 "*) echo 'HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000) too_large' >&2; exit 1 ;;
+  *"pulls/6/files?per_page=100") printf '[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\\n-a\\n+b"}][{"filename":"z","status":"added","additions":30000,"changes":30000}]' ;;
   "pr diff"*) printf 'diff --git a/a b/a\n@@ -1,2 +1,2 @@\n-a\n+b\n \n' ;;
   "mr approve"*) ;;
   "mr close"*) echo 'PUT https://gitlab.com/api/v4/x: 502 {message: Bad Gateway}' >&2; exit 1 ;;
@@ -290,6 +292,14 @@ fn drive(fake: &Path) {
     assert!(sent.posted.is_empty());
     assert!(sent.error.unwrap().message.contains("new commits"));
     assert!(!calls(fake).contains("reviews]"));
+
+    // Too big to diff as a whole: the files are read page by page.
+    calls(fake);
+    let diff = pr_diff(&t.root, &detail.repository, 6, None).unwrap();
+    assert!(diff.patch.contains("+b\n") && diff.patch.contains("b/z"));
+    assert_eq!((diff.omitted.len(), diff.omitted[0].additions), (1, 30000));
+    assert!(!diff.partial);
+    assert!(calls(fake).contains("[--paginate] [repos/o/r/pulls/6/files?per_page=100]"));
 
     // The list and branch reads now ask for the head commit the merge button pins.
     assert_eq!(current_pr(&t.root).unwrap().unwrap().head_sha, head);

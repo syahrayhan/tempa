@@ -937,6 +937,7 @@ fn the_code_and_timeline_tabs_draw(cx: &mut TestAppContext) {
                 patch: PATCH.into(),
                 head: "a".into(),
                 partial: false,
+                omitted: Vec::new(),
             }));
             let prepared = code::prepare(PATCH, false, false, &HashSet::new());
             view.install_diff(prepared, cx);
@@ -1084,6 +1085,7 @@ fn show_diff(view: &mut PrView, commit: bool, cx: &mut Context<PrView>) {
         patch: PATCH.into(),
         head: "a".into(),
         partial: false,
+        omitted: Vec::new(),
     }));
     let prepared = code::prepare(PATCH, false, false, &HashSet::new());
     view.install_diff(prepared, cx);
