@@ -33,9 +33,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas,
+    div, point, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{Engine, PrRef};
 use tempa_git::{
@@ -221,6 +221,7 @@ pub struct PrView {
     _disarm_task: Task<()>,
     _copied_task: Task<()>,
     _activation: Subscription,
+    _escape: Subscription,
 }
 
 impl EventEmitter<PrViewEvent> for PrView {}
@@ -326,6 +327,14 @@ impl PrView {
                 this.disarm(cx);
             }
         });
+        // A click leaves focus where it was, so Escape is watched wherever it is pressed. It
+        // still does whatever else it does.
+        let view = cx.weak_entity();
+        let escape = cx.intercept_keystrokes(move |event, _, cx| {
+            if event.keystroke.key == "escape" {
+                let _ = view.update(cx, |this, cx| this.disarm(cx));
+            }
+        });
         let mut this = Self {
             engine,
             worktree,
@@ -384,6 +393,7 @@ impl PrView {
             _disarm_task: Task::ready(()),
             _copied_task: Task::ready(()),
             _activation: activation,
+            _escape: escape,
         };
         this.load(cx);
         if layout == PrLayout::Page {
@@ -1031,12 +1041,6 @@ impl Render for PrView {
             .min_h_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.confirm.any() {
-                    this.disarm(cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(content)
     }
 }

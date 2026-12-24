@@ -205,6 +205,12 @@ fn one_press_arms_the_merge_and_new_commits_keep_the_seen_head(cx: &mut TestAppC
         window.render_frame(app);
         assert!(view.read(app).confirm.any());
         assert!(view.read(app).pending.is_none());
+        // So does Escape.
+        window.press("escape", app);
+        window.render_frame(app);
+        assert!(!view.read(app).confirm.any());
+        window.click("pr-merge", app);
+        window.render_frame(app);
         // The second press on the armed button merges.
         window.click("pr-merge", app);
         assert!(view.read(app).pending.is_some());
