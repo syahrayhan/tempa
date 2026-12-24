@@ -381,17 +381,23 @@ impl SettingsView {
     }
 
     /// Shows the variables of `provider` as just saved, also in forms that
-    /// were put aside while the save ran.
-    fn reload_env(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// were put aside while the save ran. `submitted` are the rows that save
+    /// took: what was typed since stays.
+    fn reload_env(
+        &mut self,
+        provider: &str,
+        submitted: &[EnvVar],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let vars = self.saved_env(provider);
-        let rows = VarRows::new(&vars, true, window, cx);
         let forms = if self.instance.provider.as_deref() == Some(provider) {
             Some(&mut self.instance)
         } else {
             self.page.drafts.get_mut(provider)
         };
         if let Some(forms) = forms {
-            forms.env = rows;
+            forms.env.rebase(submitted, &vars, window, cx);
             forms.loaded.env = vars;
         }
         if self.page.drafts.get(provider).is_some_and(|d| !d.typed(cx)) {
@@ -472,6 +478,7 @@ impl SettingsView {
         let rows = self.instance.env.read(cx);
         let engine = self.engine.clone();
         let id = provider.clone();
+        let submitted = rows.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move { engine.set_provider_env(&id, rows) })
@@ -485,7 +492,7 @@ impl SettingsView {
                         this.probe_provider(&provider, cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
-                        this.reload_env(&provider, window, cx);
+                        this.reload_env(&provider, &submitted, window, cx);
                     }
                     Err(error) => {
                         this.status = None;
@@ -890,6 +897,37 @@ mod tests {
         let over = &saved.provider_overrides[0];
         assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
         assert_eq!(over.extra_args, ["--mine"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_typed_while_the_environment_saves_stays(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                let mut secret = plain("KEY");
+                secret.value = "sk-typed".into();
+                secret.sensitive = true;
+                this.instance.env = VarRows::new(&[secret.clone()], false, window, cx);
+                this.save_instance_env(window, cx);
+                // Added while the Keychain asks.
+                this.instance.env = VarRows::new(&[secret, plain("MEANWHILE")], false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, app| {
+            let this = view.read(app);
+            let rows = this.instance.env.read(app);
+            assert_eq!(names(&rows), ["KEY", "MEANWHILE"]);
+            // The saved secret is not shown again.
+            assert!(rows.iter().all(|v| v.value != "sk-typed"));
+            assert!(this.instance.typed(app));
+        })
+        .unwrap();
+        assert_eq!(
+            names(&engine.settings().unwrap().provider_env["codex"]),
+            ["KEY"]
+        );
     }
 
     #[gpui_kit::test]
