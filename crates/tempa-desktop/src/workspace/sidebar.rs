@@ -199,11 +199,18 @@ impl Workspace {
     pub(super) fn new_chat_button(&self, cx: &mut Context<Self>) -> Button {
         icon_button("new-chat", IconName::SquarePen)
             .accessibility_label("New chat")
-            .tooltip_with_action("New chat", &NewChat, Some(KEY_CONTEXT))
+            .tooltip_with_action(
+                "New chat (Shift+click: in the current project)",
+                &NewChat,
+                Some(KEY_CONTEXT),
+            )
             .on_click(
-                cx.listener(|this, _, window, cx| match this.project_scope.clone() {
-                    Some(project) => this.new_thread(&project, window, cx),
-                    None => this.new_chat(window, cx),
+                cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                    if event.modifiers().shift {
+                        this.new_chat(window, cx)
+                    } else {
+                        this.start_chat(window, cx)
+                    }
                 }),
             )
     }
