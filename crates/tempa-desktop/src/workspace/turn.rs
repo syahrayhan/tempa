@@ -248,7 +248,9 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let (text, editable, follow_on_send) = text.into().into_parts();
+        let message: TurnMessage = text.into();
+        let typed = message.is_typed();
+        let (text, editable, follow_on_send) = message.into_parts();
         let mut context = tempa_engine::UserMessageContext::default();
         if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
             if reply.thread != thread_id {
@@ -258,13 +260,20 @@ impl Workspace {
             }
             context = context.with_reply_to(reply.source.clone());
         }
-        let (typed, command) = self.as_agent_command(&thread_id, &choice, text.clone());
-        let prompt = if command {
-            context = context.as_agent_command();
-            typed
+        let offered = if typed {
+            self.agent_commands(&thread_id, &choice)
         } else {
-            with_plan_prefix(&text, self.interaction_mode)
+            Vec::new()
         };
+        let interaction_mode = self.interaction_mode;
+        // Whether the agent can enforce planning itself. Before it has said,
+        // only Claude is known to.
+        let native_plan = self
+            .live
+            .get(&key)
+            .and_then(|live| live.session_config.as_ref())
+            .or_else(|| self.known_configs.get(&key))
+            .map_or(choice.provider == "claude-code", has_plan_mode);
         let engine = self.engine.clone();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
@@ -281,7 +290,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let planned = thread_id.clone();
             let agent_dir = workdir.clone();
-            let draft = prompt;
+            let message = text.clone();
             let selected = editable
                 .as_ref()
                 .map(composer_attachments::AttachmentSelection::from_draft);
@@ -291,6 +300,36 @@ impl Workspace {
                     // stored native session back, so the turn need not hand
                     // the whole thread over again.
                     let _profile_use = engine.preflight_supported_prompt(&turn_choice)?;
+                    // Skills are read from disk, so one runs before any
+                    // session has listed it.
+                    let (draft, command) = if typed && message.starts_with(['/', '$']) {
+                        let skills = engine.skills(&turn_choice, &agent_dir);
+                        agent_commands::as_agent_command(
+                            &turn_choice.provider,
+                            &skills,
+                            &offered,
+                            message,
+                        )
+                    } else {
+                        (message, false)
+                    };
+                    let draft = if command {
+                        let planning = interaction_mode == InteractionMode::Plan;
+                        if planning && !native_plan && agent_commands::blocked_in_plan_mode(&draft)
+                        {
+                            return Err(tempa_engine::Error::Invalid(
+                                "Plan mode is on and this agent has no plan mode of its own, so the command was not sent. Turn plan mode off to run it."
+                                    .into(),
+                            ));
+                        }
+                        context = context.as_agent_command();
+                        if planning {
+                            context = context.with_downgrade_prefix(PLAN_PREFIX);
+                        }
+                        draft
+                    } else {
+                        with_plan_prefix(&draft, interaction_mode)
+                    };
                     let mut native_alive = native_alive;
                     let bound_quota = needs_connection
                         .then(|| account_quota::LiveQuota::bind(&turn_choice, &engine))

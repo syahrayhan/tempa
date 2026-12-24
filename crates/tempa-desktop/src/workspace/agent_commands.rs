@@ -97,6 +97,41 @@ pub(super) fn is_command(commands: &[AgentCommand], text: &str) -> bool {
         .is_some_and(|name| commands.iter().any(|c| c.name == name))
 }
 
+/// The text to send for a message the user typed that may start with a skill
+/// or command, and whether the agent must get it as typed. `skills` are the
+/// ones on disk, `offered` what a session reported.
+pub(super) fn as_agent_command(
+    provider: &str,
+    skills: &[tempa_engine::Skill],
+    offered: &[AgentCommand],
+    text: String,
+) -> (String, bool) {
+    if provider == "claude-code" {
+        if let Some(command) = claude_skill(skills, &text) {
+            return (command, true);
+        }
+        let skill = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|name| skills.iter().any(|s| s.name == name));
+        if skill {
+            return (text, true);
+        }
+    }
+    let command = is_command(offered, &text);
+    (text, command)
+}
+
+/// Commands that change nothing, so plan mode lets them through.
+const PLAN_SAFE_COMMANDS: [&str; 5] = ["compact", "context", "cost", "help", "status"];
+
+/// Whether plan mode must hold `command` back from an agent that cannot
+/// enforce planning itself.
+pub(super) fn blocked_in_plan_mode(command: &str) -> bool {
+    let name = command.split_whitespace().next().unwrap_or_default();
+    !PLAN_SAFE_COMMANDS.contains(&name.trim_start_matches(['/', '$']))
+}
+
 impl Workspace {
     fn project_of(&self, thread: &ThreadId) -> Option<ProjectId> {
         let thread = self.engine.store().get_thread(thread).ok().flatten()?;
@@ -235,23 +270,6 @@ impl Workspace {
         .collect()
     }
 
-    /// The text to send for a message that may start with a skill or command,
-    /// and whether the agent must get it as typed.
-    pub(super) fn as_agent_command(
-        &self,
-        thread: &ThreadId,
-        choice: &AgentChoice,
-        text: String,
-    ) -> (String, bool) {
-        if choice.provider == "claude-code"
-            && let Some(command) = claude_skill(&self.skills.skills, &text)
-        {
-            return (command, true);
-        }
-        let command = is_command(&self.agent_commands(thread, choice), &text);
-        (text, command)
-    }
-
     /// The `/` menu rows for the picked agent's commands. Picking one puts it
     /// in the composer, so arguments can follow.
     pub(super) fn agent_command_rows(
@@ -380,5 +398,23 @@ mod tests {
             Some("/deploy to staging")
         );
         assert_eq!(claude_skill(&files, "$5 is the price"), None);
+    }
+
+    #[test]
+    fn a_skill_on_disk_is_a_command_before_any_session_reported_one() {
+        let skills = [tempa_engine::Skill {
+            name: "deploy".into(),
+            description: String::new(),
+        }];
+        let sent =
+            |provider: &str, text: &str| as_agent_command(provider, &skills, &[], text.to_owned());
+        for typed in ["/deploy now", "$deploy now"] {
+            assert_eq!(sent("claude-code", typed), ("/deploy now".to_owned(), true));
+        }
+        assert!(!sent("claude-code", "/unknown").1);
+        assert!(!sent("codex", "/deploy").1);
+        assert!(blocked_in_plan_mode("/deploy now"));
+        assert!(blocked_in_plan_mode("$deploy"));
+        assert!(!blocked_in_plan_mode("/compact keep the plan"));
     }
 }

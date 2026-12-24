@@ -70,6 +70,13 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
     }
 }
 
+/// Whether the agent has a plan mode of its own.
+pub(super) fn has_plan_mode(config: &SessionConfig) -> bool {
+    config.available_modes.iter().any(|mode| {
+        mode.id.to_lowercase().contains("plan") || mode.name.to_lowercase().contains("plan")
+    })
+}
+
 /// The option id to pick for a permission request the runtime mode answers on
 /// its own, or `None` when the user must decide.
 ///

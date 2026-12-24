@@ -743,7 +743,12 @@ impl Workspace {
                         if let Some(scripts) = &scripts {
                             this.start_setup(scripts, window, cx);
                         }
-                        if this.start_turn(prompt.clone(), Vec::new(), window, cx) {
+                        if this.start_turn(
+                            TurnMessage::Typed(prompt.clone()),
+                            Vec::new(),
+                            window,
+                            cx,
+                        ) {
                             if scheduled {
                                 this.notify_thread(
                                     &thread.id,
