@@ -124,6 +124,15 @@ pub(super) struct Wanted {
     commit: bool,
 }
 
+#[cfg(test)]
+pub(super) fn wanted(number: u64, sha: &str, commit: bool) -> Wanted {
+    Wanted {
+        number,
+        sha: sha.to_string(),
+        commit,
+    }
+}
+
 /// The state of the Code tab of one pull request.
 pub(super) struct Code {
     pub(super) diff: Entity<DiffState>,
@@ -182,6 +191,8 @@ impl Code {
 pub(super) struct LineBox {
     /// The commit its lines were read on.
     head: String,
+    /// They were read on the diff of that one commit, not of the whole change.
+    on_commit: bool,
     /// Where it goes, without its text.
     draft: DraftComment,
     /// The same lines quoted for the agent.
@@ -389,6 +400,8 @@ impl PrView {
             return;
         };
         let (number, head) = (detail.info.number, diff.head.clone());
+        // What the diff on screen was read for, which the scope menu may be ahead of.
+        let on_commit = self.code.asked.as_ref().is_some_and(|w| w.commit);
         let path = range.path().to_string();
         let file = self.code.shown.sections.get(&path).and_then(|section| {
             let hunks = parse_patch(section).into_iter().next()?.hunks;
@@ -446,6 +459,7 @@ impl PrView {
             number,
             LineBox {
                 head,
+                on_commit,
                 draft,
                 quote,
                 input,
@@ -469,9 +483,14 @@ impl PrView {
         }
     }
 
-    /// Whether the open box can go into the review.
+    /// Whether the open box can go into the review: only lines of the whole change can, whatever
+    /// is shown now. The host reads a line number against the base of the pull request.
     fn takes_line_comments(&self, number: u64) -> bool {
-        self.shown_number() == Some(number) && self.code.commit.is_none()
+        self.shown_number() == Some(number)
+            && self
+                .line_boxes
+                .get(&number)
+                .is_some_and(|open| !open.on_commit)
     }
 
     pub(super) fn add_to_review(&mut self, number: u64, cx: &mut Context<Self>) {
@@ -854,7 +873,10 @@ impl PrView {
         let mut detached = false;
         if let Some(open) = self.line_boxes.get(&number) {
             let draft = &open.draft;
-            if open.head == diff.head && has(&draft.path, draft.old_side, draft.line) {
+            // The same numbers mean other lines in the diff of another scope.
+            let same_scope = self.code.asked.as_ref().map(|w| w.commit) == Some(open.on_commit);
+            if same_scope && open.head == diff.head && has(&draft.path, draft.old_side, draft.line)
+            {
                 anchored.push((
                     "pr-line-box".into(),
                     at(&draft.path, draft.old_side, draft.line),

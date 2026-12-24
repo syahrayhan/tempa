@@ -3,8 +3,12 @@
 
 use std::sync::Arc;
 
+use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+
 use gpui_kit::{
-    TestAppContext, WindowHandle, base::Root, size,
+    TestAppContext, WindowHandle,
+    base::Root,
+    size,
     test::{TestEventExt as _, TestWindowExt as _},
 };
 use tempa_git::{
@@ -1069,4 +1073,45 @@ fn a_held_submit_key_neither_approves_nor_posts(cx: &mut TestAppContext) {
     submit_key(window, cx, &comment, false);
     // There is no worktree to run it in, which the failure says.
     view.read_with(cx, |view, _| assert!(view.status.is_some()));
+}
+
+/// A Code tab showing `PATCH` at head "a", of one commit or of the whole change.
+fn show_diff(view: &mut PrView, commit: bool, cx: &mut Context<PrView>) {
+    view.reading.tab = DetailTab::Code;
+    view.code.commit = commit.then(|| "a".to_string());
+    view.code.asked = Some(code::wanted(NUMBER, "a", commit));
+    view.code.load = Load::Ready(Arc::new(PrDiff {
+        patch: PATCH.into(),
+        head: "a".into(),
+        partial: false,
+    }));
+    let prepared = code::prepare(PATCH, false, false, &HashSet::new());
+    view.install_diff(prepared, cx);
+}
+
+#[gpui_kit::test]
+fn a_box_opened_on_one_commit_never_goes_into_the_review(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            show_diff(view, true, cx);
+            // A removed line, which "All commits" numbers against another base.
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Original, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
+            // The reader picks "All commits", and then presses "Add to review".
+            view.show_commit(None, cx);
+            view.add_to_review(NUMBER, cx);
+            // The whole change arrives.
+            show_diff(view, false, cx);
+            assert_eq!(input.read(cx).value(), "Why?");
+        });
+        window.render_frame(app);
+        assert!(shared_of(&view, app).read(app).drafts.comments.is_empty());
+        assert!(view.read(app).line_boxes.contains_key(&NUMBER));
+        assert!(window.try_find("pr-line-review").is_none());
+        assert!(window.try_find("pr-line-agent").is_some());
+    });
 }
