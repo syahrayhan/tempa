@@ -1,5 +1,4 @@
 use super::*;
-use crate::parse_patch;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -148,4 +147,49 @@ fn an_empty_review_is_not_sent() {
         head: SHA.into(),
     };
     assert!(submit_review(dir.path(), &github(), 5, &empty).is_err());
+}
+
+/// A comment follows its lines only where they are found once, near where they were.
+#[test]
+fn a_comment_moves_to_the_same_lines_of_a_newer_diff() {
+    let patch = |lines: &str, start: u32| {
+        format!(
+            "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{start},1 +{start},{} @@\n{lines}",
+            lines.lines().filter(|l| !l.starts_with('-')).count()
+        )
+    };
+    let was = patch(" one\n+let a = 1;\n+let b = 2;\n", 1);
+    let hunks = parse_patch(&was).remove(0).hunks;
+    let draft = |start, end| DraftComment {
+        id: 4,
+        path: "n.rs".into(),
+        body: "Why?".into(),
+        head: "old".into(),
+        ..line_draft(&hunks, (false, start), (false, end)).unwrap()
+    };
+    let (one, range) = (draft(2, 2), draft(2, 3));
+    let moved = |lines: &str, start, draft: &DraftComment| {
+        moved_drafts(&patch(lines, start), std::slice::from_ref(draft), "new").pop()
+    };
+    let at = moved(" one\n+zero\n+let a = 1;\n+let b = 2;\n", 1, &one).unwrap();
+    assert_eq!((at.id, at.line, at.head.as_str()), (4, 3, "new"));
+    assert_eq!(at.body, "Why?");
+    let at = moved(" one\n+let a = 1;\n+let b = 2;\n", 11, &range).unwrap();
+    assert_eq!((at.start_line, at.line), (Some(12), 13));
+    // Twice, far away, changed, no longer added, and gone.
+    for (lines, start) in [
+        (" one\n+let a = 1;\n+let a = 1;\n+let b = 2;\n", 1),
+        (" one\n+let a = 1;\n+let b = 2;\n", 200),
+        (" one\n+let a = 3;\n+let b = 2;\n", 1),
+        (" one\n let a = 1;\n+let b = 2;\n", 1),
+        (" one\n+two\n", 1),
+    ] {
+        assert_eq!(moved(lines, start, &one), None, "{lines}");
+    }
+    // A comment saved without its lines cannot be placed.
+    let bare = DraftComment {
+        quoted: Vec::new(),
+        ..one
+    };
+    assert_eq!(moved(" one\n+let a = 1;\n", 1, &bare), None);
 }

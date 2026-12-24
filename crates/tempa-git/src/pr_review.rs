@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::git::absolute;
-use crate::patch::{DiffLineKind, Hunk};
+use crate::patch::{DiffLineKind, Hunk, parse_patch};
 use crate::pr::{PrHost, json_array, opt_str, parse_json};
 use crate::pr_actions::{
     CliCall, PrAction, check_sha, check_thread, encode, run_call, run_pr_change, thread_id,
@@ -17,6 +17,7 @@ use crate::{Error, Result};
 
 /// A line comment that waits to be sent with a review.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DraftComment {
     /// Tells drafts apart on this machine.
     pub id: u64,
@@ -33,6 +34,10 @@ pub struct DraftComment {
     /// The number `line` has in the other version, for an unchanged line. GitLab needs both.
     pub other_line: Option<u32>,
     pub body: String,
+    /// The head commit of the diff these line numbers are of.
+    pub head: String,
+    /// The commented rows as the diff had them, marker first, to find them in a newer one.
+    pub quoted: Vec<String>,
 }
 
 impl DraftComment {
@@ -45,24 +50,52 @@ impl DraftComment {
     }
 }
 
-/// Where a comment on the lines from `start` to `end` of a file goes, each a line number with
-/// `true` for the old version. `None` unless both are lines of one hunk.
-pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Option<DraftComment> {
-    // Each row with its hunk and its number in each version.
+/// One row of a diff: its hunk, its number in each version and its text, marker first.
+struct Row {
+    hunk: usize,
+    old: Option<u32>,
+    new: Option<u32>,
+    text: String,
+}
+
+impl Row {
+    fn number(&self, old_side: bool) -> Option<u32> {
+        if old_side { self.old } else { self.new }
+    }
+}
+
+fn rows(hunks: &[Hunk]) -> Vec<Row> {
     let mut rows = Vec::new();
     for (index, hunk) in hunks.iter().enumerate() {
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
         for line in &hunk.lines {
             let in_old = line.kind != DiffLineKind::Add;
             let in_new = line.kind != DiffLineKind::Remove;
-            rows.push((index, in_old.then_some(old), in_new.then_some(new)));
+            let marker = match line.kind {
+                DiffLineKind::Context => ' ',
+                DiffLineKind::Add => '+',
+                DiffLineKind::Remove => '-',
+            };
+            rows.push(Row {
+                hunk: index,
+                old: in_old.then_some(old),
+                new: in_new.then_some(new),
+                text: format!("{marker}{}", line.text),
+            });
             old += u32::from(in_old);
             new += u32::from(in_new);
         }
     }
+    rows
+}
+
+/// Where a comment on the lines from `start` to `end` of a file goes, each a line number with
+/// `true` for the old version. `None` unless both are lines of one hunk.
+pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Option<DraftComment> {
+    let rows = rows(hunks);
     let find = |(old_side, line): (bool, u32)| {
         rows.iter()
-            .position(|(_, old, new)| if old_side { *old } else { *new } == Some(line))
+            .position(|row| row.number(old_side) == Some(line))
     };
     let (a, b) = (find(start)?, find(end)?);
     let ((first_at, first), (last_at, last)) = if a <= b {
@@ -70,12 +103,11 @@ pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Optio
     } else {
         ((b, end), (a, start))
     };
-    if rows[first_at].0 != rows[last_at].0 {
+    if rows[first_at].hunk != rows[last_at].hunk {
         return None;
     }
-    let (_, old, new) = rows[last_at];
     let (old_side, line) = last;
-    let other_line = if old_side { new } else { old };
+    let other_line = rows[last_at].number(!old_side);
     let range = first_at != last_at;
     Some(DraftComment {
         line,
@@ -83,8 +115,76 @@ pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Optio
         start_line: range.then_some(first.1),
         start_old_side: range && first.0,
         other_line,
+        quoted: rows[first_at..=last_at]
+            .iter()
+            .map(|row| row.text.clone())
+            .collect(),
         ..DraftComment::default()
     })
+}
+
+/// How many lines a comment may have travelled and still be taken to be on the same ones.
+const NEAR: u32 = 50;
+
+/// `draft` in a newer diff of its file, when that can be told without doubt: the same rows,
+/// found once and near where they were. Blank rows alone tell nothing.
+fn moved_draft(hunks: &[Hunk], draft: &DraftComment) -> Option<DraftComment> {
+    // A row's text without its marker.
+    let text = |row: &str| row.get(1..).unwrap_or_default().to_string();
+    if draft.quoted.iter().all(|row| text(row).trim().is_empty()) {
+        return None;
+    }
+    let start_old = match draft.start_line {
+        Some(_) => draft.start_old_side,
+        None => draft.old_side,
+    };
+    let rows = rows(hunks);
+    let last = draft.quoted.len() - 1;
+    let mut found = rows.windows(draft.quoted.len()).filter(|window| {
+        window[0].hunk == window[last].hunk
+            && window[0].number(start_old).is_some()
+            && window[last].number(draft.old_side).is_some()
+            && window
+                .iter()
+                .zip(&draft.quoted)
+                .all(|(row, quoted)| text(&row.text) == text(quoted))
+    });
+    let (Some(window), None) = (found.next(), found.next()) else {
+        return None;
+    };
+    let line = window[last].number(draft.old_side)?;
+    let same_markers = window
+        .iter()
+        .zip(&draft.quoted)
+        .all(|(row, quoted)| row.text == *quoted);
+    if !same_markers || line.abs_diff(draft.line) > NEAR {
+        return None;
+    }
+    let start = window[0].number(start_old)?;
+    let at = line_draft(hunks, (start_old, start), (draft.old_side, line))?;
+    Some(DraftComment {
+        id: draft.id,
+        path: draft.path.clone(),
+        body: draft.body.clone(),
+        ..at
+    })
+}
+
+/// The comments of `drafts` that the diff `patch` of commit `head` still has a sure place for,
+/// moved there. The others are left out. Blocking for a big patch.
+pub fn moved_drafts(patch: &str, drafts: &[DraftComment], head: &str) -> Vec<DraftComment> {
+    let files = parse_patch(patch);
+    drafts
+        .iter()
+        .filter_map(|draft| {
+            let file = files.iter().find(|file| file.path == draft.path)?;
+            Some(DraftComment {
+                old_path: file.old_path.clone(),
+                head: head.to_string(),
+                ..moved_draft(&file.hunks, draft)?
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

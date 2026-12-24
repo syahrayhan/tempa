@@ -6,12 +6,15 @@ use gpui_kit::component::{
     input::Textarea, tab::TabBar, v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use tempa_git::{PrAction, PrDetail, PrHost, PrState, ReviewResult, ReviewSubmission, Verdict};
+use tempa_git::{
+    DraftComment, PrAction, PrDetail, PrHost, PrState, ReviewResult, ReviewSubmission, Verdict,
+};
 
-use super::drafts::{Field, Sending};
+use super::drafts::{Check, Field, Sending};
 use super::{Load, PrView, PrViewEvent};
 use crate::motion::Button;
 use crate::theme;
@@ -97,20 +100,29 @@ impl PrView {
             .map(|(verdict, _)| *verdict)
             .find(|verdict| *verdict == state.verdict)
             .unwrap_or_default();
-        let comments = state.drafts.comments.len();
-        let older = (comments > 0 && state.drafts.head != self.head(&detail))
-            .then(|| state.drafts.head.chars().take(7).collect::<String>());
+        let head = self.head(&detail);
+        let (fresh, stale): (Vec<DraftComment>, Vec<DraftComment>) = state
+            .drafts
+            .comments
+            .iter()
+            .cloned()
+            .partition(|comment| comment.head == head);
+        let comments = fresh.len();
+        let check = state
+            .check
+            .as_ref()
+            .filter(|(of, _)| !stale.is_empty() && *of == head)
+            .map(|(_, check)| *check);
+        let checking = check == Some(Check::Running);
         let submitting = state.sending == Some(Sending::Review);
         let save_error = state.save_error.clone();
-        let ready = can_submit(verdict, &input.read(cx).value(), comments);
+        let enough = can_submit(verdict, &input.read(cx).value(), comments);
         let busy = self.busy(cx);
         let muted = cx.theme().muted_foreground;
         let note = |text: String| div().text_xs().text_color(muted).child(text);
         let selected = offered.iter().position(|(v, _)| *v == verdict).unwrap_or(0);
         let picks = offered.clone();
-        let approve = PrAction::Approve {
-            head: self.head(&detail),
-        };
+        let approve = PrAction::Approve { head };
         // Approving takes a second press, as in the header.
         let key = ("pr-review-submit", Some(approve));
         let armed = verdict == Verdict::Approve && self.armed(&key);
@@ -126,7 +138,7 @@ impl PrView {
             .xsmall()
             .label(label)
             .loading(submitting)
-            .disabled(busy || !ready)
+            .disabled(busy || !enough || checking)
             .on_click(cx.listener(move |this, _, _, cx| this.press_submit(number, cx)));
         let submit = self.disarm_outside(submit, armed, cx);
         v_flex()
@@ -162,18 +174,16 @@ impl PrView {
                 let s = if comments == 1 { "" } else { "s" };
                 this.child(note(format!("{comments} line comment{s} pending")))
             })
-            .when_some(older, |this, short| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::palette(cx).warning)
-                        .child(format!(
-                            "The line comments were written on {short} and are posted to that \
-                             commit."
-                        )),
-                )
+            .when(checking, |this| {
+                this.child(note(
+                    "Looking for the line comments in the new commits...".into(),
+                ))
             })
-            .when(!ready, |this| {
+            .when(!checking && !stale.is_empty(), |this| {
+                let failed = check == Some(Check::Failed);
+                this.child(self.stale_comments(number, &stale, failed, cx))
+            })
+            .when(!enough, |this| {
                 this.child(note("Summarize your review or add line comments.".into()))
             })
             .when_some(save_error, |this, error| {
@@ -181,6 +191,143 @@ impl PrView {
             })
             .child(h_flex().justify_end().child(submit))
             .into_any_element()
+    }
+
+    /// The line comments that stay behind, with what can still be done with each.
+    fn stale_comments(
+        &self,
+        number: u64,
+        stale: &[DraftComment],
+        unread: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let warning = theme::palette(cx).warning;
+        let (title, stays) = match stale.len() {
+            1 => ("1 line comment stays behind".to_string(), "it is"),
+            n => (format!("{n} line comments stay behind"), "they are"),
+        };
+        let why = if unread {
+            "The new diff could not be read"
+        } else {
+            "The code changed"
+        };
+        let cards = stale.iter().map(|draft| {
+            let (id, body) = (draft.id, draft.body.clone());
+            let short: String = draft.head.chars().take(7).collect();
+            v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_dashed()
+                .border_color(cx.theme().border)
+                .child(div().text_xs().text_color(warning).child(why))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{}, written on {short}", draft.place())),
+                )
+                .child(div().text_sm().child(draft.body.clone()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new(("pr-stale-copy", id as usize))
+                                .ghost()
+                                .xsmall()
+                                .label("Copy")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy("pr-stale-copy", body.clone(), cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("pr-stale-discard", id as usize))
+                                .ghost()
+                                .xsmall()
+                                .label("Discard")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.discard_comment(number, id, cx)
+                                })),
+                        ),
+                )
+        });
+        v_flex()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(warning)
+                    .child(format!("{title}: {stays} not sent.")),
+            )
+            .child(
+                v_flex()
+                    .id("pr-stale")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .gap_1p5()
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+
+    /// Drops one line comment the reader pressed the discard button of.
+    pub(super) fn discard_comment(&mut self, number: u64, id: u64, cx: &mut Context<Self>) {
+        if self.reading.settling {
+            return;
+        }
+        if let Some((shared, _)) = self.shared.get(&number) {
+            shared.update(cx, |shared, cx| shared.remove_comments(&[id], cx));
+        }
+    }
+
+    /// Looks for the line comments of older commits in the diff of the head on screen.
+    pub(super) fn check_drafts(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(detail) = &self.detail else {
+            return;
+        };
+        let (number, head) = (detail.info.number, self.head(detail));
+        let repository = detail.repository.clone();
+        let Some(shared) = self.shared.get(&number).map(|(shared, _)| shared.clone()) else {
+            return;
+        };
+        let state = shared.read(cx);
+        let looked = state
+            .check
+            .as_ref()
+            .is_some_and(|(of, check)| *of == head && *check != Check::Failed);
+        let stale: Vec<DraftComment> = state
+            .drafts
+            .comments
+            .iter()
+            .filter(|comment| comment.head != head)
+            .cloned()
+            .collect();
+        if looked || stale.is_empty() {
+            return;
+        }
+        shared.update(cx, |shared, cx| {
+            shared.check = Some((head.clone(), Check::Running));
+            cx.notify();
+        });
+        let dir = self.worktree.clone();
+        cx.spawn(async move |_, cx| {
+            let wanted = head.clone();
+            let moved = cx
+                .background_spawn(async move {
+                    let diff = tempa_git::pr_diff(&dir, &repository, number, None)
+                        .map_err(super::error_text)?;
+                    if diff.head != wanted {
+                        return Err("there are newer commits".to_string());
+                    }
+                    Ok(tempa_git::moved_drafts(&diff.patch, &stale, &wanted))
+                })
+                .await;
+            shared.update(cx, |shared, cx| shared.checked(head, moved, cx));
+        })
+        .detach();
     }
 
     /// Drops every pending line comment.
@@ -255,15 +402,20 @@ impl PrView {
             .find(|verdict| *verdict == state.verdict)
             .unwrap_or_default();
         let body = state.typed(&Field::Summary);
-        let comments = state.drafts.comments.clone();
-        if !can_submit(verdict, &body, comments.len()) {
+        let head = self.head(detail);
+        // Comments on code that changed stay behind.
+        let comments: Vec<DraftComment> = state
+            .drafts
+            .comments
+            .iter()
+            .filter(|comment| comment.head == head)
+            .cloned()
+            .collect();
+        let checking = state.check == Some((head.clone(), Check::Running))
+            && comments.len() < state.drafts.comments.len();
+        if checking || !can_submit(verdict, &body, comments.len()) {
             return;
         }
-        let head = if comments.is_empty() {
-            self.head(detail)
-        } else {
-            state.drafts.head.clone()
-        };
         let review = ReviewSubmission {
             verdict,
             body: body.clone(),

@@ -514,6 +514,7 @@ impl PrView {
         match added {
             Ok(()) => {
                 self.line_boxes.remove(&number);
+                self.check_drafts(cx);
             }
             Err(error) => self.status = Some((Some(number), true, error.into())),
         }
@@ -607,6 +608,13 @@ impl PrView {
     fn draft_card(&self, number: u64, draft: &DraftComment, cx: &mut Context<Self>) -> AnyElement {
         let id = draft.id;
         let muted = cx.theme().muted_foreground;
+        let stale = matches!(&self.detail, Load::Ready(d) if self.head(d) != draft.head);
+        let (state, color) = if stale {
+            ("The code changed. Not sent", theme::palette(cx).warning)
+        } else {
+            ("Pending. Sent when you submit the review", muted)
+        };
+        let body = draft.body.clone();
         let sending = self.sending(number, cx).is_some();
         v_flex()
             .m_2()
@@ -624,12 +632,18 @@ impl PrView {
                     .text_xs()
                     .text_color(muted)
                     .child(Icon::new(IconName::MessageSquare).size_3())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Pending. Sent when you submit the review"),
-                    )
+                    .child(div().flex_1().min_w_0().text_color(color).child(state))
+                    .when(stale, |this| {
+                        this.child(
+                            Button::new(("pr-draft-copy", id as usize))
+                                .ghost()
+                                .xsmall()
+                                .label("Copy")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy("pr-draft-copy", body.clone(), cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(("pr-draft-remove", id as usize))
                             .ghost()
@@ -639,13 +653,7 @@ impl PrView {
                             .tooltip("Discard this comment")
                             .disabled(sending)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.reading.settling {
-                                    return;
-                                }
-                                if let Some((shared, _)) = this.shared.get(&number) {
-                                    shared
-                                        .update(cx, |shared, cx| shared.remove_comments(&[id], cx));
-                                }
+                                this.discard_comment(number, id, cx)
                             })),
                     ),
             )
@@ -858,8 +866,8 @@ impl PrView {
         if let Some((shared, _)) = self.shared.get(&number) {
             let drafts = &shared.read(cx).drafts;
             for draft in &drafts.comments {
-                // Only on the commit they were written on.
-                if all && drafts.head == diff.head && has(&draft.path, draft.old_side, draft.line) {
+                // Only on the commit its line numbers are of.
+                if all && draft.head == diff.head && has(&draft.path, draft.old_side, draft.line) {
                     anchored.push((
                         SharedString::from(format!("draft:{}", draft.id)).into(),
                         at(&draft.path, draft.old_side, draft.line),
@@ -936,19 +944,12 @@ impl PrView {
         let number = detail.info.number;
         let open = self.code.off_diff_open;
         let title = format!("Conversations not on the current diff ({})", off.len());
-        let written_on: Option<String> = self.shared.get(&number).and_then(|(shared, _)| {
-            let drafts = &shared.read(cx).drafts;
-            (!drafts.comments.is_empty()).then(|| drafts.head.chars().take(7).collect())
-        });
         let mut cards = Vec::new();
         if open {
             for note in &off {
                 if let Note::Draft(draft) = note {
-                    let place = format!(
-                        "{}, written on {}",
-                        draft.place(),
-                        written_on.clone().unwrap_or_default()
-                    );
+                    let short: String = draft.head.chars().take(7).collect();
+                    let place = format!("{}, written on {short}", draft.place());
                     cards.push(
                         div()
                             .px_2()
@@ -1487,14 +1488,15 @@ impl PrView {
                 "Line comments are written from the whole change.".to_string(),
             ));
         }
-        // The head moved since some line comments were written: they stay on their commit.
+        // Line comments that could not be moved to the head on screen stay behind.
         if let Some((shared, _)) = self.shared.get(&number) {
-            let drafts = &shared.read(cx).drafts;
-            if !drafts.comments.is_empty() && drafts.head != diff.head {
-                let short: String = drafts.head.chars().take(7).collect();
-                let pending = count(drafts.comments.len(), "pending line comment");
+            let head = self.head(detail);
+            let comments = &shared.read(cx).drafts.comments;
+            let behind = comments.iter().filter(|c| c.head != head).count();
+            if behind > 0 {
+                let pending = count(behind, "pending line comment");
                 notes.push(note(format!(
-                    "New commits since {short}. Your {pending} stay on that commit."
+                    "New commits were pushed. {pending} could not follow and will not be sent."
                 )));
             }
         }

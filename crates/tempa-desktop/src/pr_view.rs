@@ -735,6 +735,7 @@ impl PrView {
         self.ensure_shared(&detail.repository, number, cx);
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
+        self.check_drafts(cx);
         if !same || changed || old || std::mem::take(&mut self.force_activity) {
             self.load_activity(cx);
         }
@@ -1171,6 +1172,7 @@ impl PrView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.seen_head = Some((number, head.clone()));
                                     this.confirm.disarm();
+                                    this.check_drafts(cx);
                                     cx.notify();
                                 })),
                         ),

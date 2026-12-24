@@ -31,6 +31,16 @@ pub(super) enum Sending {
     Reply(String),
 }
 
+/// How far the line comments of older commits got with the diff of the newer one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Check {
+    Running,
+    /// What could be placed was; the rest is on code that changed.
+    Done,
+    /// The newer diff could not be read.
+    Failed,
+}
+
 pub(super) struct Shared {
     key: String,
     engine: Engine,
@@ -40,6 +50,8 @@ pub(super) struct Shared {
     /// The saved drafts could not be read, so nothing is written over them.
     unreadable: bool,
     pub verdict: Verdict,
+    /// The head commit older line comments were last looked for in, and how that went.
+    pub check: Option<(String, Check)>,
     pub sending: Option<Sending>,
     inputs: HashMap<Field, (Entity<TextareaState>, Subscription)>,
     /// Threads whose reply box is open.
@@ -97,6 +109,7 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
         unreadable: error.is_some(),
         save_error: error.map(Into::into),
         verdict: Verdict::default(),
+        check: None,
         sending: None,
         inputs: HashMap::new(),
         replying: HashSet::new(),
@@ -234,7 +247,7 @@ impl Shared {
         });
     }
 
-    /// Adds a line comment written on commit `head`. Comments of different commits never mix.
+    /// Adds a line comment written on commit `head`.
     pub(super) fn add_comment(
         &mut self,
         mut comment: DraftComment,
@@ -244,18 +257,42 @@ impl Shared {
         if self.sending == Some(Sending::Review) {
             return Err("Wait for the review to be submitted.".to_string());
         }
-        if !self.drafts.comments.is_empty() && self.drafts.head != head {
-            let short: String = self.drafts.head.chars().take(7).collect();
-            return Err(format!(
-                "Submit or discard the line comments written on {short} first."
-            ));
-        }
         comment.id = self.drafts.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-        self.drafts.head = head.to_string();
+        comment.head = head.to_string();
         self.drafts.comments.push(comment);
+        // It may be older than what was looked at.
+        self.check = None;
         self.save(cx);
         cx.notify();
         Ok(())
+    }
+
+    /// Takes what was found of the older line comments in the diff of commit `head`.
+    pub(super) fn checked(
+        &mut self,
+        head: String,
+        moved: Result<Vec<DraftComment>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.check.as_ref() != Some(&(head.clone(), Check::Running)) {
+            return;
+        }
+        let ok = moved.is_ok();
+        match moved {
+            Ok(moved) => {
+                for comment in moved {
+                    if let Some(draft) =
+                        self.drafts.comments.iter_mut().find(|d| d.id == comment.id)
+                    {
+                        *draft = comment;
+                    }
+                }
+                self.save(cx);
+            }
+            Err(error) => log::warn!("could not place the line comments: {error}"),
+        }
+        self.check = Some((head, if ok { Check::Done } else { Check::Failed }));
+        cx.notify();
     }
 
     /// Drops the line comments in `ids`.

@@ -12,8 +12,6 @@ use crate::{Engine, Error, Result};
 #[serde(default)]
 pub struct PrDrafts {
     pub comments: Vec<DraftComment>,
-    /// The head commit `comments` were written on.
-    pub head: String,
     pub summary: String,
     pub comment: String,
     /// Replies by thread id.
@@ -84,9 +82,9 @@ mod tests {
                 path: "a.rs".into(),
                 line: 3,
                 body: "why?".into(),
+                head: "abc".into(),
                 ..DraftComment::default()
             }],
-            head: "abc".into(),
             summary: "s".into(),
             ..PrDrafts::default()
         };

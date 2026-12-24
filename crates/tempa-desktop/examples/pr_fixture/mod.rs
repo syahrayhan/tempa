@@ -122,7 +122,13 @@ pub fn seed(engine: &Engine, state: &str) {
     if !matches!(state, "review" | "moved") {
         return;
     }
-    let comment = |id, line, body: &str| DraftComment {
+    let written = if state == "moved" {
+        "1111111111111111111111111111111111111111"
+    } else {
+        HEAD
+    };
+    // The first still finds its line in the newer diff, the second no longer does.
+    let comment = |id, line, row: &str, body: &str| DraftComment {
         id,
         path: "src/queue.ts".into(),
         old_path: None,
@@ -132,17 +138,23 @@ pub fn seed(engine: &Engine, state: &str) {
         start_old_side: false,
         other_line: None,
         body: body.into(),
-    };
-    let head = if state == "moved" {
-        "1111111111111111111111111111111111111111"
-    } else {
-        HEAD
+        head: written.into(),
+        quoted: vec![row.into()],
     };
     let drafts = PrDrafts {
-        head: head.into(),
         comments: vec![
-            comment(1, 6, "Delete only after the server has answered."),
-            comment(2, 40, "This line is not part of the diff."),
+            comment(
+                1,
+                6,
+                "+    await db.delete(edit.id);",
+                "Delete only after the server has answered.",
+            ),
+            comment(
+                2,
+                40,
+                "+    await retry(edit);",
+                "Retry with a backoff here.",
+            ),
         ],
         summary: "Two small things before this goes in.".into(),
         ..PrDrafts::default()

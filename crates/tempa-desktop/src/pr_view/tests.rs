@@ -881,6 +881,7 @@ fn line_comment(line: u32) -> DraftComment {
         start_old_side: false,
         other_line: None,
         body: "Rename this.".into(),
+        ..DraftComment::default()
     }
 }
 
@@ -888,8 +889,8 @@ fn shared_of(view: &Entity<PrView>, cx: &App) -> Entity<drafts::Shared> {
     view.read(cx).shared[&NUMBER].0.clone()
 }
 
-/// Waiting line comments turn Approve into Finish review, never mix commits, and are there again
-/// after another pull request was looked at.
+/// Waiting line comments turn Approve into Finish review, keep the commit each was written on,
+/// and are there again after another pull request was looked at.
 #[gpui_kit::test]
 fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
@@ -897,8 +898,6 @@ fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
         deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
         shared_of(&view, app).update(app, |shared, cx| {
             shared.add_comment(line_comment(1), "a", cx).unwrap();
-            let refused = shared.add_comment(line_comment(1), "b", cx).unwrap_err();
-            assert!(refused.contains("discard"), "{refused}");
         });
         window.render_frame(app);
         assert!(window.try_find("pr-finish-review").is_some());
@@ -911,6 +910,7 @@ fn line_comments_wait_for_their_review(cx: &mut TestAppContext) {
         assert!(window.try_find("pr-finish-review").is_none());
         deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
         assert_eq!(shared_of(&view, app).read(app).drafts.comments.len(), 1);
+        assert_eq!(shared_of(&view, app).read(app).drafts.comments[0].head, "a");
     });
 }
 
@@ -1114,4 +1114,73 @@ fn a_box_opened_on_one_commit_never_goes_into_the_review(cx: &mut TestAppContext
         assert!(window.try_find("pr-line-review").is_none());
         assert!(window.try_find("pr-line-agent").is_some());
     });
+}
+
+/// After new commits, what still has its line moves to the new head; the rest stays behind, and
+/// an approval goes with the head on screen.
+#[gpui_kit::test]
+fn line_comments_follow_their_lines_to_a_new_head(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let hunks = tempa_git::parse_patch(PATCH).remove(0).hunks;
+        let on_the_new_line = DraftComment {
+            path: "src/a.rs".into(),
+            body: "Why b?".into(),
+            ..tempa_git::line_draft(&hunks, (false, 1), (false, 1)).unwrap()
+        };
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.add_comment(on_the_new_line, "a", cx).unwrap();
+            shared.add_comment(line_comment(40), "a", cx).unwrap();
+        });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "b")), None), app);
+        window.render_frame(app);
+        window.click("pr-load-commits", app);
+    });
+    // There is no worktree to read the new diff from, so nothing moves yet.
+    cx.executor().advance_clock(SETTLE_FOR);
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        let shared = shared_of(&view, app);
+        assert_eq!(
+            shared.read(app).check,
+            Some(("b".into(), drafts::Check::Failed))
+        );
+        shared.update(app, |shared, cx| {
+            let moved = tempa_git::moved_drafts(PATCH, &shared.drafts.comments, "b");
+            shared.check = Some(("b".into(), drafts::Check::Running));
+            shared.checked("b".into(), Ok(moved), cx);
+        });
+        let heads: Vec<String> = shared
+            .read(app)
+            .drafts
+            .comments
+            .iter()
+            .map(|c| c.head.clone())
+            .collect();
+        assert_eq!(heads, ["b", "a"]);
+        view.update(app, |view, cx| {
+            view.reading.composer_open = true;
+            view.reading.review_mode = true;
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert!(window.try_find(("pr-stale-copy", 2usize)).is_some());
+        assert!(window.try_find(("pr-stale-discard", 2usize)).is_some());
+        assert!(window.try_find(("pr-stale-discard", 1usize)).is_none());
+        window.click(("pr-stale-discard", 2usize), app);
+        assert_eq!(shared.read(app).drafts.comments.len(), 1);
+
+        // Comments that stay behind are no review by themselves.
+        shared.update(app, |shared, cx| {
+            shared.drafts.comments[0].head = "a".into();
+            cx.notify();
+        });
+        view.update(app, |view, cx| {
+            view.press_submit(NUMBER, cx);
+            assert_eq!(view.sending(NUMBER, cx), None);
+        });
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(view.status.is_none()));
 }
