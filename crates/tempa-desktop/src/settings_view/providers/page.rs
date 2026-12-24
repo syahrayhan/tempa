@@ -785,13 +785,21 @@ impl SettingsView {
     /// The card with the list and the detail of the picked row.
     fn render_provider_card(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.shown_id();
+        // Side by side, a search result in the detail scrolls that pane.
+        let mut detail_look = self.look(cx);
+        if !self.page.narrow.get()
+            && let Some(target) = &mut detail_look.target
+        {
+            target.scroll = self.page.detail_scroll.clone();
+        }
         let sections = match self.agents.iter().find(|a| a.id == shown) {
-            Some(agent) => self.agent_sections(agent, look, cx),
-            None => self.add_sections(look, cx),
+            Some(agent) => self.agent_sections(agent, &detail_look, cx),
+            None => self.add_sections(&detail_look, cx),
         };
         let detail = v_flex().gap_6().py_4().children(sections);
         let list = self.render_provider_list(&shown, look, cx);
         let narrow = self.page.narrow.clone();
+        let reached = look.target.as_ref().map(|t| t.reached.clone());
         let card = div()
             .w_full()
             .rounded(look.radius)
@@ -802,6 +810,10 @@ impl SettingsView {
             .on_prepaint(move |bounds, window, _| {
                 let now = bounds.size.width < px(WIDE_FROM);
                 if narrow.replace(now) != now {
+                    // The other layout scrolls something else.
+                    if let Some(reached) = &reached {
+                        reached.set(false);
+                    }
                     window.on_next_frame(|window, _| window.refresh());
                 }
             });
@@ -962,6 +974,14 @@ mod tests {
         width: f32,
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, Entity<SettingsView>, AnyWindowHandle) {
+        page_sized(width, 850., cx)
+    }
+
+    fn page_sized(
+        width: f32,
+        height: f32,
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<SettingsView>, AnyWindowHandle) {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::open(data.path()).unwrap();
         engine.add_provider_account("claude-code", "Work").unwrap();
@@ -979,7 +999,7 @@ mod tests {
             .unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
-        let frame = cx.open_window(size(px(width), px(850.)), |window, app| {
+        let frame = cx.open_window(size(px(width), px(height)), |window, app| {
             let entity = app.new(|cx| {
                 let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 this.tab = SettingsTab::Providers;
@@ -1131,9 +1151,38 @@ mod tests {
                 let found = *Group::search("auto-compact window").first().unwrap();
                 this.open_found(found, w, cx);
                 assert_eq!(this.shown_id(), "claude-code");
+            });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, app| {
+            assert!(w.find("compact-window-save").visible());
+            view.update(app, |this, cx| {
                 this.open_group(Group::Registry, w, cx);
                 assert_eq!(this.shown_id(), ADD);
             });
+        });
+    }
+
+    /// Frames for a page that scrolls to something after it is laid out.
+    fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        for _ in 0..4 {
+            frame(window, cx, |_, _| {});
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_search_result_reaches_its_section_on_a_narrow_page(cx: &mut TestAppContext) {
+        let (_data, view, window) = page_sized(900., 600., cx);
+        settle(window, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                let found = *Group::search("auto-compact window").first().unwrap();
+                this.open_found(found, w, cx);
+            });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, _| {
+            assert!(w.find("compact-window-save").visible());
         });
     }
 
