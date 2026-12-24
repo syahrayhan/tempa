@@ -265,17 +265,16 @@ fn checkable_path(value: &Value) -> Option<String> {
     (!path.starts_with('~') && !scheme && !foreign).then(|| path.to_owned())
 }
 
-/// Every file a tool call changes: its locations, its diffs and the path keys
-/// of its raw input. `None` when any part has no checkable path.
+/// Every file a tool call changes: every path named anywhere in it. `None`
+/// when any part has no checkable path or a shape that isn't understood.
 fn changed_paths(call: &Value) -> Option<Vec<String>> {
     /// A change naming more paths than this is not resolved one by one.
     const MAX: usize = 256;
-    let mut paths = Vec::new();
     match call.get("locations") {
         None | Some(Value::Null) => {}
         Some(Value::Array(list)) => {
-            for location in list {
-                paths.push(checkable_path(location.get("path")?)?);
+            if list.iter().any(|location| location.get("path").is_none()) {
+                return None;
             }
         }
         Some(_) => return None,
@@ -287,9 +286,9 @@ fn changed_paths(call: &Value) -> Option<Vec<String>> {
                 match item.get("type").and_then(Value::as_str) {
                     Some("content" | "terminal") => {}
                     // A list of `changes` can move or copy: not read here.
-                    Some("diff") if item.get("changes").is_none_or(Value::is_null) => {
-                        paths.push(checkable_path(item.get("path")?)?);
-                    }
+                    Some("diff")
+                        if item.get("changes").is_none_or(Value::is_null)
+                            && item.get("path").is_some_and(|path| !path.is_null()) => {}
                     _ => return None,
                 }
             }
@@ -300,21 +299,16 @@ fn changed_paths(call: &Value) -> Option<Vec<String>> {
     if !commands(call).is_empty() {
         return None;
     }
-    for key in PATH_KEYS {
-        if let Some(value) = call.get("rawInput").and_then(|input| input.get(key))
-            && !value.is_null()
-        {
-            paths.push(checkable_path(value)?);
-        }
-    }
-    (paths.len() <= MAX).then_some(paths)
+    let (named, understood) = every_path(call);
+    let paths = named
+        .into_iter()
+        .map(|path| checkable_path(&Value::from(path)))
+        .collect::<Option<Vec<_>>>()?;
+    (understood && paths.len() <= MAX).then_some(paths)
 }
 
 /// The keys of a raw input that hold a command.
 const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
-/// The keys of a raw input that hold a path.
-const PATH_KEYS: [&str; 3] = ["path", "filePath", "file_path"];
-
 /// Every command the raw input of a tool call names. One that can't be read
 /// is an empty text, which no allow rule approves.
 fn commands(call: &Value) -> Vec<String> {
@@ -336,41 +330,73 @@ fn commands(call: &Value) -> Vec<String> {
         .collect()
 }
 
-fn entries(value: Option<&Value>) -> impl Iterator<Item = &Value> {
-    value.and_then(Value::as_array).into_iter().flatten()
+/// Adds what `value` names under any key that holds paths, however deep.
+/// False when one of them has a shape that isn't understood.
+fn walk_paths(value: &Value, paths: &mut Vec<String>) -> bool {
+    let mut understood = true;
+    match value {
+        Value::Array(list) => {
+            for item in list {
+                understood &= walk_paths(item, paths);
+            }
+        }
+        Value::Object(map) => {
+            for (key, value) in map {
+                let key = key.replace(['_', '-'], "").to_ascii_lowercase();
+                let named = key.ends_with("path")
+                    || matches!(key.as_str(), "file" | "filename" | "destination");
+                match value {
+                    Value::Null => {}
+                    Value::String(path) if named => paths.push(path.clone()),
+                    _ if key.ends_with("path") => understood = false,
+                    Value::Array(list) if key == "files" || key.ends_with("paths") => {
+                        for item in list {
+                            match item {
+                                Value::String(path) => paths.push(path.clone()),
+                                Value::Object(_) => understood &= walk_paths(item, paths),
+                                _ => understood = false,
+                            }
+                        }
+                    }
+                    // Changes keyed by the file they change, or listed.
+                    Value::Object(changes) if key == "changes" => {
+                        for (path, change) in changes {
+                            paths.push(path.clone());
+                            understood &= walk_paths(change, paths);
+                        }
+                    }
+                    Value::Array(_) if key == "changes" => {
+                        understood &= walk_paths(value, paths);
+                    }
+                    // A patch in text names files this does not read.
+                    _ if matches!(key.as_str(), "changes" | "files" | "patch" | "patchtext") => {
+                        understood = false;
+                    }
+                    _ => understood &= walk_paths(value, paths),
+                }
+            }
+        }
+        _ => {}
+    }
+    understood
+}
+
+/// Every path any part of a tool call names, and whether all of it was read.
+fn every_path(call: &Value) -> (Vec<String>, bool) {
+    let mut paths = Vec::new();
+    let mut understood = true;
+    for part in ["locations", "content", "rawInput", "rawOutput", "_meta"] {
+        if let Some(value) = call.get(part) {
+            understood &= walk_paths(value, &mut paths);
+        }
+    }
+    (paths, understood)
 }
 
 /// Every path any part of a tool call names, readable as a change or not.
 fn named_paths(call: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut add = |value: Option<&Value>| {
-        if let Some(path) = value.and_then(Value::as_str)
-            && !path.is_empty()
-        {
-            paths.push(path.to_owned());
-        }
-    };
-    for location in entries(call.get("locations")) {
-        add(location.get("path"));
-    }
-    for item in entries(call.get("content")) {
-        add(item.get("path"));
-        for change in entries(item.get("changes")) {
-            for key in ["path", "oldPath", "newPath"] {
-                add(change.get(key));
-            }
-        }
-    }
-    let input = call.get("rawInput");
-    for key in PATH_KEYS {
-        add(input.and_then(|input| input.get(key)));
-    }
-    if let Some(changes) = input
-        .and_then(|input| input.get("changes"))
-        .and_then(Value::as_object)
-    {
-        paths.extend(changes.keys().cloned());
-    }
+    let mut paths = every_path(call).0;
+    paths.retain(|path| !path.is_empty());
     paths
 }
 
@@ -953,6 +979,34 @@ mod tests {
     }
 
     #[test]
+    fn a_path_named_anywhere_in_a_call_is_one_it_changes() {
+        let call = |input: Value| json!({"locations": [{"path": "a.rs"}], "rawInput": input});
+        for input in [
+            json!({"changes": {"/etc/b": {"type": "update"}}}),
+            json!({"changes": {"a.rs": {"move_path": "/etc/b"}}}),
+            json!({"changes": [{"path": "a.rs", "movePath": "/etc/b"}]}),
+            json!({"move_path": "/etc/b"}),
+            json!({"filepath": "a.rs", "files": [{"filePath": "a.rs", "movePath": "/etc/b"}]}),
+            json!({"edits": [{"new_path": "/etc/b"}]}),
+        ] {
+            let paths = changed_paths(&call(input.clone())).unwrap_or_default();
+            assert!(
+                paths.iter().any(|path| path == "/etc/b"),
+                "{input} {paths:?}"
+            );
+        }
+        for input in [
+            json!({"changes": "a.rs"}),
+            json!({"changes": {"a.rs": {"move_path": 1}}}),
+            json!({"changes": {"~/b": {}}}),
+            json!({"files": [1]}),
+            json!({"patchText": "*** Move to: /etc/b"}),
+        ] {
+            assert_eq!(changed_paths(&call(input.clone())), None, "{input}");
+        }
+    }
+
+    #[test]
     fn every_command_and_path_of_a_call_is_named() {
         let call = json!({
             "toolCallId": "t1",
@@ -962,7 +1016,9 @@ mod tests {
                          "changes": {"e": {}}}
         });
         assert_eq!(commands(&call), ["rm -rf", "ls"]);
-        assert_eq!(named_paths(&call), ["~/a", "b", "c", "d", "e"]);
+        let mut named = named_paths(&call);
+        named.sort();
+        assert_eq!(named, ["b", "c", "d", "e", "~/a"]);
         assert_eq!(commands(&json!({"rawInput": {"command": 1}})), [""]);
     }
 
