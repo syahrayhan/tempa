@@ -1,8 +1,9 @@
-//! Spotlight from the chat header: show a worktree chat's work in the
+//! Spotlight from the details card: show a worktree chat's work in the
 //! project folder, refresh it, or take it back out.
 
 use tempa_engine::Spotlight;
 
+use super::render::details_card::row as details_row;
 use super::*;
 
 /// What the user asked the spotlight to do.
@@ -30,59 +31,53 @@ pub(super) fn spotlight_notice(action: SpotlightAction, spot: Option<&Spotlight>
     }
 }
 
-/// The spotlight buttons for the chat header, or `None` for a chat that
+/// The spotlight rows of the details card, none for a chat that
 /// works in the project folder.
-pub(super) fn spotlight_buttons(
-    open: &OpenThread,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    open.thread.worktree_path.as_ref()?;
+pub(super) fn spotlight_buttons(open: &OpenThread, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    if open.thread.worktree_path.is_none() {
+        return Vec::new();
+    }
     let lit = open
         .spotlight
         .as_ref()
         .is_some_and(|spot| spot.thread_id == open.thread.id);
     let owner = cx.entity().downgrade();
-    let button = |id: &'static str, label: &'static str, tooltip: &'static str, action| {
+    let row = |id: &'static str, icon, label: &'static str, tooltip: &'static str, action| {
         let owner = owner.clone();
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .label(label)
+        details_row(id, icon, label, cx)
+            .w_full()
             .tooltip(tooltip)
             .on_click(move |_, _, cx| {
                 let _ = owner.update(cx, |this, cx| this.run_spotlight(action, cx));
             })
+            .into_any_element()
     };
-    let row = if lit {
-        h_flex()
-            .gap_1()
-            .child(
-                button(
-                    "spotlight-refresh",
-                    "Refresh spotlight",
-                    "Show this chat's latest work in the project folder.",
-                    SpotlightAction::Refresh,
-                )
-                .icon(IconName::RefreshCw),
-            )
-            .child(button(
+    if lit {
+        vec![
+            row(
+                "spotlight-refresh",
+                IconName::RefreshCw,
+                "Refresh spotlight",
+                "Show this chat's latest work in the project folder.",
+                SpotlightAction::Refresh,
+            ),
+            row(
                 "spotlight-end",
+                IconName::EyeOff,
                 "End spotlight",
                 "Put the project folder back as it was.",
                 SpotlightAction::End,
-            ))
+            ),
+        ]
     } else {
-        h_flex().child(
-            button(
-                "spotlight-start",
-                "Spotlight",
-                "Show this chat's work in the project folder, so apps you run from there see it. The project folder must have no uncommitted changes.",
-                SpotlightAction::Start,
-            )
-            .icon(IconName::Eye),
-        )
-    };
-    Some(row.into_any_element())
+        vec![row(
+            "spotlight-start",
+            IconName::Eye,
+            "Spotlight",
+            "Show this chat's work in the project folder, so apps you run from there see it. The project folder must have no uncommitted changes.",
+            SpotlightAction::Start,
+        )]
+    }
 }
 
 impl Workspace {

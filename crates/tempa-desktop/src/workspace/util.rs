@@ -565,10 +565,17 @@ pub(super) fn parse_utc_offset(text: &str) -> Option<i64> {
     Some(sign * (hours * 3600 + minutes * 60))
 }
 
-/// The machine's UTC offset in milliseconds, read once. Falls back to UTC.
+static LOCAL_OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// The machine's UTC offset in milliseconds, UTC until it was read.
 pub(super) fn local_offset_ms() -> i64 {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFFSET.get_or_init(|| {
+    LOCAL_OFFSET.get().copied().unwrap_or_default()
+}
+
+/// Asks the system for the UTC offset once. Starts a process, so call it off
+/// the UI thread.
+pub(super) fn read_local_offset() {
+    LOCAL_OFFSET.get_or_init(|| {
         std::process::Command::new("date")
             .arg("+%z")
             .output()
@@ -576,7 +583,7 @@ pub(super) fn local_offset_ms() -> i64 {
             .filter(|out| out.status.success())
             .and_then(|out| parse_utc_offset(&String::from_utf8_lossy(&out.stdout)))
             .map_or(0, |seconds| seconds * 1000)
-    })
+    });
 }
 
 /// Opens `path` in the system file manager.

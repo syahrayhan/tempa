@@ -58,7 +58,7 @@ impl Workspace {
             Button::new(SharedString::from(format!("reply-action-{}", item.id)))
                 .ghost()
                 .xsmall()
-                .label("Reply")
+                .icon(IconName::Reply)
                 .accessibility_label(label)
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, window, cx| {

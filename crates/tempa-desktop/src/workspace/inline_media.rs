@@ -1,13 +1,15 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
 use crate::{mermaid, theme};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
-    TextViewState, markdown_ast::Node,
+    TextViewState, TextViewStyle, markdown_ast::Node,
 };
 use gpui_kit::{
-    App, Entity, ImageSource, IntoElement, ParentElement as _, RenderImage, Styled as _, Window,
-    div,
+    App, Entity, ImageSource, IntoElement, ParentElement as _, RenderImage, StyleRefinement,
+    Styled as _, Window, div,
 };
 use std::sync::{Arc, OnceLock};
 
@@ -16,7 +18,7 @@ const IMAGE_REFERENCE: &str = "tempa-unverified-image";
 // Stable even if the reply grows: cap how far into it diagrams are compiled.
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
 
-pub(super) fn assistant_markdown(state: &Entity<TextViewState>) -> TextView {
+pub(super) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         MarkdownExtensions::default()
@@ -29,7 +31,30 @@ pub(super) fn assistant_markdown(state: &Entity<TextViewState>) -> TextView {
                     .unwrap_or_else(|| div().child(node.as_text().to_owned()).into_any_element())
             })
     });
+    let rule = cx.theme().border;
+    // Tables are rows between hairlines, without a frame or a tinted header.
+    let table = StyleRefinement::default()
+        .bg(cx.theme().transparent)
+        .border_0()
+        .border_b_1()
+        .border_color(rule)
+        .rounded_none();
+    let cell = StyleRefinement::default()
+        .px_0()
+        .pr_3()
+        .border_color(cx.theme().transparent);
+    let head = StyleRefinement::default()
+        .bg(cx.theme().transparent)
+        .text_color(cx.theme().foreground)
+        .font_semibold();
     TextView::new(state)
+        .style(TextViewStyle {
+            table,
+            table_cell: cell,
+            table_head: head,
+            is_dark: cx.theme().is_dark(),
+            ..Default::default()
+        })
         .selectable(true)
         .markdown_extensions(extensions.clone())
         // Defence in depth for image forms converted internally by the HTML
@@ -195,8 +220,8 @@ mod tests {
     fn linked_image_is_inert_but_ordinary_markdown_link_works(cx: &mut gpui_kit::TestAppContext) {
         struct Fixture(Entity<TextViewState>);
         impl gpui_kit::Render for Fixture {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(400.)).child(assistant_markdown(&self.0))
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).child(assistant_markdown(&self.0, cx))
             }
         }
         cx.update(gpui_kit::init);

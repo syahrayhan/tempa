@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// The `(id, label)` pairs a session config lists.
+fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
+    let mut models = Vec::<(String, String)>::new();
+    let mut push = |id: &str, label: &str| {
+        if id != "default" && !id.is_empty() && !models.iter().any(|(known, _)| known == id) {
+            models.push((id.into(), label.into()));
+        }
+    };
+    if let Some(config) = config {
+        for model in config.available_models {
+            push(&model.id, &model.name);
+        }
+        for option in config.config_options.iter().filter(|o| is_model_option(o)) {
+            for value in &option.options {
+                push(&value.value, &value.name);
+            }
+        }
+    }
+    models
+}
+
 #[cfg(test)]
 mod account_tests;
 
@@ -19,6 +40,12 @@ impl Workspace {
         self.open
             .as_ref()
             .is_some_and(|open| self.preparing.contains(&open.thread.id))
+    }
+
+    pub(super) fn turn_running(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.running.is_some())
     }
 
     /// Enter (or the shortcut the setting picks) in the composer: runs a
@@ -541,6 +568,7 @@ impl Workspace {
             open.transcript.changed(open.items.len().saturating_sub(1));
             open.running = Some(key);
             open.thread.status = ThreadStatus::Running;
+            open.keep_reader_in_turn(&self.transcript_scroll);
         }
         self.reload_projects();
         started
@@ -617,6 +645,7 @@ impl Workspace {
         let mut changes = Vec::new();
         let mut finished = false;
         if let Some(recorder) = live.recorder.as_mut() {
+            recorder.stop_requested(live.stop_requested);
             changes = recorder.apply(&event);
             finished = recorder.is_finished();
         }
@@ -829,6 +858,7 @@ impl Workspace {
                     open.transcript.changed(open.items.len().saturating_sub(1));
                     open.running = None;
                     open.permission = None;
+                    open.keep_reader_in_turn(&self.transcript_scroll);
                 }
             }
             // Native tail-follow pauses while the reader is in earlier history.
@@ -904,6 +934,7 @@ impl Workspace {
         if let Ok(view) = self.engine.thread_view(&open.thread.id) {
             open.thread = view.thread;
             open.sessions = view.sessions;
+            open.runs = view.runs;
             if open.running.is_none() {
                 open.items = view.items;
                 open.transcript.changed(0);
@@ -1031,7 +1062,29 @@ impl Workspace {
         if self.blocked_named_scope.is_some() {
             return;
         }
-        let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
+        self.load_models(self.agent_ix, cx);
+    }
+
+    /// Reads the model lists kept from earlier sessions of this agent.
+    pub(super) fn load_kept_models(&mut self, agent: usize) {
+        let Some(choice) = self.agents.get(agent) else {
+            return;
+        };
+        for scope in [self.config_scope(choice), catalog_scope(choice)] {
+            if !self.known_configs.contains_key(&scope)
+                && let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(&scope))
+                && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
+            {
+                self.known_configs.insert(scope, config);
+            }
+        }
+    }
+
+    /// Makes sure this agent's models are known, starting it for a moment to
+    /// ask when they aren't.
+    pub(super) fn load_models(&mut self, agent: usize, cx: &mut Context<Self>) {
+        self.load_kept_models(agent);
+        let Some(choice) = self.agents.get(agent).cloned() else {
             return;
         };
         // Restore a real chat's last options only in that chat. A probe opens
@@ -1039,14 +1092,6 @@ impl Workspace {
         // account's chats but never by another account.
         let thread_scope = self.config_scope(&choice);
         let provider = catalog_scope(&choice);
-        for scope in [&thread_scope, &provider] {
-            if !self.known_configs.contains_key(scope)
-                && let Ok(Some(raw)) = self.engine.store().get_setting(&model_cache_key(scope))
-                && let Ok(config) = serde_json::from_str::<SessionConfig>(&raw)
-            {
-                self.known_configs.insert(scope.clone(), config);
-            }
-        }
         if self.known_configs.contains_key(&thread_scope)
             || self.known_configs.contains_key(&provider)
             || self.probing_models.contains(&provider)
@@ -1122,24 +1167,13 @@ impl Workspace {
                 .flatten()
                 .and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok())
         };
-        let config = self.known_configs.get(&scope).cloned().or_else(stored);
-        let mut models = Vec::<(String, String)>::new();
-        let mut push = |id: &str, label: &str| {
-            if id != "default" && !id.is_empty() && !models.iter().any(|(known, _)| known == id) {
-                models.push((id.into(), label.into()));
-            }
-        };
-        if let Some(config) = config {
-            for model in config.available_models {
-                push(&model.id, &model.name);
-            }
-            for option in config.config_options.iter().filter(|o| is_model_option(o)) {
-                for value in &option.options {
-                    push(&value.value, &value.name);
-                }
-            }
-        }
-        models
+        listed_models(self.known_configs.get(&scope).cloned().or_else(stored))
+    }
+
+    /// The models an agent named in a session or probe of this run, or in one
+    /// [`Self::load_kept_models`] read.
+    pub(super) fn known_models(&self, choice: &AgentChoice) -> Vec<(String, String)> {
+        listed_models(self.known_configs.get(&catalog_scope(choice)).cloned())
     }
 
     /// Effort / thinking style options for the picked provider.
@@ -1436,8 +1470,7 @@ impl Workspace {
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {
                     let id = open.thread.id.clone();
-                    self.sidebar_open = true;
-                    self.start_rename(id, window, cx);
+                    self.start_rename(id, true, window, cx);
                 }
             }
             SlashCommand::Export => self.export_thread(cx),
@@ -1598,14 +1631,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Pins or unpins the model on screen in the model picker.
-    pub(super) fn toggle_favorite_model(&mut self, cx: &mut Context<Self>) {
-        let (Some(choice), Some(model)) = (self.agents.get(self.agent_ix), self.active_model())
-        else {
-            return;
-        };
-        let key = favorite_key(&choice.provider, &model);
-        match self.engine.toggle_favorite_model(&key) {
+    /// Stars or unstars a model in the model picker.
+    pub(super) fn toggle_favorite_model(&mut self, key: &str, cx: &mut Context<Self>) {
+        match self.engine.toggle_favorite_model(key) {
             Ok(settings) => self.settings = settings,
             Err(error) => self.fail("Couldn't save the favorite", error),
         }
@@ -1621,7 +1649,7 @@ pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice)
 }
 
 /// A scratch probe's default catalog, never the current options of a real chat.
-fn catalog_scope(choice: &AgentChoice) -> String {
+pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
     format!("catalog:{}", choice.provider_scope())
 }
 

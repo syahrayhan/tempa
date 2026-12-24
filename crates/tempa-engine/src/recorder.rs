@@ -99,6 +99,7 @@ pub struct TurnRecorder {
     diagnostic_response: Option<Stopwatch>,
     diagnostic_approval: Option<Stopwatch>,
     last_stamp: i64,
+    stop_requested: bool,
     finished: bool,
 }
 
@@ -128,6 +129,7 @@ impl TurnRecorder {
             diagnostic_response: None,
             diagnostic_approval: None,
             last_stamp,
+            stop_requested: false,
             finished: false,
         }
     }
@@ -137,6 +139,12 @@ impl TurnRecorder {
         self.dispatched_native = Some(native_session.to_owned());
         self.diagnostic_turn = self.engine.diagnostic_start();
         self.diagnostic_response = self.diagnostic_turn;
+    }
+
+    /// Tells the recorder the user stopped the turn. However the agent ends it
+    /// from here, by its answer or by going away, it counts as interrupted.
+    pub fn stop_requested(&mut self, stopped: bool) {
+        self.stop_requested = stopped;
     }
 
     /// Stable identity of this turn, even if a provider reuses a request ID.
@@ -661,21 +669,14 @@ impl TurnRecorder {
 
     fn finish_prompt(&mut self, stop_reason: &str, changes: &mut Vec<ItemChange>) {
         let status = match stop_reason {
+            _ if self.stop_requested => RunStatus::Interrupted,
             "cancelled" => RunStatus::Interrupted,
             "error" => RunStatus::Failed,
             _ => RunStatus::Completed,
         };
         self.close_streaming(changes);
         if status == RunStatus::Interrupted {
-            let item = self.new_item(
-                ItemKind::RunInterruptResult,
-                "The run was interrupted before it finished.".to_owned(),
-                None,
-                ItemStatus::Completed,
-            );
-            let idx = self.push(item, false, None);
-            self.persist(idx, true);
-            changes.push(self.change(idx, true));
+            self.note_interrupt(changes);
         }
         self.settle_items(status, changes);
         // The agent saw the prompt, whatever way the turn ended; only a failed
@@ -705,18 +706,36 @@ impl TurnRecorder {
         });
     }
 
-    /// The agent went away before the prompt finished.
-    fn fail_run(&mut self, reason: &str, changes: &mut Vec<ItemChange>) {
-        self.close_streaming(changes);
-        let item = self.new_item(ItemKind::Error, reason.to_owned(), None, ItemStatus::Failed);
+    fn note_interrupt(&mut self, changes: &mut Vec<ItemChange>) {
+        let item = self.new_item(
+            ItemKind::RunInterruptResult,
+            "The run was interrupted before it finished.".to_owned(),
+            None,
+            ItemStatus::Completed,
+        );
         let idx = self.push(item, false, None);
         self.persist(idx, true);
         changes.push(self.change(idx, true));
-        self.settle_items(RunStatus::Failed, changes);
+    }
+
+    /// The agent went away before the prompt finished.
+    fn fail_run(&mut self, reason: &str, changes: &mut Vec<ItemChange>) {
+        self.close_streaming(changes);
+        let (run, thread) = if self.stop_requested {
+            self.note_interrupt(changes);
+            (RunStatus::Interrupted, ThreadStatus::Idle)
+        } else {
+            let item = self.new_item(ItemKind::Error, reason.to_owned(), None, ItemStatus::Failed);
+            let idx = self.push(item, false, None);
+            self.persist(idx, true);
+            changes.push(self.change(idx, true));
+            (RunStatus::Failed, ThreadStatus::Failed)
+        };
+        self.settle_items(run, changes);
         // The provider remembers nothing once its process is gone.
         self.update_session(|s| s.drop_native());
-        self.end_run(RunStatus::Failed);
-        self.set_thread_status(ThreadStatus::Failed);
+        self.end_run(run);
+        self.set_thread_status(thread);
     }
 
     /// Ends every item still in progress and writes everything that is

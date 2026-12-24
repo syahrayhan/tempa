@@ -451,6 +451,13 @@ pub struct AppSettings {
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
     pub favorite_models: Vec<String>,
+    // Thread details card
+    /// Whether the card shows beside the chat when there is room.
+    pub show_details: bool,
+    /// Ids of the card's items the user hid.
+    pub hidden_details: Vec<String>,
+    /// The editor "Open in editor" starts, by its label.
+    pub preferred_editor: Option<String>,
     // Threads & projects
     pub default_worktree: bool,
     pub confirm_archive: bool,
@@ -543,6 +550,9 @@ impl Default for AppSettings {
             default_provider_id: None,
             default_model_id: None,
             favorite_models: Vec::new(),
+            show_details: true,
+            hidden_details: Vec::new(),
+            preferred_editor: None,
             default_worktree: true,
             confirm_archive: false,
             confirm_delete: true,
@@ -622,6 +632,8 @@ impl AppSettings {
         if self.theme_preset == "tempa-forge" {
             let new = Self::default();
             self.theme_preset = new.theme_preset;
+            // The old theme was dark only, so a saved light choice never showed.
+            self.dark_mode = true;
             // Sizes the user chose stay; only the old defaults move.
             if self.font_size == 13 {
                 self.font_size = new.font_size;
@@ -1213,11 +1225,14 @@ mod tests {
             font_size: 13,
             mono_font_size: 14,
             chat_width: 760,
+            // The old theme had no light look, so this never showed.
+            dark_mode: false,
             ..AppSettings::default()
         };
         engine.save_settings(&old).unwrap();
         let read = engine.settings().unwrap();
         assert_eq!(read.theme_preset, "tempa");
+        assert!(read.dark_mode);
         assert_eq!(
             (read.font_size, read.mono_font_size, read.chat_width),
             (16, 14, 736)

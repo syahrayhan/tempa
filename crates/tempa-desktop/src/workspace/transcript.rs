@@ -15,13 +15,35 @@ pub(super) enum Row {
         end: usize,
         folded: bool,
     },
+    /// The work of a finished turn: everything before its last reply, which
+    /// is item `end`.
+    Fold {
+        start: usize,
+        end: usize,
+        folded: bool,
+    },
+    /// How long the running turn has been going, below its prompt.
+    Working {
+        prompt: usize,
+    },
 }
 
 impl Row {
     pub fn item(self) -> usize {
         match self {
-            Self::Item(i) | Self::Indented(i) => i,
-            Self::Header { start, .. } => start,
+            Self::Item(i) | Self::Indented(i) | Self::Working { prompt: i } => i,
+            Self::Header { start, .. } | Self::Fold { start, .. } => start,
+        }
+    }
+
+    /// Whether this row draws `item` or hides it in a fold.
+    fn covers(self, item: usize) -> bool {
+        match self {
+            Self::Item(i) | Self::Indented(i) => i == item,
+            Self::Header { start, end, .. } | Self::Fold { start, end, .. } => {
+                (start..end).contains(&item)
+            }
+            Self::Working { .. } => false,
         }
     }
 }
@@ -33,44 +55,161 @@ pub(super) struct Rows {
     pub bookmarked: Vec<usize>,
 }
 
+/// What a finished turn keeps in sight besides its last reply.
+fn stays_out_of_fold(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Error | ItemKind::HandoffMarker | ItemKind::ProposedPlan
+    )
+}
+
 impl Rows {
     fn new(items: &[Item], running: bool, expanded: &HashSet<ItemId>) -> Self {
-        let mut entries = Vec::new();
-        let mut cursor = 0;
-        for run in trace_runs(items, TRACE_RUN_MIN) {
-            entries.extend((cursor..run.start).map(Row::Item));
+        let mut rows = Self {
+            entries: Vec::new(),
+            markers: markers::marker_positions(items),
+            bookmarked: Vec::new(),
+        };
+        let prompts: Vec<usize> = (0..items.len())
+            .filter(|&i| items[i].kind == ItemKind::UserMessage)
+            .collect();
+        rows.push_steps(
+            items,
+            0..prompts.first().copied().unwrap_or(items.len()),
+            running,
+            expanded,
+        );
+        for (nth, &prompt) in prompts.iter().enumerate() {
+            let start = prompt + 1;
+            let end = prompts.get(nth + 1).copied().unwrap_or(items.len());
+            let latest = end == items.len();
+            rows.entries.push(Row::Item(prompt));
+            if latest && running {
+                rows.entries.push(Row::Working { prompt });
+            }
+            let turn = &items[start..end];
+            // The latest turn stays open while it works, and after a stop so
+            // the reader sees where it got to.
+            let open = turn
+                .iter()
+                .any(|item| item.status == ItemStatus::InProgress)
+                || latest
+                    && (running
+                        || turn
+                            .iter()
+                            .any(|item| item.kind == ItemKind::RunInterruptResult));
+            // Images arrive as replies without text; the last words are the
+            // answer, and the pictures after them stay in sight too.
+            let said = |item: &Item| item.kind == ItemKind::AssistantMessage;
+            let reply = turn
+                .iter()
+                .rposition(|item| said(item) && !item.text.trim().is_empty())
+                .or_else(|| turn.iter().rposition(said))
+                .map(|ix| start + ix)
+                .filter(|&reply| {
+                    !open
+                        && items[start..reply]
+                            .iter()
+                            .any(|item| !stays_out_of_fold(item))
+                });
+            let Some(reply) = reply else {
+                rows.push_steps(items, start..end, running, expanded);
+                continue;
+            };
+            let folded = !expanded.contains(&items[reply].id);
+            rows.entries.push(Row::Fold {
+                start,
+                end: reply,
+                folded,
+            });
+            if folded {
+                rows.entries.extend(
+                    (start..reply)
+                        .filter(|&i| stays_out_of_fold(&items[i]))
+                        .map(Row::Item),
+                );
+            } else {
+                rows.push_steps(items, start..reply, running, expanded);
+            }
+            rows.push_steps(items, reply..end, running, expanded);
+        }
+        rows
+    }
+
+    /// Items as they are, with long stretches of tool calls behind a header.
+    fn push_steps(
+        &mut self,
+        items: &[Item],
+        range: std::ops::Range<usize>,
+        running: bool,
+        expanded: &HashSet<ItemId>,
+    ) {
+        let mut cursor = range.start;
+        for run in trace_runs(&items[range.clone()], TRACE_RUN_MIN) {
+            let run = range.start + run.start..range.start + run.end;
+            self.entries.extend((cursor..run.start).map(Row::Item));
             let live = (running && run.end == items.len())
                 || items[run.clone()]
                     .iter()
                     .any(|item| item.status == ItemStatus::InProgress);
             if live {
-                entries.extend(run.clone().map(Row::Item));
+                self.entries.extend(run.clone().map(Row::Item));
             } else {
                 let folded = !expanded.contains(&items[run.start].id);
-                entries.push(Row::Header {
+                self.entries.push(Row::Header {
                     start: run.start,
                     end: run.end,
                     folded,
                 });
                 if !folded {
-                    entries.extend((run.start + 1..run.end).map(Row::Indented));
+                    self.entries
+                        .extend((run.start + 1..run.end).map(Row::Indented));
                 }
             }
             cursor = run.end;
         }
-        entries.extend((cursor..items.len()).map(Row::Item));
-        Self {
-            entries,
-            markers: markers::marker_positions(items),
-            bookmarked: Vec::new(),
-        }
+        self.entries.extend((cursor..range.end).map(Row::Item));
     }
 
-    // Prompts always have their own row. Interior trace steps map to their header.
+    /// The row that draws `item`, or the fold that hides it.
     pub fn row_for(&self, item: usize) -> usize {
-        self.entries
-            .partition_point(|row| row.item() <= item)
-            .saturating_sub(1)
+        let last = self.entries.partition_point(|row| row.item() <= item);
+        self.entries[..last]
+            .iter()
+            .rposition(|row| row.covers(item))
+            .unwrap_or(last.saturating_sub(1))
+    }
+
+    /// The reply whose fold hides `item`, if one does.
+    pub fn folded_under(&self, item: usize) -> Option<usize> {
+        match self.entries.get(self.row_for(item)) {
+            Some(Row::Fold { end, .. }) => Some(*end),
+            _ => None,
+        }
+    }
+}
+
+impl OpenThread {
+    /// Leaves a turn unfolded when it would fold away under a reader who
+    /// scrolled into its work.
+    pub(super) fn keep_reader_in_turn(&mut self, list: &gpui_kit::ListState) {
+        if list.is_following_tail() {
+            return;
+        }
+        let Some(shown) = self.transcript.rows.borrow().clone() else {
+            return;
+        };
+        let Some(row) = shown.entries.get(list.logical_scroll_top().item_ix) else {
+            return;
+        };
+        let item = row.item();
+        if shown.folded_under(item).is_some() {
+            return;
+        }
+        let next = Rows::new(&self.items, self.running.is_some(), &self.expanded_runs);
+        if let Some(reply) = next.folded_under(item) {
+            self.expanded_runs.insert(self.items[reply].id.clone());
+        }
     }
 }
 
@@ -215,6 +354,94 @@ mod tests {
             run_status: None,
             created_at: 0,
         }
+    }
+
+    /// A chat with one prompt, plenty of work and a reply, in a small window.
+    fn long_turn(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::base::Root>,
+        Entity<Workspace>,
+        [tempfile::TempDir; 2],
+    ) {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::open(dirs[0].path()).unwrap();
+        let project = engine.add_project(dirs[1].path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Long turn", Isolation::ProjectRoot)
+            .unwrap();
+        for ix in 0..40 {
+            let mut message = item(match ix {
+                0 => ItemKind::UserMessage,
+                _ => ItemKind::AssistantMessage,
+            });
+            message.thread_id = thread.id.clone();
+            message.created_at = ix;
+            message.text = format!("Message {ix}");
+            engine.store().insert_item(&message).unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, dirs[0].path().into(), window, cx));
+            workspace = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        cx.run_until_parked();
+        (handle, workspace.unwrap(), dirs)
+    }
+
+    #[gpui_kit::test]
+    fn unfolding_a_turn_at_the_bottom_keeps_the_reader_there(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (handle, workspace, _dirs) = long_turn(cx);
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            let ws = workspace.read(app);
+            assert!(ws.transcript_scroll.is_following_tail());
+            let reply = ws.open.as_ref().unwrap().items[39].id.clone();
+            let fold = SharedString::from(format!("turn-fold-{reply}"));
+            let before = window.find(fold.clone()).bounds();
+            window.click(fold.clone(), app);
+            window.render_frame(app);
+            assert_eq!(window.find(fold).bounds().origin.y, before.origin.y);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_that_ends_stays_open_under_its_reader(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (handle, workspace, _dirs) = long_turn(cx);
+        cx.update_window(handle.into(), |_, window, app| {
+            let mut finish = |reading: bool, app: &mut App| {
+                workspace.update(app, |ws, cx| {
+                    let list = ws.transcript_scroll.clone();
+                    let open = ws.open.as_mut().unwrap();
+                    open.expanded_runs.clear();
+                    open.running = Some("agent".into());
+                    open.transcript.changed(0);
+                    open.transcript.sync(open, &list);
+                    if reading {
+                        list.scroll_to(gpui_kit::ListOffset {
+                            item_ix: 10,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                    cx.notify();
+                });
+                window.render_frame(app);
+                workspace.update(app, |ws, _| {
+                    let open = ws.open.as_mut().unwrap();
+                    open.running = None;
+                    open.keep_reader_in_turn(&ws.transcript_scroll);
+                    open.expanded_runs.contains(&open.items[39].id)
+                })
+            };
+            assert!(!finish(false, app), "at the tail the work folds away");
+            assert!(finish(true, app), "the work being read stays open");
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -682,5 +909,58 @@ mod tests {
             &Rows::new(&items, false, &HashSet::new()).entries[..3],
             &live
         );
+    }
+
+    #[test]
+    fn a_finished_turn_folds_to_its_last_reply_and_a_running_one_stays_open() {
+        let mut items = vec![
+            item(ItemKind::UserMessage),
+            item(ItemKind::AssistantMessage),
+            item(ItemKind::Error),
+            item(ItemKind::CommandExecution),
+            item(ItemKind::AssistantMessage),
+            item(ItemKind::UserMessage),
+            item(ItemKind::CommandExecution),
+            item(ItemKind::AssistantMessage),
+        ];
+        let first = [
+            Row::Item(0),
+            Row::Fold {
+                start: 1,
+                end: 4,
+                folded: true,
+            },
+            Row::Item(2),
+            Row::Item(4),
+            Row::Item(5),
+        ];
+        let running = Rows::new(&items, true, &HashSet::new());
+        assert_eq!(running.entries[..5], first);
+        assert_eq!(
+            running.entries[5..],
+            [Row::Working { prompt: 5 }, Row::Item(6), Row::Item(7)]
+        );
+        // An error stays in sight; the steps around it lead to the fold.
+        assert_eq!([1, 2, 3, 4].map(|i| running.row_for(i)), [1, 2, 1, 3]);
+        assert_eq!(running.folded_under(3), Some(4));
+        assert_eq!(running.folded_under(2), None);
+
+        let opened = Rows::new(&items, false, &HashSet::from([items[4].id.clone()]));
+        assert_eq!(opened.row_for(3), 4);
+        assert_eq!(opened.folded_under(3), None);
+        assert_eq!(opened.folded_under(6), Some(7));
+
+        // A picture after the answer doesn't take the answer's place.
+        let mut pictured = items.clone();
+        pictured[7].text = "Done.".into();
+        pictured.push(item(ItemKind::AssistantMessage));
+        let with_picture = Rows::new(&pictured, false, &HashSet::new());
+        assert_eq!(with_picture.folded_under(6), Some(7));
+        assert_eq!(with_picture.folded_under(8), None);
+
+        // After a stop the reader sees how far the turn got.
+        items.push(item(ItemKind::RunInterruptResult));
+        let stopped = Rows::new(&items, false, &HashSet::new());
+        assert_eq!(stopped.folded_under(6), None);
     }
 }
