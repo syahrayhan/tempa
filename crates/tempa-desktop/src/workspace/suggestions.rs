@@ -138,6 +138,21 @@ struct Suggestion {
 }
 
 impl Suggestion {
+    /// Whether the letters of `query` are in the name, in order.
+    fn named(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        let query = query.strip_prefix("skill:").unwrap_or(&query);
+        mentions::is_subsequence(query, &self.label.to_lowercase())
+            || matches!(self.pick, Pick::Skill(_)) && "skill".starts_with(query)
+    }
+
+    fn starts_with(&self, query: &str) -> bool {
+        self.label
+            .trim_start_matches('/')
+            .to_lowercase()
+            .starts_with(&query.to_lowercase())
+    }
+
     fn id(&self) -> SharedString {
         match &self.pick {
             Pick::Command(command) => format!("slash-{}", command.name()),
@@ -262,12 +277,52 @@ impl Workspace {
         }
     }
 
-    fn active_suggestion(&self, trigger: &Trigger, rows: usize) -> usize {
+    /// The row the user went to with the arrows or the pointer.
+    fn chosen_suggestion(&self, trigger: &Trigger, rows: usize) -> Option<usize> {
         self.suggestion_menu
             .active
             .as_ref()
             .filter(|(at, ix)| at == trigger && *ix < rows)
-            .map_or(0, |(_, ix)| *ix)
+            .map(|(_, ix)| *ix)
+    }
+
+    /// The row Enter picks: the chosen one, or the first when it fits by name.
+    /// `/status` before the agent listed its commands is a message for the
+    /// agent, not the command whose description mentions a status.
+    fn active_suggestion(&self, trigger: &Trigger, rows: &[Suggestion]) -> Option<usize> {
+        self.chosen_suggestion(trigger, rows.len()).or_else(|| {
+            let fits = trigger.kind != TriggerKind::Slash || rows.first()?.named(&trigger.query);
+            fits.then_some(0)
+        })
+    }
+
+    /// Reads the files or skills an open list needs and does not have yet: the
+    /// text can also come from a draft, and the agent can change under it.
+    fn feed_suggestions(&self, cx: &mut Context<Self>) {
+        let Some(trigger) = self.suggestion_trigger(cx) else {
+            return;
+        };
+        let missing = match (&self.open, trigger.kind) {
+            (None, _) => false,
+            (Some(open), TriggerKind::Path) => {
+                self.mention_loading.as_ref() != Some(&open.workdir)
+                    && self
+                        .mention_files
+                        .as_ref()
+                        .is_none_or(|(dir, _)| *dir != open.workdir)
+            }
+            (Some(_), _) => !self.skills_are_current(),
+        };
+        if !missing {
+            return;
+        }
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |this, cx| match trigger.kind {
+                TriggerKind::Path => this.load_mention_files(false, cx),
+                _ => this.load_skills(cx),
+            });
+        });
     }
 
     /// Follows the text: a new word reads the files or skills again, and a
@@ -285,6 +340,7 @@ impl Workspace {
             Some(_) => self.load_skills(cx),
             None => self.forget_skills(),
         }
+        self.suggestion_menu.active = None;
         self.suggestion_menu.scroll.scroll_to_item(0);
     }
 
@@ -292,48 +348,62 @@ impl Workspace {
         let Some(trigger) = self.suggestion_trigger(cx) else {
             return false;
         };
-        let rows = self.suggestions(&trigger, cx).len();
-        if rows == 0 {
+        let rows = self.suggestions(&trigger, cx);
+        if rows.is_empty() {
             return false;
         }
-        let step = if back { rows - 1 } else { 1 };
-        let next = (self.active_suggestion(&trigger, rows) + step) % rows;
+        let last = rows.len() - 1;
+        let next = match (self.active_suggestion(&trigger, &rows), back) {
+            (Some(active), false) if active < last => active + 1,
+            (Some(active), true) if active > 0 => active - 1,
+            (_, false) => 0,
+            (_, true) => last,
+        };
         self.suggestion_menu.active = Some((trigger, next));
         self.suggestion_menu.scroll.scroll_to_item(next);
         cx.notify();
         true
     }
 
-    /// Picks the highlighted row. False when no list is open.
+    /// Picks the highlighted row. False when there is none.
     fn pick_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(trigger) = self.suggestion_trigger(cx) else {
             return false;
         };
         let mut rows = self.suggestions(&trigger, cx);
-        if rows.is_empty() {
+        let Some(active) = self.active_suggestion(&trigger, &rows) else {
             return false;
-        }
-        let row = rows.swap_remove(self.active_suggestion(&trigger, rows.len()));
-        self.pick_suggestion(row.pick, window, cx);
+        };
+        let run = self.chosen_suggestion(&trigger, rows.len()).is_some()
+            || rows[active].starts_with(&trigger.query);
+        self.pick_suggestion(rows.swap_remove(active).pick, run, window, cx);
         true
     }
 
-    fn pick_suggestion(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+    /// `run` carries out a command that needs no text; otherwise it is only
+    /// written out, because the user may not have meant that one.
+    fn pick_suggestion(
+        &mut self,
+        pick: Pick,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(trigger) = self.suggestion_trigger(cx) else {
             return;
         };
         // Text around the word stays: the command is only written out, and
         // Enter runs it with that text.
-        let alone = self.composer.read(cx).value().trim().len() == trigger.range.len();
+        let run = run && self.composer.read(cx).value().trim().len() == trigger.range.len();
         let written = match pick {
             Pick::Command(SlashCommand::Model) => {
                 self.replace_composer_word(trigger.range, "", window, cx);
                 return self.open_model_menu(cx);
             }
-            Pick::Command(command) if alone && !command.needs_text() => {
+            Pick::Command(command) if run && !command.needs_text() => {
                 return self.run_slash(command, "", window, cx);
             }
-            Pick::Workflow(_, prompt) if alone => {
+            Pick::Workflow(_, prompt) if run => {
                 return self.run_workflow_here(prompt, window, cx);
             }
             Pick::Command(command) => command.name().to_owned(),
@@ -381,32 +451,37 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let place = self.suggestion_menu.composer.clone();
-        let typing = |this: &Self, cx: &App| !this.composer.read(cx).is_composing();
+        self.feed_suggestions(cx);
+        // The model picker's search box is inside the composer too.
+        let typing = |this: &Self, window: &Window, cx: &App| {
+            let composer = this.composer.read(cx);
+            composer.focus_handle(cx).is_focused(window) && !composer.is_composing()
+        };
         div()
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
-                if typing(this, cx)
+                if typing(this, window, cx)
                     && (this.move_suggestion(true, cx) || this.recall_prompt(true, window, cx))
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
-                if typing(this, cx)
+                if typing(this, window, cx)
                     && (this.move_suggestion(false, cx) || this.recall_prompt(false, window, cx))
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
-                if typing(this, cx) && this.pick_active_suggestion(window, cx) {
+                if typing(this, window, cx) && this.pick_active_suggestion(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(move |this, enter: &Enter, window, cx| {
-                if typing(this, cx)
+                if typing(this, window, cx)
                     && !enter.shift
                     && !enter.secondary
                     && this.pick_active_suggestion(window, cx)
@@ -414,8 +489,8 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
-                if typing(this, cx) && this.dismiss_suggestions(cx) {
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                if typing(this, window, cx) && this.dismiss_suggestions(cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -441,7 +516,7 @@ impl Workspace {
             }
             TriggerKind::Path => ("Files and folders", "No matching files or folders."),
         };
-        let active = self.active_suggestion(&trigger, rows.len());
+        let active = self.active_suggestion(&trigger, &rows);
         let body = if rows.is_empty() {
             div()
                 .px_5()
@@ -456,12 +531,12 @@ impl Workspace {
             let rows = rows.into_iter().enumerate().map(|(ix, row)| {
                 let trigger = trigger.clone();
                 let highlight = cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                    if ix != active {
+                    if Some(ix) != active {
                         this.suggestion_menu.active = Some((trigger.clone(), ix));
                         cx.notify();
                     }
                 });
-                self.suggestion_row(row, trigger_kind, ix == active, highlight, cx)
+                self.suggestion_row(row, trigger_kind, Some(ix) == active, highlight, cx)
             });
             v_flex()
                 .id("suggestion-list")
@@ -544,7 +619,7 @@ impl Workspace {
                     .text_color(cx.theme().accent_foreground)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_suggestion(pick.clone(), window, cx)
+                this.pick_suggestion(pick.clone(), true, window, cx)
             }))
             .children(icon.map(|icon| Icon::new(icon).size(px(16.)).flex_none().text_color(muted)))
             .child(
@@ -741,6 +816,139 @@ mod tests {
             assert_eq!(view.composer.read(cx).cursor(), "/remember ".len());
         });
         assert!(!shown(cx));
+    }
+
+    #[gpui_kit::test]
+    fn enter_runs_only_a_command_that_was_named_or_chosen(cx: &mut TestAppContext) {
+        let (view, window, _dirs) = typed(cx, "/status");
+        let press = |keys: &[&str], cx: &mut TestAppContext| {
+            for key in keys {
+                cx.update_window(window, |_, w, app| {
+                    w.press(key, app);
+                    w.render_frame(app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let write = |text: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |view, cx| view.clear_composer(w, cx));
+                w.input(text, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+        };
+        let picks = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let trigger = view.suggestion_trigger(cx).unwrap();
+                let rows = view.suggestions(&trigger, cx);
+                let active = view.active_suggestion(&trigger, &rows);
+                (rows[0].label.clone(), active)
+            })
+        };
+        let text = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
+        };
+        // Only a description mentions it: Enter leaves the message to the agent.
+        assert_eq!(picks(cx), ("/spec".to_string(), None));
+        let taken = cx
+            .update_window(window, |_, w, app| {
+                view.update(app, |view, cx| view.pick_active_suggestion(w, cx))
+            })
+            .unwrap();
+        assert!(!taken);
+        // Going to it with the arrows is a choice.
+        press(&["down"], cx);
+        assert_eq!(picks(cx).1, Some(0));
+        // A name that fits elsewhere is written out, not run.
+        write("/lan", cx);
+        assert_eq!(picks(cx), ("/plan".to_string(), Some(0)));
+        press(&["enter"], cx);
+        assert_eq!(text(cx), "/plan ");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.interaction_mode),
+            InteractionMode::Default
+        );
+        write("/pla", cx);
+        press(&["enter"], cx);
+        assert_eq!(text(cx), "");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.interaction_mode),
+            InteractionMode::Plan
+        );
+        // Escape and Enter ran it; the next `/` shows its list again, from the top.
+        write("/default", cx);
+        press(&["escape", "enter"], cx);
+        assert_eq!(text(cx), "");
+        cx.update_window(window, |_, w, app| w.input("/", app))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(picks(cx).1, Some(0));
+        press(&["down", "down"], cx);
+        assert_eq!(picks(cx).1, Some(2));
+        press(&["backspace", "/"], cx);
+        assert_eq!(picks(cx).1, Some(0));
+    }
+
+    #[gpui_kit::test]
+    fn the_model_search_box_keeps_its_keys(cx: &mut TestAppContext) {
+        let (view, window, _dirs) = typed(cx, "/re");
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.open_model_menu(cx);
+                view.model_search.update(cx, |state, cx| state.focus(w, cx));
+            });
+            w.render_frame(app);
+            for key in ["down", "enter"] {
+                w.press(key, app);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.composer.read(cx).value().as_ref(), "/re");
+            assert_eq!(view.suggestion_menu.active, None);
+            assert_eq!(view.panel, Panel::Chat);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_draft_reads_the_files_and_skills_it_names(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (view, window, _dirs) = typed(cx, "hi");
+        let restore = |text: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |view, cx| {
+                    view.composer.update(cx, |state, cx| {
+                        state.set_value(text.to_owned(), w, cx);
+                        state.set_selected_range(text.len()..text.len(), cx);
+                    });
+                    cx.notify();
+                });
+                w.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        restore("@REA", cx);
+        view.read_with(cx, |view, _| {
+            let dir = &view.open.as_ref().unwrap().workdir;
+            assert_eq!(view.mention_files.as_ref().map(|(at, _)| at), Some(dir));
+        });
+        restore("$probe", cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.skills_are_current() && !view.skills_loading())
+        });
+        // Another agent has its own skills: the old ones are not offered.
+        view.update(cx, |view, _| {
+            view.agent_ix = (view.agent_ix + 1) % view.agents.len();
+            assert!(view.skills_loading());
+        });
+        restore("$probe", cx);
+        view.read_with(cx, |view, _| assert!(!view.skills_loading()));
     }
 
     #[gpui_kit::test]

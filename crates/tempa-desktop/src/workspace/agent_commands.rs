@@ -164,7 +164,7 @@ impl Workspace {
         let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
             return;
         };
-        let key = format!("{}:{}", choice.provider_scope(), open.workdir.display());
+        let key = self.skills_key();
         if self.skills.key == key {
             return;
         }
@@ -187,13 +187,29 @@ impl Workspace {
         .detach();
     }
 
+    /// Names the picked agent and the open folder.
+    fn skills_key(&self) -> String {
+        match (&self.open, self.agents.get(self.agent_ix)) {
+            (Some(open), Some(choice)) => {
+                format!("{}:{}", choice.provider_scope(), open.workdir.display())
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// Whether the skills read, or being read, are the picked agent's in the
+    /// open folder.
+    pub(super) fn skills_are_current(&self) -> bool {
+        self.skills.key == self.skills_key()
+    }
+
     /// The next list reads the folders again.
     pub(super) fn forget_skills(&mut self) {
         self.skills.key.clear();
     }
 
     pub(super) fn skills_loading(&self) -> bool {
-        self.skills.skills.is_none()
+        self.skills.skills.is_none() || !self.skills_are_current()
     }
 
     /// The slash commands and skills of the picked agent. A skill the agent
@@ -203,7 +219,10 @@ impl Workspace {
             return Default::default();
         };
         let mut commands = self.agent_commands(&open.thread.id, choice);
-        let files = self.skills.skills.as_deref().unwrap_or_default();
+        let files = match &self.skills.skills {
+            Some(files) if self.skills_are_current() => files.as_slice(),
+            _ => &[],
+        };
         let hidden = &self.settings.hidden_skills;
         let skills = offered_skills(files, &commands, hidden);
         commands.retain(|command| {
