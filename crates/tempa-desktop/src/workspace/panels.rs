@@ -689,11 +689,15 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        let fetched_every = tempa_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
         self.provider_env_changed(cx);
+        if tempa_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
+            self.start_auto_fetch(true, cx);
+        }
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.
@@ -720,6 +724,12 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
+        self.set_agents(self.engine.workspace_agents());
+    }
+
+    /// Takes `agents` as the list to pick from. Unlike [`Self::reload_agents`]
+    /// it keeps what is known about accounts and limits.
+    pub(super) fn set_agents(&mut self, agents: Vec<AgentChoice>) {
         let current = self.blocked_named_scope.clone().or_else(|| {
             self.agents
                 .get(self.agent_ix)
@@ -729,7 +739,7 @@ impl Workspace {
             .agents
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
-        self.agents = self.engine.workspace_agents();
+        self.agents = agents;
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.blocked_named_scope = current.clone().filter(|scope| {
             guarded_named_scope(scope)

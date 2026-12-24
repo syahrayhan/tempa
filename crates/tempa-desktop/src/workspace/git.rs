@@ -1,7 +1,7 @@
 //! Git actions on the open thread: branches, push, fetch and pull requests.
 
 use super::*;
-use tempa_engine::{Background, host_power};
+use tempa_engine::Background;
 
 impl Workspace {
     /// The auto-fetch interval in effect.
@@ -10,8 +10,10 @@ impl Workspace {
     }
 
     /// Fetches origin on the `auto_fetch_secs` interval while the current
-    /// thread stays open; a newer `revision` ends the loop.
-    pub(super) fn start_auto_fetch(&mut self, cx: &mut Context<Self>) {
+    /// thread stays open, the first time right away with `at_once`; a newer
+    /// `revision` or another call ends the loop.
+    pub(super) fn start_auto_fetch(&mut self, at_once: bool, cx: &mut Context<Self>) {
+        self._auto_fetch = gpui_kit::Task::ready(());
         let secs = self.auto_fetch_secs();
         let Some(open) = &self.open else { return };
         if secs == 0 {
@@ -20,14 +22,15 @@ impl Workspace {
         let thread_id = open.thread.id.clone();
         let revision = self.revision;
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
+        self._auto_fetch = cx.spawn(async move |this, cx| {
+            let mut wait = if at_once { 0 } else { secs };
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_secs(secs))
+                    .timer(Duration::from_secs(wait))
                     .await;
-                let Ok(Some(background)) = this.update(cx, |this, cx| {
-                    (this.revision == revision && this.auto_fetch_secs() > 0)
-                        .then(|| this.background_work(cx))
+                wait = secs;
+                let Ok(Some((background, host_power))) = this.update(cx, |this, cx| {
+                    (this.revision == revision).then(|| (this.background_work(cx), this.host_power))
                 }) else {
                     break;
                 };
@@ -35,16 +38,20 @@ impl Workspace {
                     continue;
                 };
                 let (engine, id) = (engine.clone(), thread_id.clone());
-                // Best effort: offline or remote-less repos just skip the round.
-                let _ = cx
+                let fetched = cx
                     .background_spawn(async move {
-                        if background.allows(host_power()) {
-                            engine.fetch_origin(&id)
-                        } else {
-                            Ok(())
+                        let allowed = background.allows(host_power());
+                        // Best effort: offline or remote-less repos just skip
+                        // the round.
+                        if allowed {
+                            let _ = engine.fetch_origin(&id);
                         }
+                        allowed
                     })
                     .await;
+                if !fetched {
+                    continue;
+                }
                 let refreshed = this.update(cx, |this, cx| {
                     if this.revision == revision {
                         this.refresh_side_data(cx);
@@ -54,8 +61,7 @@ impl Workspace {
                     break;
                 }
             }
-        })
-        .detach();
+        });
     }
 
     /// Takes `workdir` for a step that rewrites its files, or says why it cannot. Free it

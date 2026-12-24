@@ -517,6 +517,10 @@ pub struct Workspace {
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
     ci_waiting: HashSet<ThreadId>,
+    /// Asks the computer about its screen and power; tests answer for it.
+    host_power: fn() -> tempa_engine::HostPower,
+    /// The `git fetch` loop of the open chat.
+    _auto_fetch: gpui_kit::Task<()>,
     /// Chats being archived because their pull request merged.
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
@@ -1064,6 +1068,8 @@ impl Workspace {
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),
+            host_power: tempa_engine::host_power,
+            _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
@@ -1464,7 +1470,7 @@ impl Workspace {
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
-        self.start_auto_fetch(cx);
+        self.start_auto_fetch(false, cx);
         self.scroll_anim = None;
         // A follow-up waits for an ordinary visit; an inspection is read-only.
         if dispatch_queue

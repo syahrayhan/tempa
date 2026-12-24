@@ -3,7 +3,7 @@
 //! with auto-send on, and starts threads from issues picked in the pull
 //! request panel.
 
-use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch, host_power};
+use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch};
 use tempa_git::IssueInfo;
 
 use super::*;
@@ -14,13 +14,19 @@ const CI_WATCH_SECS: u64 = 120;
 /// Rounds of the watch between two looks for pull requests that ended.
 const PR_END_ROUNDS: u32 = 5;
 
+/// The look for ended pull requests, which nobody asked for, waits while the
+/// computer is locked or saving power. Auto-fix and review sends do not: the
+/// user turned them on.
+fn sweep(unsettled: Vec<ThreadId>, paused: bool) -> Vec<ThreadId> {
+    if paused { Vec::new() } else { unsettled }
+}
+
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
 impl Workspace {
     /// Starts the background loop that watches the CI of every thread with
-    /// auto-fix on. It runs while the window lives; a round is skipped while
-    /// the power profile pauses background work.
+    /// auto-fix on. It runs while the window lives.
     pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -46,21 +52,16 @@ impl Workspace {
                     continue;
                 }
                 let engine = engine.clone();
-                let Ok(background) = this.update(cx, |this, _| Background::of(&this.settings))
-                else {
+                let Ok((background, host_power)) = this.update(cx, |this, _| {
+                    (Background::of(&this.settings), this.host_power)
+                }) else {
                     break;
                 };
-                // The computer is locked or saving power: try next round.
-                if !cx
-                    .background_spawn(async move { background.allows(host_power()) })
-                    .await
-                {
-                    // Nothing is watched, so nothing holds the computer awake.
-                    if this.update(cx, |this, _| this.ci_waiting.clear()).is_err() {
-                        break;
-                    }
-                    continue;
-                }
+                let paused = !unsettled.is_empty()
+                    && !cx
+                        .background_spawn(async move { background.allows(host_power()) })
+                        .await;
+                let unsettled = sweep(unsettled, paused);
                 let found = cx
                     .background_spawn(async move {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
@@ -78,7 +79,11 @@ impl Workspace {
                                     checks.push((thread_id.clone(), watch == CiWatch::Running))
                                 }
                                 // Offline, `gh` signed out: try again next round.
-                                Err(error) => log::debug!("CI watch of {thread_id}: {error}"),
+                                // Nothing is watched, so nothing stays awake.
+                                Err(error) => {
+                                    log::debug!("CI watch of {thread_id}: {error}");
+                                    checks.push((thread_id.clone(), false));
+                                }
                             }
                             match engine.watch_review(&thread_id) {
                                 Ok(Some(batch)) => {
@@ -427,6 +432,13 @@ pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::TestAppContext;
+
+    #[test]
+    fn a_pause_holds_back_the_sweep_alone() {
+        let ids = vec![tempa_core::ThreadId::generate()];
+        assert!(super::sweep(ids.clone(), true).is_empty());
+        assert_eq!(super::sweep(ids.clone(), false), ids);
+    }
 
     #[gpui_kit::test]
     fn ended_pull_requests_are_looked_for_off_screen_only(cx: &mut TestAppContext) {
