@@ -1265,43 +1265,18 @@ impl ReviewView {
     fn render_commit_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let busy = self.is_busy(cx);
-        h_flex()
+        // The message has its own row: beside the buttons a narrow panel leaves it none.
+        v_flex()
             .flex_none()
-            .items_center()
             .px_4()
             .py_3()
-            .gap_2p5()
+            .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Textarea::new(&self.commit_message)),
-            )
-            .when(self.writer.is_some(), |this| {
-                let writing = self.generating.is_some();
-                this.child(
-                    Button::new("review-write-message")
-                        .ghost()
-                        .small()
-                        .label(if writing { "Cancel" } else { "Generate" })
-                        .accessibility_label(if writing {
-                            "Cancel writing the commit message"
-                        } else {
-                            "Generate a commit message"
-                        })
-                        .tooltip("Write the commit message from the changes")
-                        .disabled(!writing && busy)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.generate_message(window, cx)),
-                        ),
-                )
-            })
+            .child(Textarea::new(&self.commit_message))
             .when_some(self.commit_status.clone(), |this, (is_error, text)| {
                 this.child(
                     div()
-                        .max_w(px(320.))
                         .truncate()
                         .text_xs()
                         .text_color(if is_error {
@@ -1313,74 +1288,97 @@ impl ReviewView {
                 )
             })
             .child(
-                Button::new("review-commit")
-                    .primary()
-                    .small()
-                    .label("Commit all")
-                    .loading(self.committing)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitAll, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-commit-staged")
-                    .outline()
-                    .small()
-                    .label("Commit staged")
-                    .tooltip("Commit only the files you staged")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitStaged, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-commit-push")
-                    .outline()
-                    .small()
-                    .label("Commit & push")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitAndPush, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-push")
-                    .outline()
-                    .small()
-                    .label(if self.push_failed {
-                        "Push again"
-                    } else {
-                        "Push"
+                h_flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .when(self.writer.is_some(), |this| {
+                        let writing = self.generating.is_some();
+                        this.child(
+                            Button::new("review-write-message")
+                                .ghost()
+                                .small()
+                                .label(if writing { "Cancel" } else { "Generate" })
+                                .accessibility_label(if writing {
+                                    "Cancel writing the commit message"
+                                } else {
+                                    "Generate a commit message"
+                                })
+                                .tooltip("Write the commit message from the changes")
+                                .disabled(!writing && busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_message(window, cx)
+                                })),
+                        )
                     })
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.run_git(GitAction::Push, window, cx)
-                        }),
-                    ),
+                    .child(
+                        Button::new("review-commit")
+                            .primary()
+                            .small()
+                            .label("Commit all")
+                            .loading(self.committing)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitAll, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-commit-staged")
+                            .outline()
+                            .small()
+                            .label("Commit staged")
+                            .tooltip("Commit only the files you staged")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitStaged, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-commit-push")
+                            .outline()
+                            .small()
+                            .label("Commit & push")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitAndPush, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-push")
+                            .outline()
+                            .small()
+                            .label(if self.push_failed {
+                                "Push again"
+                            } else {
+                                "Push"
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::Push, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-create-pr")
+                            .outline()
+                            .small()
+                            .label("Create PR")
+                            .tooltip("Open a pull request for the pushed branch")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
+                    )
+                    .when(self.committing, |this| {
+                        this.child(
+                            Button::new("review-git-cancel")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .tooltip("Stop the running action; finished commits are kept")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.git_cancel.store(true, Ordering::Relaxed);
+                                })),
+                        )
+                    }),
             )
-            .child(
-                Button::new("review-create-pr")
-                    .outline()
-                    .small()
-                    .label("Create PR")
-                    .tooltip("Open a pull request for the pushed branch")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
-            )
-            .when(self.committing, |this| {
-                this.child(
-                    Button::new("review-git-cancel")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .tooltip("Stop the running action; finished commits are kept")
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.git_cancel.store(true, Ordering::Relaxed);
-                        })),
-                )
-            })
             .into_any_element()
     }
 
