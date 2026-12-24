@@ -47,6 +47,7 @@ pub enum PaletteEvent {
     OpenThread(ThreadId),
     NewChat,
     AddProject,
+    NewProject,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -368,6 +369,11 @@ impl CommandPaletteView {
                 label: "Add project",
                 icon: IconName::FolderPlus,
                 event: PaletteEvent::AddProject,
+            },
+            PaletteEntry::Command {
+                label: "New project",
+                icon: IconName::FolderGit2,
+                event: PaletteEvent::NewProject,
             },
             PaletteEntry::Command {
                 label: "Toggle File Explorer",

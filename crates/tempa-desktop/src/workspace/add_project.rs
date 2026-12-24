@@ -1,8 +1,8 @@
 //! "Add project": one dialog for every way a project gets into Tempa, opened
 //! from the sidebar, the command palette and the menu of a blank chat.
 
-use gpui_kit::component::{WindowExt as _, button::ButtonCustomVariant};
-use tempa_engine::default_clone_destination;
+use gpui_kit::component::{WindowExt as _, button::ButtonCustomVariant, switch::Switch};
+use tempa_engine::{default_clone_destination, project_folder_name};
 
 use super::*;
 
@@ -10,6 +10,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Sources,
+    NewProject,
     Clone,
 }
 
@@ -19,6 +20,9 @@ struct AddProjectView {
     /// The blank chat whose unsent message moves to the added project.
     draft: Option<ThreadId>,
     step: Step,
+    name: Entity<InputState>,
+    /// Also create a private GitHub repository. Off until the user asks.
+    publish: bool,
     url: Entity<InputState>,
     folder: Entity<InputState>,
     /// The user typed a folder, so the URL no longer decides it.
@@ -74,11 +78,24 @@ impl AddProjectView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
         let url =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/owner/repo"));
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Destination folder"));
         let subscriptions =
             vec![
+                cx.subscribe_in(
+                    &name,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::Change => {
+                            this.error = None;
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => this.create(window, cx),
+                        _ => {}
+                    },
+                ),
                 cx.subscribe_in(&url, window, |this, url, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::Change if !this.folder_typed => {
@@ -118,6 +135,8 @@ impl AddProjectView {
             owner,
             draft,
             step: Step::Sources,
+            name,
+            publish: false,
             url,
             folder,
             folder_typed: false,
@@ -129,8 +148,10 @@ impl AddProjectView {
     fn show(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.step = step;
         self.error = None;
-        if step == Step::Clone {
-            self.url.update(cx, |url, cx| url.focus(window, cx));
+        match step {
+            Step::Sources => {}
+            Step::NewProject => self.name.update(cx, |name, cx| name.focus(window, cx)),
+            Step::Clone => self.url.update(cx, |url, cx| url.focus(window, cx)),
         }
         cx.notify();
     }
@@ -185,9 +206,86 @@ impl AddProjectView {
             .update(cx, |owner, cx| owner.start_clone(url, folder, cx));
     }
 
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error = Some("Enter a project name.".into());
+            cx.notify();
+            return;
+        }
+        window.close_dialog(cx);
+        let (publish, draft) = (self.publish, self.draft.clone());
+        let _ = self.owner.update(cx, |owner, cx| {
+            owner.create_new_project(name, publish, draft, window, cx)
+        });
+    }
+
+    fn new_project_form(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let root = self
+            .owner
+            .upgrade()
+            .map(|owner| owner.read(cx).engine.new_projects_root());
+        let name = self.name.read(cx).value().trim().to_string();
+        let preview = root.map(|root| {
+            if name.is_empty() {
+                format!("Goes in {}", root.display())
+            } else {
+                format!(
+                    "Creates {}",
+                    root.join(project_folder_name(&name)).display()
+                )
+            }
+        });
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_medium().child("Project name"))
+                    .child(Input::new(&self.name).id("new-project-name"))
+                    .children(preview.map(|preview| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(preview)
+                    })),
+            )
+            .child(
+                Switch::new("new-project-publish")
+                    .label("Create private repository on GitHub")
+                    .checked(self.publish)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.publish = *checked;
+                        cx.notify();
+                    })),
+            )
+            .children(self.error_line(cx))
+            .child(
+                self.actions(
+                    Button::new("new-project-create")
+                        .primary()
+                        .label("Create")
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    cx,
+                ),
+            )
+    }
+
     fn sources(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         v_flex()
             .gap_1()
+            .child(
+                source(
+                    "add-new-project",
+                    IconName::FolderGit2,
+                    "New project",
+                    "Start a new Git repository from a name",
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.show(Step::NewProject, window, cx)),
+                ),
+            )
             .child(
                 source(
                     "add-local-folder",
@@ -283,6 +381,7 @@ impl Render for AddProjectView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.step {
             Step::Sources => self.sources(cx),
+            Step::NewProject => self.new_project_form(cx),
             Step::Clone => self.clone_form(cx),
         }
     }
@@ -297,14 +396,71 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_project_dialog(draft, Step::Sources, window, cx);
+    }
+
+    /// Opens the same dialog on the "New project" page.
+    pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_project_dialog(None, Step::NewProject, window, cx);
+    }
+
+    fn add_project_dialog(
+        &mut self,
+        draft: Option<ThreadId>,
+        step: Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.entity().downgrade();
         let view = cx.new(|cx| AddProjectView::new(owner, draft, window, cx));
-        window.open_dialog(cx, move |dialog, window, _| {
-            dialog
-                .title("Add project")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(480.)))
-                .child(view.clone())
+        window.open_dialog(cx, {
+            let view = view.clone();
+            move |dialog, window, _| {
+                dialog
+                    .title("Add project")
+                    .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(480.)))
+                    .child(view.clone())
+            }
         });
+        // After the dialog, so the field's focus is not taken back by it.
+        view.update(cx, |view, cx| view.show(step, window, cx));
+    }
+
+    /// Makes the folder and repository in the background, then opens a chat.
+    /// `publish` also creates a private GitHub repository.
+    fn create_new_project(
+        &mut self,
+        name: String,
+        publish: bool,
+        draft: Option<ThreadId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = Some(format!("Creating {name}…").into());
+        cx.notify();
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move {
+            engine.create_new_project(&name, publish.then_some("gh"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let created = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match created {
+                    Ok(created) => {
+                        this.notice = None;
+                        this.reload_projects();
+                        this.moving_draft = draft;
+                        this.new_thread(&created.project.id, window, cx);
+                        if !created.warnings.is_empty() {
+                            this.notice = Some(created.warnings.join(" ").into());
+                        }
+                    }
+                    Err(error) => this.fail("Couldn't create the project", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -313,6 +469,39 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_new_project_is_private_to_the_machine_unless_asked(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("add-project", app);
+            window.render_frame(app);
+            window.click("add-new-project", app);
+            window.render_frame(app);
+            for key in ["a", "p", "p"] {
+                window.press(key, app);
+            }
+            window.render_frame(app);
+            window.click("new-project-create", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let root = owner.read_with(cx, |owner, _| {
+            let entry = owner
+                .projects
+                .iter()
+                .find(|entry| entry.project.name == "app")
+                .expect("the new project is listed");
+            std::path::PathBuf::from(&entry.project.root_path)
+        });
+        assert!(root.join("README.md").exists());
+        assert_eq!(
+            tempa_git::detect_pr_host(&root),
+            tempa_git::PrHost::Other,
+            "no remote was created"
+        );
+    }
 
     #[gpui_kit::test]
     fn local_folder_asks_for_a_folder(cx: &mut TestAppContext) {

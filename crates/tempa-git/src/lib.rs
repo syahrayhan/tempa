@@ -25,6 +25,7 @@ mod git;
 mod issues;
 mod patch;
 mod pr;
+mod publish;
 mod repo;
 mod spotlight;
 mod sync;
@@ -65,6 +66,7 @@ pub use pr::{
     parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url,
     pr_number_from_url,
 };
+pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
