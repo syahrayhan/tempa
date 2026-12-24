@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Keyboard shortcuts for jumping between threads, back and forward, stopping a turn, themes, appearance, reopening panels and copying pull request links.
+- Snooze chats until a chosen time, and undo sidebar actions for five seconds.
+- Drag chats to reorder or move them, and drop files on a chat to attach them.
+- Chats settle when their pull request merges or closes, unless set to never.
+- F6 moves between areas, the sidebar works from the keyboard, and the window title shows the chat's state.
 - Settle chats: the check on a hovered sidebar row, or Settle thread in its menu, moves a finished chat to a Settled section. Chats without activity settle by themselves after 7 days (Settings, off / 3 / 7 / 14 days). New activity, an approval request or Bring back returns them.
 - Go back and Go forward between the chats you visited, a project filter in the sidebar, a mark for each chat's agent, and how long a running turn has been going.
 - Continue a turn that stopped because Tempa closed: at launch Tempa remembers the last cut-off turn of each chat with its request and agent. The chat shows a card with Continue (sends the same agent a message quoting the original request and asking it to check what is already done before finishing) and Dismiss, and `/continue` does the same. An opt-in "Continue interrupted turns" setting continues them by itself shortly after launch, at most 5 chats at once. Starting any new turn in the chat forgets the cut-off one.

@@ -23,8 +23,8 @@ use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
 use crate::workspace::{
-    KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance, ToggleBrowser, ToggleFileExplorer,
-    ToggleSideChat, ToggleSidebar, ToggleTerminal,
+    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, OpenSettings, ToggleAppearance,
+    ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal,
 };
 
 const PALETTE_CONTEXT: &str = "TempaCommandPalette";
@@ -60,6 +60,9 @@ pub enum PaletteEvent {
     OpenMemory,
     OpenSettings,
     ToggleAppearance,
+    CycleAppearance,
+    ChooseTheme,
+    SetTheme(&'static str),
     OpenOnboarding,
     RunWorkflow(String),
 }
@@ -75,6 +78,8 @@ impl PaletteEvent {
             Self::ToggleSidebar => Some(&ToggleSidebar),
             Self::OpenSettings => Some(&OpenSettings),
             Self::ToggleAppearance => Some(&ToggleAppearance),
+            Self::CycleAppearance => Some(&CycleAppearance),
+            Self::ChooseTheme => Some(&ChangeTheme),
             _ => None,
         }
     }
@@ -170,6 +175,8 @@ pub struct CommandPaletteView {
     project_id: Option<ProjectId>,
     query: Entity<InputState>,
     threads: Vec<ThreadSummary>,
+    /// Lists only themes, as "Change theme" does.
+    themes_only: bool,
     search_state: SearchState,
     selected: usize,
     scroll: ScrollHandle,
@@ -208,6 +215,7 @@ impl CommandPaletteView {
             project_id,
             query,
             threads: Vec::new(),
+            themes_only: false,
             search_state: SearchState::default(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -221,6 +229,29 @@ impl CommandPaletteView {
         };
         this.reload_threads();
         this
+    }
+
+    /// Turns the palette into the theme picker.
+    pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.themes_only = true;
+        self.query.update(cx, |query, cx| {
+            query.set_value("", window, cx);
+            query.set_placeholder("Search themes…", window, cx);
+            query.focus(window, cx);
+        });
+        self.run_search(cx);
+    }
+
+    fn themes(query: &str) -> Vec<PaletteEntry> {
+        theme::ThemePreset::all()
+            .iter()
+            .filter(|preset| preset.label().to_lowercase().contains(query))
+            .map(|preset| PaletteEntry::Command {
+                label: preset.label(),
+                icon: IconName::Palette,
+                event: PaletteEvent::SetTheme(preset.id()),
+            })
+            .collect()
     }
 
     pub fn reload_threads(&mut self) {
@@ -399,6 +430,16 @@ impl CommandPaletteView {
                 event: PaletteEvent::OpenOnboarding,
             },
             PaletteEntry::Command {
+                label: "Change theme",
+                icon: IconName::Palette,
+                event: PaletteEvent::ChooseTheme,
+            },
+            PaletteEntry::Command {
+                label: "Change appearance",
+                icon: IconName::Sun,
+                event: PaletteEvent::CycleAppearance,
+            },
+            PaletteEntry::Command {
                 label: "Toggle Light / Dark Mode",
                 icon: IconName::Sun,
                 event: PaletteEvent::ToggleAppearance,
@@ -413,6 +454,9 @@ impl CommandPaletteView {
 
     fn entries(&self, cx: &Context<Self>) -> Vec<PaletteEntry> {
         let q = self.query.read(cx).value().trim().to_lowercase();
+        if self.themes_only {
+            return Self::themes(&q);
+        }
         let mut items = Vec::new();
 
         for cmd in Self::builtin_commands() {

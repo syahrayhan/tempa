@@ -11,6 +11,9 @@ use super::*;
 /// How often the watch looks at the CI of auto-fix threads.
 const CI_WATCH_SECS: u64 = 120;
 
+/// Rounds of the watch between two looks for pull requests that ended.
+const PR_END_ROUNDS: u32 = 5;
+
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
@@ -21,14 +24,23 @@ impl Workspace {
     pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let mut round = 0u32;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_secs(CI_WATCH_SECS))
                     .await;
-                let Ok(candidates) = this.update(cx, |this, _| this.ci_watch_candidates()) else {
+                round = round.wrapping_add(1);
+                let Ok((candidates, unsettled)) = this.update(cx, |this, _| {
+                    let unsettled = if round.is_multiple_of(PR_END_ROUNDS) {
+                        this.pr_end_candidates()
+                    } else {
+                        Vec::new()
+                    };
+                    (this.ci_watch_candidates(), unsettled)
+                }) else {
                     break;
                 };
-                if candidates.is_empty() {
+                if candidates.is_empty() && unsettled.is_empty() {
                     continue;
                 }
                 let engine = engine.clone();
@@ -56,6 +68,19 @@ impl Workspace {
                                 Err(error) => log::debug!("review watch of {thread_id}: {error}"),
                             }
                         }
+                        // In the same task as the rest: one forge CLI at a time.
+                        for thread_id in unsettled {
+                            match engine.current_pr(&thread_id) {
+                                Ok(Some(pr))
+                                    if matches!(pr.state.as_str(), "MERGED" | "CLOSED") =>
+                                {
+                                    let ended = Found::Ended(pr.number, pr.state);
+                                    found.push((thread_id, ended, None));
+                                }
+                                Ok(_) => {}
+                                Err(error) => log::debug!("PR check of {thread_id}: {error}"),
+                            }
+                        }
                         found
                     })
                     .await;
@@ -67,6 +92,9 @@ impl Workspace {
                             }
                             Found::Review(batch) => {
                                 this.deliver_review(&thread_id, batch, hint, window, cx)
+                            }
+                            Found::Ended(number, state) => {
+                                this.settle_ended_pr(&thread_id, number, &state)
                             }
                         }
                     }
@@ -93,6 +121,43 @@ impl Workspace {
             .filter(|thread| !self.thread_busy(&thread.id))
             .map(|thread| thread.id.clone())
             .collect()
+    }
+
+    /// Whether the user is reading `thread_id`, alone or in the split.
+    fn on_screen(&self, thread_id: &ThreadId) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *thread_id)
+            || self
+                .split
+                .as_ref()
+                .is_some_and(|split| split.thread.id == *thread_id)
+    }
+
+    /// Unsettled chats whose pull request may have ended unseen. A chat on
+    /// screen is left to its own refresh, so it never moves while being read.
+    fn pr_end_candidates(&self) -> Vec<ThreadId> {
+        self.ci_watch_candidates()
+            .into_iter()
+            .filter(|id| !self.on_screen(id))
+            .filter(|id| !self.settings.settled_prs.contains_key(id.as_str()))
+            .filter(|id| {
+                self.projects
+                    .iter()
+                    .flat_map(|entry| &entry.threads)
+                    .find(|thread| thread.id == *id)
+                    .map(|thread| self.thread_flags(thread))
+                    .is_some_and(|flags| !flags.settled && !flags.keep_active)
+            })
+            .collect()
+    }
+
+    /// Settles a chat found with an ended pull request, unless the user has
+    /// opened it since the check began.
+    fn settle_ended_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
+        if !self.on_screen(thread_id) {
+            self.settle_for_pr(thread_id, number, state);
+        }
     }
 
     /// Whether a turn is running or being planned on `thread_id`.
@@ -318,6 +383,8 @@ impl Workspace {
 enum Found {
     Fix(CiFix),
     Review(FeedbackBatch),
+    /// The pull request's number and its `MERGED` or `CLOSED` state.
+    Ended(u64, String),
 }
 
 /// Provider and model of the thread's active session, if it has one.
@@ -328,4 +395,37 @@ pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint
         .get_session(thread.active_session_id.as_ref()?)
         .ok()??;
     Some((session.provider_scope(), session.model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn ended_pull_requests_are_looked_for_off_screen_only(cx: &mut TestAppContext) {
+        let titles = ["Open", "Waiting", "Never", "Ended", "Settled", "Shared"];
+        let (owner, _window, ids, dirs) = window_with_chats(cx, &titles);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                for id in &ids[..5] {
+                    let mut thread = view.engine.store().get_thread(id).unwrap().unwrap();
+                    thread.worktree_path = Some(dirs[1].path().display().to_string());
+                    view.engine.store().update_thread(&thread).unwrap();
+                }
+                view.reload_projects();
+                view.set_auto_settle(&ids[2], false, cx);
+                view.settle_for_pr(&ids[3], 1, "MERGED");
+                view.settle_thread(&ids[3], false, cx);
+                view.settle_thread(&ids[4], true, cx);
+                assert_eq!(view.open.as_ref().unwrap().thread.id, ids[0]);
+                assert_eq!(view.pr_end_candidates(), [ids[1].clone()]);
+                // Opened since the check began: it stays where it is.
+                view.settle_ended_pr(&ids[0], 2, "MERGED");
+                assert!(!view.settings.settle_marks.contains_key(ids[0].as_str()));
+                view.settle_ended_pr(&ids[1], 2, "CLOSED");
+                assert!(view.settings.settle_marks[ids[1].as_str()].settled);
+            });
+        });
+    }
 }
