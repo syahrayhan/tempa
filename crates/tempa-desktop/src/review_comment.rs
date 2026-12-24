@@ -392,19 +392,19 @@ pub(crate) fn with_comments(prompt: String, comments: &[ReviewComment]) -> Strin
 }
 
 /// Takes a sent message apart again: what was typed, and the comments [`with_comments`] put
-/// behind it. A message that can be read in more than one way stays text.
+/// behind it. A message that also holds such lines inside a comment stays text: where its
+/// comments end would be a guess.
 pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
-    // shortcut: a longer message, or a comment that quotes 8 openings, stays text; this runs on
-    // every frame. Keep the comments with the message when that gets in the way.
+    // shortcut: this runs on every frame, so a longer message stays text. Keep the comments
+    // with the message when that gets in the way.
     const LONGEST: usize = 256 * 1024;
-    let mut prompt = message;
-    let mut comments = Vec::new();
+    let text = (message, Vec::new());
     if message.len() > LONGEST || !message.ends_with(CLOSING) {
-        return (message, comments);
+        return text;
     }
-    // Where a comment block starts (1) or ends (-1), also inside another block.
+    // Every line that starts (true) or ends (false) a block, wherever it stands.
     let mut next = 0;
-    let marks: Vec<(usize, i32)> = message
+    let lines: Vec<(usize, bool)> = message
         .split_inclusive('\n')
         .filter_map(|line| {
             let at = next;
@@ -413,37 +413,29 @@ pub(crate) fn split_comments(message: &str) -> (&str, Vec<ReviewComment>) {
             let starts = line.starts_with(OPENING)
                 && line.ends_with("\">")
                 && line.contains(" rangeLabel=\"");
-            match (starts, line == CLOSING) {
-                (true, _) => Some((at, 1)),
-                (_, true) => Some((at, -1)),
-                _ => None,
-            }
+            (starts || line == CLOSING).then_some((at, starts))
         })
         .collect();
-    // Whether every block in this part of the message has both its lines there.
-    let whole = |part: std::ops::Range<usize>| {
-        let inside = marks.iter().filter(|(at, _)| part.contains(at));
-        inside.map(|(_, step)| step).sum::<i32>() == 0
-    };
-    while prompt.ends_with(CLOSING) {
-        // The nearest opening may be a line that the comment quotes: then the comment's own
-        // opening is left without an end, and the ones before it are tried.
-        let found = prompt
-            .rmatch_indices(OPENING)
-            .map(|(at, _)| at)
-            .filter(|&at| at == 0 || prompt[..at].ends_with("\n\n"))
-            .take(8)
-            .find_map(|at| {
-                if !whole(0..at) || !whole(at..prompt.len()) {
-                    return None;
-                }
-                Some((at, ReviewComment::from_block(&prompt[at..])?))
-            });
-        let Some((at, comment)) = found else {
-            return (message, Vec::new());
+    let mut rest = lines.as_slice();
+    let mut prompt = message;
+    let mut comments = Vec::new();
+    while let [before @ .., (from, true), (to, false)] = rest
+        && to + CLOSING.len() == prompt.len()
+    {
+        let apart = *from == 0 || prompt[..*from].ends_with("\n\n");
+        let Some(comment) = ReviewComment::from_block(&prompt[*from..]).filter(|_| apart) else {
+            return text;
         };
         comments.push(comment);
-        prompt = prompt[..at].trim_end();
+        prompt = prompt[..*from].trim_end();
+        rest = before;
+    }
+    // What is left was typed, whole blocks at most.
+    if !rest
+        .chunks(2)
+        .all(|two| matches!(two, [(_, true), (_, false)]))
+    {
+        return text;
     }
     comments.reverse();
     (prompt, comments)
@@ -691,28 +683,39 @@ mod tests {
             ""
         );
 
-        // A comment into which a whole message with a comment was pasted.
+        // Words behind a pasted block: only the comment that was added is one.
         let pasted = with_comments("Look".into(), &comments[1..]);
-        let outer = ReviewComment::on_file("b.md", "quote", 1, 1, &pasted).unwrap();
-        let sent = with_comments("See".into(), std::slice::from_ref(&outer));
+        let sent = with_comments(format!("{pasted}\n\nThis one"), &comments[1..]);
         let (prompt, back) = split_comments(&sent);
-        assert_eq!(prompt, "See");
-        assert_eq!(back.len(), 1);
-        assert_eq!(
-            (back[0].path.as_str(), back[0].text.as_str()),
-            ("b.md", pasted.as_str())
-        );
+        assert_eq!((prompt, back.len()), (&*format!("{pasted}\n\nThis one"), 1));
 
-        // Lines of blocks among the quoted or typed ones: which block ends where is a guess.
+        // Lines of blocks inside a comment or a cut-off block: it stays text.
         let opening = pasted.lines().nth(2).unwrap();
         assert!(opening.starts_with(OPENING));
-        for line in [CLOSING, opening] {
-            let quotes = ReviewComment::on_file("a.md", line, 1, 1, "This line").unwrap();
-            let sent = with_comments("Look".into(), &[quotes, comments[1].clone()]);
-            assert_eq!(split_comments(&sent), (sent.as_str(), Vec::new()));
+        let on = |path: &str, quote: &str, text: &str| {
+            ReviewComment::on_file(path, quote, 1, 1, text).unwrap()
+        };
+        let (closes, opens) = (on("a.md", CLOSING, "a"), on("z.md", opening, "z"));
+        let (says, plain) = (on("t.md", "q", &format!("t\n{opening}\nt")), &comments[1]);
+        let whole = on("b.md", "quote", &pasted);
+        let cut = format!("Look\n\n{opening}\nInner");
+        for (prompt, list) in [
+            ("Look", vec![&closes, plain]),
+            ("Look", vec![plain, &closes]),
+            ("Look", vec![&opens, plain]),
+            ("Look", vec![&closes, &opens]),
+            ("Look", vec![&opens, &closes]),
+            ("Look", vec![&closes, plain, &opens]),
+            ("Look", vec![&closes, &says]),
+            ("Look", vec![&says, &closes]),
+            ("Look", vec![&whole]),
+            (cut.as_str(), vec![plain]),
+            (cut.as_str(), vec![&closes]),
+        ] {
+            let list: Vec<_> = list.into_iter().cloned().collect();
+            let sent = with_comments(prompt.into(), &list);
+            assert_eq!(split_comments(&sent), (sent.as_str(), Vec::new()), "{sent}");
         }
-        let cut = with_comments(format!("Look\n\n{opening}\nInner"), &comments[1..]);
-        assert_eq!(split_comments(&cut), (cut.as_str(), Vec::new()));
 
         // Not what Tempa writes: it stays text.
         let one = with_comments("Look".into(), &comments[1..]);
