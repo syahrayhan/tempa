@@ -2,6 +2,7 @@
 
 use super::*;
 use composer_controls::{Controls, Primary};
+use gpui_kit::component::spinner::Spinner;
 
 impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
@@ -49,26 +50,25 @@ impl Workspace {
                         })),
                 )
             })
-            .when(mode != RuntimeMode::default(), |row| {
-                row.child(
-                    Button::new("runtime-mode-chip")
-                        .custom(timeline::quiet(cx))
-                        .small()
-                        .icon(permission_icon(mode))
-                        .label(mode.label())
-                        .disabled(busy)
-                        .accessibility_label(format!("Permissions: {}", mode.label()))
-                        .tooltip(format!(
-                            "Permissions: {}. {}",
-                            mode.label(),
-                            mode.description()
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.model_menu_open = true;
-                            cx.notify();
-                        })),
-                )
-            });
+            .when(
+                mode != RuntimeMode::default() && self.has_usable_agent(),
+                |row| {
+                    row.child(
+                        Button::new("runtime-mode-chip")
+                            .custom(timeline::quiet(cx))
+                            .small()
+                            .icon(permission_icon(mode))
+                            .label(mode.label())
+                            .accessibility_label(format!("Permissions: {}", mode.label()))
+                            .tooltip(format!(
+                                "Permissions: {}. {}",
+                                mode.label(),
+                                mode.description()
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_model_menu(cx))),
+                    )
+                },
+            );
 
         let right = h_flex()
             .flex_1()
@@ -181,8 +181,14 @@ impl Workspace {
             match controls.primary {
                 Primary::Stop => round("stop")
                     .danger()
-                    .icon(Icon::new(IconName::Square).size(px(12.)))
-                    .loading(stop_requested)
+                    // `loading` would swallow the click that asks again.
+                    .map(|stop| {
+                        if stop_requested {
+                            stop.child(Spinner::new().xsmall())
+                        } else {
+                            stop.icon(Icon::new(IconName::Square).size(px(12.)))
+                        }
+                    })
                     .accessibility_label(if stop_requested {
                         "Stop requested"
                     } else {

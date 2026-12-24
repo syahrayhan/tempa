@@ -75,16 +75,25 @@ fn find_in(editor: &Editor, dirs: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-/// The editors on this computer, looked up once per run.
+type Installed = Vec<(&'static Editor, PathBuf)>;
+
+static INSTALLED: OnceLock<Installed> = OnceLock::new();
+
+/// The editors on this computer, none until [`find_installed`] ran.
 pub(super) fn installed() -> &'static [(&'static Editor, PathBuf)] {
-    static INSTALLED: OnceLock<Vec<(&'static Editor, PathBuf)>> = OnceLock::new();
+    INSTALLED.get().map_or(&[], Vec::as_slice)
+}
+
+/// Looks the editors up once per run. Reads the disk, so call it off the UI
+/// thread.
+pub(super) fn find_installed() {
     INSTALLED.get_or_init(|| {
         let dirs = search_dirs();
         EDITORS
             .iter()
             .filter_map(|editor| Some((editor, find_in(editor, &dirs)?)))
             .collect()
-    })
+    });
 }
 
 /// Starts the editor at `path` on `folder` and waits for the launcher, so call
