@@ -302,6 +302,20 @@ impl Terminal {
         for (key, value) in &config.env {
             cmd.env(key, value);
         }
+        // fish 4.1+ can wait 10 s at startup for a reply to its terminal query.
+        // Skip it unless the user already chose `query-term` or `no-query-term`.
+        let fish = cmd
+            .get_env("fish_features")
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if !fish.contains("query-term") {
+            let fish = if fish.is_empty() {
+                "no-query-term".to_string()
+            } else {
+                format!("{fish},no-query-term")
+            };
+            cmd.env("fish_features", fish);
+        }
 
         let mut child = pair
             .slave

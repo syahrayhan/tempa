@@ -363,3 +363,19 @@ fn recent_text_reaches_into_scrollback() {
     // More than there is gives everything from the first line.
     assert!(term.recent_text(10_000).starts_with("line1\n"));
 }
+
+#[test]
+fn fish_skips_its_terminal_query_unless_the_user_chose() {
+    for (set, expected) in [
+        ("", "<no-query-term>"),
+        ("qmark-noglob", "<qmark-noglob,no-query-term>"),
+        ("query-term", "<query-term>"),
+    ] {
+        let config = TerminalConfig {
+            env: vec![("fish_features".into(), set.into())],
+            ..sh_config("printf '<%s>' \"$fish_features\"")
+        };
+        let (term, _rx) = Terminal::spawn(config).expect("spawn");
+        wait_for_text(&term, expected);
+    }
+}
