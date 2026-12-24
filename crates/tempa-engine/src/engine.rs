@@ -806,6 +806,46 @@ impl Engine {
         Ok(tempa_git::push_branch(&dir)?)
     }
 
+    /// Commits what is left when `commit` gives a message, pushes `branch`, and
+    /// opens a pull request when `pr` gives a title; returns its link. Every
+    /// step first makes sure the work directory is still on `branch`: a checkout in a
+    /// terminal must not send the work, or a protected branch, elsewhere.
+    pub fn publish(
+        &self,
+        thread_id: &tempa_core::ThreadId,
+        branch: &str,
+        commit: Option<&str>,
+        pr: Option<&str>,
+    ) -> Result<Option<String>> {
+        let dir = self.workdir_of(thread_id)?;
+        if tempa_git::is_protected_branch(branch) {
+            return Err(Error::Invalid(format!(
+                "`{branch}` is a protected branch; switch to another one first"
+            )));
+        }
+        let repo = tempa_git::Repo::discover(&dir)?;
+        let still_here = || match repo.current_branch()? {
+            Some(now) if now == branch => Ok(()),
+            now => Err(Error::Invalid(format!(
+                "the folder is on `{}` now, not on `{branch}`",
+                now.as_deref().unwrap_or("no branch")
+            ))),
+        };
+        still_here()?;
+        if let Some(message) = commit
+            && !tempa_git::status(&dir)?.is_empty()
+        {
+            tempa_git::commit_all(&dir, message)?;
+            still_here()?;
+        }
+        tempa_git::push_branch(&dir)?;
+        let Some(title) = pr else {
+            return Ok(None);
+        };
+        still_here()?;
+        Ok(Some(tempa_git::create_pr(&dir, title, "", false)?))
+    }
+
     /// Returns the open PR/MR for the thread's current branch, if any.
     pub fn current_pr(
         &self,

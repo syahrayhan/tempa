@@ -333,6 +333,24 @@ fn recorder_status_distinguishes_failed_completed_and_interrupted_fixture_events
 }
 
 #[test]
+fn a_stopped_turn_is_interrupted_however_the_agent_ends_it() {
+    for event in [
+        finished("cancelled"),
+        finished("end_turn"),
+        finished("error"),
+        AgentEvent::Exited { code: Some(1) },
+    ] {
+        let mut s = setup();
+        s.recorder.stop_requested(true);
+        let changes = s.recorder.apply(&event);
+        assert_eq!(s.recorder.outcome(), Some(RunStatus::Interrupted));
+        assert_eq!(thread_status(&s), ThreadStatus::Idle);
+        let kinds: Vec<_> = changes.iter().map(|change| change.item.kind).collect();
+        assert_eq!(kinds, [ItemKind::RunInterruptResult], "{event:?}");
+    }
+}
+
+#[test]
 fn a_permission_request_pauses_the_thread_until_the_next_event() {
     let mut s = setup();
     let mut settings = s.fx.engine.settings().unwrap();

@@ -49,15 +49,61 @@ impl OptionSpec {
     }
 }
 
+/// One pick in the popup: a button that looks like a line of a list.
+fn choice(id: SharedString, label: &str, checked: bool, busy: bool, cx: &App) -> Button {
+    let (accent, ink) = (cx.theme().accent, cx.theme().foreground);
+    Button::new(id)
+        .custom(
+            timeline::quiet(cx)
+                .hover(accent)
+                .active(accent)
+                .foreground(ink)
+                .hover_foreground(ink),
+        )
+        .w_full()
+        .h(px(32.))
+        .flex_none()
+        .px_2()
+        .justify_start()
+        .rounded(cx.theme().radius)
+        .text_sm()
+        .toggled(checked)
+        .disabled(busy)
+        .accessibility_label(label.to_owned())
+}
+
+fn checkmark() -> Icon {
+    Icon::new(IconName::Check).size(px(14.)).flex_none()
+}
+
 impl Workspace {
-    /// The agents a chat can pick, as indexes into `agents`.
+    /// The agents a chat can pick, as indexes into `agents`. A chat keeps its
+    /// own agent while that one is unavailable.
     fn pickable_agents(&self) -> Vec<usize> {
+        let kept = self.picked_agent().map(|_| self.agent_ix);
         (0..self.agents.len())
-            .filter(|&ix| {
-                self.composer_scopes
-                    .contains(&self.agents[ix].provider_scope())
-            })
+            .filter(|&ix| Some(ix) == kept || self.is_usable(ix))
             .collect()
+    }
+
+    fn is_usable(&self, agent: usize) -> bool {
+        self.composer_scopes
+            .contains(&self.agents[agent].provider_scope())
+    }
+
+    /// Whether any agent can take a message; without one the picker offers to
+    /// connect one instead.
+    pub(super) fn has_usable_agent(&self) -> bool {
+        (0..self.agents.len()).any(|ix| self.is_usable(ix))
+    }
+
+    /// Opens the picker with every agent's kept model list at hand.
+    pub(super) fn open_model_menu(&mut self, cx: &mut Context<Self>) {
+        for ix in self.pickable_agents() {
+            self.load_kept_models(ix);
+        }
+        self.model_menu_open = true;
+        cx.notify();
     }
 
     /// The agent the composer sends to, unless its account is disconnected.
@@ -74,7 +120,7 @@ impl Workspace {
         let models = if agent == self.agent_ix {
             self.model_choices()
         } else {
-            let mut models = self.project_models(choice);
+            let mut models = self.known_models(choice);
             for preset in &choice.models {
                 if !models.iter().any(|(id, _)| *id == preset.id) {
                     models.push((preset.id.clone(), preset.label.clone()));
@@ -91,6 +137,29 @@ impl Workspace {
                 favorite,
             })
             .collect()
+    }
+
+    /// Whether the agent on show is still being asked for its models.
+    fn models_loading(&self) -> bool {
+        let agent = match self.model_rail.as_deref() {
+            Some(scope) => self
+                .agents
+                .iter()
+                .find(|agent| agent.provider_scope() == scope),
+            None => self.picked_agent(),
+        };
+        agent.is_some_and(|agent| self.probing_models.contains(&catalog_scope(agent)))
+    }
+
+    /// Enter in the search box takes the first match.
+    pub(in crate::workspace) fn pick_first_match(&mut self, cx: &mut Context<Self>) {
+        if self.model_query.is_empty() || self.preparing_open() || self.turn_running() {
+            return;
+        }
+        if let Some(row) = self.model_rows().into_iter().next() {
+            let scope = self.agents[row.agent].provider_scope();
+            self.pick_model(&scope, row.id, cx);
+        }
     }
 
     /// The models on show: every agent's while searching, else the rail's pick.
@@ -117,18 +186,16 @@ impl Workspace {
         }
     }
 
-    /// Shows the models behind a rail entry. An agent whose models nobody
-    /// asked for yet becomes the pick, which starts that question.
+    /// Shows the models behind a rail entry, asking an agent for them when
+    /// nobody did yet. Only a model picks the agent.
     fn show_rail(&mut self, scope: &str, cx: &mut Context<Self>) {
         self.model_rail = Some(scope.to_owned());
-        let agent = self.agents.iter().position(|agent| {
-            agent.provider_scope() == scope && composer_pick_allowed(&self.engine, agent)
-        });
-        if let Some(agent) = agent
-            && self.agent_models(agent).is_empty()
-        {
-            self.select_agent(agent, cx);
-            self.remember_pick();
+        let agent = self
+            .pickable_agents()
+            .into_iter()
+            .find(|&ix| self.agents[ix].provider_scope() == scope);
+        if let Some(agent) = agent {
+            self.load_models(agent, cx);
         }
         cx.notify();
     }
@@ -155,10 +222,12 @@ impl Workspace {
     }
 
     /// The composer's `Opus 5.5 Medium` button and the popup it opens.
-    pub(super) fn model_picker(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let mut agents = self.pickable_agents();
+    /// While the agent works only the permissions in it can change: they
+    /// count from the next request on.
+    pub(super) fn model_picker(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let agents = self.pickable_agents();
         let blocked = self.blocked_named_scope.is_some();
-        if agents.is_empty() {
+        if !self.has_usable_agent() {
             return Button::new("connect-provider")
                 .small()
                 .outline()
@@ -173,10 +242,6 @@ impl Workspace {
         }
         let muted = cx.theme().muted_foreground;
         let agent = self.picked_agent();
-        // A chat keeps its agent on the rail while that agent is unavailable.
-        if agent.is_some() && !agents.contains(&self.agent_ix) {
-            agents.insert(0, self.agent_ix);
-        }
         let active = self.active_model().unwrap_or_default();
         let model = self
             .model_choices()
@@ -208,11 +273,13 @@ impl Workspace {
         Popover::new("model-picker")
             // Grows upward from the button, so filtering never moves it.
             .anchor(gpui_kit::Anchor::BottomRight)
-            .open(self.model_menu_open && !disabled)
+            .open(self.model_menu_open)
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
-                this.model_menu_open = *open;
                 this.model_rail = None;
-                if !open {
+                if *open {
+                    this.open_model_menu(cx);
+                } else {
+                    this.model_menu_open = false;
                     this.model_search
                         .update(cx, |state, cx| state.set_value("", window, cx));
                 }
@@ -227,7 +294,6 @@ impl Workspace {
                     .px_2()
                     .min_w_0()
                     .accessibility_label(format!("Choose model: {name}"))
-                    .disabled(disabled)
                     .tooltip(name)
                     .child(
                         h_flex()
@@ -268,8 +334,8 @@ impl Workspace {
                             .items_stretch()
                             .h(px(PICKER_H))
                             .child(self.render_agent_rail(&agents, cx))
-                            .child(self.render_model_list(&active, cx))
-                            .child(self.render_options_column(options, cx)),
+                            .child(self.render_model_list(&active, busy, cx))
+                            .child(self.render_options_column(options, busy, cx)),
                     )
                     .child(self.render_permissions(cx))
                     .child(frame.capture()),
@@ -321,86 +387,91 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_model_list(&self, active: &str, cx: &mut Context<Self>) -> AnyElement {
-        let accent = cx.theme().accent;
+    fn render_model_list(&self, active: &str, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let rows: Vec<AnyElement> =
-            self.model_rows()
-                .into_iter()
-                .map(|row| {
-                    let agent = &self.agents[row.agent];
-                    let current = row.agent == self.agent_ix && self.blocked_named_scope.is_none();
-                    let checked = current && row.id == active;
-                    let scope = agent.provider_scope();
-                    let group = SharedString::from(if current {
-                        format!("model-choice-{}", row.id)
-                    } else {
-                        format!("model-choice-{scope}-{}", row.id)
-                    });
-                    let key = favorite_key(&agent.provider, &row.id);
-                    let star_label = if row.favorite {
-                        "Remove from favorites"
-                    } else {
-                        "Add to favorites"
-                    };
-                    let star = Button::new(SharedString::from(format!("star-{scope}-{}", row.id)))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Star)
-                        .accessibility_label(star_label)
-                        .tooltip(star_label)
-                        .map(|star| {
-                            if row.favorite {
-                                star.text_color(theme::palette(cx).warning)
-                            } else {
-                                star.text_color(muted)
-                            }
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_favorite_model(&key, cx);
-                        }));
-                    let mark = identity::provider_mark(&agent.provider, 16., muted);
-                    let model = row.id;
-                    Row::new(h_flex(), group.clone(), accent.opacity(0.), accent)
-                        .group(group.clone())
-                        .w_full()
-                        .h(px(32.))
-                        .flex_none()
-                        .gap_2()
-                        .pl_2()
-                        .pr_1()
-                        .rounded(cx.theme().radius)
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_model(&scope, model.clone(), cx)
-                        }))
-                        .child(mark)
-                        .child(div().min_w_0().truncate().child(row.label))
-                        .when(checked, |row| {
-                            row.child(Icon::new(IconName::Check).size(px(14.)).flex_none())
-                        })
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .flex_none()
-                                .when(!row.favorite, |star| {
-                                    star.opacity(0.).group_hover(group, |star| star.opacity(1.))
-                                })
-                                .child(star),
-                        )
-                        .into_any_element()
-                })
-                .collect();
+        let rows: Vec<AnyElement> = self
+            .model_rows()
+            .into_iter()
+            .map(|row| {
+                let agent = &self.agents[row.agent];
+                let current = row.agent == self.agent_ix && self.blocked_named_scope.is_none();
+                let checked = current && row.id == active;
+                let scope = agent.provider_scope();
+                let id = SharedString::from(if current {
+                    format!("model-choice-{}", row.id)
+                } else {
+                    format!("model-choice-{scope}-{}", row.id)
+                });
+                let key = favorite_key(&agent.provider, &row.id);
+                let star_label = if row.favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                };
+                let star = Button::new(SharedString::from(format!("star-{scope}-{}", row.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Star)
+                    .accessibility_label(star_label)
+                    .tooltip(star_label)
+                    .map(|star| {
+                        if row.favorite {
+                            star.text_color(theme::palette(cx).warning)
+                        } else {
+                            star.text_color(muted)
+                        }
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_favorite_model(&key, cx)),
+                    );
+                let mark = identity::provider_mark(&agent.provider, 16., muted);
+                let model = row.id;
+                let group = SharedString::from(format!("{id}-row"));
+                div()
+                    .group(group.clone())
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(
+                        choice(id, &row.label, checked, busy, cx)
+                            .pr(px(32.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick_model(&scope, model.clone(), cx)
+                            }))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(mark)
+                                    .child(div().min_w_0().truncate().child(row.label.clone()))
+                                    .children(checked.then(checkmark)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .right_1()
+                            .top_0()
+                            .h_full()
+                            .when(!row.favorite, |star| {
+                                star.opacity(0.).group_hover(group, |star| star.opacity(1.))
+                            })
+                            .child(star),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let empty = rows.is_empty().then(|| {
             div().px_2().py_1p5().text_sm().text_color(muted).child(
                 if !self.model_query.is_empty() {
                     "No models match"
                 } else if self.model_rail.as_deref() == Some(FAVORITES) {
                     "Star a model to keep it here"
+                } else if self.models_loading() {
+                    "Asking the agent for its models…"
                 } else {
-                    "Models show once this agent has started"
+                    "This agent didn't name its models"
                 },
             )
         });
@@ -442,9 +513,9 @@ impl Workspace {
     fn render_options_column(
         &self,
         mut options: Vec<OptionSpec>,
+        busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let accent = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         // Keeps the agent's own order otherwise.
         options.sort_by_key(|spec| !is_effort(spec));
@@ -483,28 +554,19 @@ impl Workspace {
                     let checked = value == current;
                     let row = SharedString::from(format!("option-{id}-{value}"));
                     let id = id.clone();
-                    Row::new(h_flex(), row, accent.opacity(0.), accent)
-                        .w_full()
-                        .h(px(32.))
-                        .flex_none()
-                        .gap_2()
-                        .px_2()
-                        .rounded(cx.theme().radius)
-                        .text_sm()
-                        .cursor_pointer()
+                    let label = capitalized(&label);
+                    choice(row, &label, checked, busy, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_option(id.clone(), value.clone(), cx)
                         }))
                         .child(
-                            div()
+                            h_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .child(capitalized(&label)),
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                                .children(checked.then(checkmark)),
                         )
-                        .when(checked, |row| {
-                            row.child(Icon::new(IconName::Check).size(px(14.)).flex_none())
-                        })
                 }))
         });
         v_flex()
@@ -615,5 +677,70 @@ mod tests {
         assert!(!is_effort(&spec("agent")));
         assert_eq!(spec("effort").current_label(), "High");
         assert_eq!(capitalized(""), "");
+    }
+
+    #[gpui_kit::test]
+    fn permissions_stay_open_to_change_while_the_agent_works(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Busy", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(gpui_kit::size(px(1400.), px(780.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, w, app| {
+            app.set_reduce_motion(true);
+            let scope = workspace.update(app, |ws, cx| {
+                // Whatever this machine has installed: one agent, out of reach,
+                // that the chat is on, and one that is ready.
+                ws.agents.truncate(2);
+                for (ix, agent) in ws.agents.iter_mut().enumerate() {
+                    agent.available = ix == 1;
+                    agent.models = vec![tempa_acp::PresetModel {
+                        id: format!("model-{ix}"),
+                        label: format!("Model {ix}"),
+                    }];
+                }
+                ws.agent_ix = 0;
+                ws.blocked_named_scope = None;
+                ws.composer_scopes = HashSet::from([ws.agents[1].provider_scope()]);
+                ws.runtime_mode = RuntimeMode::FullAccess;
+                ws.open.as_mut().unwrap().running = Some("agent".into());
+                cx.notify();
+                ws.agents[0].provider_scope()
+            });
+            w.render_frame(app);
+            w.click("model-picker-button", app);
+            w.render_frame(app);
+            // The chat's own agent is there although it can't start now.
+            assert!(
+                w.try_find(SharedString::from(format!("model-rail-{scope}")))
+                    .is_some()
+            );
+            assert!(w.try_find("model-choice-model-0").is_some());
+            w.click("model-choice-model-0", app);
+            assert_eq!(
+                workspace.read(app).selected_model,
+                None,
+                "models wait for the turn"
+            );
+            let approval = RuntimeMode::ALL[0];
+            w.click(
+                SharedString::from(format!("runtime-mode-{}", approval.id())),
+                app,
+            );
+            assert_eq!(workspace.read(app).runtime_mode, approval);
+        })
+        .unwrap();
     }
 }

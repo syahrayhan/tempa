@@ -7,13 +7,22 @@ use transcript_actions::TraceLine;
 
 /// The widest a user's message bubble grows, as a share of the chat column.
 const BUBBLE_MAX_WIDTH: f32 = 0.8;
-/// From this column width on, a prompt's actions float beside its bubble.
-const FLOATING_ACTIONS_MIN: f32 = 592.;
+/// What a prompt's time and actions take beside its bubble.
+const FLOATING_ACTIONS_W: f32 = 176.;
+/// Padding on each side of the chat column.
+const COLUMN_PAD: f32 = 24.;
 
-/// Whether a chat this wide has room beside its prompts. Zero before the
-/// first layout, when the common case is a wide one.
-pub(super) fn is_roomy(width: Pixels) -> bool {
-    width == px(0.) || width >= px(FLOATING_ACTIONS_MIN)
+/// Whether a prompt's actions fit left of the widest bubble, in a chat of
+/// `width` whose column grows to `column` and leaves `inset` free at the
+/// right. Zero before the first layout, when the common case is a wide chat.
+pub(super) fn is_roomy(width: Pixels, column: Pixels, inset: Pixels) -> bool {
+    if width == px(0.) {
+        return true;
+    }
+    let column = column.min(width - inset);
+    let beside = ((width - column) / 2.).min(width - inset - column);
+    let bubble = (column - px(2. * COLUMN_PAD)) * BUBBLE_MAX_WIDTH;
+    beside + column - px(COLUMN_PAD) - bubble >= px(FLOATING_ACTIONS_W)
 }
 
 /// `12s`, `2m 14s`, `1h 3m 5s`; tenths below ten seconds.
@@ -105,19 +114,21 @@ struct ChangeRow {
     deletions: u32,
 }
 
+/// A changed file: its path, added and removed lines.
+type Change<'a> = (&'a str, u32, u32);
+
 /// `changes` as a tree, showing what is inside the folders `open` names.
-fn change_rows(changes: &[(String, u32, u32)], open: &dyn Fn(&str) -> bool) -> Vec<ChangeRow> {
+fn change_rows(changes: &[Change<'_>], open: &dyn Fn(&str) -> bool) -> Vec<ChangeRow> {
     fn level(
-        changes: &[(String, u32, u32)],
+        changes: &[Change<'_>],
         prefix: &str,
         depth: usize,
         open: &dyn Fn(&str) -> bool,
         rows: &mut Vec<ChangeRow>,
     ) {
-        let mut folders: std::collections::BTreeMap<&str, Vec<&(String, u32, u32)>> =
-            Default::default();
+        let mut folders: std::collections::BTreeMap<&str, Vec<Change<'_>>> = Default::default();
         let mut files = Vec::new();
-        for change in changes.iter().filter(|(path, ..)| path.starts_with(prefix)) {
+        for &change in changes {
             match change.0[prefix.len()..].split_once('/') {
                 Some((folder, _)) => folders.entry(folder).or_default().push(change),
                 None => files.push(change),
@@ -142,7 +153,7 @@ fn change_rows(changes: &[(String, u32, u32)], open: &dyn Fn(&str) -> bool) -> V
                 path: path.clone(),
             });
             if open(&path) {
-                level(changes, &format!("{path}/"), depth + 1, open, rows);
+                level(&inside, &format!("{path}/"), depth + 1, open, rows);
             }
         }
         rows.extend(
@@ -151,10 +162,10 @@ fn change_rows(changes: &[(String, u32, u32)], open: &dyn Fn(&str) -> bool) -> V
                 .map(|(path, additions, deletions)| ChangeRow {
                     depth,
                     name: path[prefix.len()..].to_owned(),
-                    path: path.clone(),
+                    path: path.to_owned(),
                     folder: false,
-                    additions: *additions,
-                    deletions: *deletions,
+                    additions,
+                    deletions,
                 }),
         );
     }
@@ -634,6 +645,8 @@ impl Workspace {
         open.transcript.changed(first);
         if !open.expanded_runs.remove(&key) {
             open.expanded_runs.insert(key);
+            // Following the tail would carry the reader past what unfolds.
+            self.transcript_scroll.pause_following_tail();
         }
         cx.notify();
     }
@@ -727,10 +740,10 @@ impl Workspace {
         const SHOWN: usize = 40;
         let palette = theme::palette(cx);
         let count = open.changes.len();
-        let changes: Vec<(String, u32, u32)> = open
+        let changes: Vec<Change<'_>> = open
             .changes
             .iter()
-            .map(|change| (change.path.clone(), change.additions, change.deletions))
+            .map(|change| (change.path.as_str(), change.additions, change.deletions))
             .collect();
         let (additions, deletions) = changes.iter().fold((0, 0), |(a, d), change| {
             (a + u64::from(change.1), d + u64::from(change.2))
@@ -909,11 +922,22 @@ mod tests {
     }
 
     #[test]
+    fn prompt_actions_float_only_where_they_fit() {
+        let roomy = |width, inset| is_roomy(px(width), px(768.), px(inset));
+        assert!(roomy(0., 0.));
+        assert!(!roomy(592., 0.));
+        assert!(roomy(900., 0.));
+        // Beside the details card the column has no free side to borrow from.
+        assert!(!roomy(1_000., 300.));
+        assert!(roomy(1_184., 300.));
+    }
+
+    #[test]
     fn changed_files_group_into_folders_that_open_one_by_one() {
         let changes = [
-            ("README.md".to_owned(), 1, 0),
-            ("src/app/a.rs".to_owned(), 2, 1),
-            ("src/app/b/c.rs".to_owned(), 3, 0),
+            ("README.md", 1, 0),
+            ("src/app/a.rs", 2, 1),
+            ("src/app/b/c.rs", 3, 0),
         ];
         let shape = |open: &dyn Fn(&str) -> bool| -> Vec<(usize, String, u32)> {
             change_rows(&changes, open)
