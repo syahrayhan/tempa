@@ -450,16 +450,15 @@ impl Workspace {
     /// Accounts whose limits are read directly: those of the agents the user
     /// gave usage access. Codex has its own verified-login route.
     fn limits_keys(&self) -> Vec<LimitsKey> {
-        let Ok(settings) = self.engine.settings() else {
-            return Vec::new();
-        };
+        // Loaded when the page opened; this runs while drawing it.
+        let settings = &self.usage_overview.page.settings;
         let mut keys: Vec<LimitsKey> = self
             .agents
             .iter()
             .filter(|choice| !choice.offline && !choice.needs_account)
             .filter(|choice| {
                 UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
-                    provider != UsageProvider::Codex && settings.usage.allowed(provider)
+                    provider != UsageProvider::Codex && settings.allowed(provider)
                 })
             })
             .map(|choice| {
