@@ -17,6 +17,8 @@ pub(super) struct UsageOverview {
     pub(super) page: super::usage_page::Page,
     codex: HashMap<Option<String>, CodexReading>,
     checking: HashSet<Option<String>>,
+    /// Codex accounts to read once their probe has verified them again.
+    wanted: HashSet<Option<String>>,
     /// Direct readings by provider and account.
     readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
     reading: HashSet<LimitsKey>,
@@ -417,15 +419,20 @@ impl Workspace {
         self.refresh_codex(self.verified_codex(cx), cx);
     }
 
-    /// The sign-in changed under this read: starts it again for a login that
-    /// is still verified.
+    /// The sign-in changed under this read: starts it again, at once or when
+    /// its running probe has verified the login.
     fn check_codex_again(&mut self, origin: &VerifiedCodex, cx: &mut Context<Self>) {
         self.usage_overview.checking.remove(&origin.account_id);
-        let mut sources = self.verified_codex(cx);
-        sources.retain(|source| source.account_id == origin.account_id);
-        self.refresh_codex(sources, cx);
+        self.usage_overview.wanted.insert(origin.account_id.clone());
+        self.read_wanted_codex(cx);
         cx.notify();
         cx.refresh_windows();
+    }
+
+    fn read_wanted_codex(&mut self, cx: &mut Context<Self>) {
+        let mut sources = self.verified_codex(cx);
+        sources.retain(|source| self.usage_overview.wanted.contains(&source.account_id));
+        self.refresh_codex(sources, cx);
     }
 
     /// Codex is read only through a login Settings has verified.
@@ -433,6 +440,7 @@ impl Workspace {
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
         let allowed = self.settings.usage.allowed(UsageProvider::Codex);
         for (index, verified) in sources.into_iter().filter(|_| allowed).enumerate() {
+            self.usage_overview.wanted.remove(&verified.account_id);
             if self
                 .usage_overview
                 .checking
@@ -563,16 +571,17 @@ impl Workspace {
                         .filter(|(shown, _)| shown == provider)
                         .cloned()
                         .collect();
-                    let codex: Vec<_> = self.usage_overview.codex.keys().cloned().collect();
+                    if provider == "codex" {
+                        let held = self.usage_overview.codex.keys().cloned();
+                        self.usage_overview.wanted.extend(held);
+                    }
                     self.forget_limits(Some(provider));
                     for key in shown {
                         self.read_again(key, cx);
                     }
-                    if provider == "codex" {
-                        let mut sources = self.verified_codex(cx);
-                        sources.retain(|source| codex.contains(&source.account_id));
-                        self.refresh_codex(sources, cx);
-                    }
+                }
+                if provider == "codex" {
+                    self.read_wanted_codex(cx);
                 }
             }
         }
@@ -1291,5 +1300,91 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             });
         })
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_codex_read_dropped_during_a_probe_starts_again_when_the_probe_ends(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{base::Root, size};
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert("codex".into(), true);
+            })
+            .unwrap();
+        let cli = data.path().join("offline-codex");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+IFS= read -r initialize
+printf '{"id":1,"result":{}}\n'
+IFS= read -r initialized
+IFS= read -r quota
+printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let account = Some(work.id.clone());
+        let view = cx
+            .update_window(window.into(), |_, w, app| {
+                workspace.update(app, |this, cx| {
+                    this.agents = engine.workspace_agents();
+                    this.agents.retain(|choice| choice.account.is_some());
+                    this.agents[0].available = true;
+                    let accounts = std::slice::from_ref(&work);
+                    let view = cx.new(|cx| {
+                        SettingsView::usage_fixture(engine.clone(), cli.clone(), accounts, w, cx)
+                    });
+                    let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
+                    this.settings_view = Some((view.clone(), sub));
+                    this.sync_usage_access(cx).unwrap();
+                    // A sign-in in the terminal ends while a read is on its
+                    // way: it is reported, then the account is probed.
+                    this.refresh_usage_overview(cx);
+                    assert!(this.usage_overview.checking.contains(&account));
+                    this.account_status_changed(&AccountStatus::Acted(Some("codex".into())), cx);
+                    view.update(cx, |view, _| view.fixture_probing(&work.id, true));
+                    view
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert!(this.usage_overview.checking.is_empty());
+                assert!(this.usage_overview.codex.is_empty());
+                view.update(cx, |view, _| view.fixture_probing(&work.id, false));
+                let probed = AccountStatus::Probed {
+                    provider: "codex".into(),
+                    key: format!("codex/{}", work.id),
+                    status: AuthStatus::SignedIn { detail: None },
+                    asked: false,
+                };
+                this.account_status_changed(&probed, cx);
+                assert!(this.usage_overview.checking.contains(&account));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let overview = &workspace.read(app).usage_overview;
+            assert!(overview.codex.contains_key(&account));
+            assert!(overview.wanted.is_empty() && overview.checking.is_empty());
+        });
     }
 }
