@@ -446,6 +446,7 @@ impl SettingsView {
                             cx,
                         );
                         this.notice = None;
+                        this.forget_forms(&id);
                         done(this, &id, cx);
                     }
                     Err(error) => this.notice = Some(format!("{failed}: {error}").into()),

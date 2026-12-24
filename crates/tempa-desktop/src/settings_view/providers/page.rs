@@ -104,6 +104,16 @@ impl SettingsView {
         }
     }
 
+    /// Drops the forms of a provider this view removed.
+    pub(super) fn forget_forms(&mut self, id: &str) {
+        self.page.drafts.remove(id);
+        if self.page.loaded.as_deref() == Some(id) {
+            self.page.loaded = None;
+            self.instance.provider = None;
+            self.instance.override_provider = None;
+        }
+    }
+
     /// The agents in the order of the list: installed first.
     fn listed(&self) -> Vec<&AgentChoice> {
         let mut agents: Vec<&AgentChoice> = self.agents.iter().collect();
@@ -1427,6 +1437,47 @@ mod tests {
         }
         settle(window, cx);
         frame(window, cx, |w, _| assert!(w.find(ADD).visible()));
+    }
+
+    #[gpui_kit::test]
+    fn a_removed_provider_leaves_no_form_behind(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        let config = cx.update(|app| {
+            view.update(app, |this, _| {
+                let var = EnvVar {
+                    name: "OLD".into(),
+                    value: "1".into(),
+                    ..EnvVar::default()
+                };
+                this.settings = this.engine.set_provider_env("mine", vec![var]).unwrap();
+                this.saved_settings = this.settings.clone();
+                this.custom_providers[0].clone()
+            })
+        });
+        show(&view, "mine", window, cx);
+        frame(window, cx, |w, app| {
+            view.update(app, |this, cx| {
+                let vars = [EnvVar {
+                    name: "TYPED".into(),
+                    value: "1".into(),
+                    ..EnvVar::default()
+                }];
+                this.instance.env = VarRows::new(&vars, false, w, cx);
+            });
+        });
+        show(&view, ADD, window, cx);
+        cx.update(|app| view.update(app, |this, cx| this.remove_custom_provider("mine", cx)));
+        cx.run_until_parked();
+        cx.update(|app| {
+            assert!(!view.read(app).unfinished(app), "its draft went with it");
+            view.update(app, |this, _| {
+                this.engine.upsert_custom_provider(config).unwrap();
+                this.custom_providers = this.engine.custom_providers().unwrap();
+                this.refresh_agents();
+            })
+        });
+        show(&view, "mine", window, cx);
+        cx.update(|app| assert!(view.read(app).instance.env.read(app).is_empty()));
     }
 
     #[gpui_kit::test]
