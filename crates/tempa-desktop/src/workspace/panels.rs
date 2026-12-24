@@ -933,6 +933,11 @@ impl Workspace {
                             this.open_move_thread(&id, window, cx);
                         }
                     }
+                    PaletteEvent::RegenerateTitle => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.regenerate_title(id, cx);
+                        }
+                    }
                     PaletteEvent::InitializeGit => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.initialize_git(&id, window, cx);
