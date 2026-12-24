@@ -551,6 +551,8 @@ pub struct AppSettings {
     pub mono_font_size: u16,
     /// True forces reduced motion in Tempa only. False follows platform preferences.
     pub always_reduce_motion: bool,
+    /// How long panels take to open and close, in milliseconds. 0: at once.
+    pub panel_animation_ms: u16,
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
@@ -723,6 +725,7 @@ impl Default for AppSettings {
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,
+            panel_animation_ms: 0,
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
