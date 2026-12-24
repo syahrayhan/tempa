@@ -1248,3 +1248,32 @@ fn a_review_cut_off_by_a_quit_waits_for_a_decision(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(engine.pr_drafts(&key).unwrap(), PrDrafts::default());
 }
+
+/// "Hide test files" pressed while the diff is read holds once it arrives.
+#[gpui_kit::test]
+fn a_toggle_pressed_while_the_diff_loads_is_kept(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let patch = format!(
+        "{PATCH}diff --git a/tests/a.rs b/tests/a.rs\n--- a/tests/a.rs\n+++ b/tests/a.rs\n\
+         @@ -1 +1 @@\n-a\n+b\n"
+    );
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let prepared = code::prepare(&patch, false, false, &HashSet::new());
+        let diff = PrDiff {
+            patch: patch.clone(),
+            head: "a".into(),
+            partial: false,
+            omitted: Vec::new(),
+        };
+        view.update(app, |view, cx| {
+            view.code.load = Load::Loading;
+            view.code.press_hide_tests();
+            view.diff_landed((false, false), Ok((diff, prepared)), cx);
+        });
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.code.diff.read(cx).files().len(), 1);
+    });
+}

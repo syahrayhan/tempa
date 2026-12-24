@@ -187,6 +187,11 @@ impl Code {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn press_hide_tests(&mut self) {
+        self.hide_tests = !self.hide_tests;
+    }
+
     /// Forgets the diff, for another pull request. The layout choices stay.
     pub(super) fn reset(&mut self) {
         self.commit = None;
@@ -275,19 +280,33 @@ impl PrView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.code.revision != revision {
-                    return;
+                if this.code.revision == revision {
+                    this.diff_landed((hide_whitespace, hide_tests), result, cx);
                 }
-                match result {
-                    Ok((diff, prepared)) => {
-                        this.code.load = Load::Ready(Arc::new(diff));
-                        this.install_diff(prepared, cx);
-                    }
-                    Err(error) => this.code.load = Load::Failed(error.into()),
-                }
-                cx.notify();
             });
         });
+    }
+
+    /// Takes a diff that was read and prepared with these choices of "Hide whitespace" and
+    /// "Hide test files".
+    pub(super) fn diff_landed(
+        &mut self,
+        prepared_with: (bool, bool),
+        result: Result<(PrDiff, Prepared), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((diff, prepared)) => {
+                self.code.load = Load::Ready(Arc::new(diff));
+                self.install_diff(prepared, cx);
+                // One of them was pressed while the diff was on its way.
+                if prepared_with != (self.code.hide_whitespace, self.code.hide_tests) {
+                    self.redraw_diff(cx);
+                }
+            }
+            Err(error) => self.code.load = Load::Failed(error.into()),
+        }
+        cx.notify();
     }
 
     /// Puts a parsed diff on screen with one file open.
