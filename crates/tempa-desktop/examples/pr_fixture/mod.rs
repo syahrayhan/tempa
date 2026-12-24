@@ -145,7 +145,8 @@ pub fn seed(engine: &Engine, state: &str) {
         comments: vec![
             comment(
                 1,
-                6,
+                // On the older head the row sat one line higher.
+                if state == "moved" { 6 } else { 7 },
                 "+    await db.delete(edit.id);",
                 "Delete only after the server has answered.",
             ),
