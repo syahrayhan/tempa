@@ -285,8 +285,18 @@ fn read_opencode(
         .cloned()
         .chain(command.map(str::to_owned))
         .collect();
-    let output =
-        tempa_acp::launch_output(launch, &args, workdir, timeout).map_err(|_| refused())?;
+    let output = tempa_acp::launch_output(launch, &args, workdir, timeout).map_err(|error| {
+        if error.kind() != std::io::ErrorKind::TimedOut {
+            return refused();
+        }
+        Error::Invalid(format!(
+            "OpenCode did not answer `opencode {}` within {} seconds, so it was not started. A \
+             plugin in its configuration may be waiting: turn it off there, or pick Full access \
+             for this chat.",
+            command.join(" "),
+            timeout.as_secs()
+        ))
+    })?;
     if !output.status.success() {
         return Err(refused());
     }
@@ -551,6 +561,31 @@ explore (subagent)
         for tool in CHILD_DENIED {
             assert!(denied.iter().any(|d| d == tool), "{tool}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_that_never_answers_is_ended_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("survivor");
+        let script = format!("(sleep 1; touch '{}') & sleep 60", marker.display());
+        let mut launch = AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..AgentLaunch::default()
+        };
+        let started = std::time::Instant::now();
+        let error = make_ask_within(&mut launch, dir.path(), Duration::from_millis(200))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("did not answer `opencode agent list`"),
+            "{error}"
+        );
+        assert!(error.contains("pick Full access"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "the process group outlived the limit");
     }
 
     #[cfg(unix)]
