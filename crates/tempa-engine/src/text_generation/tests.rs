@@ -36,6 +36,9 @@ fn repository(dir: &Path) {
     git(dir, &["commit", "-qm", "feat: start"]);
 }
 
+/// A model as `codex debug models` lists it, with the tools it brings.
+const CODEX_MODELS: &str = r#"{"models":[{"slug":"gpt-6-luna","shell_type":"unified_exec","apply_patch_tool_type":"freeform","tool_mode":"code_mode_only","multi_agent_version":"v2","experimental_supported_tools":["clock"],"supports_search_tool":true,"input_modalities":["text","image"]}]}"#;
+
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("widget");
@@ -73,9 +76,13 @@ impl Fixture {
             format!(
                 "case \" $* \" in *' mcp list '*)\n\
                  echo '[{{\"name\":\"notes\",\"enabled\":true}},{{\"name\":\"old\",\"enabled\":false}}]'\n\
-                 exit 0;;\nesac\n{record}\n\
+                 exit 0;;\nesac\n\
+                 case \" $* \" in *' debug models --bundled '*)\n\
+                 echo '{CODEX_MODELS}'\nexit 0;;\nesac\n{record}\n\
+                 for a; do case $a in model_catalog_json=*) f=${{a#*=\\\"}}; cat \"${{f%\\\"}}\" >'{dir}/models';; esac; done\n\
                  while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=$2; shift; done\n\
-                 cat '{dir}/answer' >\"$out\""
+                 cat '{dir}/answer' >\"$out\"\n\
+                 echo '{{\"type\":\"turn.completed\"}}'"
             )
         } else {
             format!(
@@ -176,6 +183,44 @@ fn a_title_comes_from_the_chats_agent_without_tools_and_never_over_a_rename() {
     // No session, turn or item came of it.
     assert_eq!(f.engine.store().list_runs(&id).unwrap().len(), 1);
     assert_eq!(f.engine.store().list_items(&id).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_is_offered_no_tool_and_an_answer_that_used_one_is_dropped() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"Search box"}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    f.engine.write_title(&id, "hi").unwrap();
+    let args = f.read("args");
+    for wanted in [
+        "--json",
+        "features.shell_tool=false",
+        "features.unified_exec=false",
+        "features.view_image=false",
+        "features.multi_agent=false",
+        "web_search=\"disabled\"",
+        "notify=[]",
+    ] {
+        assert!(args.lines().any(|a| a == wanted), "{wanted}: {args}");
+    }
+    let models: serde_json::Value = serde_json::from_str(&f.read("models")).unwrap();
+    let model = &models["models"][0];
+    assert_eq!(model["slug"], "gpt-6-luna");
+    assert_eq!(model["shell_type"], "disabled");
+    for gone in ["apply_patch_tool_type", "tool_mode", "multi_agent_version"] {
+        assert!(model[gone].is_null(), "{gone}");
+    }
+    assert_eq!(model["experimental_supported_tools"], serde_json::json!([]));
+    assert_eq!(model["input_modalities"], serde_json::json!(["text"]));
+
+    f.stand_in(
+        "codex",
+        r#"{"title":"Search box"}"#,
+        r#"echo '{"type":"item.completed","item":{"type":"command_execution"}}'"#,
+    );
+    let error = f.engine.write_title(&id, "hi").unwrap_err();
+    assert!(error.to_string().contains("tool"), "{error}");
 }
 
 #[cfg(unix)]

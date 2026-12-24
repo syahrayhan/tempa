@@ -4,8 +4,10 @@
 //! caller that gets none keeps its plain text.
 //!
 //! Every method blocks, and stops when [`tempa_git::cancellable`] says so.
-//! Claude Code and Codex can be run without tools, hooks, MCP servers or a
-//! saved session; the other agents cannot, so they are never run for this.
+//! Claude Code and Codex are run with tools, hooks, MCP servers and saved
+//! sessions off (for Codex that takes its own model list with the tools cut
+//! out, and an answer from a run that used one is dropped); the other agents
+//! cannot be, so they are never run for this.
 
 mod prompts;
 mod run;

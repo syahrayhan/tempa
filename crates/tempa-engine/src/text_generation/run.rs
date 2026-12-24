@@ -16,7 +16,9 @@ use super::prompts::{self, Prompt};
 
 /// Bytes of an answer that are accepted.
 const OUTPUT_BYTES: u64 = 512 * 1024;
-const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Codex's own model list, about 1 MiB.
+const CATALOG_BYTES: u64 = 8 * 1024 * 1024;
+const CODEX_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
 /// Effort for agents that take one; short text needs none.
 const EFFORT: &str = "low";
@@ -63,20 +65,19 @@ fn run(
     command: &mut Command,
     input: Option<Vec<u8>>,
     timeout: Duration,
+    limit: u64,
 ) -> Result<std::process::Output, String> {
     if input.is_none() {
         command.stdin(Stdio::null());
     }
     let out =
-        tempa_git::run_with_input(command, input, timeout, OUTPUT_BYTES).map_err(|e| {
-            match e.kind() {
-                io::ErrorKind::Interrupted => "Cancelled.".to_owned(),
-                io::ErrorKind::TimedOut => format!("{who} took too long to respond."),
-                io::ErrorKind::NotFound => format!("{who} is not installed."),
-                _ => format!("Couldn't run {who}: {e}."),
-            }
+        tempa_git::run_with_input(command, input, timeout, limit).map_err(|e| match e.kind() {
+            io::ErrorKind::Interrupted => "Cancelled.".to_owned(),
+            io::ErrorKind::TimedOut => format!("{who} took too long to respond."),
+            io::ErrorKind::NotFound => format!("{who} is not installed."),
+            _ => format!("Couldn't run {who}: {e}."),
         })?;
-    if out.stdout.len() as u64 > OUTPUT_BYTES {
+    if out.stdout.len() as u64 > limit {
         return Err(format!("{who} returned too much text."));
     }
     Ok(out)
@@ -134,6 +135,7 @@ pub(super) fn claude(
         &mut command,
         Some(prompt.text.clone().into_bytes()),
         timeout,
+        OUTPUT_BYTES,
     )?;
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     let messages = match &reply {
@@ -160,12 +162,85 @@ pub(super) fn claude(
         .ok_or_else(|| "Claude Code returned no structured output.".to_owned())
 }
 
-/// Codex features that add MCP servers or run commands around a turn.
-const CODEX_OFF: [&str; 3] = [
-    "features.connectors=false",
-    "features.plugins=false",
+/// Settings that leave a Codex run no tool and start no program around it.
+/// The tools a model brings itself are cut from its model list in
+/// [`codex_models`].
+const CODEX_OFF: [&str; 16] = [
     "features.apps=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.view_image=false",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
+    "features.goals=false",
+    "features.image_generation=false",
+    "features.sleep_tool=false",
+    "tools.experimental_request_user_input.enabled=false",
+    "tools.update_plan.enabled=false",
+    "web_search=\"disabled\"",
+    "notify=[]",
+    "daybreak=false",
 ];
+
+/// Codex's built-in model list with the tools each model brings taken out:
+/// no feature setting removes its shell, patch or code-mode tools.
+fn codex_models(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Value, String> {
+    const FAILED: &str =
+        "This Codex can't be run without tools. Update Codex, or pick another text model.";
+    let mut command = command(cli, launch, cwd);
+    command.args(["debug", "models", "--bundled"]);
+    let out = run(
+        "Codex",
+        &mut command,
+        None,
+        CODEX_SETUP_TIMEOUT,
+        CATALOG_BYTES,
+    )?;
+    let mut list: Value = out
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&out.stdout).ok())
+        .flatten()
+        .ok_or(FAILED)?;
+    let models = list["models"]
+        .as_array_mut()
+        .filter(|models| !models.is_empty())
+        .ok_or(FAILED)?;
+    for model in models {
+        let model = model.as_object_mut().ok_or(FAILED)?;
+        for (key, value) in [
+            ("shell_type", json!("disabled")),
+            ("apply_patch_tool_type", Value::Null),
+            ("tool_mode", Value::Null),
+            ("multi_agent_version", Value::Null),
+            ("experimental_supported_tools", json!([])),
+            ("supports_search_tool", json!(false)),
+            ("input_modalities", json!(["text"])),
+        ] {
+            model.insert(key.to_owned(), value);
+        }
+    }
+    Ok(list)
+}
+
+/// Whether the events of `codex exec --json` show a finished turn that only
+/// thought and answered. Anything else is a tool that was still on.
+fn codex_used_no_tool(events: &[u8]) -> bool {
+    let events: Vec<Value> = String::from_utf8_lossy(events)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    events.iter().any(|e| e["type"] == "turn.completed")
+        && events.iter().all(|e| {
+            !e["type"].as_str().unwrap_or_default().starts_with("item.")
+                || matches!(
+                    e["item"]["type"].as_str(),
+                    Some("agent_message" | "reasoning" | "error")
+                )
+        })
+}
 
 /// The enabled MCP servers, which a run has to turn off one by one.
 fn codex_mcp_servers(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Vec<String>, String> {
@@ -175,7 +250,13 @@ fn codex_mcp_servers(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Vec
         command.args(["--config", off]);
     }
     command.args(["mcp", "list", "--json"]);
-    let out = run("Codex", &mut command, None, MCP_LIST_TIMEOUT)?;
+    let out = run(
+        "Codex",
+        &mut command,
+        None,
+        CODEX_SETUP_TIMEOUT,
+        OUTPUT_BYTES,
+    )?;
     let servers: Vec<Value> = out
         .status
         .success()
@@ -189,7 +270,7 @@ fn codex_mcp_servers(cli: &Path, launch: &AgentLaunch, cwd: &Path) -> Result<Vec
         .collect())
 }
 
-/// One ephemeral, read-only `codex exec`.
+/// One ephemeral, read-only `codex exec` with no tool.
 pub(super) fn codex(
     cli: &Path,
     launch: &AgentLaunch,
@@ -202,6 +283,7 @@ pub(super) fn codex(
     let cwd = dir.empty()?;
     let schema = dir.write("schema.json", &prompt.schema().to_string())?;
     let output = dir.0.join("answer.json");
+    let models = dir.write("models.json", &codex_models(cli, launch, &cwd)?.to_string())?;
     let servers = codex_mcp_servers(cli, launch, &cwd)?;
 
     let mut command = command(cli, launch, &cwd);
@@ -220,6 +302,11 @@ pub(super) fn codex(
         command.args(["--config", &format!("mcp_servers.{name}.enabled=false")]);
     }
     command.args([
+        "--config",
+        &format!("model_catalog_json={}", json!(models.to_string_lossy())),
+    ]);
+    command.args([
+        "--json",
         "--ephemeral",
         "--skip-git-repo-check",
         "-s",
@@ -228,12 +315,6 @@ pub(super) fn codex(
         model,
         "--config",
         &format!("model_reasoning_effort=\"{EFFORT}\""),
-        "--config",
-        "features.codex_hooks=false",
-        "--config",
-        "features.hooks=false",
-        "--config",
-        "daybreak=false",
     ]);
     command.arg("--output-schema").arg(&schema);
     command.arg("--output-last-message").arg(&output);
@@ -243,12 +324,16 @@ pub(super) fn codex(
         &mut command,
         Some(prompt.text.clone().into_bytes()),
         timeout,
+        OUTPUT_BYTES,
     )?;
     if !out.status.success() {
         return Err(format!(
             "Codex failed: {}",
             brief(&String::from_utf8_lossy(&out.stderr))
         ));
+    }
+    if !codex_used_no_tool(&out.stdout) {
+        return Err("Codex tried to use a tool, so its answer was dropped.".to_owned());
     }
     let text = std::fs::metadata(&output)
         .ok()
@@ -360,7 +445,13 @@ impl Api<'_> {
         command.args(["--max-filesize", &OUTPUT_BYTES.to_string()]);
         command.args(["--write-out", "\n%{http_code}"]);
         let label = self.label;
-        let out = run(label, &mut command, Some(config.into_bytes()), timeout)?;
+        let out = run(
+            label,
+            &mut command,
+            Some(config.into_bytes()),
+            timeout,
+            OUTPUT_BYTES,
+        )?;
         if !out.status.success() {
             return Err(format!(
                 "Couldn't reach {label}. Check the base URL and your connection."
