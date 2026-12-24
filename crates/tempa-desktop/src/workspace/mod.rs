@@ -612,6 +612,7 @@ mod composer_attachments;
 mod conflicts;
 mod cross_review;
 mod devices;
+pub use devices::stop_devices_on_quit;
 mod drafts;
 mod drag;
 mod focus;
@@ -756,8 +757,6 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.flush_composer_draft(cx);
-                // The hub and its helpers end with Tempa; devices keep running.
-                this.engine.devices().stop();
                 std::future::ready(())
             }),
             // macOS can close its only window without quitting.

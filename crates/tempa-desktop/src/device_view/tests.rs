@@ -176,6 +176,13 @@ fn opens_captures_attaches_and_powers_off(cx: &mut TestAppContext) {
             .read_with(cx, |view, _| view.device_id().map(str::to_owned)),
         Some("AAA".into())
     );
+    // Nothing to attach before a shot was saved.
+    h.render(cx);
+    cx.update_window(h.frame.into(), |_, w, _| {
+        assert_eq!(w.find("device-attach").disabled(), Some(true));
+    })
+    .unwrap();
+    h.click(cx, "device-attach");
     h.click(cx, "device-shot");
     let path = h
         .view
@@ -207,6 +214,41 @@ fn turning_devices_off_returns_to_setup(cx: &mut TestAppContext) {
     assert!(!h.view.read_with(cx, |view, _| view.set_up()));
     assert!(h.view.read_with(cx, |view, _| view.listing.is_none()));
     assert!(h.devices.access().is_some(), "the workspace stops the hub");
+}
+
+#[gpui_kit::test]
+fn turning_devices_on_elsewhere_starts_nothing_before_the_setup(cx: &mut TestAppContext) {
+    let h = harness(cx, false);
+    let mut settings = h.engine.settings().unwrap();
+    settings.use_devices = true;
+    h.view
+        .update(cx, |view, cx| view.apply_settings(&settings, cx));
+    cx.run_until_parked();
+    assert!(h.seen.lock().unwrap().is_empty());
+    // Accepted in another tab: this one lists the devices too.
+    settings.devices_set_up = true;
+    h.view
+        .update(cx, |view, cx| view.apply_settings(&settings, cx));
+    cx.run_until_parked();
+    assert!(h.view.read_with(cx, |view, _| view.listing.is_some()));
+}
+
+#[gpui_kit::test]
+fn a_failed_save_starts_nothing_and_stays_on_screen(cx: &mut TestAppContext) {
+    let h = harness(cx, false);
+    rusqlite::Connection::open(h._data.path().join("tempa.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE ON kv BEGIN SELECT RAISE(FAIL, 'full'); END;
+             CREATE TRIGGER new BEFORE INSERT ON kv BEGIN SELECT RAISE(FAIL, 'full'); END;",
+        )
+        .unwrap();
+    h.click(cx, "device-enable");
+    assert!(h.seen.lock().unwrap().is_empty());
+    h.view.read_with(cx, |view, _| {
+        let (message, failed) = view.status.as_ref().unwrap();
+        assert!(*failed && message.contains("full"), "{message}");
+    });
 }
 
 #[gpui_kit::test]

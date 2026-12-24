@@ -71,6 +71,51 @@ pub(super) fn versions(root: &Path, running: bool) -> ToolVersions {
     }
 }
 
+/// Removes what earlier runs left: staging folders of processes that are gone
+/// and old hub versions. As T3 Code does, the version wanted, the last other
+/// complete one and any a process runs from stay.
+pub(super) fn prune(root: &Path) {
+    let Some(running) = process::processes() else {
+        return;
+    };
+    let named = |path: &str| running.iter().any(|(_, command)| command.contains(path));
+    let mut old = Vec::new();
+    let parent = root.join("tools").join(DEVICE_HUB_PACKAGE);
+    for entry in std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let dir = entry.path();
+        if let Some(pid) = name.strip_prefix(".staging-") {
+            // npm can outlive the Tempa that started it.
+            let owned = pid
+                .parse::<u32>()
+                .is_ok_and(|pid| running.iter().any(|(other, _)| *other == pid));
+            if !owned && !named(&dir.to_string_lossy()) {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        } else if name != DEVICE_HUB_VERSION && is_installed(&dir, &name) {
+            let modified = dir.join(MARKER).metadata().and_then(|m| m.modified()).ok();
+            old.push((modified, name, dir));
+        }
+    }
+    if installed_entry(root).is_none() {
+        return;
+    }
+    old.sort();
+    old.pop();
+    for (_, _, dir) in old {
+        if !named(&format!("{}/", dir.display())) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 fn parse_node_version(text: &str) -> Option<(u32, u32)> {
     let mut parts = text.trim().strip_prefix('v')?.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
@@ -149,7 +194,12 @@ pub(super) fn ensure(
         }
         std::fs::write(staging.join(MARKER), format!("{DEVICE_HUB_VERSION}\n"))
             .map_err(|e| fail("recording the completed install", e))?;
-        std::fs::rename(&staging, &dir).map_err(|e| fail("publishing the install", e))?;
+        if let Err(e) = std::fs::rename(&staging, &dir) {
+            // Another Tempa on this data folder may have published it first.
+            if !is_installed(&dir, DEVICE_HUB_VERSION) {
+                return Err(fail("publishing the install", e));
+            }
+        }
         Ok(entry_path(&dir))
     })();
     let _ = std::fs::remove_dir_all(&staging);

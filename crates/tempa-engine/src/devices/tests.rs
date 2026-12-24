@@ -416,3 +416,278 @@ fn serves_only_the_page() {
     assert_eq!(get("/").body, b"<html>page</html>");
     assert_eq!(get("/other").status, 404);
 }
+
+/// A `node` that stands for the hub: it says who it is, keeps running and
+/// answers `/readyz` on the port it was given.
+const FAKE_NODE: &str = r#"[ "$1" = --version ] && { echo v22.12.0; exit 0; }
+here="$(dirname "$0")"
+[ -f "$here/stubborn" ] && trap '' TERM
+echo "$$" >> "$here/hubs"
+echo "  Local:   http://localhost:$3/?token=secret"
+echo "$3" > "$here/port.tmp" && mv "$here/port.tmp" "$here/port"
+sleep 60 & wait"#;
+
+/// Fake `npm` and `node`, with `/readyz` answered for every hub started.
+fn hub_fixture(dir: &Path) -> Arc<Devices> {
+    let bin = dir.join("bin");
+    script(&bin.join("npm"), FAKE_NPM);
+    script(&bin.join("node"), FAKE_NODE);
+    let port_file = bin.join("port");
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut served = String::new();
+        while Instant::now() < deadline {
+            if let Ok(port) = std::fs::read_to_string(&port_file)
+                && port != served
+                && let Ok(listener) =
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, port.trim().parse().unwrap()))
+            {
+                serve(listener, Arc::default(), |_| (200, "{}".into()));
+                served = port;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    Arc::new(Devices::with_env(dir, env(dir)))
+}
+
+/// The hubs `FAKE_NODE` started, as process ids.
+fn hubs(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("bin/hubs"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn records(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("devices/hub"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("tempa-hub"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_stop_during_the_probes_starts_no_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    // The probe of the emulator's cameras runs between the start and the spawn.
+    let sdk = dir.path().join("home/Library/Android/sdk");
+    script(&sdk.join("platform-tools/adb"), "true");
+    script(
+        &sdk.join("emulator/emulator"),
+        r#"touch "$(dirname "$0")/probing"; sleep 1"#,
+    );
+    let probing = sdk.join("emulator/probing");
+    let stopping = devices.clone();
+    let stopper = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !probing.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stopping.stop();
+    });
+    assert_eq!(devices.start(&|_| {}).unwrap_err(), OFF);
+    stopper.join().unwrap();
+    assert!(hubs(dir.path()).is_empty(), "a hub was started");
+    assert_eq!(devices.access(), None);
+}
+
+#[test]
+fn an_old_stop_leaves_a_new_start_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    devices.start(&|_| {}).unwrap();
+    let end = devices.begin_stop();
+    assert_eq!(devices.access(), None);
+    // Turned on again before the background part of the stop ran.
+    let access = devices.start(&|_| {}).unwrap();
+    end();
+    assert_eq!(devices.access(), Some(access));
+    let hubs = hubs(dir.path());
+    assert_eq!(hubs.len(), 2);
+    assert!(process_alive(&hubs[1]));
+    assert_eq!(records(dir.path()).len(), 1);
+    devices.stop();
+    assert!(records(dir.path()).is_empty());
+}
+
+#[test]
+fn stopping_does_not_block_those_who_ask_for_the_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    // Ignores TERM, so ending it takes the whole grace time.
+    std::fs::write(dir.path().join("bin/stubborn"), "").unwrap();
+    devices.start(&|_| {}).unwrap();
+    let stopping = devices.clone();
+    let stopper = std::thread::spawn(move || stopping.stop());
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = Instant::now();
+    assert_eq!(devices.access(), None);
+    assert!(asked.elapsed() < Duration::from_secs(1), "access waited");
+    stopper.join().unwrap();
+}
+
+#[test]
+fn hubs_of_a_live_owner_are_left_and_of_a_dead_one_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    let state = dir.path().join("devices/hub");
+    std::fs::create_dir_all(&state).unwrap();
+    let sleeper = || {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap()
+    };
+    let (mut owner, mut gone) = (sleeper(), sleeper());
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    let record = |owner: u32| format!(r#"{{"pid":1,"owner":{owner},"entry":"/no/such/cli.mjs"}}"#);
+    // Another Tempa's, under the name one record had for all of them.
+    std::fs::write(state.join("tempa-hub.json"), record(owner.id())).unwrap();
+    std::fs::write(state.join("tempa-hub-1-1.json"), record(gone.id())).unwrap();
+    devices.start(&|_| {}).unwrap();
+    assert_eq!(records(dir.path()).len(), 2, "{:?}", records(dir.path()));
+    devices.stop();
+    assert_eq!(records(dir.path()), ["tempa-hub.json"]);
+    assert_eq!(
+        std::fs::read_to_string(state.join("tempa-hub.json")).unwrap(),
+        record(owner.id())
+    );
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+}
+
+#[test]
+fn an_install_another_tempa_published_first_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("devices");
+    let npm = dir.path().join("bin/npm");
+    // Publishes the same install while "installing".
+    script(
+        &npm,
+        &format!(
+            "{FAKE_NPM}\nother=\"$(dirname \"$3\")/{DEVICE_HUB_VERSION}\"\n\
+             mkdir -p \"$other\" && cp -R \"$3/node_modules\" \"$other/\"\n\
+             echo {DEVICE_HUB_VERSION} > \"$other/.install-complete\""
+        ),
+    );
+    let entry = toolchain::ensure(&root, Some(npm), &env(dir.path()).path, &|_| {}).unwrap();
+    assert!(entry.is_file());
+    assert_eq!(
+        std::fs::read_dir(root.join("tools/expo-device-hub"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn prunes_dead_staging_folders_and_old_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("devices");
+    let tools = root.join("tools/expo-device-hub");
+    let install = |version: &str, age: u64| {
+        let entry = toolchain::entry_path(&tools.join(version));
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "entry").unwrap();
+        let marker = tools.join(version).join(".install-complete");
+        std::fs::write(&marker, version).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+            .unwrap();
+    };
+    install("0.1.0", 300);
+    install("0.2.0", 200);
+    install("0.3.0", 100);
+    let mut dead = std::process::Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    let dead = tools.join(format!(".staging-{}", dead.id()));
+    let live = format!(".staging-{}", std::process::id());
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::create_dir_all(tools.join(&live)).unwrap();
+    let left = || {
+        let mut names: Vec<String> = std::fs::read_dir(&tools)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // Without the wanted version nothing complete goes.
+    toolchain::prune(&root);
+    assert_eq!(left(), [live.as_str(), "0.1.0", "0.2.0", "0.3.0"]);
+    install(DEVICE_HUB_VERSION, 0);
+    // A process runs from the oldest one.
+    let mut user = std::process::Command::new("sh")
+        .args(["-c", "sleep 60; :"])
+        .arg(tools.join("0.1.0").join("cli.mjs"))
+        .spawn()
+        .unwrap();
+    toolchain::prune(&root);
+    assert_eq!(
+        left(),
+        [live.as_str(), "0.1.0", DEVICE_HUB_VERSION, "0.3.0"]
+    );
+    user.kill().unwrap();
+    user.wait().unwrap();
+}
+
+#[test]
+fn tool_variables_come_from_the_login_shell_too() {
+    let env = Env::from_vars(
+        |name| (name == "ANDROID_HOME").then(|| "/own".into()),
+        |names| {
+            assert!(!names.contains(&"ANDROID_HOME"));
+            names
+                .iter()
+                .map(|name| ((*name).to_owned(), format!("/shell/{name}")))
+                .collect()
+        },
+    );
+    assert_eq!(env.android_home, Some("/own".into()));
+    assert_eq!(env.android_sdk_root, Some("/shell/ANDROID_SDK_ROOT".into()));
+    assert_eq!(env.ffmpeg, Some("/shell/SERVE_EMU_FFMPEG".into()));
+    assert_eq!(
+        env.emulator_args.as_deref(),
+        Some("/shell/EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
+    );
+}
+
+#[test]
+fn says_why_a_phone_cannot_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    script(
+        &dir.path()
+            .join("home/Library/Android/sdk/platform-tools/adb"),
+        r"printf 'List of devices attached\nR5C unauthorized\nX1 offline\nP1 device\n'",
+    );
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let (port, _) = fake_hub(|_| (200, r#"{"simulators":[],"emulators":[]}"#.to_owned()));
+    devices.attach(port, "secret");
+    let warnings = devices.list().unwrap().warnings;
+    assert_eq!(
+        warnings,
+        [
+            "R5C: Unlock this Android device, approve USB debugging, then refresh.",
+            "X1: Reconnect the device or start its emulator, then refresh.",
+        ]
+    );
+}

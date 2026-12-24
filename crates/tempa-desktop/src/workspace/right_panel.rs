@@ -547,6 +547,7 @@ impl Workspace {
     /// Forgets the panels of chats that are gone.
     pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.right.tabs.retain(|thread, _| !gone(thread));
+        self.devices.drop_chats(gone);
     }
 
     /// Whether the panel lies over the chat, for want of room beside it.

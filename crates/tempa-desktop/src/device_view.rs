@@ -100,7 +100,7 @@ impl DeviceView {
     ) -> Self {
         let devices = engine.devices();
         let mut this = Self::empty(engine, devices, screenshot_dir, cx);
-        if this.settings.use_devices {
+        if this.set_up() {
             this.refresh(cx);
         }
         this
@@ -199,7 +199,7 @@ impl DeviceView {
     }
 
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
-        let was_on = self.settings.use_devices;
+        let was_set_up = self.set_up();
         self.settings = settings.clone();
         if !settings.use_devices {
             self.hub_ready = false;
@@ -208,7 +208,7 @@ impl DeviceView {
             self.busy = None;
             self._task = Task::ready(());
             self.drop_page();
-        } else if !was_on {
+        } else if !was_set_up && self.set_up() {
             self.refresh(cx);
         }
         cx.notify();
@@ -218,12 +218,14 @@ impl DeviceView {
         self.settings.use_devices && self.settings.devices_set_up
     }
 
-    fn save(&mut self, change: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
+    /// Says whether the change was saved; a failure is shown.
+    fn save(&mut self, change: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) -> bool {
         let saved = self.engine.settings().and_then(|mut settings| {
             change(&mut settings);
             self.engine.save_settings(&settings)?;
             Ok(settings)
         });
+        let ok = saved.is_ok();
         match saved {
             Ok(settings) => {
                 self.settings = settings.clone();
@@ -232,6 +234,7 @@ impl DeviceView {
             Err(error) => self.action_failed(error.to_string()),
         }
         cx.notify();
+        ok
     }
 
     /// Runs `work` off the UI thread under a busy label, which `work` may
@@ -751,8 +754,9 @@ impl DeviceView {
                                 .label("Enable the device hub")
                                 .disabled(self.busy.is_some())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.save(|settings| settings.use_devices = true, cx);
-                                    this.refresh(cx);
+                                    if this.save(|settings| settings.use_devices = true, cx) {
+                                        this.refresh(cx);
+                                    }
                                 })),
                         )
                 }

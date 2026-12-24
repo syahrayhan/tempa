@@ -6,6 +6,17 @@ use super::right_panel::Surface;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
 
+/// Ends the device hub and its helpers with Tempa; devices keep running. The
+/// hook is the app's and holds the engine itself: on macOS the window, and the
+/// workspace with it, can be long closed when Tempa quits.
+pub fn stop_devices_on_quit(engine: Engine, cx: &mut App) {
+    cx.on_app_quit(move |_| {
+        engine.devices().stop();
+        std::future::ready(())
+    })
+    .detach();
+}
+
 /// A chat and the slot of one of its Device tabs.
 type Key = (ThreadId, u8);
 
@@ -16,6 +27,14 @@ pub(super) struct DeviceTabs {
 }
 
 impl DeviceTabs {
+    /// Forgets the views of chats that are gone.
+    pub(super) fn drop_chats(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+        self.views.retain(|(thread, _), _| !gone(thread));
+        if self.floating.as_ref().is_some_and(|key| gone(&key.0)) {
+            self.floating = None;
+        }
+    }
+
     /// Forgets the view of a tab that closed.
     pub(super) fn close(&mut self, key: &Key) {
         self.views.remove(key);
@@ -158,8 +177,9 @@ impl Workspace {
         }
         if self.settings.use_devices && !settings.use_devices {
             self.dock_device(cx);
-            let devices = self.engine.devices();
-            cx.background_spawn(async move { devices.stop() }).detach();
+            // Cancelled now, so that turning them on again is not undone by it.
+            let end = self.engine.devices().begin_stop();
+            cx.background_spawn(async move { end() }).detach();
         }
     }
 
@@ -203,6 +223,52 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn turning_devices_off_stops_the_hub(cx: &mut TestAppContext) {
+        let (owner, _window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let devices = cx.read(|app| owner.read(app).engine.devices());
+        let mut settings = cx.read(|app| owner.read(app).settings.clone());
+        settings.use_devices = true;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings.clone(), cx)));
+        devices.attach(1, "secret");
+        settings.use_devices = false;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings, cx)));
+        assert_eq!(devices.access(), None);
+    }
+
+    #[gpui_kit::test]
+    fn quitting_with_the_window_closed_stops_the_hub(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let engine = cx.read(|app| owner.read(app).engine.clone());
+        cx.update(|app| stop_devices_on_quit(engine.clone(), app));
+        engine.devices().attach(1, "secret");
+        // As on macOS: the window and its workspace go, the app stays.
+        drop(owner);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| app.shutdown());
+        assert_eq!(engine.devices().access(), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_chat_takes_its_device_views_with_it(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Device(0), window, cx);
+                view.devices.floating = Some((ids[0].clone(), 1));
+            });
+            window.render_frame(app);
+            owner.update(app, |view, _| view.drop_right_panels(|id| *id == ids[0]));
+        })
+        .unwrap();
+        cx.read(|app| {
+            let devices = &owner.read(app).devices;
+            assert!(devices.views.is_empty() && devices.floating.is_none());
+        });
+    }
 
     #[gpui_kit::test]
     fn each_device_has_a_tab_which_floats_and_closes(cx: &mut TestAppContext) {

@@ -95,12 +95,9 @@ impl SettingsView {
             "Use devices",
             s.use_devices,
             |s, on| {
+                // The download is accepted in the Device panel's setup, not here.
                 s.use_devices = on;
-                if on {
-                    s.devices_set_up = true;
-                } else {
-                    s.agent_device_access = false;
-                }
+                s.agent_device_access &= on;
             },
             cx,
         );
@@ -138,7 +135,11 @@ impl SettingsView {
                 &look,
                 "Use devices",
                 Some(
-                    format!("Open simulators and emulators in the Device panel. Hub: {hub}").into(),
+                    format!(
+                        "Open simulators and emulators in the Device panel. The first use there \
+                         asks, then downloads the device hub {hub} from npm."
+                    )
+                    .into(),
                 ),
                 use_devices,
             ),
@@ -280,7 +281,7 @@ mod tests {
             window.click("use-devices", app);
             window.render_frame(app);
             let on = engine.settings().unwrap();
-            assert!(on.use_devices && on.devices_set_up && !on.agent_device_access);
+            assert!(on.use_devices && !on.devices_set_up && !on.agent_device_access);
             window.click("agent-device-access", app);
             window.render_frame(app);
             assert!(engine.settings().unwrap().agent_device_access);

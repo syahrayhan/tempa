@@ -120,6 +120,25 @@ pub(super) fn adb_devices(output: &str) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// What to do about the phones adb sees but cannot use.
+pub(super) fn adb_hints(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let serial = words.next()?;
+            let hint = match words.next()? {
+                "unauthorized" => {
+                    "Unlock this Android device, approve USB debugging, then refresh."
+                }
+                "offline" => "Reconnect the device or start its emulator, then refresh.",
+                _ => return None,
+            };
+            Some(format!("{serial}: {hint}"))
+        })
+        .collect()
+}
+
 /// Running devices first, then by name; iOS before Android.
 pub(super) fn sort(devices: &mut [Device]) {
     devices.sort_by(|a, b| {

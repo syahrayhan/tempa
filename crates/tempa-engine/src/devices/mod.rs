@@ -201,7 +201,12 @@ impl Devices {
             progress("Installing device hub…");
         }
         let entry = toolchain::ensure(&self.root, env.program("npm"), &path, &|pid| {
-            *lock(&self.spawned) = Some(pid);
+            let mut spawned = lock(&self.spawned);
+            if stopped() {
+                process::signal_group(pid, "KILL");
+            } else {
+                *spawned = Some(pid);
+            }
         });
         *lock(&self.spawned) = None;
         let entry = entry?;
@@ -209,30 +214,48 @@ impl Devices {
             return Err(OFF.into());
         }
         progress("Starting device hub…");
-        let (child, access) = self.spawn_hub(&node, &entry, &sdk, path)?;
+        let (mut child, access) = self.spawn_hub(&node, &entry, &sdk, path, &stopped)?;
         let mut slot = lock(&self.hub);
         *lock(&self.spawned) = None;
         if stopped() {
-            let mut child = child;
+            drop(slot);
             process::end_group(&mut child, STOP_GRACE);
+            let _ = std::fs::remove_file(self.record_path(child.id()));
             return Err(OFF.into());
         }
         *slot = Some(Hub {
             child: Some(child),
             access: access.clone(),
         });
+        drop(slot);
+        toolchain::prune(&self.root);
         Ok(access)
     }
 
     /// Ends the hub and its helpers. Devices stay powered on.
     pub fn stop(&self) {
+        self.begin_stop()();
+    }
+
+    /// Cancels at once what runs or starts now, without waiting, and returns
+    /// the part that waits for it to end. A later [`Devices::start`] is not
+    /// touched by it, so that part may run in the background.
+    pub fn begin_stop(&self) -> impl FnOnce() + Send + use<> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        if let Some(pid) = lock(&self.spawned).take() {
-            process::signal_group(pid, "KILL");
-        }
-        if let Some(mut child) = lock(&self.hub).take().and_then(|hub| hub.child) {
-            process::end_group(&mut child, STOP_GRACE);
-            let _ = std::fs::remove_file(self.record_path());
+        let spawned = lock(&self.spawned).take();
+        // Its own statement: `access` must not wait for the hub to end.
+        let child = lock(&self.hub).take().and_then(|hub| hub.child);
+        let record = child.as_ref().map(|child| self.record_path(child.id()));
+        move || {
+            if let Some(pid) = spawned {
+                process::signal_group(pid, "KILL");
+            }
+            if let Some(mut child) = child {
+                process::end_group(&mut child, STOP_GRACE);
+            }
+            if let Some(record) = record {
+                let _ = std::fs::remove_file(record);
+            }
         }
     }
 
@@ -240,33 +263,50 @@ impl Devices {
         self.root.join("hub")
     }
 
-    fn record_path(&self) -> PathBuf {
-        self.state_dir().join("tempa-hub.json")
+    /// One file per hub, so Tempas sharing a data folder keep theirs apart.
+    fn record_path(&self, hub: u32) -> PathBuf {
+        self.state_dir()
+            .join(format!("tempa-hub-{}-{hub}.json", std::process::id()))
     }
 
-    /// Ends a hub a Tempa that died left listening. The process must still be
+    /// Ends the hubs a Tempa that died left listening. The process must still be
     /// the recorded script: the number may belong to someone else by now.
     fn reap_stale(&self) {
-        let Some(record) = std::fs::read(self.record_path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<HubRecord>(&bytes).ok())
-        else {
-            return;
-        };
-        let ps = |pid: u32| {
-            let mut command = Command::new("ps");
-            command.args(["-o", "command=", "-p", &pid.to_string()]);
-            process::output(command, Duration::from_secs(5))
-                .map(|out| String::from_utf8_lossy(&out).into_owned())
-                .unwrap_or_default()
-        };
-        if record.owner != std::process::id() && !ps(record.owner).trim().is_empty() {
+        let records: Vec<(PathBuf, HubRecord)> = std::fs::read_dir(self.state_dir())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("tempa-hub") && name.ends_with(".json"))
+            })
+            .filter_map(|path| {
+                let record = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+                Some((path, record))
+            })
+            .collect();
+        if records.is_empty() {
             return;
         }
-        if ps(record.pid).contains(&*record.entry.to_string_lossy()) {
-            process::signal_group(record.pid, "TERM");
+        let Some(running) = process::processes() else {
+            return;
+        };
+        let command_of = |pid: u32| {
+            let found = running.iter().find(|(other, _)| *other == pid);
+            found.map(|(_, command)| command.as_str())
+        };
+        for (path, record) in records {
+            if record.owner != std::process::id() && command_of(record.owner).is_some() {
+                continue;
+            }
+            let entry = record.entry.to_string_lossy();
+            if command_of(record.pid).is_some_and(|command| command.contains(&*entry)) {
+                process::signal_group(record.pid, "TERM");
+            }
+            let _ = std::fs::remove_file(path);
         }
-        let _ = std::fs::remove_file(self.record_path());
     }
 
     fn spawn_hub(
@@ -275,6 +315,7 @@ impl Devices {
         entry: &Path,
         sdk: &AndroidSdk,
         path: std::ffi::OsString,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<(Child, HubAccess), String> {
         let fail = |step: &str, e: &dyn std::fmt::Display| {
             format!("The device hub failed while {step}: {e}")
@@ -312,15 +353,24 @@ impl Devices {
             command.env("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS", args);
         }
         process::own_group(&mut command);
-        let mut child = command.spawn().map_err(|e| fail("starting", &e))?;
-        *lock(&self.spawned) = Some(child.id());
+        // Held over the spawn: a stop either comes first and no hub starts, or
+        // it finds the hub here.
+        let mut child = {
+            let mut spawned = lock(&self.spawned);
+            if stopped() {
+                return Err(OFF.into());
+            }
+            let child = command.spawn().map_err(|e| fail("starting", &e))?;
+            *spawned = Some(child.id());
+            child
+        };
         let record = HubRecord {
             pid: child.id(),
             owner: std::process::id(),
             entry: entry.to_owned(),
         };
         if let Ok(json) = serde_json::to_vec(&record) {
-            let _ = std::fs::write(self.record_path(), json);
+            let _ = std::fs::write(self.record_path(child.id()), json);
         }
         // The hub prints its token in its startup link; nothing is logged.
         let (send, token) = mpsc::channel();
@@ -332,6 +382,7 @@ impl Devices {
             Err(e) => {
                 *lock(&self.spawned) = None;
                 process::end_group(&mut child, Duration::ZERO);
+                let _ = std::fs::remove_file(self.record_path(child.id()));
                 Err(e)
             }
         }
@@ -403,12 +454,21 @@ impl Devices {
         let emulators = android && report.sdk.emulator.is_some();
         let body = self.call("GET", "/api/devices", None, LIST_TIMEOUT)?;
         let mut parsed = list::parse(&body, android, emulators)?;
-        if android && parsed.avdmanager_failed {
-            match self.adb_listing(&report.sdk) {
-                Ok(devices) => parsed.devices.extend(devices),
-                Err(_) => parsed
+        if android {
+            // The hub lists only what is usable; adb says why a phone is not.
+            match self.tool(report.sdk.adb.as_deref(), &["devices", "-l"]) {
+                Ok(listed) => {
+                    if parsed.avdmanager_failed {
+                        parsed
+                            .devices
+                            .extend(self.adb_listing(&report.sdk, &listed));
+                    }
+                    parsed.warnings.extend(list::adb_hints(&listed));
+                }
+                Err(_) if parsed.avdmanager_failed => parsed
                     .warnings
                     .push("Could not list Android devices (adb devices -l).".into()),
+                Err(_) => {}
             }
         }
         if emulators {
@@ -426,10 +486,9 @@ impl Devices {
         })
     }
 
-    fn adb_listing(&self, sdk: &AndroidSdk) -> Result<Vec<Device>, String> {
+    fn adb_listing(&self, sdk: &AndroidSdk, listed: &str) -> Vec<Device> {
         let adb = sdk.adb.as_deref();
-        let listed = self.tool(adb, &["devices", "-l"])?;
-        Ok(list::adb_devices(&listed)
+        list::adb_devices(listed)
             .into_iter()
             .map(|(serial, model)| {
                 let emulator = serial.starts_with("emulator-");
@@ -446,7 +505,7 @@ impl Devices {
                     physical: !emulator,
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// Boots the device if it is off and readies its stream. Gives the device

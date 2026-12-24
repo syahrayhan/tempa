@@ -1,12 +1,21 @@
 //! What this computer has for iOS Simulators and Android devices, and the
 //! environment the hub runs in. Follows T3 Code's `LocalDeviceHost`.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use super::process;
+
+/// What a user sets in a shell profile to steer the Android tools.
+const VARS: [&str; 4] = [
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "SERVE_EMU_FFMPEG",
+    "EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS",
+];
 
 /// The environment tools are looked up in. Tests build their own.
 #[derive(Clone, Debug, Default)]
@@ -23,16 +32,37 @@ pub struct Env {
 }
 
 impl Env {
-    /// The real environment. Waits for the login shell's `PATH`.
+    /// The real environment. Waits for the login shell.
     pub(super) fn process() -> Self {
-        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Self {
             path: tempa_acp::login_path().to_owned(),
-            home: var("HOME").map(PathBuf::from).unwrap_or_default(),
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            ..Self::from_vars(|name| std::env::var_os(name), tempa_acp::login_vars)
+        }
+    }
+
+    /// The tool variables: Tempa's own environment first, then the login
+    /// shell's, which an app started from the Dock does not inherit.
+    pub(super) fn from_vars(
+        own: impl Fn(&str) -> Option<OsString>,
+        login: impl FnOnce(&[&str]) -> HashMap<String, String>,
+    ) -> Self {
+        let own = |name: &str| own(name).filter(|value| !value.is_empty());
+        let missing: Vec<&str> = VARS
+            .into_iter()
+            .filter(|name| own(name).is_none())
+            .collect();
+        let login = login(&missing);
+        let var = |name: &str| own(name).or_else(|| login.get(name).map(OsString::from));
+        Self {
             android_home: var("ANDROID_HOME").map(PathBuf::from),
             android_sdk_root: var("ANDROID_SDK_ROOT").map(PathBuf::from),
-            emulator_args: std::env::var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS").ok(),
+            emulator_args: var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
+                .and_then(|args| args.into_string().ok()),
             ffmpeg: var("SERVE_EMU_FFMPEG").map(PathBuf::from),
+            ..Self::default()
         }
     }
 

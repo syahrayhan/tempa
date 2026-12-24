@@ -40,6 +40,22 @@ pub(super) fn end_group(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
+/// Every process and its command line, `None` when `ps` can't say.
+pub(super) fn processes() -> Option<Vec<(u32, String)>> {
+    let mut command = Command::new("ps");
+    command.args(["-ax", "-ww", "-o", "pid=,command="]);
+    let out = output(command, Duration::from_secs(5)).ok()?;
+    Some(
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| {
+                let (pid, command) = line.trim_start().split_once(' ')?;
+                Some((pid.parse().ok()?, command.trim_start().to_owned()))
+            })
+            .collect(),
+    )
+}
+
 fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
