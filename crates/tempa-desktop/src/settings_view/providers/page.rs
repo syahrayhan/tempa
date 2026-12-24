@@ -10,6 +10,7 @@ use std::{
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
 
+use super::super::provider_instance::ProviderInstancePanel;
 use super::super::{Found, Sections, Target, disclosure, labeled_field, setting_row};
 use super::*;
 
@@ -26,6 +27,8 @@ pub(in crate::settings_view) struct ProviderPage {
     picked: Option<String>,
     /// The agent whose forms are shown.
     loaded: Option<String>,
+    /// The unsaved forms of the agents that are not shown.
+    pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
@@ -92,7 +95,8 @@ impl SettingsView {
     pub(in crate::settings_view) fn keep_removed(&mut self, before: Vec<AgentChoice>) {
         self.page.removed.clear();
         for agent in before {
-            let held = self.page.loaded.as_ref() == Some(&agent.id);
+            let held = self.page.loaded.as_ref() == Some(&agent.id)
+                || self.page.drafts.contains_key(&agent.id);
             if held && !self.agents.iter().any(|a| a.id == agent.id) {
                 self.page.removed.insert(agent.id.clone());
                 self.agents.push(agent);
@@ -212,20 +216,37 @@ impl SettingsView {
         if self.page.loaded.as_ref() == agent {
             return;
         }
+        // Leaving an agent: what is unsaved on its page waits for the return.
+        let draft = agent.and_then(|id| self.page.drafts.remove(id));
+        let restored = draft.is_some();
+        let next = draft.unwrap_or_else(|| ProviderInstancePanel::new(window, cx));
+        let previous = std::mem::replace(&mut self.instance, next);
+        if let Some(id) = self.page.loaded.take()
+            && previous.typed(cx)
+        {
+            self.page.drafts.insert(id, previous);
+        }
         if shown == ADD {
             return;
         }
-        if self
-            .agents
-            .iter()
-            .any(|a| a.id == shown && self.is_builtin(a))
-        {
-            self.select_override_provider(&shown, window, cx);
+        if restored {
+            self.rebase_forms(window, cx);
         } else {
-            self.instance.override_provider = None;
+            if self
+                .agents
+                .iter()
+                .any(|a| a.id == shown && self.is_builtin(a))
+            {
+                self.select_override_provider(&shown, window, cx);
+            }
+            self.select_instance(&shown, window, cx);
         }
-        self.select_instance(&shown, window, cx);
         self.page.loaded = Some(shown);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_provider(&self) -> String {
+        self.shown_id()
     }
 
     /// The one status line of an agent.
@@ -323,6 +344,12 @@ impl SettingsView {
         let (tone, status) = self.row_status(agent, &facts);
         let name = display_name(agent);
         let id = agent.id.clone();
+        let unsaved = self.page.drafts.contains_key(&id);
+        let label = if unsaved {
+            format!("{name}, {status}, unsaved changes")
+        } else {
+            format!("{name}, {status}")
+        };
         Button::new(SharedString::from(format!("provider-row-{id}")))
             .ghost()
             .flex_none()
@@ -332,7 +359,7 @@ impl SettingsView {
             .px_4()
             .py_3()
             .rounded_none()
-            .accessibility_label(format!("{name}, {status}"))
+            .accessibility_label(label)
             .toggled(picked)
             .when(picked, |b| b.bg(look.active))
             .when_some(self.page.rows.get(&id), |b, focus| b.track_focus(focus))
@@ -367,6 +394,16 @@ impl SettingsView {
                                                 .font_family(look.mono.clone())
                                                 .text_color(look.muted)
                                                 .child(version),
+                                        )
+                                    })
+                                    .when(unsaved, |line| {
+                                        line.child(
+                                            div()
+                                                .ml_auto()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(cx.theme().warning)
+                                                .child("Unsaved"),
                                         )
                                     }),
                             )
@@ -1330,6 +1367,28 @@ mod tests {
         frame(window, cx, |w, app| {
             assert_ne!(view.read(app).shown_id(), "mine");
             assert!(w.try_find("provider-row-mine").is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_text_waits_for_its_provider(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        show(&view, "codex", window, cx);
+        type_args(&view, "--typed", window, cx);
+        show(&view, "claude-code", window, cx);
+        assert_eq!(typed_args(&view, cx), "");
+        frame(window, cx, |w, app| {
+            assert!(view.read(app).unfinished(app), "closing keeps the view");
+            let row = w.find("provider-row-codex");
+            assert!(row.label().unwrap().ends_with("unsaved changes"));
+        });
+        // The "Add provider" page puts them aside too.
+        show(&view, ADD, window, cx);
+        show(&view, "codex", window, cx);
+        assert_eq!(typed_args(&view, cx), "--typed");
+        frame(window, cx, |w, _| {
+            let row = w.find("provider-row-codex");
+            assert!(!row.label().unwrap().ends_with("unsaved changes"));
         });
     }
 

@@ -380,14 +380,23 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Shows the variables of `provider` as just saved.
+    /// Shows the variables of `provider` as just saved, also in forms that
+    /// were put aside while the save ran.
     fn reload_env(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.instance.provider.as_deref() != Some(provider) {
-            return;
-        }
         let vars = self.saved_env(provider);
-        self.instance.env = VarRows::new(&vars, true, window, cx);
-        self.instance.loaded.env = vars;
+        let rows = VarRows::new(&vars, true, window, cx);
+        let forms = if self.instance.provider.as_deref() == Some(provider) {
+            Some(&mut self.instance)
+        } else {
+            self.page.drafts.get_mut(provider)
+        };
+        if let Some(forms) = forms {
+            forms.env = rows;
+            forms.loaded.env = vars;
+        }
+        if self.page.drafts.get(provider).is_some_and(|d| !d.typed(cx)) {
+            self.page.drafts.remove(provider);
+        }
     }
 
     /// Takes what was saved elsewhere into the settings and the forms the user

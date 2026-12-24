@@ -22,8 +22,9 @@ impl SettingsView {
                 .sign_in
                 .values()
                 .any(|state| matches!(state, SignIn::Loading | SignIn::Waiting(_)));
-        // These forms hold saved values: only a change counts.
-        let edited = self.instance.typed(cx);
+        // These forms hold saved values: only a change counts. Those put aside
+        // for another provider all hold one.
+        let edited = self.instance.typed(cx) || !self.page.drafts.is_empty();
         let typed = [
             &self.new_label,
             &self.new_program,
