@@ -104,7 +104,7 @@ pub use pr_prompts::{
     fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
     resolve_conflicts_prompt,
 };
-pub use provider_instance::literal_args;
+pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;

@@ -11,11 +11,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, EnvVar};
+use tempa_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
-use super::{Look, SettingsEvent, SettingsView, disclosure, read_text};
+use super::{Look, SettingsEvent, SettingsView, read_text, setting_row};
 use crate::theme;
 
 /// One editable `name = value` row.
@@ -70,6 +70,19 @@ impl VarRow {
     }
 }
 
+impl VarRow {
+    fn var(&self, cx: &App) -> EnvVar {
+        let value = self.value.read(cx).value().to_string();
+        EnvVar {
+            name: self.name.read(cx).value().trim().to_owned(),
+            keep_saved: self.saved && value.is_empty(),
+            value,
+            sensitive: self.sensitive,
+            ..EnvVar::default()
+        }
+    }
+}
+
 impl VarRows {
     pub(super) fn new(
         vars: &[EnvVar],
@@ -88,52 +101,118 @@ impl VarRows {
     pub(super) fn read(&self, cx: &App) -> Vec<EnvVar> {
         self.0
             .iter()
-            .map(|row| {
-                let value = row.value.read(cx).value().to_string();
-                EnvVar {
-                    name: row.name.read(cx).value().trim().to_owned(),
-                    keep_saved: row.saved && value.is_empty(),
-                    value,
-                    sensitive: row.sensitive,
-                    ..EnvVar::default()
-                }
-            })
+            .map(|row| row.var(cx))
             .filter(|var| !var.name.is_empty() || !var.value.is_empty())
             .collect()
     }
 }
 
-/// State of the per-agent disclosure.
+/// The forms of one provider. While another one is shown, unsaved ones are kept
+/// aside with what was typed, secrets included: in memory only.
 pub(super) struct ProviderInstancePanel {
-    pub(super) open: bool,
-    provider: Option<String>,
+    pub(super) provider: Option<String>,
+    pub(super) override_provider: Option<String>,
+    pub(super) override_path: Entity<InputState>,
+    pub(super) override_args: Entity<InputState>,
     pub(super) env: VarRows,
-    model: Entity<InputState>,
+    pub(super) model: Entity<InputState>,
     compact: Entity<InputState>,
+    pub(super) loaded: Loaded,
+}
+
+/// The saved values the forms were loaded with: "edited" is measured against
+/// these, not against what is saved now.
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub(super) path: String,
+    pub(super) args: String,
+    env: Vec<EnvVar>,
+    compact: String,
+}
+
+/// Moves an input the user left alone to what is saved now.
+fn follow(
+    input: &Entity<InputState>,
+    loaded: &mut String,
+    saved: String,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    if *loaded == saved {
+        return;
+    }
+    if read_text(input, cx) == loaded.trim() {
+        input.update(cx, |state, cx| state.set_value(saved.clone(), window, cx));
+    }
+    *loaded = saved;
 }
 
 impl ProviderInstancePanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
-            open: false,
             provider: None,
+            override_provider: None,
+            override_path: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Binary path (blank = default)")),
+            override_args: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Extra args (e.g. --verbose)")),
             env: VarRows::default(),
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
             compact: cx.new(|cx| InputState::new(window, cx).placeholder("Agent default")),
+            loaded: Loaded::default(),
         }
     }
 }
 
 impl ProviderInstancePanel {
-    /// Whether an agent's values are on screen, or a model id was typed.
-    pub(super) fn in_use(&self, cx: &App) -> bool {
-        self.provider.is_some() || !read_text(&self.model, cx).is_empty()
+    /// Whether the binary path or the arguments were edited and not saved.
+    fn override_typed(&self, cx: &App) -> bool {
+        self.override_provider.is_some()
+            && (read_text(&self.override_path, cx) != self.loaded.path.trim()
+                || !read_text(&self.override_args, cx)
+                    .split_whitespace()
+                    .eq(self.loaded.args.split_whitespace()))
+    }
+
+    /// Whether a form holds something that is not saved yet.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        let parts = |vars: &[EnvVar]| -> Vec<(String, String, bool)> {
+            vars.iter()
+                .map(|v| (v.name.clone(), v.value.clone(), v.sensitive))
+                .collect()
+        };
+        self.override_typed(cx)
+            || self.provider.is_some()
+                && (!read_text(&self.model, cx).is_empty()
+                    || parts(&self.env.read(cx)) != parts(&self.loaded.env)
+                    || read_text(&self.compact, cx) != self.loaded.compact)
     }
 }
 
 impl VarRows {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Brings in what was saved elsewhere since the rows were loaded, by
+    /// [`merge_env_rows`].
+    fn rebase(
+        &mut self,
+        loaded: &[EnvVar],
+        saved: &[EnvVar],
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let typed: Vec<EnvVar> = self.0.iter().map(|row| row.var(cx)).collect();
+        let mut rows: Vec<Option<VarRow>> =
+            std::mem::take(&mut self.0).into_iter().map(Some).collect();
+        self.0 = merge_env_rows(loaded, &typed, saved)
+            .into_iter()
+            .filter_map(|from| match from {
+                EnvMerge::Ours(ix) => rows[ix].take(),
+                EnvMerge::Theirs(ix) => Some(VarRow::new(&saved[ix], true, window, cx)),
+            })
+            .collect();
     }
 }
 
@@ -262,6 +341,16 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn saved_env(&self, provider: &str) -> Vec<EnvVar> {
+        let saved = self.settings.provider_env.get(provider);
+        saved.cloned().unwrap_or_default()
+    }
+
+    fn saved_compact(&self) -> String {
+        let window = self.settings.claude_auto_compact_window;
+        window.map(|w| w.to_string()).unwrap_or_default()
+    }
+
     /// Loads the saved values of `provider` into the form.
     pub(super) fn select_instance(
         &mut self,
@@ -269,23 +358,91 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vars = self
-            .settings
-            .provider_env
-            .get(provider)
-            .cloned()
-            .unwrap_or_default();
+        let vars = self.saved_env(provider);
         self.instance.env = VarRows::new(&vars, true, window, cx);
+        self.instance.loaded.env = vars;
         self.instance.provider = Some(provider.to_owned());
-        let window_text = self
-            .settings
-            .claude_auto_compact_window
-            .map(|w| w.to_string())
-            .unwrap_or_default();
+        let compact = self.saved_compact();
+        self.instance.loaded.compact.clone_from(&compact);
         self.instance
             .compact
-            .update(cx, |s, cx| s.set_value(window_text, window, cx));
+            .update(cx, |s, cx| s.set_value(compact, window, cx));
         cx.notify();
+    }
+
+    /// Shows the variables of `provider` as just saved, also in forms that
+    /// were put aside while the save ran. `submitted` are the rows that save
+    /// took: what was typed since stays.
+    fn reload_env(
+        &mut self,
+        provider: &str,
+        submitted: &[EnvVar],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let vars = self.saved_env(provider);
+        let forms = if self.instance.provider.as_deref() == Some(provider) {
+            Some(&mut self.instance)
+        } else {
+            self.page.drafts.get_mut(provider)
+        };
+        if let Some(forms) = forms {
+            forms.env.rebase(submitted, &vars, window, cx);
+            forms.loaded.env = vars;
+        }
+        if self.page.drafts.get(provider).is_some_and(|d| !d.typed(cx)) {
+            self.page.drafts.remove(provider);
+        }
+    }
+
+    /// Takes what was saved elsewhere into the settings and the forms the user
+    /// did not edit, so that a save here does not put old values back.
+    pub(super) fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(latest) = self.engine.settings() {
+            self.settings =
+                tempa_engine::merge_settings(&self.saved_settings, &self.settings, &latest);
+            self.saved_settings = latest;
+        }
+        self.rebase_forms(window, cx);
+    }
+
+    /// Moves the shown forms from the values they were loaded with to the
+    /// settings as they are now, keeping what the user typed.
+    pub(super) fn rebase_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.instance.override_provider.clone() {
+            let (path, args) = self.saved_override(&id);
+            let forms = &mut self.instance;
+            follow(
+                &forms.override_path,
+                &mut forms.loaded.path,
+                path,
+                window,
+                cx,
+            );
+            follow(
+                &forms.override_args,
+                &mut forms.loaded.args,
+                args,
+                window,
+                cx,
+            );
+        }
+        if let Some(id) = self.instance.provider.clone() {
+            let saved = self.saved_env(&id);
+            let compact = self.saved_compact();
+            let forms = &mut self.instance;
+            if forms.loaded.env != saved {
+                forms.env.rebase(&forms.loaded.env, &saved, window, cx);
+                forms.loaded.env = saved;
+            }
+            follow(
+                &forms.compact,
+                &mut forms.loaded.compact,
+                compact,
+                window,
+                cx,
+            );
+        }
     }
 
     /// Takes over what an engine call already saved, so this view and the chat
@@ -307,14 +464,23 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
+        // A second save would start from rows the first has yet to report.
+        if !self.page.saving_env.insert(provider.clone()) {
+            return;
+        }
+        self.catch_up(window, cx);
+        // What the rows are an edit of: the engine applies only that edit.
+        let base = self.instance.loaded.env.clone();
         let rows = self.instance.env.read(cx);
         let engine = self.engine.clone();
         let id = provider.clone();
+        let submitted = rows.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { engine.set_provider_env(&id, rows) })
+                .background_spawn(async move { engine.merge_provider_env(&id, &base, rows) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.page.saving_env.remove(&provider);
                 match result {
                     Ok(saved) => {
                         let vars = saved.provider_env;
@@ -323,13 +489,13 @@ impl SettingsView {
                         this.probe_provider(&provider, cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
-                        if this.instance.provider.as_deref() == Some(provider.as_str()) {
-                            this.select_instance(&provider, window, cx);
-                        }
+                        this.reload_env(&provider, &submitted, window, cx);
                     }
                     Err(error) => {
                         this.status = None;
                         this.notice = Some(error.to_string().into());
+                        // It can be refused because the provider is gone.
+                        this.refresh_agents();
                     }
                 }
                 cx.notify();
@@ -349,6 +515,7 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
+        self.catch_up(window, cx);
         let mut models = self
             .settings
             .custom_models
@@ -372,12 +539,15 @@ impl SettingsView {
                 self.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
-            Err(error) => self.notice = Some(format!("Couldn't save the model: {error}").into()),
+            Err(error) => {
+                self.notice = Some(format!("Couldn't save the model: {error}").into());
+                self.refresh_agents();
+            }
         }
         cx.notify();
     }
 
-    fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let models = self
             .instance
             .provider
@@ -410,6 +580,7 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
+                            .disabled(self.form_removed())
                             .accessibility_label(format!("Remove model {model}"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.save_custom_models(Some(&id), window, cx)
@@ -432,35 +603,43 @@ impl SettingsView {
                             .outline()
                             .small()
                             .label("Add custom model")
+                            .disabled(self.form_removed())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_custom_models(None, window, cx)
                             })),
                     ),
             )
+            .children(self.removed_reason(look))
             .into_any_element()
     }
 
-    fn save_compact_window(&mut self, cx: &mut Context<Self>) {
+    fn save_compact_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up(window, cx);
         let typed = self
             .instance
             .compact
             .read(cx)
             .value()
             .replace([',', '_', ' '], "");
-        let window = match typed.as_str() {
+        let tokens = match typed.as_str() {
             "" => Ok(None),
             text => text.parse().map(Some),
         };
-        let result = match window {
-            Ok(window) => self.engine.set_claude_auto_compact_window(window),
+        let result = match tokens {
+            Ok(tokens) => self.engine.set_claude_auto_compact_window(tokens),
             Err(_) => Err(tempa_engine::Error::Invalid(
                 "Enter the window as a number of tokens.".into(),
             )),
         };
         match result {
             Ok(saved) => {
-                let window = saved.claude_auto_compact_window;
-                self.adopt_saved(|s| s.claude_auto_compact_window = window, cx);
+                let tokens = saved.claude_auto_compact_window;
+                self.adopt_saved(|s| s.claude_auto_compact_window = tokens, cx);
+                let text = self.saved_compact();
+                self.instance.loaded.compact.clone_from(&text);
+                self.instance
+                    .compact
+                    .update(cx, |s, cx| s.set_value(text, window, cx));
                 self.notice = None;
                 self.status = Some("Auto-compact saved. New agent sessions use it.".into());
             }
@@ -472,168 +651,120 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    pub(super) fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let control = h_flex()
             .gap_2()
-            .child(div().text_sm().child("Auto-compact window"))
-            .child(div().text_xs().text_color(look.muted).child(
-                "Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.",
-            ))
+            .items_center()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.instance.compact)
-                                .aria_label("Auto-compact window in tokens")
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("compact-window-save")
-                            .outline()
-                            .small()
-                            .label("Save window")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.save_compact_window(cx)),
-                            ),
-                    ),
+                div().w(px(140.)).child(
+                    Input::new(&self.instance.compact)
+                        .aria_label("Auto-compact window in tokens")
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
             )
-            .into_any_element()
+            .child(
+                Button::new("compact-window-save")
+                    .outline()
+                    .small()
+                    .label("Save window")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_compact_window(window, cx)),
+                    ),
+            );
+        setting_row(
+            look,
+            "Auto-compact window",
+            Some("Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.".into()),
+            control,
+        )
     }
 
     /// Skills hidden from the composer's `$` picker, to bring back.
-    fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().child("Hidden skills"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Left out of Tempa's pickers. The agent still has them."),
-            )
-            .children(self.settings.hidden_skills.iter().map(|name| {
-                let shown = name.clone();
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_family(look.mono.clone())
-                            .child(name.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("skill-show-{name}")))
-                            .outline()
-                            .small()
-                            .label("Show")
-                            .accessibility_label(format!("Show the skill {name}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                match this.engine.set_skill_hidden(&shown, false) {
-                                    Ok(saved) => {
-                                        let hidden = saved.hidden_skills;
-                                        this.adopt_saved(
-                                            |s| s.hidden_skills.clone_from(&hidden),
-                                            cx,
-                                        );
-                                        this.notice = None;
+    pub(super) fn render_hidden_skills(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let skills =
+            v_flex()
+                .gap_2()
+                .min_w(px(200.))
+                .children(self.settings.hidden_skills.iter().map(|name| {
+                    let shown = name.clone();
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_family(look.mono.clone())
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("skill-show-{name}")))
+                                .outline()
+                                .small()
+                                .label("Show")
+                                .accessibility_label(format!("Show the skill {name}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match this.engine.set_skill_hidden(&shown, false) {
+                                        Ok(saved) => {
+                                            let hidden = saved.hidden_skills;
+                                            this.adopt_saved(
+                                                |s| s.hidden_skills.clone_from(&hidden),
+                                                cx,
+                                            );
+                                            this.notice = None;
+                                        }
+                                        Err(error) => {
+                                            this.notice = Some(
+                                                format!("Couldn't show the skill: {error}").into(),
+                                            )
+                                        }
                                     }
-                                    Err(error) => {
-                                        this.notice =
-                                            Some(format!("Couldn't show the skill: {error}").into())
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .into_any_element()
+                                    cx.notify();
+                                })),
+                        )
+                }));
+        setting_row(
+            look,
+            "Hidden skills",
+            Some("Left out of Tempa's pickers. The agent still has them.".into()),
+            skills,
+        )
     }
 
-    pub(super) fn render_provider_instance(
-        &self,
-        look: &Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let changed: std::collections::BTreeSet<&String> = self
-            .settings
-            .provider_env
-            .keys()
-            .chain(self.settings.custom_models.keys())
-            .collect();
-        let badge =
-            (!changed.is_empty()).then(|| SharedString::from(format!("{} set", changed.len())));
-        disclosure(
-            "toggle-provider-environment",
-            "Environment & models",
-            badge,
-            self.instance.open,
-            |this, _| this.instance.open = !this.instance.open,
-            |cx| {
-                let selected = self.instance.provider.as_deref();
-                let chips: Vec<AnyElement> = self
-                    .agents
-                    .iter()
-                    .filter(|a| !a.offline)
-                    .map(|agent| {
-                        let id = agent.id.clone();
-                        let on = selected == Some(id.as_str());
-                        Button::new(SharedString::from(format!("instance-{id}")))
-                            .small()
-                            .label(agent.label.clone())
-                            .when(on, |b| b.primary())
-                            .when(!on, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_instance(&id, window, cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-                let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
-                v_flex()
-                    .gap_3()
-                    .child(div().text_xs().text_color(look.muted).child(hint))
-                    .child(h_flex().gap_1().flex_wrap().children(chips))
-                    .when(selected.is_some(), |body| {
-                        body.child(self.render_var_rows(
-                            RowSet::Provider,
-                            &self.instance.env,
-                            "Add variable",
-                            false,
-                            look,
-                            cx,
-                        ))
-                        .child(
-                            h_flex().child(
-                                Button::new("instance-env-save")
-                                    .primary()
-                                    .small()
-                                    .label("Save environment")
-                                    .disabled(selected.is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_instance_env(window, cx)
-                                    })),
-                            ),
-                        )
-                        .child(self.render_custom_models(look, cx))
-                    })
-                    .when(selected == Some("claude-code"), |body| {
-                        body.child(self.render_compact_window(look, cx))
-                    })
-                    .when(!self.settings.hidden_skills.is_empty(), |body| {
-                        body.child(self.render_hidden_skills(look, cx))
-                    })
-                    .into_any_element()
-            },
-            look,
-            cx,
-        )
+    pub(super) fn render_environment(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let provider = self.instance.provider.as_ref();
+        let saving = provider.is_some_and(|id| self.page.saving_env.contains(id));
+        let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
+        v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(div().text_xs().text_color(look.muted).child(hint))
+            .child(self.render_var_rows(
+                RowSet::Provider,
+                &self.instance.env,
+                "Add variable",
+                false,
+                look,
+                cx,
+            ))
+            .child(
+                h_flex().child(
+                    Button::new("instance-env-save")
+                        .primary()
+                        .small()
+                        .label("Save environment")
+                        .disabled(saving || self.form_removed())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.save_instance_env(window, cx)),
+                        ),
+                ),
+            )
+            .children(self.removed_reason(look))
+            .into_any_element()
     }
 }
 
@@ -641,6 +772,7 @@ impl SettingsView {
 mod tests {
     use super::*;
     use gpui_kit::{base::Root, px, size};
+    use tempa_engine::Engine;
 
     #[gpui_kit::test]
     fn a_sensitive_row_is_saved_without_its_value(cx: &mut gpui_kit::TestAppContext) {
@@ -676,6 +808,217 @@ mod tests {
             assert_eq!((saved[0].value.as_str(), saved[0].sensitive), ("", true));
             // The reloaded row is blank: the value is never shown again.
             assert_eq!(this.instance.env.read(app)[0].value, "");
+        })
+        .unwrap();
+    }
+
+    /// Settings on `provider`'s page, with no vendor CLI probed.
+    fn on_page(
+        provider: &str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Engine,
+        Entity<SettingsView>,
+        gpui_kit::AnyWindowHandle,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1200.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.refresh_agents();
+                this.show_provider(provider, cx);
+                this.sync_provider_page(window, cx);
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        (data, engine, view.unwrap(), frame.into())
+    }
+
+    fn plain(name: &str) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            value: "1".into(),
+            ..EnvVar::default()
+        }
+    }
+
+    fn names(vars: &[EnvVar]) -> Vec<&str> {
+        let mut names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_form_does_not_delete_what_was_saved_elsewhere(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        engine
+            .set_provider_env("codex", vec![plain("THEIRS")])
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                // Kept for other text: the untouched forms show the new values.
+                this.resume(None, false, window, cx);
+                this.sync_provider_page(window, cx);
+                assert_eq!(names(&this.instance.env.read(cx)), ["THEIRS"]);
+                assert!(!this.instance.typed(cx));
+
+                // The user drops one row and adds one; another window adds more.
+                this.instance.env = VarRows::new(&[plain("MINE")], false, window, cx);
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+            });
+        })
+        .unwrap();
+        engine
+            .set_provider_env("codex", vec![plain("THEIRS"), plain("LATER")])
+            .unwrap();
+        engine
+            .update_settings(|s| {
+                s.provider_overrides.push(tempa_engine::ProviderOverride {
+                    provider_id: "codex".into(),
+                    binary_path: Some("/opt/theirs".into()),
+                    extra_args: Vec::new(),
+                });
+            })
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.save_instance_env(window, cx);
+                this.save_override(false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved = engine.settings().unwrap();
+        assert_eq!(names(&saved.provider_env["codex"]), ["LATER", "MINE"]);
+        let over = &saved.provider_overrides[0];
+        assert_eq!(over.binary_path.as_deref(), Some("/opt/theirs"));
+        assert_eq!(over.extra_args, ["--mine"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_typed_while_the_environment_saves_stays(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                let mut secret = plain("KEY");
+                secret.value = "sk-typed".into();
+                secret.sensitive = true;
+                this.instance.env = VarRows::new(&[secret.clone()], false, window, cx);
+                this.save_instance_env(window, cx);
+                // Added while the Keychain asks; saving again has to wait.
+                this.instance.env = VarRows::new(&[secret, plain("MEANWHILE")], false, window, cx);
+                this.save_instance_env(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, app| {
+            let this = view.read(app);
+            let rows = this.instance.env.read(app);
+            assert_eq!(names(&rows), ["KEY", "MEANWHILE"]);
+            // The saved secret is not shown again.
+            assert!(rows.iter().all(|v| v.value != "sk-typed"));
+            assert!(this.instance.typed(app));
+            assert!(this.page.saving_env.is_empty());
+        })
+        .unwrap();
+        assert_eq!(
+            names(&engine.settings().unwrap().provider_env["codex"]),
+            ["KEY"]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_save_keeps_what_is_saved_elsewhere_while_it_runs(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        engine
+            .set_provider_env("codex", vec![plain("KEPT"), plain("DROPPED")])
+            .unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.catch_up(window, cx);
+                let rows = [plain("KEPT"), plain("ADDED")];
+                this.instance.env = VarRows::new(&rows, false, window, cx);
+                this.save_instance_env(window, cx);
+            });
+        })
+        .unwrap();
+        // Another window saves after the click, before the write.
+        let theirs = vec![plain("KEPT"), plain("DROPPED"), plain("LATER")];
+        engine.set_provider_env("codex", theirs).unwrap();
+        cx.run_until_parked();
+        let saved = engine.settings().unwrap();
+        assert_eq!(
+            names(&saved.provider_env["codex"]),
+            ["ADDED", "KEPT", "LATER"]
+        );
+        cx.update_window(window, |_, _, app| {
+            let this = view.read(app);
+            assert_eq!(
+                names(&this.instance.env.read(app)),
+                ["ADDED", "KEPT", "LATER"]
+            );
+            assert!(!this.instance.typed(app));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_override_that_failed_to_save_stays_unsaved(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        let save = |json: &str| engine.store().set_setting("app_settings", json).unwrap();
+        let good = serde_json::to_string(&engine.settings().unwrap()).unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.instance
+                    .override_args
+                    .update(cx, |s, cx| s.set_value("--mine", window, cx));
+                // The write fails.
+                save("not json");
+                this.save_override(false, window, cx);
+                assert!(this.notice.is_some());
+
+                save(&good);
+                this.catch_up(window, cx);
+                assert_eq!(read_text(&this.instance.override_args, cx), "--mine");
+                assert!(this.instance.typed(cx));
+                assert!(this.settings.provider_overrides.is_empty());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_typed_model_id_stays_with_its_provider(cx: &mut gpui_kit::TestAppContext) {
+        let (_data, engine, view, window) = on_page("codex", cx);
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.instance
+                    .model
+                    .update(cx, |s, cx| s.set_value("codex-only", window, cx));
+                this.show_provider("claude-code", cx);
+                this.sync_provider_page(window, cx);
+                this.save_custom_models(None, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let models = engine.settings().unwrap().custom_models;
+        assert!(!models.values().flatten().any(|m| m == "codex-only"));
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.show_provider("codex", cx);
+                this.sync_provider_page(window, cx);
+                assert_eq!(read_text(&this.instance.model, cx), "codex-only");
+            });
         })
         .unwrap();
     }

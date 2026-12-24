@@ -585,7 +585,12 @@ impl Workspace {
     }
 
     pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A blocked chat lands on its own provider.
+        let blocked = self.blocked_named_scope.clone();
         self.show_settings(true, window, cx);
+        if let (Some(scope), Some((view, _))) = (blocked, &self.settings_view) {
+            view.update(cx, |view, cx| view.show_provider(&scope, cx));
+        }
     }
 
     fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {

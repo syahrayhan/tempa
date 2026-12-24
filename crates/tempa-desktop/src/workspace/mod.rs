@@ -657,6 +657,7 @@ mod folders;
 mod git;
 mod header;
 mod identity;
+pub(crate) use identity::provider_mark;
 mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
