@@ -28,6 +28,7 @@ fn gitlab(changes: &str, jobs: Option<&str>) -> PrDetail {
         more_commits: None,
         approvals: &fixture("gl_approvals.json"),
         jobs,
+        more_jobs: None,
     })
     .unwrap()
 }
@@ -157,6 +158,7 @@ fn a_partial_commit_list_says_so() {
             more_commits: second_page,
             approvals: &fixture("gl_approvals.json"),
             jobs: None,
+            more_jobs: None,
         })
         .unwrap()
         .commits_truncated
@@ -178,6 +180,7 @@ fn gitlab_is_not_approved_while_approvals_are_missing() {
             more_commits: None,
             approvals,
             jobs: None,
+            more_jobs: None,
         })
         .unwrap()
         .decision
@@ -316,7 +319,7 @@ fn summary_wording() {
         ),
         (&[ActionRequired, Success], "1 of 2 awaiting action"),
     ] {
-        assert_eq!(check_summary(&checks(statuses)), want);
+        assert_eq!(check_summary(&checks(statuses), false), want);
     }
     assert_eq!(checks_state(&checks(&[Skipped, Neutral])), None);
     assert_eq!(
@@ -370,4 +373,41 @@ fn repository_from_url() {
     ] {
         assert_eq!(RepoId::from_pr_url(url), None, "{url}");
     }
+}
+
+#[test]
+fn a_cut_check_list_is_never_all_passed() {
+    use CheckStatus::*;
+    let passed = checks(&[Success, Success]);
+    assert_eq!(check_summary(&passed, true), "Showing the first 2 checks");
+    assert_eq!(
+        check_summary(&checks(&[Failure, Success]), true),
+        "1 of 2 failing · showing the first 2 checks"
+    );
+    assert!(!github("{}").checks_truncated);
+    let repo = fixture("gh_repo.json").replace(
+        r#""contexts":{"nodes""#,
+        r#""contexts":{"totalCount":120,"nodes""#,
+    );
+    let pr = github_detail(&fixture("gh_view.json"), &repo).unwrap();
+    assert!(pr.checks_truncated);
+
+    let mr = parse_json(&fixture("gl_mr.json")).unwrap();
+    let truncated = |second_page| {
+        gitlab_detail(&GitLabAnswers {
+            mr: &mr,
+            project: &fixture("gl_project.json"),
+            user: r#"{"username":"me"}"#,
+            commits: &fixture("gl_commits.json"),
+            more_commits: None,
+            approvals: &fixture("gl_approvals.json"),
+            jobs: Some(&fixture("gl_jobs.json")),
+            more_jobs: second_page,
+        })
+        .unwrap()
+        .checks_truncated
+    };
+    assert!(!truncated(None));
+    assert!(!truncated(Some("[]")));
+    assert!(truncated(Some(r#"[{"name":"z","status":"success"}]"#)));
 }
