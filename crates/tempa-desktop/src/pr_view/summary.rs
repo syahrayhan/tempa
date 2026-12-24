@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use tempa_git::{PrDetail, ReviewDecision, ReviewOutcome, Reviewer};
 
+use super::pickers::Kind;
 use super::{DetailTab, PrView, Reading};
 use crate::motion::Button;
 use crate::theme;
@@ -149,6 +150,9 @@ impl PrView {
                     .children(faces)
                     .when(detail.reviewers.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
+                    })
+                    .when(detail.can_write, |this| {
+                        this.child(self.render_picker(Kind::Reviewers, cx))
                     }),
             )
             .when_some(decision, |this, (text, color)| {
@@ -195,6 +199,9 @@ impl PrView {
                     .children(chips)
                     .when(detail.labels.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
+                    })
+                    .when(detail.can_write, |this| {
+                        this.child(self.render_picker(Kind::Labels, cx))
                     }),
             )
             .into_any_element()

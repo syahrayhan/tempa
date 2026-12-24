@@ -16,6 +16,7 @@ mod create;
 mod drafts;
 mod header;
 mod list;
+mod pickers;
 mod review;
 mod summary;
 #[cfg(test)]
@@ -204,6 +205,7 @@ pub struct PrView {
     code: code::Code,
     /// The boxes open on diff lines.
     line_boxes: HashMap<u64, code::LineBox>,
+    picker: Option<pickers::Picker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
     /// Parsed Markdown by what it belongs to.
@@ -401,6 +403,7 @@ impl PrView {
             shared: HashMap::new(),
             code: code::Code::new(cx),
             line_boxes: HashMap::new(),
+            picker: None,
             editors: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -635,6 +638,7 @@ impl PrView {
         self.scroll = ScrollHandle::new();
         self.markdown.clear();
         self.code.reset();
+        self.picker = None;
         self.activity = Load::Loading;
         self.activity_at = None;
         self.activity_revision += 1;
