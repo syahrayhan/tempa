@@ -53,6 +53,7 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod multitask;
+mod permission_modes;
 mod permission_rules;
 mod preview;
 mod project_defaults;
@@ -122,6 +123,7 @@ pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,
 };
+pub use permission_modes::{ToolChange, acp_mode_for, mode_permission};
 pub use permission_rules::{
     PermissionRule, RequestSubject, RuleAction, RuleError, RuleMatch, decide_permission,
     glob_matches, is_compound_command, parse_permission_rules,

@@ -424,6 +424,18 @@ pub enum AgentEvent {
         /// What the session has cost so far, when the agent reports it.
         cost: Option<UsageCost>,
     },
+    /// What a tool call, or a permission request for it, says it changes.
+    /// Sent beside [`AgentEvent::ToolCall`] and its updates, and ahead of
+    /// [`AgentEvent::PermissionRequest`].
+    ToolPaths {
+        /// Tool call this is about.
+        tool_call_id: String,
+        /// The kind, when this message states one.
+        kind: Option<ToolKind>,
+        /// Every path named as changed; `None` when some part of the change
+        /// could not be read, so no folder check may approve it.
+        paths: Option<Vec<String>>,
+    },
     /// The agent asks for permission. Answer with
     /// [`crate::AgentConnection::respond_permission`].
     PermissionRequest {

@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Why a file request failed.
 #[derive(Debug)]
@@ -68,6 +68,39 @@ pub(crate) fn resolve_in_root(root: &Path, requested: &Path) -> Result<PathBuf, 
     } else {
         Err(outside())
     }
+}
+
+/// Whether `path`, relative ones taken from `cwd`, stays inside `cwd` or one
+/// of `extra` once links and `..` are resolved. A path that can't be resolved
+/// is not inside.
+pub fn path_in_folders(cwd: &Path, extra: &[PathBuf], path: &str) -> bool {
+    let path = Path::new(path);
+    let full = if path.is_absolute() {
+        path.to_path_buf()
+    } else if cwd.is_absolute() {
+        cwd.join(path)
+    } else {
+        return false;
+    };
+    // Some agents drop `..` from the text before opening, others let the OS
+    // follow links first: both readings must stay inside.
+    let mut lexical = PathBuf::new();
+    for part in full.components() {
+        match part {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            part => lexical.push(part),
+        }
+    }
+    let inside = |path: &Path| {
+        std::iter::once(cwd)
+            .chain(extra.iter().map(PathBuf::as_path))
+            .filter(|root| root.is_absolute())
+            .any(|root| resolve_in_root(root, path).is_ok())
+    };
+    inside(&full) && inside(&lexical)
 }
 
 /// The first of `roots` that holds `requested`, or the first root when none

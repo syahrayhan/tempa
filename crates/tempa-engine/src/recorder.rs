@@ -178,7 +178,9 @@ impl TurnRecorder {
         if self.pending_permission.is_some()
             && !matches!(
                 event,
-                AgentEvent::PermissionRequest { .. } | AgentEvent::Stderr { .. }
+                AgentEvent::PermissionRequest { .. }
+                    | AgentEvent::ToolPaths { .. }
+                    | AgentEvent::Stderr { .. }
             )
         {
             // The agent only goes on after the caller answered.
@@ -315,6 +317,7 @@ impl TurnRecorder {
             }
             AgentEvent::Initialized { .. }
             | AgentEvent::FileWritten { .. }
+            | AgentEvent::ToolPaths { .. }
             | AgentEvent::Stderr { .. }
             | AgentEvent::SessionConfig { .. }
             | AgentEvent::CommandsUpdated { .. }

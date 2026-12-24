@@ -66,7 +66,7 @@ type Step = Result<(), Stop>;
 
 const MODELS: [(&str, &str); 2] = [("demo-fast", "Demo Fast"), ("demo-pro", "Demo Pro")];
 const MODES: [(&str, &str); 4] = [
-    ("approval-required", "Approval required"),
+    ("approval-required", "Supervised"),
     ("auto-accept-edits", "Auto-accept edits"),
     ("auto", "Auto"),
     ("full-access", "Full access"),

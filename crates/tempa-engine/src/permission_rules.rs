@@ -463,8 +463,18 @@ impl RequestSubject {
             }
             _ => None,
         };
+        let mut subject = Self {
+            kind,
+            command,
+            paths: Vec::new(),
+        };
+        subject.add_paths(locations, workdir);
+        subject
+    }
+
+    /// Adds files the call turned out to touch, so deny rules see them too.
+    pub fn add_paths(&mut self, locations: &[String], workdir: &std::path::Path) {
         let root = normalize_path(&workdir.to_string_lossy());
-        let mut paths = Vec::new();
         for location in locations {
             let absolute =
                 if location.starts_with('/') || std::path::Path::new(location).is_absolute() {
@@ -479,13 +489,11 @@ impl RequestSubject {
                 .and_then(|rest| rest.strip_prefix('/'))
                 .filter(|rest| !rest.is_empty())
                 .map_or_else(|| absolute.clone(), str::to_owned);
-            paths.push(absolute);
-            paths.push(relative);
-        }
-        Self {
-            kind,
-            command,
-            paths,
+            // Kept in `[absolute, relative]` pairs.
+            if !self.paths.chunks(2).any(|pair| pair[0] == absolute) {
+                self.paths.push(absolute);
+                self.paths.push(relative);
+            }
         }
     }
 }

@@ -57,6 +57,7 @@ pub use event::{
     PlanEntry, PlanStatus, PromptBlock, SessionConfig, TerminalAuth, ToolDiff, ToolKind,
     ToolStatus, UsageCost,
 };
+pub use fsops::path_in_folders;
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
     mock_launch, presets,

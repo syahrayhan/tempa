@@ -46,8 +46,8 @@ use tempa_core::{
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
     ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut,
-    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
-    parse_permission_rules,
+    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, acp_mode_for,
+    decide_permission, mode_permission, parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -171,8 +171,10 @@ struct Live {
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.
     answered: HashSet<String>,
-    /// Tool call kinds seen this turn, keyed by `tool_call_id`.
-    tool_kinds: HashMap<String, ToolKind>,
+    /// The agent's provider, which decides what a permission mode means.
+    provider: String,
+    /// What each tool call this turn says it changes, for Auto-accept edits.
+    tool_changes: HashMap<String, tempa_engine::ToolChange>,
     /// What each tool call this turn is about, for permission rules.
     tool_subjects: HashMap<String, tempa_engine::RequestSubject>,
     /// The directory the agent works in.

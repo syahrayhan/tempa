@@ -40,11 +40,12 @@ pub(super) fn plan_gate(
 
 /// The mode to ask for so that the session matches the two selectors.
 pub(super) fn mode_switch(
+    provider: &str,
     runtime: RuntimeMode,
     interaction: InteractionMode,
     config: &SessionConfig,
 ) -> Option<String> {
-    acp_mode_for(runtime, interaction, config)
+    acp_mode_for(provider, runtime, interaction, config)
         .filter(|mode| config.current_mode_id.as_deref() != Some(mode.as_str()))
 }
 
@@ -73,7 +74,9 @@ impl Workspace {
             .session_config
             .as_ref()
             .filter(|config| has_plan_mode(config))
-            .and_then(|config| acp_mode_for(runtime, InteractionMode::Plan, config));
+            .and_then(|config| {
+                acp_mode_for(&live.provider, runtime, InteractionMode::Plan, config)
+            });
         let refused = match mode {
             _ if !planning => Some(TURNED_OFF),
             None => Some(NOT_OFFERED),

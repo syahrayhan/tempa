@@ -244,6 +244,90 @@ fn tool_content(items: &[Value]) -> (Option<String>, Option<ToolDiff>) {
     (text, diff)
 }
 
+/// A path that resolves here the way the agent will resolve it.
+fn checkable_path(value: &Value) -> Option<String> {
+    let path = value.as_str()?;
+    if path.trim().is_empty() || path.contains('\0') {
+        return None;
+    }
+    if std::path::Path::new(path).is_absolute() {
+        return Some(path.to_owned());
+    }
+    // `~`, a URL or drive prefix, or a backslash may name another file to the
+    // agent than it does joined to the working directory.
+    let scheme = path.split_once(':').is_some_and(|(head, _)| {
+        head.starts_with(|c: char| c.is_ascii_alphabetic())
+            && head
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    let foreign = std::path::MAIN_SEPARATOR == '/' && path.contains('\\');
+    (!path.starts_with('~') && !scheme && !foreign).then(|| path.to_owned())
+}
+
+/// Every file a tool call changes: its locations, its diffs and the path keys
+/// of its raw input. `None` when any part has no checkable path.
+fn changed_paths(call: &Value) -> Option<Vec<String>> {
+    /// A change naming more paths than this is not resolved one by one.
+    const MAX: usize = 256;
+    let mut paths = Vec::new();
+    match call.get("locations") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) => {
+            for location in list {
+                paths.push(checkable_path(location.get("path")?)?);
+            }
+        }
+        Some(_) => return None,
+    }
+    match call.get("content") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) => {
+            for item in list {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("content" | "terminal") => {}
+                    // A list of `changes` can move or copy: not read here.
+                    Some("diff") if item.get("changes").is_none_or(Value::is_null) => {
+                        paths.push(checkable_path(item.get("path")?)?);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    for key in ["path", "filePath", "file_path"] {
+        if let Some(value) = call.get("rawInput").and_then(|input| input.get(key))
+            && !value.is_null()
+        {
+            paths.push(checkable_path(value)?);
+        }
+    }
+    (paths.len() <= MAX).then_some(paths)
+}
+
+/// [`AgentEvent::ToolPaths`] for `call`, unless it says nothing about either.
+fn tool_paths(call: &Value) -> Option<AgentEvent> {
+    let tool_call_id = call.get("toolCallId")?.as_str()?.to_owned();
+    let kind = call
+        .get("kind")
+        .and_then(|kind| ToolKind::deserialize(kind).ok());
+    let paths = changed_paths(call);
+    if kind.is_none() && paths.as_ref().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    Some(AgentEvent::ToolPaths {
+        tool_call_id,
+        kind,
+        paths,
+    })
+}
+
+/// The [`AgentEvent::ToolPaths`] of a `session/request_permission`.
+pub(crate) fn permission_tool_paths(params: &Value) -> Option<AgentEvent> {
+    tool_paths(params.get("toolCall")?)
+}
+
 /// Convert the params of a `session/update` notification into events.
 ///
 /// Returns an empty list for unknown update kinds and malformed payloads.
@@ -259,6 +343,9 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let paths = matches!(kind.as_str(), "tool_call" | "tool_call_update")
+        .then(|| tool_paths(&update))
+        .flatten();
     let events = match kind.as_str() {
         "agent_message_chunk" => update
             .get("content")
@@ -372,7 +459,11 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
             None
         }
     };
-    events.unwrap_or_default()
+    let mut events = events.unwrap_or_default();
+    if !events.is_empty() {
+        events.extend(paths);
+    }
+    events
 }
 
 /// Parsed `session/request_permission` parameters.
@@ -660,13 +751,43 @@ mod tests {
             "content": [{"type": "diff", "path": "/w/a.rs", "oldText": null, "newText": "x"}],
             "extraField": true
         }));
-        assert_eq!(e.len(), 2);
+        assert_eq!(e.len(), 3);
+        assert!(
+            matches!(&e[2], AgentEvent::ToolPaths { paths: Some(p), .. } if p == &["/w/a.rs", "/w/a.rs"])
+        );
         assert!(
             matches!(&e[0], AgentEvent::ToolCall { kind: ToolKind::Other, status: ToolStatus::InProgress, locations, .. } if locations == &["/w/a.rs"])
         );
         assert!(
             matches!(&e[1], AgentEvent::ToolCallUpdate { diff: Some(d), .. } if d.old_text.is_none() && d.new_text == "x")
         );
+    }
+
+    #[test]
+    fn changed_paths_are_all_or_nothing() {
+        let call = json!({
+            "locations": [{"path": "a.rs"}],
+            "content": [{"type": "content", "content": {}}, {"type": "diff", "path": "/w/b.rs"}],
+            "rawInput": {"file_path": "c.rs", "command": "x"}
+        });
+        assert_eq!(
+            changed_paths(&call),
+            Some(vec!["a.rs".into(), "/w/b.rs".into(), "c.rs".into()])
+        );
+        assert_eq!(changed_paths(&json!({})), Some(Vec::new()));
+        for unreadable in [
+            json!({"locations": [{"line": 1}]}),
+            json!({"locations": "a.rs"}),
+            json!({"locations": [{"path": "~/a"}]}),
+            json!({"locations": [{"path": "file:///a"}]}),
+            json!({"locations": [{"path": "a\u{0}"}]}),
+            json!({"locations": [{"path": " "}]}),
+            json!({"content": [{"type": "diff", "changes": []}]}),
+            json!({"content": [{"type": "patch"}]}),
+            json!({"rawInput": {"path": 1}}),
+        ] {
+            assert_eq!(changed_paths(&unreadable), None, "{unreadable}");
+        }
     }
 
     #[test]

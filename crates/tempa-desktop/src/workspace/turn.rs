@@ -39,6 +39,8 @@ type TurnInput = (
     Vec<tempa_acp::McpServerSpec>,
     // A command that waits for the session to confirm plan mode.
     bool,
+    // The agent's provider.
+    String,
 );
 
 impl Workspace {
@@ -277,6 +279,7 @@ impl Workspace {
             Vec::new()
         };
         let interaction_mode = self.interaction_mode;
+        let provider = choice.provider.clone();
         // A running session that is not planning is asked again. A command also
         // waits for the answer, see `plan_hold`.
         if native_alive
@@ -284,7 +287,8 @@ impl Workspace {
             && let Some(live) = self.live.get_mut(&key)
             && let Some(native) = live.native.clone()
             && let Some(config) = &live.session_config
-            && let Some(mode) = mode_switch(self.runtime_mode, interaction_mode, config)
+            && let Some(mode) =
+                mode_switch(&live.provider, self.runtime_mode, interaction_mode, config)
         {
             // A failure shows when the message is sent.
             let _ = request_mode(live, &native, mode);
@@ -401,7 +405,7 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks, mcp.servers, held),
+                            (model, options, blocks, mcp.servers, held, provider),
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
@@ -463,7 +467,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp, held): TurnInput,
+        (model, options, images, mcp, held, provider): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -519,7 +523,8 @@ impl Workspace {
                         submitted_draft: None,
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
-                        tool_kinds: HashMap::new(),
+                        provider,
+                        tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
                         workdir: workdir.clone(),
                         session_config: None,
@@ -693,10 +698,9 @@ impl Workspace {
                 }
                 _ => {}
             }
-            let switch = live
-                .session_config
-                .as_ref()
-                .and_then(|c| mode_switch(self.runtime_mode, self.interaction_mode, c));
+            let switch = live.session_config.as_ref().and_then(|c| {
+                mode_switch(&live.provider, self.runtime_mode, self.interaction_mode, c)
+            });
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
@@ -755,7 +759,12 @@ impl Workspace {
                         .set_config_option(session_id, "model", model);
                 }
                 live.session_config = Some(config.clone());
-                if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config) {
+                if let Some(mode) = mode_switch(
+                    &live.provider,
+                    self.runtime_mode,
+                    self.interaction_mode,
+                    config,
+                ) {
                     let _ = request_mode(live, session_id, mode);
                 }
                 remembered = Some(config.clone());
@@ -784,11 +793,28 @@ impl Workspace {
                 locations,
                 ..
             } => {
-                live.tool_kinds.insert(tool_call_id.clone(), *kind);
                 live.tool_subjects.insert(
                     tool_call_id.clone(),
                     RequestSubject::new(Some(*kind), raw_input, locations, &live.workdir),
                 );
+            }
+            AgentEvent::ToolPaths {
+                tool_call_id,
+                kind,
+                paths,
+            } => {
+                live.tool_changes
+                    .entry(tool_call_id.clone())
+                    .or_default()
+                    .add(*kind, paths.as_deref());
+                if let Some(paths) = paths {
+                    live.tool_subjects
+                        .entry(tool_call_id.clone())
+                        .or_insert_with(|| {
+                            RequestSubject::new(*kind, &Default::default(), &[], &live.workdir)
+                        })
+                        .add_paths(paths, &live.workdir);
+                }
             }
             AgentEvent::PermissionRequest {
                 request_id,
@@ -796,7 +822,9 @@ impl Workspace {
                 options,
                 ..
             } => {
-                let kind = live.tool_kinds.get(tool_call_id).copied();
+                let edit_inside = live.tool_changes.get(tool_call_id).is_some_and(|change| {
+                    change.is_edit_inside(&live.workdir, live.connection.extra_roots())
+                });
                 let (rules, _) = parse_permission_rules(&self.settings.permission_rules);
                 let ruled = live
                     .tool_subjects
@@ -804,8 +832,13 @@ impl Workspace {
                     .and_then(|subject| decide_permission(&rules, subject));
                 let decision = match &ruled {
                     Some(hit) => rule_decision(hit.action, options),
-                    None => auto_permission(self.runtime_mode, kind, options)
-                        .map(PermissionDecision::Selected),
+                    None => mode_permission(
+                        self.runtime_mode,
+                        self.engine.reviews_own_permissions(&live.provider),
+                        edit_inside,
+                        options,
+                    )
+                    .map(PermissionDecision::Selected),
                 };
                 if let Some(decision) = decision
                     && live
@@ -911,7 +944,7 @@ impl Workspace {
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
-            live.tool_kinds.clear();
+            live.tool_changes.clear();
             live.tool_subjects.clear();
         }
         let permission = live.permission();
@@ -1510,8 +1543,12 @@ impl Workspace {
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config)
-            && let Err(error) = request_mode(live, &native, mode)
+        if let Some(mode) = mode_switch(
+            &live.provider,
+            self.runtime_mode,
+            self.interaction_mode,
+            config,
+        ) && let Err(error) = request_mode(live, &native, mode)
         {
             self.fail("The agent couldn't switch mode now", error);
         }

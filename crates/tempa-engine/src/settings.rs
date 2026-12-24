@@ -51,8 +51,8 @@ impl RuntimeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Approval",
-            RuntimeMode::AutoAcceptEdits => "Auto-edits",
+            RuntimeMode::ApprovalRequired => "Supervised",
+            RuntimeMode::AutoAcceptEdits => "Auto-accept edits",
             RuntimeMode::Auto => "Auto",
             RuntimeMode::FullAccess => "Full access",
         }
@@ -60,10 +60,10 @@ impl RuntimeMode {
 
     pub fn description(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Ask before running tools or editing files",
-            RuntimeMode::AutoAcceptEdits => "Auto-approve file edits; ask for commands",
-            RuntimeMode::Auto => "Auto-approve standard tool requests",
-            RuntimeMode::FullAccess => "Auto-approve all agent permission requests",
+            RuntimeMode::ApprovalRequired => "Ask before commands and file changes.",
+            RuntimeMode::AutoAcceptEdits => "Auto-approve edits, ask before other actions.",
+            RuntimeMode::Auto => "Supported providers approve routine actions; others still ask.",
+            RuntimeMode::FullAccess => "Allow commands and edits without prompts.",
         }
     }
 

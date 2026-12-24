@@ -601,6 +601,9 @@ impl Core {
             );
             request_id
         };
+        if let Some(paths) = params.and_then(wire::permission_tool_paths) {
+            self.emit(paths);
+        }
         self.emit(request.into_event(request_id));
     }
 
@@ -1526,6 +1529,11 @@ impl AgentConnection {
         }
         self.core
             .send_notification("session/cancel", json!({"sessionId": session_id}))
+    }
+
+    /// The folders opened to the agent besides its session's own.
+    pub fn extra_roots(&self) -> &[PathBuf] {
+        &self.core.options.extra_roots
     }
 
     /// Answer a [`AgentEvent::PermissionRequest`].
