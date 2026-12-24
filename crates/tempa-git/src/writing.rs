@@ -114,48 +114,49 @@ fn contents(listed: &str) -> impl Iterator<Item = (&str, &str)> {
 /// may have moved to another name, or changed since it was copied. `None` when
 /// git cannot say in time.
 fn past_secret_ids(dir: &Path, revs: [&str; 2]) -> Option<HashSet<String>> {
-    let [first, second] = revs;
-    let raw = Git::new(
-        dir,
-        [
-            "log",
-            "--raw",
-            "-z",
-            "-m",
-            "--no-renames",
-            "--no-abbrev",
-            "--no-show-signature",
-            "--format=",
-            "--ignore-missing",
-            "-n",
-            PAST_COMMITS,
-            first,
-            second,
-            "--",
-        ],
-    )
-    // `-m` alone leaves it to the user's settings which parents are compared.
-    .config("log.diffMerges=separate")
-    .timeout(Duration::from_secs(15))
-    .limit(LIST_BYTES)
-    .run()
-    .inspect_err(|error| log::warn!("no patch for written text: {error}"))
-    .ok()?
-    .raw_text();
-    if raw.len() as u64 > LIST_BYTES {
-        log::warn!("no patch for written text: the history is too long to search");
-        return None;
-    }
     let mut ids = HashSet::new();
-    // `:<mode> <mode> <old id> <new id> <status>`, then the path.
-    let mut fields = raw.split('\0');
-    while let Some(field) = fields.next() {
-        let Some(meta) = field.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        if fields.next().is_some_and(is_secret_path) {
-            let both = meta.split(' ').filter(|field| field.len() >= 40);
-            ids.extend(both.map(str::to_owned));
+    // One at a time: a long history must not push the other out of the count.
+    for rev in revs {
+        let raw = Git::new(
+            dir,
+            [
+                "log",
+                "--raw",
+                "-z",
+                "-m",
+                "--no-renames",
+                "--no-abbrev",
+                "--no-show-signature",
+                "--format=",
+                "--ignore-missing",
+                "-n",
+                PAST_COMMITS,
+                rev,
+                "--",
+            ],
+        )
+        // `-m` alone leaves it to the user's settings which parents are compared.
+        .config("log.diffMerges=separate")
+        .timeout(Duration::from_secs(15))
+        .limit(LIST_BYTES)
+        .run()
+        .inspect_err(|error| log::warn!("no patch for written text: {error}"))
+        .ok()?
+        .raw_text();
+        if raw.len() as u64 > LIST_BYTES {
+            log::warn!("no patch for written text: the history is too long to search");
+            return None;
+        }
+        // `:<mode> <mode> <old id> <new id> <status>`, then the path.
+        let mut fields = raw.split('\0');
+        while let Some(field) = fields.next() {
+            let Some(meta) = field.trim_start().strip_prefix(':') else {
+                continue;
+            };
+            if fields.next().is_some_and(is_secret_path) {
+                let both = meta.split(' ').filter(|field| field.len() >= 40);
+                ids.extend(both.map(str::to_owned));
+            }
         }
     }
     Some(ids)
@@ -209,6 +210,7 @@ fn patch(
         .any(|list| list.len() as u64 > LIST_BYTES)
         || secrets.len() > SECRET_FILES
     {
+        log::warn!("no patch for written text: too many files to search");
         return Ok(String::new());
     }
     // Git calls a secret written over another file a change of that file.
@@ -749,6 +751,36 @@ mod tests {
             path,
             &[("config.txt", "TOKEN=hunter2\n"), ("a.txt", "two\n")],
         );
+        let range = range_context(path, "main").unwrap().unwrap();
+        assert!(range.patch.contains("+two"));
+        assert!(!range.patch.contains("hunter"), "{}", range.patch);
+    }
+
+    #[test]
+    fn a_long_base_history_does_not_hide_a_secret_of_the_branch() {
+        let dir = repo();
+        let path = dir.path();
+        git(path, &["checkout", "-qb", "work"]);
+        commit(path, &[(".env", "TOKEN=hunter2\n")]);
+        commit(path, &[(".env", "TOKEN=new\n")]);
+        commit(
+            path,
+            &[("config.txt", "TOKEN=hunter2\n"), ("a.txt", "two\n")],
+        );
+        // Newer commits than those of the branch, as many as are searched.
+        let commits = (0..PAST_COMMITS.parse().unwrap()).map(|n: usize| {
+            let from = if n == 0 { "from refs/heads/main^0\n" } else { "" };
+            format!("commit refs/heads/main\ncommitter T <t@example.com> 4000000000 +0000\ndata 0\n{from}\n")
+        });
+        let mut import = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stream: String = commits.collect();
+        std::io::Write::write_all(&mut import.stdin.take().unwrap(), stream.as_bytes()).unwrap();
+        assert!(import.wait().unwrap().success());
         let range = range_context(path, "main").unwrap().unwrap();
         assert!(range.patch.contains("+two"));
         assert!(!range.patch.contains("hunter"), "{}", range.patch);
