@@ -9,6 +9,7 @@ mod keyboard;
 mod mcp;
 mod navigation;
 mod pages;
+mod panel_animations;
 mod portable;
 mod provider_instance;
 mod provider_updates;
@@ -17,6 +18,7 @@ pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
+mod row_layout;
 mod tabs;
 mod unfinished;
 mod usage_access;
@@ -490,6 +492,7 @@ pub struct SettingsView {
     appearance: appearance::AppearancePanel,
     // Text generation
     writing: writing::WritingPanel,
+    panel_animations: panel_animations::PanelAnimations,
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
@@ -682,6 +685,7 @@ impl SettingsView {
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let writing = writing::WritingPanel::new(&settings, window, cx);
+        let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -757,6 +761,7 @@ impl SettingsView {
             _registry_search_changed: registry_search_changed,
             appearance,
             writing,
+            panel_animations,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -954,6 +959,8 @@ impl SettingsView {
         clear_input(&self.terminal_shell.clone(), window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
+        self.panel_animations
+            .show(self.settings.panel_animation_ms, window, cx);
         theme::apply_fonts(&self.settings, cx);
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
@@ -1394,6 +1401,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.move_panel_preview(window, cx);
         let banners = self.render_banners(cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);

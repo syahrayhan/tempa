@@ -274,6 +274,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Drops the unsent message of a chat that is not on screen.
+    pub(super) fn discard_draft(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        let Some(draft) = self.drafts.remove(id) else {
+            return;
+        };
+        self.persist_composer_draft(id, &ComposerDraft::default());
+        let revert = undo::Revert::Draft(id.clone(), Box::new(draft));
+        self.offer_undo("Discarded", revert, cx);
+    }
+
     /// An explicit swap keeps both the unsent message and any newer editor
     /// contents as independent drafts. Nothing is concatenated or sent.
     fn swap_draft(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {

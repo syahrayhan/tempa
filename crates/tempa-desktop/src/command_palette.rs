@@ -3,6 +3,8 @@
 //! Combines quick workspace commands, jumping to any thread across projects,
 //! and full-text search over thread messages and memories via [`Engine::search`].
 
+use std::path::Path;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex,
@@ -18,14 +20,14 @@ use gpui_kit::{
     ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
-use tempa_core::{Memory, ProjectId, ThreadId};
+use tempa_core::{Memory, Project, ProjectId, ThreadId};
 use tempa_engine::{Engine, SearchHit};
 
 use crate::theme;
 use crate::workspace::{
-    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, NewScratchChat, OpenSettings,
+    ChangeTheme, CycleAppearance, KEY_CONTEXT, NewChat, NewLocalChat, NewScratchChat, OpenSettings,
     ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal,
+    ToggleTerminal, short_path,
 };
 
 const PALETTE_CONTEXT: &str = "TempaCommandPalette";
@@ -47,6 +49,9 @@ pub enum PaletteEvent {
     Close,
     OpenThread(ThreadId),
     NewChat,
+    /// Opens the list of projects to start a chat in.
+    ChooseProject,
+    NewChatIn(ProjectId),
     AddProject,
     NewProject,
     PublishRepository,
@@ -80,7 +85,8 @@ pub enum PaletteEvent {
 impl PaletteEvent {
     fn shortcut_action(&self) -> Option<&dyn Action> {
         match self {
-            Self::NewChat => Some(&NewChat),
+            Self::NewChat => Some(&NewLocalChat),
+            Self::ChooseProject => Some(&NewChat),
             Self::NewScratchChat => Some(&NewScratchChat),
             Self::ToggleFileExplorer => Some(&ToggleFileExplorer),
             Self::ToggleTerminal => Some(&ToggleTerminal),
@@ -100,6 +106,7 @@ impl PaletteEvent {
 enum Picker {
     Themes,
     Appearance,
+    Projects,
 }
 
 #[derive(Clone, Debug)]
@@ -117,7 +124,7 @@ enum PaletteEntry {
         event: PaletteEvent,
     },
     Thread(ThreadSummary),
-    /// A theme or appearance mode in one of the pickers.
+    /// A row of one of the pickers.
     Choice {
         label: String,
         detail: Option<String>,
@@ -205,7 +212,9 @@ pub struct CommandPaletteView {
     project_id: Option<ProjectId>,
     query: Entity<InputState>,
     threads: Vec<ThreadSummary>,
-    /// Lists only themes or appearance modes, as their commands do.
+    /// The projects of its picker, the current one first.
+    projects: Vec<Project>,
+    /// Lists only themes, appearance modes or projects, as their commands do.
     picker: Option<Picker>,
     search_state: SearchState,
     selected: usize,
@@ -245,6 +254,7 @@ impl CommandPaletteView {
             project_id,
             query,
             threads: Vec::new(),
+            projects: Vec::new(),
             picker: None,
             search_state: SearchState::default(),
             selected: 0,
@@ -269,6 +279,49 @@ impl CommandPaletteView {
     /// Turns the palette into the System, Light and Dark list.
     pub(crate) fn show_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_picker(Picker::Appearance, "Change appearance…", window, cx);
+    }
+
+    /// Turns the palette into the list of projects a new chat can start in.
+    pub(crate) fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut projects = self.engine.projects().unwrap_or_default();
+        projects.retain(|project| {
+            let meta = self.engine.project_meta(&project.id).unwrap_or_default();
+            !meta.archived && !self.engine.is_scratch_project(project)
+        });
+        projects.sort_by_key(|project| self.project_id.as_ref() != Some(&project.id));
+        self.projects = projects;
+        self.show_picker(Picker::Projects, "New chat in…", window, cx);
+    }
+
+    /// The open projects, the current one first, and "No project" last.
+    fn projects(&self, query: &str) -> Vec<PaletteEntry> {
+        self.projects
+            .iter()
+            .filter(|project| {
+                project.name.to_lowercase().contains(query)
+                    || project.root_path.to_lowercase().contains(query)
+            })
+            .map(|project| {
+                // The end of a path tells projects of one name apart.
+                let path = short_path(Path::new(&project.root_path));
+                PaletteEntry::Choice {
+                    label: project.name.clone(),
+                    detail: Some(if self.project_id.as_ref() == Some(&project.id) {
+                        format!("Current · {path}")
+                    } else {
+                        path
+                    }),
+                    icon: IconName::Folder,
+                    event: PaletteEvent::NewChatIn(project.id.clone()),
+                }
+            })
+            .chain("no project".contains(query).then(|| PaletteEntry::Choice {
+                label: "No project".into(),
+                detail: None,
+                icon: IconName::SquarePen,
+                event: PaletteEvent::NewScratchChat,
+            }))
+            .collect()
     }
 
     fn show_picker(
@@ -452,6 +505,11 @@ impl CommandPaletteView {
                 event: PaletteEvent::NewChat,
             },
             PaletteEntry::Command {
+                label: "New chat in…",
+                icon: IconName::SquarePen,
+                event: PaletteEvent::ChooseProject,
+            },
+            PaletteEntry::Command {
                 label: "Add project",
                 icon: IconName::FolderPlus,
                 event: PaletteEvent::AddProject,
@@ -574,6 +632,7 @@ impl CommandPaletteView {
         match self.picker {
             Some(Picker::Themes) => return self.themes(&q, cx),
             Some(Picker::Appearance) => return self.appearances(&q),
+            Some(Picker::Projects) => return self.projects(&q),
             None => {}
         }
         let mut items = Vec::new();
@@ -941,7 +1000,7 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(
             events.borrow().as_slice(),
-            [PaletteEvent::AddProject]
+            [PaletteEvent::ChooseProject]
         ));
         cx.update_window(handle.into(), |_, window, app| {
             window.press("enter", app);

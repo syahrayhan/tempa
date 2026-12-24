@@ -977,6 +977,8 @@ impl Workspace {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
                     PaletteEvent::NewChat => this.new_chat(window, cx),
+                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
+                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
                     PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
                     PaletteEvent::MoveThread => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
@@ -1000,7 +1002,7 @@ impl Workspace {
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
                     PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
-                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
+                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),

@@ -68,7 +68,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact comfortable project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -288,7 +288,7 @@ impl Group {
                 "Group threads by project",
                 "Project order",
                 "Working section",
-                "Sidebar density",
+                "Sidebar thread rows",
             ],
             Self::Confirmations => &[
                 "Archive confirmation",
@@ -296,7 +296,7 @@ impl Group {
                 "Quit shortcut",
             ],
             Self::Terminal => &["Terminal shell"],
-            Self::Motion => &["Reduced motion"],
+            Self::Motion => &["Reduced motion", "Panel animations"],
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
@@ -480,7 +480,7 @@ impl Group {
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
-                sidebar_density => "Sidebar density",
+                sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
                 confirm_archive => "Archive confirmation",
@@ -494,7 +494,10 @@ impl Group {
                 theme_light => "Light theme",
                 theme_dark => "Dark theme",
             },
-            Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
+            Self::Motion => restore! {
+                always_reduce_motion => "Reduced motion",
+                panel_animation_ms => "Panel animations",
+            },
             Self::Type => restore! {
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",

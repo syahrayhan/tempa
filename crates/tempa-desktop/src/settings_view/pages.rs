@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use tempa_engine::{
     DiffColors, DiffLayout, InteractionMode, PowerProfile, ProjectOrder, QuitShortcut, RuleAction,
-    RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, parse_permission_rules,
+    RuntimeMode, SendShortcut, StreamingMode, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,17 +199,6 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.project_order = v),
             cx,
         );
-        let density = self.segmented(
-            "density",
-            "Sidebar density",
-            &[
-                ("Comfortable", SidebarDensity::Comfortable),
-                ("Compact", SidebarDensity::Compact),
-            ],
-            s.sidebar_density,
-            |this, v, _, cx| this.set(cx, |s| s.sidebar_density = v),
-            cx,
-        );
         let sidebar = vec![
             self.switch_row(
                 &look,
@@ -235,7 +224,7 @@ impl SettingsView {
                 |s, v| s.working_section = v,
                 cx,
             ),
-            setting_row(&look, "Sidebar density", None, density),
+            self.render_row_layout(&look, cx),
         ];
 
         let quit = self.segmented(

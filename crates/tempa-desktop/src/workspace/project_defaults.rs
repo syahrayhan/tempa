@@ -384,7 +384,7 @@ mod tests {
         });
         let workspace = workspace.unwrap();
         cx.run_until_parked();
-        let project_menu = SharedString::from(format!("project-menu-{}", project.id));
+        let folder = SharedString::from(format!("project-toggle-{}", project.id));
         cx.update_window(frame.into(), |_, window, app| {
             workspace.update(app, |ws, cx| {
                 let catalog = SessionConfig {
@@ -410,7 +410,12 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(app);
-            window.click(project_menu.clone(), app);
+            window.right_click(folder, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
             choose_menu_item(window, "Project defaults…", app);
         })
         .unwrap();
