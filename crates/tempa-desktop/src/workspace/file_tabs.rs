@@ -111,6 +111,14 @@ impl Workspace {
         }
     }
 
+    /// After a click on a tab or a link: the text of the file on show takes the keyboard.
+    pub(super) fn focus_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(Surface::File(_)), Some((explorer, _))) = (self.surface(), &self.file_explorer)
+        {
+            explorer.update(cx, |view, cx| view.take_focus(window, cx));
+        }
+    }
+
     pub(super) fn file_tab(&self, id: u32) -> Option<&FileTab> {
         self.shown_tabs()?.files.get(&id)
     }
@@ -244,5 +252,84 @@ mod tests {
         step(&|_, app| {
             assert_eq!(tabs(app), [("b.txt".into(), false), ("c.txt".into(), true)]);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_tab_leaves_the_keyboard_with_the_message_box(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "old").unwrap();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let composer = |app: &App| owner.read(app).composer.read(app).value().to_string();
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+        });
+        step(&|window, app| window.click("file-row-a.txt", app));
+        step(&|_, _| {});
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+            });
+        });
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            });
+        });
+        step(&|_, _| {});
+        step(&|_, _| {});
+        step(&|window, app| window.input("for the agent", app));
+        assert_eq!(cx.read(composer), "for the agent");
+        // A click on the tab asks for the file; going to the message box takes that back.
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[1], window, cx);
+                view.open_thread(&ids[0], window, cx);
+            });
+        });
+        step(&|window, app| {
+            let tab = owner.read(app).surface().unwrap();
+            window.click(format!("panel-tab-{}", tab.id()), app);
+        });
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| window.render_frame(app))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input(" too", app);
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(cx.read(composer).contains(" too"), "{}", cx.read(composer));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "old");
     }
 }

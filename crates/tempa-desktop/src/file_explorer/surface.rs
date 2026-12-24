@@ -92,7 +92,7 @@ impl FileExplorerView {
     }
 
     /// The editor that is on screen.
-    fn visible_editor(&self, rel: &str) -> Option<&Entity<WorkingCopy>> {
+    pub(super) fn visible_editor(&self, rel: &str) -> Option<&Entity<WorkingCopy>> {
         self.editors
             .get(&self.key(rel))
             .map(|(editor, _)| editor)
@@ -113,8 +113,8 @@ impl FileExplorerView {
         if drawn {
             self.back_to_preview(cx);
         } else {
-            self.chrome.want_focus = true;
             self.open_editor(window, cx);
+            self.take_focus(window, cx);
         }
         cx.notify();
     }

@@ -19,9 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder as _, px,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::FileViewSettings;
 use tempa_git::{ChangeKind, FileChange};
@@ -104,6 +104,7 @@ pub struct FileExplorerView {
     searching: bool,
     selected: Option<String>,
     preview: Option<Preview>,
+    focus: FocusHandle,
     chrome: surface::Chrome,
     // Keep drafts and in-flight saves across file/thread switches. Clean inactive editors
     // are released; reopening then reads fresh bytes from disk.
@@ -189,6 +190,7 @@ impl FileExplorerView {
             searching: false,
             selected: None,
             preview: None,
+            focus: cx.focus_handle(),
             chrome: surface::Chrome::default(),
             editors: HashMap::new(),
             edit_error: None,
@@ -355,7 +357,25 @@ impl FileExplorerView {
             rel: rel.to_string(),
             kept,
         });
+        // After the owner has shown the tab: that may move the focus itself.
+        cx.defer_in(window, |this, window, cx| this.take_focus(window, cx));
         cx.notify();
+    }
+
+    /// The user asked for the file on show by hand: its text takes the keyboard. Nothing
+    /// else does this, or words meant for another field would be saved into the file.
+    pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.selected.clone() else {
+            return;
+        };
+        if let Some(editor) = self.visible_editor(&rel) {
+            let input = editor.read(cx).input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            // Held here until the file is read. Gone elsewhere by then, it stays there.
+            self.focus.focus(window, cx);
+            self.chrome.want_focus = true;
+        }
     }
 
     /// Shows the tree alone.
@@ -383,25 +403,18 @@ impl FileExplorerView {
         self.unwritten_editor(&self.key(rel), cx).is_some()
     }
 
-    fn select_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_file(&mut self, rel: &str, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(rel) {
             return;
         }
         self.leave_editor(cx);
         self.chrome.whole = None;
         self.selected = Some(rel.to_string());
-        self.chrome.want_focus = true;
+        self.chrome.want_focus = false;
         // The file's own crumb, after the root's.
         self.chrome
             .crumbs
             .scroll_to_item(2 * rel.split('/').count());
-        if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
-            editor
-                .read(cx)
-                .input
-                .clone()
-                .update(cx, |state, cx| state.focus(window, cx));
-        }
         self.preview = Some(Preview::Loading);
         self.load_preview(rel.to_string(), cx);
     }
@@ -558,8 +571,10 @@ impl FileExplorerView {
                         // A new editor takes the keyboard: give it back unless the
                         // user asked for this file.
                         let before = window.focused(cx);
+                        let asked = std::mem::take(&mut this.chrome.want_focus)
+                            && this.focus.is_focused(window);
                         let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
-                        if !std::mem::take(&mut this.chrome.want_focus) && location.is_none() {
+                        if !asked && location.is_none() {
                             match before {
                                 Some(before) => before.focus(window, cx),
                                 None => window.blur(cx),
@@ -868,6 +883,7 @@ impl Render for FileExplorerView {
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)

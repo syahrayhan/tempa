@@ -91,7 +91,7 @@ impl Surface {
         }
     }
 
-    fn id(self) -> SharedString {
+    pub(super) fn id(self) -> SharedString {
         match self {
             Self::File(id) => format!("file-{id}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
@@ -909,7 +909,8 @@ impl Workspace {
                 {
                     tabs.keep(id);
                 }
-                this.open_surface(tab, window, cx)
+                this.open_surface(tab, window, cx);
+                this.focus_file(window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Middle,

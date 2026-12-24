@@ -489,6 +489,7 @@ impl Workspace {
     /// Shows the file in the panel's preview tab.
     fn open_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file_tab(path, false, window, cx);
+        self.focus_file(window, cx);
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

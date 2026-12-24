@@ -71,6 +71,7 @@ impl Workspace {
             return false;
         };
         self.open_file_tab(&path, false, window, cx);
+        self.focus_file(window, cx);
         let root = self.open.as_ref().map(|open| open.workdir.clone());
         let rel = root.as_ref().and_then(|root| path.strip_prefix(root).ok());
         if let (Some((line, column)), Some(rel), Some((explorer, _))) =
