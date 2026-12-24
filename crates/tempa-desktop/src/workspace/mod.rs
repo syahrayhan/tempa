@@ -75,13 +75,14 @@ pub(crate) use shortcuts::{
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
     OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use util::local_clock;
+pub(crate) use util::{local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,
     [
         ToggleTerminal,
         NewChat,
+        NewLocalChat,
         NewScratchChat,
         ToggleAppearance,
         ToggleFileExplorer,
@@ -356,9 +357,9 @@ struct ChatModelChoice {
 #[derive(Default)]
 struct WorkspaceMotion {
     page: motion::Surface<(Panel, Option<ThreadId>)>,
-    sidebar: motion::Surface<()>,
-    terminal: motion::Surface<()>,
-    dock: motion::Surface<Surface>,
+    sidebar: motion::Slide<()>,
+    terminal: motion::Slide<(Panel, Option<ThreadId>)>,
+    dock: motion::Slide<(Panel, Option<ThreadId>, bool)>,
     split: motion::Surface<()>,
     palette: motion::Surface<()>,
     model_picker: motion::Surface<()>,
@@ -441,6 +442,12 @@ pub struct Workspace {
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
     sidebar_filter: Entity<InputState>,
     sidebar_open: bool,
+    /// The width it was last seen with.
+    sidebar_width: Pixels,
+    /// Whether the sidebar and the right panel had a column in the last frame.
+    columns_shown: (bool, bool),
+    /// The pointer went down on its edge and is still down.
+    sidebar_drag: bool,
     /// The one project whose chats the sidebar lists; `None` lists them all.
     project_scope: Option<ProjectId>,
     /// Projects whose thread list is folded in the sidebar.
@@ -678,6 +685,7 @@ mod ship;
 mod shortcuts;
 mod side_chat;
 mod sidebar;
+mod sidebar_edge;
 mod snooze;
 mod spec;
 mod split;
@@ -943,6 +951,7 @@ impl Workspace {
             })
             .detach();
         }
+        let sidebar = sidebar_edge::SavedSidebar::load(&engine);
         let mut this = Self {
             engine,
             data_dir,
@@ -987,7 +996,7 @@ impl Workspace {
             preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
-            columns: cx.new(|_| ResizableState::default()),
+            columns: sidebar.columns(cx),
             rows: cx.new(|_| ResizableState::default()),
             browser_urls: HashMap::new(),
             browser_run_urls: HashMap::new(),
@@ -997,7 +1006,10 @@ impl Workspace {
             spare_drafts: HashMap::new(),
             file_explorer: None,
             sidebar_filter,
-            sidebar_open: true,
+            sidebar_open: sidebar.open,
+            sidebar_width: px(sidebar.width),
+            columns_shown: (sidebar.open, false),
+            sidebar_drag: false,
             project_scope: None,
             collapsed_projects: HashSet::new(),
             archived: Vec::new(),
