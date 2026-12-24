@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tempa_acp::{
     McpServerSpec, ModeOption, PermissionKind, PermissionOption, SessionConfig, ToolKind,
-    path_in_folders,
+    is_protected_path, path_in_folders,
 };
 use tempa_core::{ProjectId, ThreadId};
 
@@ -20,21 +20,44 @@ pub struct ToolChange {
     edit: bool,
     other_kind: bool,
     unreadable: bool,
+    reads: bool,
+    writes: bool,
     paths: BTreeSet<String>,
+    named: BTreeSet<String>,
 }
 
 impl ToolChange {
     /// Adds what one message said. Nothing said earlier is ever taken back.
-    pub fn add(&mut self, kind: Option<ToolKind>, paths: Option<&[String]>) {
+    pub fn add(&mut self, kind: Option<ToolKind>, paths: Option<&[String]>, named: &[String]) {
         match kind {
             Some(ToolKind::Edit) => self.edit = true,
             Some(ToolKind::Other) | None => {}
-            Some(_) => self.other_kind = true,
+            Some(ToolKind::Read | ToolKind::Search) => {
+                self.other_kind = true;
+                self.reads = true;
+            }
+            Some(_) => {
+                self.other_kind = true;
+                self.writes = true;
+            }
         }
+        self.named.extend(named.iter().cloned());
         match paths {
             Some(paths) => self.paths.extend(paths.iter().cloned()),
             None => self.unreadable = true,
         }
+    }
+
+    /// Names a file that can run code later or loosen permissions, and is
+    /// not known to only read. No mode and no allow rule answers it.
+    pub fn touches_protected(&self, cwd: &Path) -> bool {
+        let only_reads = self.reads && !self.edit && !self.writes;
+        !only_reads
+            && self
+                .named
+                .iter()
+                .chain(&self.paths)
+                .any(|path| is_protected_path(cwd, path))
     }
 
     /// A file edit, naming at least one path, all of them inside `cwd` or
@@ -87,6 +110,87 @@ impl Engine {
     }
 }
 
+/// Whether Tempa's folder check may answer an edit under Auto-accept edits.
+/// Claude Code and Codex approve ordinary edits themselves in their edit mode,
+/// so what they still send then is what they held back, and the user decides.
+pub fn folder_check_applies(provider: &str, config: Option<&SessionConfig>) -> bool {
+    if !matches!(provider, "claude-code" | "codex") {
+        return true;
+    }
+    let Some(config) = config.filter(|config| !config.available_modes.is_empty()) else {
+        return true;
+    };
+    let edits = known_mode_ids(provider, RuntimeMode::AutoAcceptEdits).unwrap_or_default();
+    // A mode that isn't known may be the edit mode.
+    config.current_mode_id.as_deref().is_some_and(|current| {
+        !edits.contains(&current) && !words(current).contains(&"plan".into())
+    })
+}
+
+/// How the mode a session is in compares to the chat's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeStanding {
+    /// At most as loose as the chat's mode, or the agent has no modes.
+    Within,
+    /// Looser, or not known to be within: nothing may be sent.
+    Looser,
+    /// An agent whose mode names say nothing: its own mode decides.
+    Unknown,
+}
+
+/// The mode level a mode id of `provider` stands for, if Tempa can tell.
+fn level_of(provider: &str, mode: &ModeOption) -> Option<RuntimeMode> {
+    let says_plan = |text: &str| words(text).iter().any(|word| word == "plan");
+    if says_plan(&mode.id) || says_plan(&mode.name) {
+        return Some(RuntimeMode::ApprovalRequired);
+    }
+    if known_mode_ids(provider, RuntimeMode::ApprovalRequired).is_some() {
+        return RuntimeMode::ALL.iter().copied().find(|level| {
+            known_mode_ids(provider, *level).is_some_and(|ids| ids.contains(&mode.id.as_str()))
+        });
+    }
+    // The loosest reading that fits wins.
+    RuntimeMode::ALL.iter().rev().copied().find(|level| {
+        (says(*level, &mode.id) || says(*level, &mode.name))
+            && (*level != RuntimeMode::ApprovalRequired || !refuses_asking(mode))
+    })
+}
+
+/// Where a session in `current` stands for a chat in `runtime`.
+pub fn mode_standing(
+    provider: &str,
+    runtime: RuntimeMode,
+    interaction: InteractionMode,
+    config: &SessionConfig,
+    current: Option<&str>,
+) -> ModeStanding {
+    // OpenCode's modes are agents, not permission levels: it always asks.
+    if config.available_modes.is_empty()
+        || provider == "opencode"
+        || runtime == RuntimeMode::FullAccess
+        || current.is_some()
+            && current == acp_mode_for(provider, runtime, interaction, config).as_deref()
+    {
+        return ModeStanding::Within;
+    }
+    let level = current.and_then(|id| {
+        let mode = config.available_modes.iter().find(|m| m.id == id);
+        level_of(
+            provider,
+            &mode.cloned().unwrap_or_else(|| ModeOption {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                description: None,
+            }),
+        )
+    });
+    match level {
+        Some(level) if level <= runtime => ModeStanding::Within,
+        None if known_mode_ids(provider, runtime).is_none() => ModeStanding::Unknown,
+        _ => ModeStanding::Looser,
+    }
+}
+
 /// Tells Tempa's MCP server which chat's agent started it.
 pub(crate) const CALLER_CHAT_ENV: &str = "TEMPA_CALLER_CHAT";
 
@@ -104,23 +208,64 @@ impl Engine {
         }
     }
 
-    /// The mode `chat` runs in. A chat without one takes its project's default
-    /// now and keeps it, so a later change of default never loosens it.
+    /// The mode `chat` runs in. Every chat stores one when it is made, so a
+    /// missing one (a restored backup) is Supervised.
     pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
         match self.store().get_setting(&chat_mode_key(chat)) {
             Ok(Some(id)) => RuntimeMode::from_id(&id),
-            Ok(None) => {
-                let Ok(Some(thread)) = self.store().get_thread(chat) else {
-                    return RuntimeMode::ApprovalRequired;
-                };
-                let mode = self.default_runtime_mode(&thread.project_id);
-                if let Err(error) = self.set_chat_runtime_mode(chat, mode) {
-                    log::warn!("couldn't keep the chat's permission mode: {error}");
-                }
-                mode
-            }
-            Err(_) => RuntimeMode::ApprovalRequired,
+            _ => RuntimeMode::ApprovalRequired,
         }
+    }
+
+    /// Once, when the engine first starts with a mode per chat: every chat
+    /// keeps the mode in force now, whatever the default becomes later.
+    pub(crate) fn write_chat_modes(&self) -> Result<()> {
+        const DONE: &str = "chat_modes_written";
+        if self.store().get_setting(DONE)?.is_some() {
+            return Ok(());
+        }
+        for project in self.projects()? {
+            let mode = self.default_runtime_mode(&project.id);
+            for chat in self.store().list_threads(&project.id)? {
+                if self
+                    .store()
+                    .get_setting(&chat_mode_key(&chat.id))?
+                    .is_none()
+                {
+                    self.set_chat_runtime_mode(&chat.id, mode)?;
+                }
+            }
+        }
+        Ok(self.store().set_setting(DONE, "1")?)
+    }
+
+    /// The mode of the chat whose agent asks for something. A caller that
+    /// isn't named or isn't known counts as Supervised.
+    pub(crate) fn caller_runtime_mode(&self, caller: Option<&ThreadId>) -> RuntimeMode {
+        caller.map_or(RuntimeMode::ApprovalRequired, |chat| {
+            self.chat_runtime_mode(chat)
+        })
+    }
+
+    /// Why the agent of `caller` may not have `target` run a message: the
+    /// target would be allowed more than the caller is.
+    pub(crate) fn caller_refusal(
+        &self,
+        caller: Option<&ThreadId>,
+        target: &ThreadId,
+    ) -> Option<String> {
+        let (limit, mode) = (
+            self.caller_runtime_mode(caller),
+            self.chat_runtime_mode(target),
+        );
+        (mode > limit).then(|| {
+            format!(
+                "That chat runs in {}, above the {} limit of the chat that sent this, so Tempa \
+                 did not send the message. The user can send it in that chat.",
+                mode.label(),
+                limit.label()
+            )
+        })
     }
 
     pub fn set_chat_runtime_mode(&self, chat: &ThreadId, mode: RuntimeMode) -> Result<()> {
@@ -216,6 +361,18 @@ fn says(mode: RuntimeMode, text: &str) -> bool {
     }
 }
 
+/// A name that reads as asking but means the opposite: "Never ask".
+fn refuses_asking(mode: &ModeOption) -> bool {
+    const WORDS: [&str; 12] = [
+        "never", "no", "not", "don", "dont", "without", "skip", "off", "bypass", "full", "yolo",
+        "auto",
+    ];
+    words(&mode.id)
+        .iter()
+        .chain(&words(&mode.name))
+        .any(|word| WORDS.contains(&word.as_str()))
+}
+
 fn mode_of<'a>(
     provider: &str,
     mode: RuntimeMode,
@@ -229,14 +386,29 @@ fn mode_of<'a>(
     // By word for unknown agents. A known one is only ever read by word for
     // asking, which can't grant it anything.
     exact.or_else(|| {
-        (known.is_none() || mode == RuntimeMode::ApprovalRequired)
-            .then(|| {
-                modes.iter().find(|m| {
-                    !(mode == RuntimeMode::ApprovalRequired && m.id == "auto")
-                        && (says(mode, &m.id) || says(mode, &m.name))
-                })
+        let asking = mode == RuntimeMode::ApprovalRequired;
+        if known.is_some() && !asking {
+            return None;
+        }
+        let fits = |m: &&ModeOption| !asking || !refuses_asking(m);
+        // An id everybody uses for asking beats a word in a name.
+        const ASKING_IDS: [&str; 5] = [
+            "ask",
+            "approval-required",
+            "supervised",
+            "read-only",
+            "default",
+        ];
+        ASKING_IDS
+            .iter()
+            .filter(|_| asking)
+            .find_map(|id| modes.iter().filter(fits).find(|m| m.id == *id))
+            .or_else(|| {
+                modes
+                    .iter()
+                    .filter(fits)
+                    .find(|m| says(mode, &m.id) || says(mode, &m.name))
             })
-            .flatten()
     })
 }
 
@@ -291,7 +463,7 @@ mod tests {
         let paths: Option<Vec<String>> =
             paths.map(|paths| paths.iter().map(|p| (*p).to_owned()).collect());
         let mut change = ToolChange::default();
-        change.add(kind, paths.as_deref());
+        change.add(kind, paths.as_deref(), &[]);
         change
     }
 
@@ -388,10 +560,10 @@ mod tests {
         assert!(!change(Some(ToolKind::Delete), Some(&["a.rs"])).is_edit_inside(&work, &[]));
         // A later message can only take away.
         let mut both = change(Some(ToolKind::Edit), Some(&["a.rs"]));
-        both.add(Some(ToolKind::Execute), Some(&[]));
+        both.add(Some(ToolKind::Execute), Some(&[]), &[]);
         assert!(!both.is_edit_inside(&work, &[]));
         let mut unread = change(Some(ToolKind::Edit), Some(&["a.rs"]));
-        unread.add(None, None);
+        unread.add(None, None, &[]);
         assert!(!unread.is_edit_inside(&work, &[]));
     }
 
@@ -495,7 +667,11 @@ mod tests {
             ("ask", "Ask"),
             ("fullstack", "Fullstack"),
         ]);
+        let negated = config(&[("never-ask", "Never ask"), ("yolo", "Ask nothing")]);
+        let both = config(&[("careful", "Ask first"), ("ask", "Manual")]);
         for (provider, modes, mode, id) in [
+            ("registry-x", &negated, Ask, None),
+            ("registry-x", &both, Ask, Some("ask")),
             ("claude-code", &claude, Ask, Some("default")),
             ("claude-code", &claude, Edits, Some("acceptEdits")),
             ("claude-code", &claude, Auto, Some("auto")),
@@ -530,5 +706,128 @@ mod tests {
             acp_mode_for("claude-code", Full, InteractionMode::Plan, &claude).as_deref(),
             Some("plan")
         );
+    }
+
+    fn session(current: &str, modes: &[&str]) -> SessionConfig {
+        SessionConfig {
+            current_mode_id: Some(current.into()),
+            available_modes: modes
+                .iter()
+                .map(|id| ModeOption {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    description: None,
+                })
+                .collect(),
+            ..SessionConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_folder_check_leaves_an_edit_modes_leftovers_to_the_user() {
+        let claude = |current: &str| session(current, &["default", "acceptEdits", "plan"]);
+        assert!(!folder_check_applies(
+            "claude-code",
+            Some(&claude("acceptEdits"))
+        ));
+        assert!(!folder_check_applies("claude-code", Some(&claude("plan"))));
+        assert!(folder_check_applies(
+            "claude-code",
+            Some(&claude("default"))
+        ));
+        assert!(!folder_check_applies(
+            "codex",
+            Some(&session("auto", &["auto"]))
+        ));
+        assert!(folder_check_applies(
+            "codex",
+            Some(&session("read-only", &["read-only"]))
+        ));
+        let mut unknown = claude("default");
+        unknown.current_mode_id = None;
+        assert!(!folder_check_applies("claude-code", Some(&unknown)));
+        assert!(folder_check_applies("claude-code", None));
+        assert!(folder_check_applies(
+            "cursor",
+            Some(&session("edit", &["edit"]))
+        ));
+    }
+
+    #[test]
+    fn a_session_looser_than_the_chat_is_told_apart() {
+        use ModeStanding::{Looser, Unknown, Within};
+        let codex = ["agent", "agent-full-access"];
+        for (provider, chat, current, modes, standing) in [
+            ("codex", Ask, "agent-full-access", &codex[..], Looser),
+            ("codex", Ask, "agent", &codex[..], Looser),
+            ("codex", Auto, "agent", &codex[..], Within),
+            ("codex", Full, "agent-full-access", &codex[..], Within),
+            ("claude-code", Ask, "dontAsk", &["dontAsk"][..], Looser),
+            ("claude-code", Edits, "default", &["default"][..], Within),
+            ("opencode", Ask, "build", &["build"][..], Within),
+            ("cursor", Ask, "agent", &["agent"][..], Unknown),
+            ("cursor", Ask, "yolo", &["yolo"][..], Looser),
+            ("cursor", Ask, "never-ask", &["never-ask"][..], Unknown),
+            ("cursor", Ask, "plan", &["plan"][..], Within),
+        ] {
+            assert_eq!(
+                mode_standing(
+                    provider,
+                    chat,
+                    InteractionMode::Default,
+                    &session(current, modes),
+                    Some(current)
+                ),
+                standing,
+                "{provider} {chat:?} {current}"
+            );
+        }
+        let none = SessionConfig::default();
+        assert_eq!(
+            mode_standing("codex", Ask, InteractionMode::Default, &none, None),
+            Within
+        );
+    }
+
+    #[test]
+    fn protected_files_are_asked_about_unless_only_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |kind, path: &str| {
+            let mut change = ToolChange::default();
+            change.add(kind, Some(&[]), &[path.to_owned()]);
+            change.touches_protected(dir.path())
+        };
+        for kind in [Some(ToolKind::Edit), Some(ToolKind::Delete), None] {
+            assert!(named(kind, ".claude/settings.json"), "{kind:?}");
+            assert!(!named(kind, "src/a.rs"), "{kind:?}");
+        }
+        assert!(!named(Some(ToolKind::Read), ".git/config"));
+    }
+
+    #[test]
+    fn chats_from_before_keep_the_mode_in_force_at_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("p");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = {
+            let engine = Engine::open(&data).unwrap();
+            let project = engine.add_project(&folder).unwrap();
+            let old = engine
+                .create_thread(&project.id, "old", crate::Isolation::ProjectRoot)
+                .unwrap()
+                .id;
+            // As an earlier version left it: no mode of its own, not marked.
+            engine.store().delete_setting(&chat_mode_key(&old)).unwrap();
+            engine.store().delete_setting("chat_modes_written").unwrap();
+            engine.update_settings(|s| s.runtime_mode = Edits).unwrap();
+            old
+        };
+        let engine = Engine::open(&data).unwrap();
+        engine.update_settings(|s| s.runtime_mode = Full).unwrap();
+        assert_eq!(engine.chat_runtime_mode(&old), Edits);
+        // A chat that still has none, such as a restored one, asks.
+        engine.store().delete_setting(&chat_mode_key(&old)).unwrap();
+        assert_eq!(engine.chat_runtime_mode(&old), Ask);
     }
 }

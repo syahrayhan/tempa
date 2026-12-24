@@ -296,7 +296,11 @@ fn changed_paths(call: &Value) -> Option<Vec<String>> {
         }
         Some(_) => return None,
     }
-    for key in ["path", "filePath", "file_path"] {
+    // What a command changes is not said by any path beside it.
+    if !commands(call).is_empty() {
+        return None;
+    }
+    for key in PATH_KEYS {
         if let Some(value) = call.get("rawInput").and_then(|input| input.get(key))
             && !value.is_null()
         {
@@ -306,6 +310,70 @@ fn changed_paths(call: &Value) -> Option<Vec<String>> {
     (paths.len() <= MAX).then_some(paths)
 }
 
+/// The keys of a raw input that hold a command.
+const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
+/// The keys of a raw input that hold a path.
+const PATH_KEYS: [&str; 3] = ["path", "filePath", "file_path"];
+
+/// Every command the raw input of a tool call names. One that can't be read
+/// is an empty text, which no allow rule approves.
+fn commands(call: &Value) -> Vec<String> {
+    let Some(input) = call.get("rawInput") else {
+        return Vec::new();
+    };
+    COMMAND_KEYS
+        .iter()
+        .filter_map(|key| input.get(key).filter(|value| !value.is_null()))
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            Value::Array(words) => words
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()
+                .map_or_else(String::new, |words| words.join(" ")),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn entries(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+    value.and_then(Value::as_array).into_iter().flatten()
+}
+
+/// Every path any part of a tool call names, readable as a change or not.
+fn named_paths(call: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut add = |value: Option<&Value>| {
+        if let Some(path) = value.and_then(Value::as_str)
+            && !path.is_empty()
+        {
+            paths.push(path.to_owned());
+        }
+    };
+    for location in entries(call.get("locations")) {
+        add(location.get("path"));
+    }
+    for item in entries(call.get("content")) {
+        add(item.get("path"));
+        for change in entries(item.get("changes")) {
+            for key in ["path", "oldPath", "newPath"] {
+                add(change.get(key));
+            }
+        }
+    }
+    let input = call.get("rawInput");
+    for key in PATH_KEYS {
+        add(input.and_then(|input| input.get(key)));
+    }
+    if let Some(changes) = input
+        .and_then(|input| input.get("changes"))
+        .and_then(Value::as_object)
+    {
+        paths.extend(changes.keys().cloned());
+    }
+    paths
+}
+
 /// [`AgentEvent::ToolPaths`] for `call`, unless it says nothing about either.
 fn tool_paths(call: &Value) -> Option<AgentEvent> {
     let tool_call_id = call.get("toolCallId")?.as_str()?.to_owned();
@@ -313,13 +381,16 @@ fn tool_paths(call: &Value) -> Option<AgentEvent> {
         .get("kind")
         .and_then(|kind| ToolKind::deserialize(kind).ok());
     let paths = changed_paths(call);
-    if kind.is_none() && paths.as_ref().is_some_and(Vec::is_empty) {
+    let (commands, named) = (commands(call), named_paths(call));
+    if kind.is_none() && paths.as_ref().is_some_and(Vec::is_empty) && named.is_empty() {
         return None;
     }
     Some(AgentEvent::ToolPaths {
         tool_call_id,
         kind,
         paths,
+        commands,
+        named,
     })
 }
 
@@ -858,12 +929,22 @@ mod tests {
         let call = json!({
             "locations": [{"path": "a.rs"}],
             "content": [{"type": "content", "content": {}}, {"type": "diff", "path": "/w/b.rs"}],
-            "rawInput": {"file_path": "c.rs", "command": "x"}
+            "rawInput": {"file_path": "c.rs"}
         });
         assert_eq!(
             changed_paths(&call),
             Some(vec!["a.rs".into(), "/w/b.rs".into(), "c.rs".into()])
         );
+        // A command beside the paths leaves the change unread.
+        for input in [
+            json!({"command": "x"}),
+            json!({"cmd": ["sh", "-c", "x"]}),
+            json!({"command": {"run": "x"}}),
+        ] {
+            let mut call = call.clone();
+            call["rawInput"] = input;
+            assert_eq!(changed_paths(&call), None, "{call}");
+        }
         assert_eq!(changed_paths(&json!({})), Some(Vec::new()));
         for unreadable in [
             json!({"locations": [{"line": 1}]}),
@@ -878,6 +959,20 @@ mod tests {
         ] {
             assert_eq!(changed_paths(&unreadable), None, "{unreadable}");
         }
+    }
+
+    #[test]
+    fn every_command_and_path_of_a_call_is_named() {
+        let call = json!({
+            "toolCallId": "t1",
+            "locations": [{"path": "~/a"}],
+            "content": [{"type": "diff", "changes": [{"oldPath": "b", "newPath": "c"}]}],
+            "rawInput": {"command": ["rm", "-rf"], "cmd": "ls", "path": "d",
+                         "changes": {"e": {}}}
+        });
+        assert_eq!(commands(&call), ["rm -rf", "ls"]);
+        assert_eq!(named_paths(&call), ["~/a", "b", "c", "d", "e"]);
+        assert_eq!(commands(&json!({"rawInput": {"command": 1}})), [""]);
     }
 
     #[test]

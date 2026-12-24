@@ -18,7 +18,10 @@ const SETTINGS_BACKUP_KEY: &str = "app_settings_corrupt_backup";
 const PROVIDERS_BACKUP_KEY: &str = "custom_providers_corrupt_backup";
 
 /// How tool permission requests from an agent are handled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Declared from the strictest to the loosest, which is how modes compare.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     /// Prompt the user for every permission request.

@@ -12,6 +12,8 @@ printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
 modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}'
+[ "$how" = loose ] && modes='{"currentModeId":"yolo","availableModes":[{"id":"yolo","name":"YOLO"}]}'
+[ "$how" = stuck ] && modes='{"currentModeId":"yolo","availableModes":[{"id":"yolo","name":"YOLO"},{"id":"ask","name":"Ask"}]}'
 [ "$how" = noplan ] && modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}'
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
@@ -20,7 +22,7 @@ case "$line" in
 *'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
 *'"method":"session/set_mode"'*) case "$how" in
     confirm) reply '"result":{}' ;;
-    refuse) reply '"error":{"code":-32603,"message":"not now"}' ;;
+    refuse|stuck) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
 *'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
 esac
@@ -344,5 +346,33 @@ fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_ki
         fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
         assert!(fake.prompts()[0].contains("do this instead"));
         fake.act(cx, |ws, _, _| assert!(!ws.queue.has(&fake.thread)));
+    }
+}
+
+#[gpui_kit::test]
+fn nothing_is_sent_to_an_agent_left_looser_than_the_chat(cx: &mut gpui_kit::TestAppContext) {
+    // No mode that fits, and a switch the agent refuses.
+    for how in ["loose", "stuck"] {
+        let fake = Fake::new(cx);
+        fake.how(how);
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        let choice = fake.choice.clone();
+        fake.act(cx, |ws, w, cx| {
+            let text = TurnMessage::Typed("do it".into());
+            assert!(ws.launch_turn(target, choice, text, Vec::new(), w, cx));
+        });
+        fake.wait(cx, |ws| {
+            fake.idle(ws)
+                && ws
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.starts_with("Not sent:"))
+        });
+        assert!(fake.prompts().is_empty(), "{how}");
     }
 }

@@ -73,6 +73,18 @@ pub fn serve_mcp(
     engine: &Engine,
     cwd: &Path,
     input: impl BufRead,
+    output: impl Write,
+) -> std::io::Result<()> {
+    let caller = std::env::var(CALLER_CHAT_ENV).ok().map(ThreadId::from);
+    serve_mcp_as(engine, cwd, caller.as_ref(), input, output)
+}
+
+/// [`serve_mcp`] for the agent of the chat `caller`, `None` when unnamed.
+pub fn serve_mcp_as(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    input: impl BufRead,
     mut output: impl Write,
 ) -> std::io::Result<()> {
     for line in input.lines() {
@@ -88,7 +100,7 @@ pub fn serve_mcp(
             )?;
             continue;
         };
-        if let Some(reply) = handle(engine, cwd, &message) {
+        if let Some(reply) = handle(engine, cwd, caller, &message) {
             write_message(&mut output, &reply)?;
         }
     }
@@ -101,7 +113,12 @@ fn write_message(output: &mut impl Write, message: &Value) -> std::io::Result<()
 }
 
 /// The answer to one message, or `None` for notifications.
-fn handle(engine: &Engine, cwd: &Path, message: &Value) -> Option<Value> {
+fn handle(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    message: &Value,
+) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -127,7 +144,7 @@ fn handle(engine: &Engine, cwd: &Path, message: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(engine, cwd, name, &args) {
+            match call_tool(engine, cwd, caller, name, &args) {
                 Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
                 Err(text) => {
                     json!({"content": [{"type": "text", "text": text}], "isError": true})
@@ -283,7 +300,13 @@ fn read_tools() -> Vec<Value> {
     tools
 }
 
-fn call_tool(engine: &Engine, cwd: &Path, name: &str, args: &Value) -> Result<String, String> {
+fn call_tool(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     let access = Access::of(engine);
     let allowed = match name {
         "search_chats" | "read_chat" => access.read,
@@ -330,6 +353,7 @@ fn call_tool(engine: &Engine, cwd: &Path, name: &str, args: &Value) -> Result<St
             create_chat(
                 engine,
                 cwd,
+                caller,
                 &text("title"),
                 &text("message"),
                 Some(text("agent")).filter(|a| !a.is_empty()),
@@ -339,6 +363,7 @@ fn call_tool(engine: &Engine, cwd: &Path, name: &str, args: &Value) -> Result<St
         "send_message" => send_message(
             engine,
             cwd,
+            caller,
             &text("chat_id"),
             &text("message"),
             Some(text("agent")).filter(|a| !a.is_empty()),
@@ -534,6 +559,7 @@ fn check_queue(engine: &Engine) -> Result<(), String> {
 fn create_chat(
     engine: &Engine,
     cwd: &Path,
+    caller: Option<&ThreadId>,
     title: &str,
     message: &str,
     agent: Option<String>,
@@ -552,13 +578,11 @@ fn create_chat(
     let thread = engine
         .create_thread(&project.id, title, isolation)
         .map_err(|e| format!("Couldn't start the chat: {e}"))?;
-    if let Ok(caller) = std::env::var(CALLER_CHAT_ENV) {
-        engine
-            .inherit_runtime_mode(&thread.id, &ThreadId::from(caller))
-            .map_err(|e| format!("Couldn't start the chat: {e}"))?;
-    }
     engine
-        .request_turn(&thread.id, message, agent.as_deref())
+        .set_chat_runtime_mode(&thread.id, engine.caller_runtime_mode(caller))
+        .map_err(|e| format!("Couldn't start the chat: {e}"))?;
+    engine
+        .request_turn(&thread.id, message, agent.as_deref(), caller)
         .map_err(|e| e.to_string())?;
     let place = match &thread.branch {
         Some(branch) if thread.worktree_path.is_some() => format!(" on its own branch {branch}"),
@@ -574,6 +598,7 @@ fn create_chat(
 fn send_message(
     engine: &Engine,
     cwd: &Path,
+    caller: Option<&ThreadId>,
     id: &str,
     message: &str,
     agent: Option<String>,
@@ -594,8 +619,11 @@ fn send_message(
     {
         return Err("That is this chat; it can't send itself a message.".into());
     }
+    if let Some(refusal) = engine.caller_refusal(caller, &id) {
+        return Err(refusal);
+    }
     engine
-        .request_turn(&id, message, agent.as_deref())
+        .request_turn(&id, message, agent.as_deref(), caller)
         .map_err(|e| e.to_string())?;
     Ok(format!(
         "Queued the message for \"{}\" (chat_id={id}). The Tempa app sends it once the chat is \
@@ -614,6 +642,7 @@ fn describe_progress(id: &ThreadId, progress: &ChatProgress) -> String {
         ChatProgress::NeedsApproval => {
             format!("chat_id={id}: the agent waits for the user to allow something in Tempa.")
         }
+        ChatProgress::Refused(reason) => format!("chat_id={id}: not sent. {reason}"),
         ChatProgress::Done { reply, failed } => {
             let mut out = if *failed {
                 format!("chat_id={id}: the turn ended without finishing (failed or stopped).")
@@ -645,7 +674,7 @@ fn wait_for_chat(engine: &Engine, id: &ThreadId, timeout: Duration) -> Result<St
         let progress = engine.chat_progress(id).map_err(|e| e.to_string())?;
         let settled = matches!(
             progress,
-            ChatProgress::Done { .. } | ChatProgress::NeedsApproval
+            ChatProgress::Done { .. } | ChatProgress::NeedsApproval | ChatProgress::Refused(_)
         );
         if settled || start.elapsed() >= timeout {
             let mut text = describe_progress(id, &progress);

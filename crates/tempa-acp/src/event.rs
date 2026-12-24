@@ -435,6 +435,10 @@ pub enum AgentEvent {
         /// Every path named as changed; `None` when some part of the change
         /// could not be read, so no folder check may approve it.
         paths: Option<Vec<String>>,
+        /// The commands its raw input names, empty text for an unreadable one.
+        commands: Vec<String>,
+        /// Every path it names anywhere, for rules and protected files.
+        named: Vec<String>,
     },
     /// A tool call that codex-acp says is an MCP server's tool.
     McpCall {

@@ -111,6 +111,10 @@ impl Workspace {
             let _ = self.engine.claim_agent_request(&request);
             return;
         };
+        if let Some(reason) = self.engine.agent_request_refusal(&request) {
+            self.refuse_agent_request(&request, &thread, &reason, window, cx);
+            return;
+        }
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return;
         };
@@ -166,6 +170,38 @@ impl Workspace {
         );
     }
 
+    /// Says in the chat why an agent's message was not run, and leaves it in
+    /// the composer for the user to send or drop.
+    fn refuse_agent_request(
+        &mut self,
+        request: &AgentRequest,
+        thread: &Thread,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = &request.thread_id;
+        match self.engine.refuse_agent_request(request, reason) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log::warn!("couldn't refuse the agent's request for {id}: {error}");
+                return;
+            }
+        }
+        let draft = ComposerDraft {
+            // Typed by an agent: it must not read as a command.
+            text: as_plain_message(false, request.text.clone()),
+            ..ComposerDraft::default()
+        };
+        self.recover_draft(id, draft, window, cx);
+        if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
+            self.reload_open_thread();
+        }
+        self.notify_thread(id, NoticeKind::Other, "got a message that was not sent", cx);
+        self.notice = Some(format!("\u{201c}{}\u{201d}: {reason}", thread.title).into());
+    }
+
     /// The usable agent an asking agent named, by provider or label: "claude"
     /// finds Claude Code.
     fn agent_named(&self, name: &str) -> Option<&AgentChoice> {
@@ -181,5 +217,56 @@ impl Workspace {
                         || agent.label.to_lowercase().contains(&name)
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::base::Root;
+    use tempa_engine::RuntimeMode;
+
+    #[gpui_kit::test]
+    fn a_message_refused_at_start_is_left_for_the_user(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Target", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        engine
+            .set_chat_runtime_mode(&chat, RuntimeMode::FullAccess)
+            .unwrap();
+        // Queued before the check existed, so with no caller.
+        let request = engine
+            .request_turn(&chat, "/deploy now", None, None)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+            let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            owner = Some(ws.clone());
+            Root::new(ws, w, app)
+        });
+        let owner = owner.unwrap();
+        cx.update_window(frame.into(), |_, w, app| {
+            owner.update(app, |ws, cx| {
+                ws.open_thread(&chat, w, cx);
+                ws.run_agent_request(request, None, w, cx);
+                assert!(ws.preparing.is_empty(), "no turn");
+                assert_eq!(
+                    ws.composer.read(cx).value().as_ref(),
+                    "Message from another agent:\n/deploy now"
+                );
+                let notice = ws.notice.clone().unwrap();
+                assert!(notice.contains("above the Supervised limit"), "{notice}");
+                let items = &ws.open.as_ref().unwrap().items;
+                assert!(items.iter().any(|item| item.text.contains("did not send")));
+            });
+        })
+        .unwrap();
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
     }
 }

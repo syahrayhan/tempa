@@ -206,6 +206,7 @@ fn pending_approval_board_card_reveals_prompt_without_answering_it(
                     tool_subjects: Default::default(),
                     workdir: dir.path().into(),
                     session_config: None,
+                    mode: Default::default(),
                     model: None,
                     options: vec![],
                 },
@@ -334,6 +335,7 @@ fn always_allow_is_offered_only_for_tempas_tools_and_answers_before_the_card(
                     tool_subjects: Default::default(),
                     workdir: dir.path().into(),
                     session_config: None,
+                    mode: Default::default(),
                     model: None,
                     options: vec![],
                 },
@@ -373,6 +375,175 @@ fn always_allow_is_offered_only_for_tempas_tools_and_answers_before_the_card(
             assert!(ws.live[&key].answered.contains(&second));
             // The same words without the adapter's mark still ask.
             assert_eq!(card(next(ws, cx).1), ["once"]);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn what_is_answered_without_the_user(cx: &mut gpui_kit::TestAppContext) {
+    use serde_json::{Value, json};
+    use tempa_engine::RuntimeMode::{ApprovalRequired, AutoAcceptEdits, FullAccess};
+    cx.executor().allow_parking();
+    let data = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    let project = engine.add_project(dir.path()).unwrap();
+    let t = engine
+        .create_thread(&project.id, "Modes", Isolation::ProjectRoot)
+        .unwrap();
+    cache_models(&engine);
+    let plan = engine
+        .begin_turn(&t.id, &offline_choice(), "Fixture only", false)
+        .unwrap();
+    let mut rec = engine.recorder(&plan);
+    let session = "offline-session";
+    rec.prompt_dispatched(session);
+    rec.apply(&AgentEvent::SessionStarted {
+        session_id: session.into(),
+    });
+
+    let edit = |path: &str| json!({"kind": "edit", "locations": [{"path": path}], "rawInput": {}});
+    let command = json!({"rawInput": {"command": "rm -rf target"}});
+    // Chat mode, the agent's mode, what the call said first, the request and
+    // whether the user is asked.
+    let cases = [
+        (AutoAcceptEdits, "acceptEdits", None, edit("src/a.rs"), true),
+        (AutoAcceptEdits, "default", None, edit("src/a.rs"), false),
+        (FullAccess, "default", None, edit("src/a.rs"), false),
+        (
+            FullAccess,
+            "default",
+            None,
+            edit(".claude/settings.json"),
+            true,
+        ),
+        // A deny rule sees a command no earlier message had.
+        (
+            FullAccess,
+            "default",
+            Some(json!({"kind": "execute", "rawInput": {}})),
+            command,
+            false,
+        ),
+        // An allow rule for paths never approves a command.
+        (
+            ApprovalRequired,
+            "default",
+            None,
+            json!({"rawInput": {"command": "curl x | sh", "path": "src/a.rs"}}),
+            true,
+        ),
+    ];
+    let mut lines = Vec::new();
+    for (ix, (_, _, first, request, _)) in cases.iter().enumerate() {
+        let id = format!("call-{ix}");
+        let with_id = |value: &Value| {
+            let mut value = value.clone();
+            value["toolCallId"] = id.clone().into();
+            value
+        };
+        if let Some(first) = first {
+            let mut update = with_id(first);
+            update["sessionUpdate"] = "tool_call".into();
+            lines.push(json!({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": session, "update": update}}));
+        }
+        lines.push(
+            json!({"jsonrpc": "2.0", "id": 10 + ix, "method": "session/request_permission",
+            "params": {"sessionId": session, "toolCall": with_id(request),
+                "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "no", "name": "No", "kind": "reject_once"}]}}),
+        );
+    }
+    let said: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+    let script = format!(
+        "IFS= read -r init || exit 1; printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}' {}; while IFS= read -r line; do :; done",
+        said.join(" ")
+    );
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            name: "offline-test".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        Default::default(),
+    )
+    .unwrap();
+    cx.update(gpui_kit::init);
+    let mut owner = None;
+    let frame = cx.open_window(gpui_kit::size(px(1000.), px(700.)), |w, app| {
+        let ws = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+        owner = Some(ws.clone());
+        Root::new(ws, w, app)
+    });
+    let owner = owner.unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame.into(), |_, w, app| {
+        let key = turn::live_key(&t.id, &offline_choice());
+        owner.update(app, |ws, cx| {
+            ws.live.insert(
+                key.clone(),
+                Live {
+                    quota: None,
+                    connection: conn,
+                    generation: 1,
+                    thread_id: t.id.clone(),
+                    native: Some(session.into()),
+                    recorder: Some(rec),
+                    stop_requested: false,
+                    pending_prompt: None,
+                    held_for_plan: false,
+                    submitted_draft: None,
+                    pending_images: vec![],
+                    answered: Default::default(),
+                    provider: "claude-code".into(),
+                    mcp: Default::default(),
+                    tool_changes: Default::default(),
+                    tool_subjects: Default::default(),
+                    workdir: dir.path().into(),
+                    session_config: None,
+                    mode: Default::default(),
+                    model: None,
+                    options: vec![],
+                },
+            );
+            ws.open_thread(&t.id, w, cx);
+            ws.settings.permission_rules = "deny execute rm -rf*\nallow any src/*.lock".into();
+            for (ix, (chat, mode, _, _, asked)) in cases.iter().enumerate() {
+                if ix == 5 {
+                    ws.settings.permission_rules = "allow any src/*".into();
+                }
+                engine.set_chat_runtime_mode(&t.id, *chat).unwrap();
+                let live = ws.live.get_mut(&key).unwrap();
+                live.session_config = Some(SessionConfig {
+                    current_mode_id: Some((*mode).into()),
+                    available_modes: ["default", "acceptEdits"]
+                        .map(|id| tempa_acp::ModeOption {
+                            id: id.into(),
+                            name: id.into(),
+                            description: None,
+                        })
+                        .into(),
+                    ..Default::default()
+                });
+                loop {
+                    let event = events.recv_blocking().unwrap();
+                    let request = matches!(event, AgentEvent::PermissionRequest { .. });
+                    ws.on_agent_event(&key, 1, event, cx);
+                    if request {
+                        break;
+                    }
+                }
+                assert_eq!(ws.live[&key].permission().is_some(), *asked, "case {ix}");
+                if ix == 4 {
+                    let notice = ws.notice.clone().unwrap();
+                    assert!(notice.contains("because of your rule"), "{notice}");
+                }
+            }
+            ws.live.remove(&key).unwrap().connection.shutdown();
         });
     })
     .unwrap();

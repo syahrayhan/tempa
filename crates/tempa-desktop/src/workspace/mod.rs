@@ -45,9 +45,9 @@ use tempa_core::{
 };
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
-    PowerProfile, ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode,
-    SendShortcut, SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler,
-    acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
+    PowerProfile, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut,
+    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, acp_mode_for,
+    decide_permission, mode_permission, parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -195,6 +195,8 @@ struct Live {
     mcp: McpSeen,
     /// Models, modes and options the agent reported for its latest session.
     session_config: Option<SessionConfig>,
+    /// A mode switch in flight, see `plan_hold`.
+    mode: turn::ModeState,
     /// Model the latest session was requested with (`None`: the agent's own).
     model: Option<String>,
     /// Option values to apply as soon as the session starts.

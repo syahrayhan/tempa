@@ -142,6 +142,7 @@ impl Engine {
         let store = Store::open(data_dir.join("tempa.db"))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
+        engine.write_chat_modes()?;
         Ok(engine)
     }
 

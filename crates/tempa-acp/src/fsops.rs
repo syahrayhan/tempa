@@ -18,13 +18,15 @@ pub(crate) enum FsError {
     Outside(PathBuf),
     /// An I/O error while resolving, reading or writing.
     Io(io::Error),
+    /// A file that is never written without asking.
+    Protected(PathBuf),
 }
 
 impl FsError {
     /// JSON-RPC error code for this failure.
     pub(crate) fn code(&self) -> i64 {
         match self {
-            FsError::Outside(_) => -32602,
+            FsError::Outside(_) | FsError::Protected(_) => -32602,
             FsError::Io(e) if e.kind() == io::ErrorKind::NotFound => -32002,
             FsError::Io(_) => -32603,
         }
@@ -35,6 +37,10 @@ impl FsError {
         match self {
             FsError::Outside(p) => format!("path is outside the workspace: {}", p.display()),
             FsError::Io(e) => e.to_string(),
+            FsError::Protected(p) => format!(
+                "Tempa writes this file only when the user allows it; use a tool that asks: {}",
+                p.display()
+            ),
         }
     }
 }
@@ -103,6 +109,67 @@ pub fn path_in_folders(cwd: &Path, extra: &[PathBuf], path: &str) -> bool {
     inside(&full) && inside(&lexical)
 }
 
+/// Folders whose files can run code later or loosen what an agent may do.
+const PROTECTED_FOLDERS: [&str; 6] = [".git", ".claude", ".codex", ".vscode", ".idea", ".husky"];
+/// Files that do the same, wherever they are.
+const PROTECTED_FILES: [&str; 2] = [".mcp.json", ".envrc"];
+
+fn names_protected(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    let has = |list: &[&str]| names.iter().any(|name| list.contains(&name.as_str()));
+    has(&PROTECTED_FOLDERS)
+        || has(&PROTECTED_FILES)
+        // Tempa's own rules, which every new session of the project reads.
+        || names.windows(2).any(|pair| pair == [".tempa", "rules"])
+}
+
+/// A git dir under another name: a bare repository, or one kept apart from
+/// its work tree.
+fn in_git_dir(path: &Path) -> bool {
+    path.ancestors().any(|dir| {
+        dir.join("HEAD").is_file()
+            && (dir.join("objects").is_dir() || dir.join("commondir").is_file())
+    })
+}
+
+/// Whether writing `path`, relative ones taken from `cwd`, could run code
+/// later or loosen permissions. Letter case is ignored, and both the path as
+/// given and where it resolves are looked at. A path that can't be resolved
+/// counts, so it is asked about.
+pub fn is_protected_path(cwd: &Path, path: &str) -> bool {
+    let full = cwd.join(path);
+    let real_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    // Only what is under the folder itself counts by name: the folder may sit
+    // below `.claude` or the like, as a worktree can.
+    let named = |path: &Path| {
+        names_protected(
+            path.strip_prefix(cwd)
+                .or_else(|_| path.strip_prefix(&real_cwd))
+                .unwrap_or(path),
+        )
+    };
+    if named(&full) {
+        return true;
+    }
+    let mut existing = full.as_path();
+    let mut tail = Vec::new();
+    while existing.symlink_metadata().is_err() {
+        let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+            return true;
+        };
+        tail.push(name);
+        existing = parent;
+    }
+    let Ok(mut resolved) = existing.canonicalize() else {
+        return true;
+    };
+    resolved.extend(tail.iter().rev());
+    named(&resolved) || in_git_dir(&resolved)
+}
+
 /// The first of `roots` that holds `requested`, or the first root when none
 /// does (so the error names the main workspace).
 pub(crate) fn pick_root(roots: &[PathBuf], requested: &Path) -> PathBuf {
@@ -135,6 +202,10 @@ pub(crate) fn read_text(
 /// canonical path that was written.
 pub(crate) fn write_text(root: &Path, path: &Path, content: &str) -> Result<PathBuf, FsError> {
     let resolved = resolve_in_root(root, path)?;
+    // These writes are not asked about, and these files must be.
+    if is_protected_path(root, &path.to_string_lossy()) {
+        return Err(FsError::Protected(resolved));
+    }
     if let Some(parent) = resolved.parent() {
         fs::create_dir_all(parent).map_err(FsError::Io)?;
     }
@@ -253,5 +324,55 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = read_text(dir.path(), Path::new("nope.txt"), None, None).unwrap_err();
         assert_eq!(err.code(), -32002);
+    }
+
+    #[test]
+    fn files_that_can_run_code_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join(".claude/worktrees/w");
+        for folder in [".git/hooks", "src", "bare.git/objects"] {
+            std::fs::create_dir_all(cwd.join(folder)).unwrap();
+        }
+        std::fs::write(cwd.join("bare.git/HEAD"), "ref: x").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(cwd.join(".git/hooks"), cwd.join("hooks")).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("gone"), cwd.join("dangling")).unwrap();
+        }
+        let protected = |path: &str| is_protected_path(&cwd, path);
+        for path in [
+            ".git/config",
+            ".GIT/hooks/pre-commit",
+            "sub/.git/modules/x/config",
+            ".claude/settings.json",
+            ".Codex/config.toml",
+            ".mcp.json",
+            "a/.vscode/tasks.json",
+            ".idea/x.xml",
+            ".husky/pre-push",
+            ".envrc",
+            ".tempa/rules/a.md",
+            "bare.git/hooks/pre-push",
+            &cwd.join(".envrc").display().to_string(),
+        ] {
+            assert!(protected(path), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            assert!(protected("hooks/pre-push"));
+            assert!(protected("dangling"));
+        }
+        for path in [
+            "src/lib.rs",
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            ".tempa/specs/a/tasks.md",
+            &cwd.join("src/a.rs").display().to_string(),
+        ] {
+            assert!(!protected(path), "{path}");
+        }
+        assert!(write_text(&cwd, Path::new("src/a.rs"), "x").is_ok());
+        assert!(write_text(&cwd, Path::new(".git/hooks/pre-commit"), "x").is_err());
+        assert!(!cwd.join(".git/hooks/pre-commit").exists());
     }
 }

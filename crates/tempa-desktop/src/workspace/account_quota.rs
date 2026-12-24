@@ -408,6 +408,7 @@ while IFS= read -r more; do exit 1; done"#;
                         tool_subjects: Default::default(),
                         workdir: project_dir.path().into(),
                         session_config: None,
+                        mode: Default::default(),
                         model: None,
                         options: vec![],
                     },

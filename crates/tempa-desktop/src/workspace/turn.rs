@@ -1,6 +1,7 @@
 //! Turns: composer submit, slash commands, agent events, models and modes.
 
 use super::*;
+use tempa_engine::folder_check_applies;
 
 /// The `(id, label)` pairs a session config lists.
 fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
@@ -24,7 +25,8 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 }
 
 mod plan_hold;
-use plan_hold::{mode_switch, request_mode};
+pub(super) use plan_hold::ModeState;
+use plan_hold::{PromptGate, mode_switch, request_mode};
 
 #[cfg(test)]
 mod account_tests;
@@ -572,6 +574,7 @@ impl Workspace {
                         tool_subjects: HashMap::new(),
                         workdir: workdir.clone(),
                         session_config: None,
+                        mode: ModeState::default(),
                         model: None,
                         options: Vec::new(),
                     },
@@ -648,8 +651,17 @@ impl Workspace {
         };
         live.held_for_plan = held;
         let planning = live.session_config.as_ref().is_some_and(in_plan_mode);
+        // A running session must be in a mode no looser than the chat's.
+        let gate = match (&live.native, plan.needs_new_native_session) {
+            (Some(_), false) => self.gate_of(&key),
+            _ => PromptGate::Send,
+        };
+        let Some(live) = self.live.get_mut(&key) else {
+            return false;
+        };
+        let must_wait = matches!(gate, PromptGate::Wait | PromptGate::Refuse(_));
         let sent = match (&live.native, plan.needs_new_native_session) {
-            (Some(_), false) if held && !planning => {
+            (Some(_), false) if (held && !planning) || must_wait => {
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 Ok(())
@@ -690,11 +702,18 @@ impl Workspace {
             && open.thread.id == plan.thread_id
         {
             open.transcript.changed(open.items.len().saturating_sub(1));
-            open.running = Some(key);
+            open.running = Some(key.clone());
             open.thread.status = ThreadStatus::Running;
             open.keep_reader_in_turn(&self.transcript_scroll);
         }
         self.reload_projects();
+        match gate {
+            PromptGate::Tell(said) if started => self.notice = Some(said.into()),
+            PromptGate::Refuse(reason) if started => {
+                self.withdraw_prompt(&key, Some(reason), cx);
+            }
+            _ => {}
+        }
         started
     }
 
@@ -770,6 +789,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        live.mode.on_event(&event, live.session_config.as_mut());
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();
         let mut finished = false;
@@ -835,35 +855,21 @@ impl Workspace {
                     config.current_mode_id = Some(mode_id.clone());
                 }
             }
-            AgentEvent::ToolCall {
-                tool_call_id,
-                kind,
-                raw_input,
-                locations,
-                ..
-            } => {
-                live.tool_subjects.insert(
-                    tool_call_id.clone(),
-                    RequestSubject::new(Some(*kind), raw_input, locations, &live.workdir),
-                );
-            }
             AgentEvent::ToolPaths {
                 tool_call_id,
                 kind,
                 paths,
+                commands,
+                named,
             } => {
                 live.tool_changes
                     .entry(tool_call_id.clone())
                     .or_default()
-                    .add(*kind, paths.as_deref());
-                if let Some(paths) = paths {
-                    live.tool_subjects
-                        .entry(tool_call_id.clone())
-                        .or_insert_with(|| {
-                            RequestSubject::new(*kind, &Default::default(), &[], &live.workdir)
-                        })
-                        .add_paths(paths, &live.workdir);
-                }
+                    .add(*kind, paths.as_deref(), named);
+                live.tool_subjects
+                    .entry(tool_call_id.clone())
+                    .or_default()
+                    .add(*kind, commands, named, &live.workdir);
             }
             AgentEvent::McpCall {
                 tool_call_id,
@@ -913,15 +919,26 @@ impl Workspace {
                 live.mcp.offer = own_tool
                     .filter(|_| allow_once.is_some())
                     .map(|tool| (request_id.clone(), tool));
-                let edit_inside = live.tool_changes.get(tool_call_id).is_some_and(|change| {
-                    change.is_edit_inside(&live.workdir, live.connection.extra_roots())
-                });
+                let change = live.tool_changes.get(tool_call_id);
+                // These files are asked about whatever the mode and the
+                // allow rules say.
+                let protected =
+                    change.is_some_and(|change| change.touches_protected(&live.workdir));
+                let edit_inside =
+                    folder_check_applies(&live.provider, live.session_config.as_ref())
+                        && change.is_some_and(|change| {
+                            change.is_edit_inside(&live.workdir, live.connection.extra_roots())
+                        });
                 let (rules, _) = parse_permission_rules(&self.settings.permission_rules);
                 let ruled = live
                     .tool_subjects
                     .get(tool_call_id)
                     .and_then(|subject| decide_permission(&rules, subject));
                 let decision = match &ruled {
+                    Some(hit) if hit.action == RuleAction::Deny => {
+                        rule_decision(hit.action, options)
+                    }
+                    _ if protected => None,
                     Some(hit) => rule_decision(hit.action, options),
                     None => kept.or_else(|| {
                         mode_permission(
@@ -992,6 +1009,7 @@ impl Workspace {
         // The prompt goes once the session exists. A command sent in plan mode
         // also waits until the session says it is planning.
         let mut refused = None;
+        let mut send = None;
         if let Some(session_id) = live.native.clone()
             && live.pending_prompt.is_some()
         {
@@ -1007,7 +1025,23 @@ impl Workspace {
             match gate {
                 None => {}
                 Some(Err(reason)) => refused = Some(reason),
-                Some(Ok(())) => {
+                Some(Ok(())) => send = Some(session_id),
+            }
+        }
+        // The mode is checked last, on what the session says now.
+        let mut blocked = None;
+        if let Some(session_id) = send {
+            let gate = self.gate_of(key);
+            let Some(live) = self.live.get_mut(key) else {
+                return;
+            };
+            match gate {
+                PromptGate::Wait => {}
+                PromptGate::Refuse(reason) => blocked = Some(reason),
+                gate => {
+                    if let PromptGate::Tell(said) = gate {
+                        notice = Some(said);
+                    }
                     live.held_for_plan = false;
                     let prompt = live.pending_prompt.take().unwrap_or_default();
                     let images = std::mem::take(&mut live.pending_images);
@@ -1029,6 +1063,9 @@ impl Workspace {
                 }
             }
         }
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
         // Agent shutdown after the person's own Stop is not a failure alert.
         let notification = (!live.stop_requested)
             .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
@@ -1067,7 +1104,9 @@ impl Workspace {
         if !in_turn {
             if let AgentEvent::Error { message } = &event {
                 // A second refusal must not hide why a command was not sent.
-                let told = self.notice.as_deref() == Some(plan_hold::NOT_SWITCHED);
+                let told = self.notice.as_deref().is_some_and(|notice| {
+                    notice == plan_hold::NOT_SWITCHED || notice.starts_with(plan_hold::NOT_SENT)
+                });
                 if told && plan_hold::is_mode_failure(message) {
                     return;
                 }
@@ -1157,6 +1196,9 @@ impl Workspace {
             self.reload_projects();
         }
         cx.notify();
+        if let Some(reason) = blocked {
+            self.withdraw_prompt(key, Some(reason), cx);
+        }
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
         }
@@ -1218,6 +1260,7 @@ impl Workspace {
         };
         // Nothing was sent yet, so there is nothing to cancel.
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
+        self.withdraw_prompt(&key, None, cx);
         let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
         if running && let Some(live) = self.live.get_mut(&key) {
             match &live.native {

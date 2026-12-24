@@ -9,7 +9,7 @@ use std::path::Path;
 use common::Fixture;
 use serde_json::{Value, json};
 use tempa_core::ThreadId;
-use tempa_engine::{ChatProgress, Engine, serve_mcp};
+use tempa_engine::{ChatProgress, Engine, Isolation, RuntimeMode, serve_mcp, serve_mcp_as};
 
 fn call(engine: &Engine, cwd: &Path, name: &str, arguments: Value) -> (bool, String) {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -214,4 +214,95 @@ fn agents_stay_in_their_own_project_and_the_queue_has_a_limit() {
         .collect();
     assert_eq!(texts.first().map(String::as_str), Some("m"));
     assert_eq!(texts.last().map(String::as_str), Some("message 19"));
+}
+
+/// `name` called by the agent of the chat `caller`.
+fn call_as(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    name: &str,
+    arguments: Value,
+) -> (bool, String) {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                         "params":{"name": name, "arguments": arguments}});
+    let mut output = Vec::new();
+    let input = format!("{request}\n");
+    serve_mcp_as(engine, cwd, caller, input.as_bytes(), &mut output).unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    let result = &reply["result"];
+    (
+        result["isError"].as_bool().unwrap_or(false),
+        result["content"][0]["text"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn an_agent_cannot_have_a_looser_chat_do_its_work() {
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = |mode| {
+        let chat = fx
+            .engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        fx.engine.set_chat_runtime_mode(&chat, mode).unwrap();
+        chat
+    };
+    let supervised = chat(RuntimeMode::ApprovalRequired);
+    let full = chat(RuntimeMode::FullAccess);
+    let gone = ThreadId::from("no-such-chat".to_owned());
+    let to_full = json!({"chat_id": full.as_str(), "message": "rm it"});
+    for caller in [Some(&supervised), Some(&gone), None] {
+        let (error, text) = call_as(&fx.engine, &cwd, caller, "send_message", to_full.clone());
+        assert!(
+            error && text.contains("above the Supervised limit"),
+            "{text}"
+        );
+        // A new chat is no looser than its caller, whatever the default is.
+        fx.engine
+            .update_settings(|s| s.runtime_mode = RuntimeMode::FullAccess)
+            .unwrap();
+        let (error, text) = call_as(
+            &fx.engine,
+            &cwd,
+            caller,
+            "create_chat",
+            json!({"title": "t", "message": "m", "worktree": false}),
+        );
+        assert!(!error, "{text}");
+        assert_eq!(
+            fx.engine.chat_runtime_mode(&chat_id(&text)),
+            RuntimeMode::ApprovalRequired
+        );
+    }
+    let before = fx.engine.pending_agent_requests().unwrap().len();
+
+    // Allowed when queued, but the target loosened while it waited.
+    let target = chat(RuntimeMode::ApprovalRequired);
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&supervised),
+        "send_message",
+        json!({"chat_id": target.as_str(), "message": "later"}),
+    );
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    assert_eq!(request.caller.as_ref(), Some(&supervised));
+    assert_eq!(fx.engine.agent_request_refusal(&request), None);
+    fx.engine
+        .set_chat_runtime_mode(&target, RuntimeMode::Auto)
+        .unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(fx.engine.refuse_agent_request(&request, &reason).unwrap());
+    assert_eq!(fx.engine.pending_agent_requests().unwrap().len(), before);
+    let items = fx.engine.thread_view(&target).unwrap().items;
+    assert!(items.iter().any(|item| item.text == reason));
+    assert_eq!(
+        fx.engine.chat_progress(&target).unwrap(),
+        ChatProgress::Refused(reason)
+    );
 }

@@ -151,10 +151,9 @@ impl Engine {
         }
         match &thread.parent_thread_id {
             Some(parent) => self.inherit_runtime_mode(&thread.id, parent)?,
-            // Takes the project's default now.
-            None => {
-                self.chat_runtime_mode(&thread.id);
-            }
+            // Takes the project's default now and keeps it.
+            None => self
+                .set_chat_runtime_mode(&thread.id, self.default_runtime_mode(&thread.project_id))?,
         }
         if let Some(folder) = &folder {
             self.set_thread_folder(&thread.id, Some(folder))?;
