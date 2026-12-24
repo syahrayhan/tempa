@@ -98,13 +98,61 @@ fn contents(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// The ids of every content a secret file had in the commits of `base..HEAD`,
+/// or has at `base`: the branch may have moved it to another name since.
+/// `None` when there are too many to read.
+fn past_secret_ids(dir: &Path, base: &str) -> Result<Option<HashSet<String>>> {
+    let raw = Git::new(
+        dir,
+        [
+            "log",
+            "--raw",
+            "-z",
+            "-m",
+            "--no-renames",
+            "--no-abbrev",
+            "--no-show-signature",
+            "--format=",
+            &format!("{base}..HEAD"),
+            "--",
+        ],
+    );
+    let tip = Git::new(dir, ["ls-tree", "-r", "-z", base]);
+    let read = |command: Git| Ok::<_, Error>(command.limit(LIST_BYTES).run()?.raw_text());
+    let (raw, tip) = (read(raw)?, read(tip)?);
+    if [&raw, &tip]
+        .iter()
+        .any(|list| list.len() as u64 > LIST_BYTES)
+    {
+        return Ok(None);
+    }
+    let mut ids: HashSet<String> = contents(&tip)
+        .filter(|(path, _)| is_secret_path(path))
+        .map(|(_, id)| id.to_owned())
+        .collect();
+    // `:<mode> <mode> <old id> <new id> <status>`, then the path.
+    let mut fields = raw.split('\0');
+    while let Some(field) = fields.next() {
+        let Some(meta) = field.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        if fields.next().is_some_and(is_secret_path) {
+            let both = meta.split(' ').filter(|field| field.len() >= 40);
+            ids.extend(both.map(str::to_owned));
+        }
+    }
+    Ok(Some(ids))
+}
+
 /// The patch of `args` (a diff selection) over the files that are not secret.
-/// `before` and `after` are git commands that list the files of either side.
+/// `before` and `after` are git commands that list the files of either side,
+/// `past` the contents of secret files that neither side has.
 fn patch(
     dir: &Path,
     index: Option<&TempIndex>,
     args: &[&str],
     [before, after]: [&[&str]; 2],
+    past: &HashSet<String>,
 ) -> Result<String> {
     let git = |args: Vec<&str>| match index {
         Some(index) => index.git(dir, args),
@@ -145,9 +193,14 @@ fn patch(
     let secret_ids: HashSet<&str> = contents(&before)
         .chain(contents(&after))
         .filter_map(|(path, id)| is_secret_path(path).then_some(id))
+        .chain(past.iter().map(String::as_str))
         .collect();
-    let ids: HashMap<&str, &str> = contents(&after).collect();
-    let holds_secret = |path: &str| ids.get(path).is_some_and(|id| secret_ids.contains(id));
+    // A patch quotes what a file held before as well.
+    let sides: [HashMap<&str, &str>; 2] = [&before, &after].map(|side| contents(side).collect());
+    let holds_secret = |path: &str| {
+        let mut ids = sides.iter().filter_map(|side| side.get(path));
+        ids.any(|id| secret_ids.contains(id))
+    };
     let mut files = sendable(&listed);
     files.retain(|path| !holds_secret(path));
     files.truncate(PATCH_FILES);
@@ -210,6 +263,7 @@ pub fn commit_context(worktree: &Path, staged_only: bool) -> Result<Option<Chang
                 &["ls-tree", "-r", "-z", &base],
                 &["ls-files", "--stage", "-z"],
             ],
+            &HashSet::new(),
         )?,
     }))
 }
@@ -242,18 +296,25 @@ pub fn range_context(worktree: &Path, base: &str) -> Result<Option<ChangeContext
         .limit(PATCH_BYTES)
         .run()?
         .text();
-    Ok(Some(ChangeContext {
-        commits,
-        summary,
-        patch: patch(
+    // What `base...HEAD` compares with; `base` itself may have moved on.
+    let fork = Git::new(&dir, ["merge-base", base, "HEAD"]).run()?.text();
+    let patch = match past_secret_ids(&dir, base)? {
+        Some(past) => patch(
             &dir,
             None,
             &[&range],
             [
-                &["ls-tree", "-r", "-z", base],
+                &["ls-tree", "-r", "-z", &fork],
                 &["ls-tree", "-r", "-z", "HEAD"],
             ],
+            &past,
         )?,
+        None => String::new(),
+    };
+    Ok(Some(ChangeContext {
+        commits,
+        summary,
+        patch,
     }))
 }
 
@@ -505,6 +566,65 @@ mod tests {
             let range = range_context(path, "main").unwrap().unwrap();
             assert!(range.patch.contains("+two"));
             assert!(!range.patch.contains("hunter"), "{}", range.patch);
+        }
+    }
+
+    #[test]
+    fn a_secret_that_left_its_name_before_either_side_is_left_out() {
+        // On `main`, which then changes it, or only on the branch.
+        for on_main in [true, false] {
+            let dir = repo();
+            let path = dir.path();
+            let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
+            write("config.txt", "size=1\n");
+            if on_main {
+                write(".env", "A=1\nTOKEN=hunter2\n");
+            }
+            git(path, &["add", "-A"]);
+            git(path, &["commit", "-qm", "settings"]);
+            git(path, &["checkout", "-qb", "work"]);
+            if !on_main {
+                write(".env", "A=1\nTOKEN=hunter2\n");
+                git(path, &["add", "-A"]);
+                git(path, &["commit", "-qm", "token"]);
+            }
+            git(path, &["mv", "-f", ".env", "config.txt"]);
+            write("a.txt", "two\n");
+            git(path, &["commit", "-qam", "move"]);
+            git(path, &["checkout", "-q", "main"]);
+            write("b.txt", "new\n");
+            if on_main {
+                write(".env", "A=1\nTOKEN=hunter3\n");
+            }
+            git(path, &["add", "-A"]);
+            git(path, &["commit", "-qm", "rotate"]);
+            git(path, &["checkout", "-q", "work"]);
+
+            let range = range_context(path, "main").unwrap().unwrap();
+            assert!(range.patch.contains("+two"));
+            assert!(!range.patch.contains("hunter"), "{}", range.patch);
+        }
+    }
+
+    #[test]
+    fn taking_the_copy_of_a_secret_away_does_not_quote_it() {
+        for delete in [true, false] {
+            let dir = repo();
+            let path = dir.path();
+            std::fs::write(path.join(".env"), "A=1\nTOKEN=hunter2\n").unwrap();
+            std::fs::copy(path.join(".env"), path.join("config.txt")).unwrap();
+            git(path, &["add", "-A"]);
+            git(path, &["commit", "-qm", "copied"]);
+            if delete {
+                std::fs::remove_file(path.join("config.txt")).unwrap();
+            } else {
+                std::fs::write(path.join("config.txt"), "size=1\n").unwrap();
+            }
+            std::fs::write(path.join("a.txt"), "two\n").unwrap();
+
+            let all = commit_context(path, false).unwrap().unwrap();
+            assert!(all.patch.contains("+two"));
+            assert!(!all.patch.contains("hunter"), "{}", all.patch);
         }
     }
 
