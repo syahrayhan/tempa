@@ -167,7 +167,7 @@ impl Workspace {
 
         v_flex()
             .gap_1()
-            .child(input)
+            .child(self.with_suggestions(input, cx))
             .children(self.render_live_quota_details(cx))
             .into_any_element()
     }
