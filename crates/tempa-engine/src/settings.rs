@@ -167,6 +167,15 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// Colours of added and removed lines.
+    DiffColors {
+        #[default]
+        RedGreen => ("red-green", "Red & green"),
+        BlueOrange => ("blue-orange", "Blue & orange"),
+    }
+}
+
+settings_enum! {
     /// Row spacing of the sidebar thread list.
     SidebarDensity {
         #[default]
@@ -418,6 +427,11 @@ pub struct AppSettings {
     pub always_reduce_motion: bool,
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
+    pub diff_colors: DiffColors,
+    /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
+    pub diff_ignore_whitespace: bool,
+    /// Files in the diff pane start collapsed to their headers.
+    pub diff_files_collapsed: bool,
     pub custom_theme_colors: CustomThemeColors,
     // Behavior
     pub runtime_mode: RuntimeMode,
@@ -510,6 +524,9 @@ impl Default for AppSettings {
             always_reduce_motion: false,
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
+            diff_colors: DiffColors::default(),
+            diff_ignore_whitespace: true,
+            diff_files_collapsed: true,
             custom_theme_colors: CustomThemeColors::default(),
             runtime_mode: RuntimeMode::default(),
             interaction_mode: InteractionMode::default(),

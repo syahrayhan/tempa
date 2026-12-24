@@ -156,6 +156,7 @@ fn main() {
         );
         tempa_desktop::theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
         tempa_desktop::theme::apply_custom_colors(&settings.custom_theme_colors, cx);
+        tempa_desktop::theme::apply_diff_colors(settings.diff_colors, cx);
         open_main_window(engine, data_dir, cx);
     });
 }

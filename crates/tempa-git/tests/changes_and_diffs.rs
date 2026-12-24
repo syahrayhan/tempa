@@ -1,8 +1,9 @@
 mod common;
 
 use tempa_git::{
-    ChangeKind, DiffLineKind, Error, FileChange, branch_commits, commit_all, commit_diff, diff_all, diff_between, diff_file,
-    head_text, parse_patch, revert_hunk, status,
+    ChangeKind, DiffLineKind, DiffRange, Error, FileChange, branch_commits, commit_all,
+    commit_diff, diff_all, diff_between, diff_file, diff_range, head_text, parse_patch,
+    revert_hunk, status,
 };
 
 fn find<'a>(changes: &'a [FileChange], path: &str) -> &'a FileChange {
@@ -511,7 +512,11 @@ fn lists_branch_commits_and_diffs_each_one() {
 
     let patch = commit_diff(&t.root, &second).unwrap();
     assert!(patch.contains("-one\n+two\n"), "{patch}");
-    assert!(commit_diff(&t.root, &first).unwrap().contains("new file mode"));
+    assert!(
+        commit_diff(&t.root, &first)
+            .unwrap()
+            .contains("new file mode")
+    );
 
     // The root commit is compared with an empty tree.
     let root = t.git(&["rev-list", "--max-parents=0", "HEAD"]);
@@ -520,4 +525,21 @@ fn lists_branch_commits_and_diffs_each_one() {
         commit_diff(&t.root, "--output=x"),
         Err(Error::InvalidInput(_))
     ));
+}
+
+#[test]
+fn hiding_whitespace_leaves_out_indent_only_edits() {
+    let t = repo!(committed);
+    t.write("a.txt", "one\ntwo\n");
+    t.write("b.txt", "keep\n");
+    t.commit_all("base");
+    t.write("a.txt", "    one\ntwo\n");
+    t.write("b.txt", "kept\n");
+
+    let full = diff_range(&t.root, DiffRange::Uncommitted, false).unwrap();
+    assert!(full.contains("+    one"), "{full}");
+    let hidden = diff_range(&t.root, DiffRange::Uncommitted, true).unwrap();
+    assert!(!hidden.contains("+    one"), "{hidden}");
+    assert!(hidden.contains("+kept"), "{hidden}");
+    assert_eq!(diff_all(&t.root).unwrap(), full);
 }

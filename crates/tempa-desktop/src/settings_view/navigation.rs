@@ -63,7 +63,7 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography & Layout",
-                "interface font size monospace mono code text chat column width pixels diff split unified",
+                "interface font size monospace mono code text chat column width pixels diff split unified diff colors colorblind whitespace collapsed expanded file state",
             ),
             Self::Colors => (
                 SettingsTab::Appearance,
@@ -231,6 +231,9 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 default_diff_layout => "Default diff layout",
+                diff_colors => "Diff colors",
+                diff_ignore_whitespace => "Hide whitespace changes",
+                diff_files_collapsed => "Default diff file state",
             },
             Self::Colors => compare! { custom_theme_colors => "Custom colours" },
             Self::Sidebar => compare! {

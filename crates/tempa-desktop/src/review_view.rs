@@ -1,19 +1,20 @@
-//! Review of an agent's working-tree changes: a changed-files list, the diff of the
-//! selected file, and revert, stage and unstage actions per hunk and per file. The diff can
+//! Review of an agent's working-tree changes: a changed-files list, the diffs of every
+//! file stacked under collapsible headers, and revert, stage and unstage actions per hunk
+//! and per file of the selected one. The diff can
 //! compare against `HEAD` (the working tree) or against a checkpoint.
 //!
 //! All git work runs on the background executor. Every request carries a revision number
 //! so a slow answer can never overwrite a newer selection or a newer refresh.
 
 use crate::motion::Button;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
     button::{ButtonGroup, ButtonVariant, ButtonVariants as _},
-    diff::{Diff, DiffFile, DiffMode, DiffState},
+    diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState},
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
@@ -31,7 +32,7 @@ use gpui_kit::{
     uniform_list,
 };
 use tempa_core::{ThreadId, ThreadStatus};
-use tempa_git::{ChangeKind, DiffLineKind, FileChange};
+use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange};
 
 use crate::theme::{self, Palette};
 
@@ -120,21 +121,6 @@ enum Phase {
     Failed(SharedString),
 }
 
-/// What the right-hand pane shows for the selected file.
-#[derive(Clone, Debug)]
-enum Pane {
-    /// Nothing is selected.
-    Empty,
-    /// The patch of the selected file is being read.
-    Loading,
-    /// The file is binary; there is nothing to show.
-    Binary,
-    /// The patch is installed in the diff state (it may have no lines).
-    Ready,
-    /// Reading or parsing the patch failed.
-    Failed(SharedString),
-}
-
 /// A hunk of the selected file, as shown in the "Revert hunk" menu.
 #[derive(Clone, Debug)]
 struct HunkSummary {
@@ -143,10 +129,18 @@ struct HunkSummary {
     deletions: usize,
 }
 
-/// The parsed patch of one file, produced off the UI thread.
+/// The parsed patch of the files in scope, produced off the UI thread.
 struct FileDiff {
     files: Vec<DiffFile>,
-    hunks: Vec<HunkSummary>,
+    /// The hunks of each file, by path, as [`tempa_git::revert_hunk`] numbers them.
+    hunks: HashMap<String, Arc<Vec<HunkSummary>>>,
+}
+
+/// One read of a scope: its files and their diffs.
+struct ScopeChanges {
+    changes: Vec<FileChange>,
+    patch: String,
+    diff: Result<FileDiff, String>,
 }
 
 /// A view that lets the user inspect and revert the changes an agent made in a worktree.
@@ -159,11 +153,18 @@ pub struct ReviewView {
     changes: Arc<Vec<FileChange>>,
     /// Path of the selected file, relative to the repository root.
     selected: Option<String>,
-    /// Path whose patch is currently installed in `diff`.
-    shown_path: Option<String>,
-    pane: Pane,
-    hunks: Arc<Vec<HunkSummary>>,
+    /// The patch currently installed in `diff`, so a refresh keeps the scroll position.
+    patch: String,
+    /// Why the diffs could not be read; the file list still works.
+    diff_error: Option<SharedString>,
+    hunks: Arc<HashMap<String, Arc<Vec<HunkSummary>>>>,
     diff: Entity<DiffState>,
+    /// Leave whitespace-only edits out of the diffs.
+    ignore_whitespace: bool,
+    /// Files start collapsed to their headers.
+    files_collapsed: bool,
+    /// Files the user folded or unfolded against `files_collapsed`.
+    toggled: HashSet<String>,
     refreshing: bool,
     reverting: bool,
     /// Commit message typed in the commit bar.
@@ -198,12 +199,8 @@ pub struct ReviewView {
     /// Older commits were left out of `commits`.
     commits_truncated: bool,
     scope: DiffScope,
-    /// The patch of each file for a checkpoint or branch scope; empty for the working tree.
-    scope_patches: Arc<HashMap<String, String>>,
     /// Bumped by every change-list request; older answers are dropped.
     revision: u64,
-    /// Bumped by every diff request; older answers are dropped.
-    diff_revision: u64,
     files_focus: FocusHandle,
     files_scroll: UniformListScrollHandle,
     /// The file open in the editor, kept while another file is selected.
@@ -215,7 +212,6 @@ pub struct ReviewView {
     _edit_task: Task<()>,
     _changes_task: Task<()>,
     _checkpoints_task: Task<()>,
-    _diff_task: Task<()>,
     _revert_task: Task<()>,
     _git_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -258,6 +254,14 @@ impl ReviewView {
             cx.on_focus(&files_focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&files_focus, window, |_, _, cx| cx.notify()),
             cx.observe(&diff, |_, _, cx| cx.notify()),
+            cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| {
+                match event {
+                    DiffEvent::FileExpanded(path) => this.note_fold(path, false),
+                    DiffEvent::FileCollapsed(path) => this.note_fold(path, true),
+                    _ => return,
+                }
+                cx.notify();
+            }),
         ];
         let viewed = VIEWED
             .lock()
@@ -269,10 +273,13 @@ impl ReviewView {
             phase: Phase::Loading,
             changes: Arc::default(),
             selected: None,
-            shown_path: None,
-            pane: Pane::Empty,
+            patch: String::new(),
+            diff_error: None,
             hunks: Arc::default(),
             diff,
+            ignore_whitespace: true,
+            files_collapsed: true,
+            toggled: HashSet::new(),
             refreshing: false,
             reverting: false,
             repositories: Vec::new(),
@@ -293,9 +300,7 @@ impl ReviewView {
             commits: Arc::default(),
             commits_truncated: false,
             scope: DiffScope::WorkingTree,
-            scope_patches: Arc::default(),
             revision: 0,
-            diff_revision: 0,
             files_focus,
             files_scroll: UniformListScrollHandle::new(),
             editing: None,
@@ -304,7 +309,6 @@ impl ReviewView {
             _edit_task: Task::ready(()),
             _changes_task: Task::ready(()),
             _checkpoints_task: Task::ready(()),
-            _diff_task: Task::ready(()),
             _revert_task: Task::ready(()),
             _git_task: Task::ready(()),
             _subscriptions: subscriptions,
@@ -323,18 +327,14 @@ impl ReviewView {
         self.commits = Arc::default();
         self.commits_truncated = false;
         self.scope = DiffScope::WorkingTree;
-        self.scope_patches = Arc::default();
         self.selected = None;
-        self.pane = Pane::Empty;
+        self.toggled.clear();
         self.clear_diff(cx);
         self.committing = false;
         self.commit_status = None;
         self.comments.clear();
         self.reset_editor();
         self._git_task = Task::ready(());
-        // Invalidate every request that belongs to the previous worktree.
-        self.diff_revision += 1;
-        self._diff_task = Task::ready(());
         self.load_changes(cx);
     }
 
@@ -385,6 +385,74 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The settings' defaults for whitespace-only edits and how files start.
+    pub fn set_diff_options(
+        &mut self,
+        ignore_whitespace: bool,
+        files_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.files_collapsed != files_collapsed {
+            self.files_collapsed = files_collapsed;
+            self.toggled.clear();
+            self.apply_folds(cx);
+        }
+        self.set_ignore_whitespace(ignore_whitespace, cx);
+    }
+
+    fn set_ignore_whitespace(&mut self, ignore: bool, cx: &mut Context<Self>) {
+        if self.ignore_whitespace != ignore {
+            self.ignore_whitespace = ignore;
+            self.load_changes(cx);
+        }
+    }
+
+    /// Records a file the user folded or unfolded, so a reload keeps it that way.
+    fn note_fold(&mut self, path: &str, collapsed: bool) {
+        if collapsed == self.files_collapsed {
+            self.toggled.remove(path);
+        } else {
+            self.toggled.insert(path.to_string());
+        }
+    }
+
+    /// Folds the installed files as the default and the user's choices say.
+    fn apply_folds(&mut self, cx: &mut Context<Self>) {
+        let (collapsed, expanded): (Vec<SharedString>, Vec<SharedString>) = self
+            .diff
+            .read(cx)
+            .files()
+            .iter()
+            .map(|file| file.path().clone())
+            .partition(|path| self.files_collapsed != self.toggled.contains(path.as_str()));
+        self.diff.update(cx, |state, cx| {
+            state.set_files_collapsed(collapsed, true, cx);
+            state.set_files_collapsed(expanded, false, cx);
+        });
+    }
+
+    fn all_collapsed(&self, cx: &App) -> bool {
+        let state = self.diff.read(cx);
+        state
+            .files()
+            .iter()
+            .all(|file| state.is_file_collapsed(file.path()))
+    }
+
+    fn toggle_all_files(&mut self, cx: &mut Context<Self>) {
+        let collapse = !self.all_collapsed(cx);
+        self.toggled = if collapse == self.files_collapsed {
+            HashSet::new()
+        } else {
+            self.changes
+                .iter()
+                .map(|change| change.path.clone())
+                .collect()
+        };
+        self.apply_folds(cx);
+        cx.notify();
+    }
+
     /// Compares against `HEAD` or against a checkpoint and reads the file list again.
     fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
         if self.scope == scope {
@@ -392,29 +460,27 @@ impl ReviewView {
         }
         self.scope = scope;
         self.reset_editor();
-        self.scope_patches = Arc::default();
         self.phase = Phase::Loading;
         self.changes = Arc::default();
         self.selected = None;
-        self.pane = Pane::Empty;
+        self.toggled.clear();
         self.clear_diff(cx);
-        self.diff_revision += 1;
-        self._diff_task = Task::ready(());
         self.load_changes(cx);
     }
 
-    /// Selects the changed file at `path` (repository-relative). Unknown paths are ignored.
+    /// Selects the changed file at `path` (repository-relative), unfolds its diff and scrolls
+    /// to it. Unknown paths are ignored.
     pub fn select_path(&mut self, path: &str, cx: &mut Context<Self>) {
         if !self.changes.iter().any(|change| change.path == path) {
             return;
         }
-        let in_flight_or_shown = matches!(self.pane, Pane::Loading | Pane::Ready | Pane::Binary);
-        if self.selected.as_deref() == Some(path) && in_flight_or_shown {
-            return;
-        }
         self.selected = Some(path.to_string());
         self.action_error = None;
-        self.load_diff(path.to_string(), cx);
+        self.note_fold(path, false);
+        self.diff.update(cx, |state, cx| {
+            state.set_file_collapsed(path, false, cx);
+            state.scroll_to_file(path, cx);
+        });
         cx.notify();
     }
 
@@ -439,28 +505,10 @@ impl ReviewView {
         let worktree = self.worktree.clone();
         let checkpoint_worktree = worktree.clone();
         let scope = self.scope.clone();
+        let ignore_whitespace = self.ignore_whitespace;
         self._changes_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    match scope {
-                        DiffScope::WorkingTree => tempa_git::status(&worktree)
-                            .map(|changes| (changes, HashMap::new()))
-                            .map_err(|error| error.to_string()),
-                        DiffScope::Checkpoint(id) => {
-                            tempa_git::diff_since_checkpoint(&worktree, &id)
-                                .map(|patch| changes_from_patch(&patch))
-                                .map_err(|error| error.to_string())
-                        }
-                        DiffScope::Branch(base) => {
-                            tempa_git::diff_since_branch_base(&worktree, &base)
-                                .map(|patch| changes_from_patch(&patch))
-                                .map_err(|error| error.to_string())
-                        }
-                        DiffScope::Commit { id, .. } => tempa_git::commit_diff(&worktree, &id)
-                            .map(|patch| changes_from_patch(&patch))
-                            .map_err(|error| error.to_string()),
-                    }
-                })
+                .background_spawn(async move { read_scope(&worktree, &scope, ignore_whitespace) })
                 .await;
             let _ = this.update(cx, |this, cx| this.install_changes(revision, result, cx));
         });
@@ -491,7 +539,7 @@ impl ReviewView {
     fn install_changes(
         &mut self,
         revision: u64,
-        result: Result<(Vec<FileChange>, HashMap<String, String>), String>,
+        result: Result<ScopeChanges, String>,
         cx: &mut Context<Self>,
     ) {
         if self.revision != revision {
@@ -499,32 +547,35 @@ impl ReviewView {
         }
         self.refreshing = false;
         match result {
-            Ok((changes, patches)) => {
-                self.changes = Arc::new(changes);
-                self.scope_patches = Arc::new(patches);
+            Ok(read) => {
+                self.changes = Arc::new(read.changes);
                 self.phase = Phase::Ready;
-                let keep = self
-                    .selected
-                    .as_ref()
-                    .filter(|path| self.changes.iter().any(|change| &change.path == *path))
-                    .cloned();
-                let first_visible = self
-                    .visible_indices()
-                    .first()
-                    .map(|&ix| self.changes[ix].path.clone());
-                match keep.or(first_visible) {
-                    Some(path) => {
-                        self.selected = Some(path.clone());
-                        self.load_diff(path, cx);
+                match read.diff {
+                    Ok(diff) => {
+                        self.diff_error = None;
+                        self.hunks = Arc::new(diff.hunks);
+                        // Installing resets the viewport, so an unchanged patch stays put.
+                        if self.patch != read.patch {
+                            self.patch = read.patch;
+                            self.diff
+                                .update(cx, |state, cx| state.set_files(diff.files, cx));
+                            self.apply_folds(cx);
+                        }
                     }
-                    None => {
-                        self.selected = None;
-                        self.pane = Pane::Empty;
-                        self.diff_revision += 1;
-                        self._diff_task = Task::ready(());
+                    Err(error) => {
                         self.clear_diff(cx);
+                        self.diff_error = Some(error.into());
                     }
                 }
+                let keep = self
+                    .selected
+                    .take()
+                    .filter(|path| self.changes.iter().any(|change| &change.path == path));
+                self.selected = keep.or_else(|| {
+                    self.visible_indices()
+                        .first()
+                        .map(|&ix| self.changes[ix].path.clone())
+                });
             }
             Err(error) => match self.phase {
                 // Keep showing what we have; report the failed refresh next to it.
@@ -538,74 +589,8 @@ impl ReviewView {
     fn clear_diff(&mut self, cx: &mut Context<Self>) {
         self.diff.update(cx, |state, cx| state.set_files([], cx));
         self.hunks = Arc::default();
-        self.shown_path = None;
-    }
-
-    fn load_diff(&mut self, path: String, cx: &mut Context<Self>) {
-        self.diff_revision += 1;
-        let revision = self.diff_revision;
-        let binary = self
-            .changes
-            .iter()
-            .any(|change| change.path == path && change.binary);
-        if binary {
-            self.clear_diff(cx);
-            self.pane = Pane::Binary;
-            self._diff_task = Task::ready(());
-            return;
-        }
-        // Keep the current patch on screen while the same file reloads; anything else
-        // would flash on every refresh.
-        if self.shown_path.as_deref() != Some(path.as_str()) || !matches!(self.pane, Pane::Ready) {
-            self.clear_diff(cx);
-            self.pane = Pane::Loading;
-        }
-        let worktree = self.worktree.clone();
-        // Checkpoint scope reads the cached patch; the working tree asks git.
-        let cached = match self.scope {
-            DiffScope::Checkpoint(_) | DiffScope::Branch(_) | DiffScope::Commit { .. } => {
-                Some(self.scope_patches.get(&path).cloned().unwrap_or_default())
-            }
-            DiffScope::WorkingTree => None,
-        };
-        self._diff_task = cx.spawn(async move |this, cx| {
-            let key = path.clone();
-            let result = cx
-                .background_spawn(async move {
-                    match cached {
-                        Some(patch) => file_diff_from_patch(&patch),
-                        None => read_file_diff(&worktree, &path),
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| this.install_diff(revision, key, result, cx));
-        });
-    }
-
-    fn install_diff(
-        &mut self,
-        revision: u64,
-        path: String,
-        result: Result<FileDiff, String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.diff_revision != revision {
-            return;
-        }
-        match result {
-            Ok(file_diff) => {
-                self.diff
-                    .update(cx, |state, cx| state.set_files(file_diff.files, cx));
-                self.hunks = Arc::new(file_diff.hunks);
-                self.shown_path = Some(path);
-                self.pane = Pane::Ready;
-            }
-            Err(error) => {
-                self.clear_diff(cx);
-                self.pane = Pane::Failed(error.into());
-            }
-        }
-        cx.notify();
+        self.patch.clear();
+        self.diff_error = None;
     }
 
     fn move_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
@@ -724,7 +709,7 @@ impl ReviewView {
     }
 
     fn revert_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(path) = self.shown_path.clone() else {
+        let Some(path) = self.selected.clone() else {
             return;
         };
         self.run_revert(
@@ -1272,6 +1257,43 @@ impl ReviewView {
                         }),
                 )
             })
+            .child({
+                let collapsed = self.all_collapsed(cx);
+                let label = if collapsed {
+                    "Expand all files"
+                } else {
+                    "Collapse all files"
+                };
+                Button::new("review-fold-all")
+                    .ghost()
+                    .small()
+                    .icon(if collapsed {
+                        gpui_kit::assets::IconName::ChevronsUpDown
+                    } else {
+                        gpui_kit::assets::IconName::ChevronsDownUp
+                    })
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx)))
+            })
+            .child({
+                let hiding = self.ignore_whitespace;
+                let label = if hiding {
+                    "Show whitespace changes"
+                } else {
+                    "Hide whitespace changes"
+                };
+                Button::new("review-whitespace")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Pilcrow)
+                    .selected(hiding)
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_ignore_whitespace(!this.ignore_whitespace, cx)
+                    }))
+            })
             .child(
                 Button::new("review-refresh")
                     .ghost()
@@ -1519,13 +1541,7 @@ impl ReviewView {
                     Button::new("review-retry")
                         .small()
                         .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| match this.selected.clone() {
-                            Some(path) if matches!(this.pane, Pane::Failed(_)) => {
-                                this.load_diff(path, cx);
-                                cx.notify();
-                            }
-                            _ => this.refresh(cx),
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 ),
         )
     }
@@ -1743,9 +1759,8 @@ impl ReviewView {
 
     fn render_path_bar(&self, change: &FileChange, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let hunks = self.hunks.clone();
+        let hunks = self.hunks.get(&change.path).cloned().unwrap_or_default();
         let owner = cx.entity().downgrade();
-        let ready = matches!(self.pane, Pane::Ready);
         let busy = self.reverting;
         // A checkpoint diff is a read-only view: its hunks do not match the working tree.
         let read_only = !matches!(self.scope, DiffScope::WorkingTree);
@@ -1810,7 +1825,7 @@ impl ReviewView {
                         .on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))),
                 )
             })
-            .when(!editing && ready && hunks.len() > 1, |this| {
+            .when(!editing && hunks.len() > 1, |this| {
                 this.child(
                     Button::new("review-revert-hunk")
                         .ghost()
@@ -1885,30 +1900,24 @@ impl ReviewView {
         let Some(change) = self.selected_change().cloned() else {
             return self.render_empty(cx);
         };
-        let body = match &self.pane {
-            _ if self.editing_path(&change.path) => self.render_editor(cx),
-            Pane::Loading | Pane::Empty => self.render_loading("Reading diff\u{2026}", cx),
-            Pane::Binary => self.render_centered(
+        let body = if self.editing_path(&change.path) {
+            self.render_editor(cx)
+        } else if let Some(message) = self.diff_error.clone() {
+            self.render_failure("Couldn't read this diff", message, cx)
+        } else if self.diff.read(cx).files().is_empty() {
+            self.render_centered(
                 cx,
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Binary file not shown"),
-            ),
-            Pane::Failed(message) => {
-                self.render_failure("Couldn't read this diff", message.clone(), cx)
-            }
-            Pane::Ready if self.diff.read(cx).files().is_empty() => self.render_centered(
-                cx,
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("This file has no changes."),
-            ),
-            Pane::Ready => Diff::new(&self.diff)
-                .line_number(true)
-                .header_visible(false)
-                .into_any_element(),
+                    .child(if self.ignore_whitespace {
+                        "Only whitespace changed."
+                    } else {
+                        "No changes to show."
+                    }),
+            )
+        } else {
+            Diff::new(&self.diff).line_number(true).into_any_element()
         };
         v_flex()
             .size_full()
@@ -2311,10 +2320,9 @@ fn split_patch_sections(patch: &str) -> Vec<String> {
     sections
 }
 
-/// The file list of a "since checkpoint" patch, plus each file's own patch text by path.
-fn changes_from_patch(patch: &str) -> (Vec<FileChange>, HashMap<String, String>) {
+/// The file list of a patch.
+fn changes_from_patch(patch: &str) -> Vec<FileChange> {
     let mut changes = Vec::new();
-    let mut sections = HashMap::new();
     for section in split_patch_sections(patch) {
         let Some(file) = tempa_git::parse_patch(&section).into_iter().next() else {
             continue;
@@ -2346,32 +2354,72 @@ fn changes_from_patch(patch: &str) -> (Vec<FileChange>, HashMap<String, String>)
             deletions,
             binary,
         });
-        sections.insert(file.path, section);
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    (changes, sections)
+    changes
 }
 
-/// Reads and parses the patch of one file. Runs on the background executor.
-fn read_file_diff(worktree: &Path, path: &str) -> Result<FileDiff, String> {
-    let patch = tempa_git::diff_file(worktree, path).map_err(|error| error.to_string())?;
-    file_diff_from_patch(&patch)
+/// Reads the files and diffs of `scope`. Runs on the background executor.
+fn read_scope(
+    worktree: &Path,
+    scope: &DiffScope,
+    ignore_whitespace: bool,
+) -> Result<ScopeChanges, String> {
+    let range = match scope {
+        DiffScope::WorkingTree => DiffRange::Uncommitted,
+        DiffScope::Checkpoint(id) => DiffRange::Checkpoint(id),
+        DiffScope::Branch(base) => DiffRange::BranchBase(base),
+        DiffScope::Commit { id, .. } => DiffRange::Commit(id),
+    };
+    let diff =
+        |ignore| tempa_git::diff_range(worktree, range, ignore).map_err(|error| error.to_string());
+    // The working tree's list comes from git's status, which tells new from untracked.
+    let status = match scope {
+        DiffScope::WorkingTree => {
+            Some(tempa_git::status(worktree).map_err(|error| error.to_string())?)
+        }
+        _ => None,
+    };
+    let full = diff(false)?;
+    let changes = status.unwrap_or_else(|| changes_from_patch(&full));
+    let patch = if ignore_whitespace {
+        diff(true)?
+    } else {
+        full.clone()
+    };
+    let parsed = file_diff_from_patch(&patch).map(|mut parsed| {
+        // Reverting numbers the hunks of the full patch, whatever is on screen.
+        if ignore_whitespace {
+            parsed.hunks = hunk_summaries(&full);
+        }
+        parsed
+    });
+    Ok(ScopeChanges {
+        changes,
+        patch,
+        diff: parsed,
+    })
 }
 
-/// Parses the patch of one file into diff lines and hunk summaries.
+/// Parses a patch into diff lines and hunk summaries.
 fn file_diff_from_patch(patch: &str) -> Result<FileDiff, String> {
-    if patch.is_empty() {
-        return Ok(FileDiff {
-            files: Vec::new(),
-            hunks: Vec::new(),
-        });
-    }
-    let files = DiffFile::parse(patch).map_err(|error| format!("Invalid diff: {error}"))?;
-    let hunks = tempa_git::parse_patch(patch)
+    let files = if patch.is_empty() {
+        Vec::new()
+    } else {
+        DiffFile::parse(patch).map_err(|error| format!("Invalid diff: {error}"))?
+    };
+    Ok(FileDiff {
+        files,
+        hunks: hunk_summaries(patch),
+    })
+}
+
+fn hunk_summaries(patch: &str) -> HashMap<String, Arc<Vec<HunkSummary>>> {
+    tempa_git::parse_patch(patch)
         .into_iter()
-        .next()
         .map(|file| {
-            file.hunks
+            let hunks = file
+                .hunks
                 .into_iter()
                 .map(|hunk| HunkSummary {
                     additions: hunk
@@ -2386,10 +2434,10 @@ fn file_diff_from_patch(patch: &str) -> Result<FileDiff, String> {
                         .count(),
                     header: hunk.header.into(),
                 })
-                .collect()
+                .collect();
+            (file.path, Arc::new(hunks))
         })
-        .unwrap_or_default();
-    Ok(FileDiff { files, hunks })
+        .collect()
 }
 
 /// Restores a file to `HEAD`, or deletes it when the agent created it.
@@ -2547,6 +2595,36 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn every_file_of_the_scope_is_stacked_and_folded_until_picked(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "    three\n").unwrap();
+        let (_, view) = open_review(repo.path(), cx);
+        let folded =
+            |view: &ReviewView, cx: &App, path: &str| view.diff.read(cx).is_file_collapsed(path);
+        // Whitespace-only edits are hidden by default, and files start folded.
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.changes.len(), 2);
+            assert!(folded(view, cx, "a.txt"));
+            assert!(!view.patch.contains("+    three"));
+        });
+        view.update(cx, |view, cx| {
+            view.select_path("a.txt", cx);
+            view.set_ignore_whitespace(false, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.diff.read(cx).files().len(), 2);
+            assert!(!folded(view, cx, "a.txt"), "the choice survives a reload");
+            assert!(folded(view, cx, "b.txt"));
+        });
+        view.update(cx, |view, cx| view.set_diff_options(false, false, cx));
+        view.read_with(cx, |view, cx| assert!(!folded(view, cx, "b.txt")));
+    }
+
     #[test]
     fn a_viewed_mark_lapses_when_the_file_changes() {
         let change = |additions| FileChange {
@@ -2646,7 +2724,7 @@ index 444..0000000
 
     #[test]
     fn lists_changes_since_a_checkpoint() {
-        let (changes, patches) = changes_from_patch(SINCE_PATCH);
+        let changes = changes_from_patch(SINCE_PATCH);
         let summary: Vec<_> = changes
             .iter()
             .map(|c| (c.path.as_str(), c.kind, c.additions, c.deletions))
@@ -2659,8 +2737,9 @@ index 444..0000000
                 ("c.txt", ChangeKind::Deleted, 0, 1),
             ]
         );
-        assert!(patches["b.txt"].contains("+world"));
-        assert!(file_diff_from_patch(&patches["a.txt"]).is_ok());
+        let parsed = file_diff_from_patch(SINCE_PATCH).unwrap();
+        assert_eq!(parsed.files.len(), 3);
+        assert_eq!(parsed.hunks["b.txt"].len(), 1);
         assert!(file_diff_from_patch("").is_ok_and(|diff| diff.files.is_empty()));
     }
 

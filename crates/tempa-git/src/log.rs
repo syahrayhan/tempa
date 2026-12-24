@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use crate::changes::{branch_base, patch_between};
-use crate::git::{Git, absolute, empty_tree, head_sha};
-use crate::{Error, Result};
+use crate::Result;
+use crate::changes::{DiffRange, branch_base, diff_range};
+use crate::git::{Git, absolute, head_sha};
 
 /// The most commits [`branch_commits`] lists.
 pub const COMMIT_LIMIT: usize = 100;
@@ -74,18 +74,5 @@ pub fn branch_commits(worktree: &Path) -> Result<(Vec<CommitInfo>, bool)> {
 /// # Errors
 /// [`Error::InvalidInput`] when `id` is not a hexadecimal object id.
 pub fn commit_diff(worktree: &Path, id: &str) -> Result<String> {
-    if id.len() < 4 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(Error::InvalidInput(format!("invalid commit: {id:?}")));
-    }
-    let dir = absolute(worktree)?;
-    let parent = Git::new(&dir, ["rev-parse", "--verify", "--quiet"])
-        .arg(format!("{id}^1"))
-        .allow_exit(1)
-        .run()?;
-    let parent = if parent.code == 0 {
-        parent.text()
-    } else {
-        empty_tree(&dir)?
-    };
-    patch_between(&dir, &parent, id, None)
+    diff_range(worktree, DiffRange::Commit(id), false)
 }

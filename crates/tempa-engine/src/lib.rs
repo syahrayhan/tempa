@@ -122,7 +122,7 @@ pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use settings::{
-    AppSettings, CustomProviderConfig, CustomThemeColors, DiffLayout, InteractionMode,
+    AppSettings, CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, InteractionMode,
     McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
     SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
     is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,

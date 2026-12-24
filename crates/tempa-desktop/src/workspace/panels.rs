@@ -10,6 +10,11 @@ impl Workspace {
         let repositories = self.review_repositories();
         review.update(cx, |review, cx| {
             review.set_diff_mode(mode, cx);
+            review.set_diff_options(
+                self.settings.diff_ignore_whitespace,
+                self.settings.diff_files_collapsed,
+                cx,
+            );
             review.set_repositories(repositories, cx);
         });
         let subscription = cx.subscribe_in(

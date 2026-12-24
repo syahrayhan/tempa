@@ -3,7 +3,7 @@
 //! module overrides the few surfaces that set the app's character and adds a
 //! small palette for status colours the library does not name.
 
-use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -161,6 +161,33 @@ const CUSTOM_ACCENT: usize = 3;
 const CUSTOM_FOREGROUND: usize = 4;
 
 type CustomOverrides = [Option<Rgba>; 5];
+
+/// Additions blue and deletions orange instead of green and red.
+static BLUE_ORANGE: AtomicBool = AtomicBool::new(false);
+
+/// Tailwind blue and orange, 600 on light and 400 on dark, as `(added, removed)`.
+fn blue_orange(dark: bool) -> (u32, u32) {
+    if dark {
+        (0x51a2ff, 0xff8904)
+    } else {
+        (0x155dfc, 0xf54900)
+    }
+}
+
+/// Switches the colours of additions and deletions, in diffs and change counts.
+pub fn apply_diff_colors(colors: tempa_engine::DiffColors, cx: &mut App) {
+    BLUE_ORANGE.store(
+        colors == tempa_engine::DiffColors::BlueOrange,
+        Ordering::Relaxed,
+    );
+    // `change` restores the theme's own green and red before they are replaced or kept.
+    let mode = if cx.theme().is_dark() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    apply_preset(active_preset(), mode, None, cx);
+}
 
 /// The user's colour overrides; `apply_preset` and `palette` read them.
 static CUSTOM: Mutex<CustomOverrides> = Mutex::new([None; 5]);
@@ -605,6 +632,12 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.primary = solid(s.primary);
     colors.primary_hover = solid(s.primary_hover);
     colors.primary_foreground = solid(s.primary_foreground);
+    if BLUE_ORANGE.load(Ordering::Relaxed) {
+        // The diff viewer and editor read these two for added and removed lines.
+        let (added, removed) = blue_orange(s.dark);
+        colors.success = solid(added);
+        colors.danger = solid(removed);
+    }
     let custom = custom_overrides();
     if let Some(c) = custom[CUSTOM_BACKGROUND] {
         colors.background = hsla(c);
@@ -678,11 +711,19 @@ pub fn swatches(preset: ThemePreset) -> [Hsla; 3] {
 /// The palette for the active preset in the app's current mode.
 pub fn palette(cx: &App) -> Palette {
     let dark = cx.theme().is_dark();
-    with_overrides(
+    let mut palette = with_overrides(
         palette_for(active_preset(), dark),
         &custom_overrides(),
         dark,
-    )
+    );
+    if BLUE_ORANGE.load(Ordering::Relaxed) {
+        let (added, removed) = blue_orange(dark);
+        let alpha = if dark { 0x21 } else { 0x1a };
+        palette.added = solid(added);
+        palette.added_surface = hsla(rgba((added << 8) | alpha));
+        palette.removed = solid(removed);
+    }
+    palette
 }
 
 /// `base` with the user's `surface` and `accent` overrides applied.
