@@ -10,6 +10,7 @@ use crate::motion::Button;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
@@ -105,7 +106,43 @@ enum DiffScope {
 enum GitAction {
     CommitAll,
     CommitStaged,
+    CommitAndPush,
     Push,
+}
+
+/// Runs `action` and says whether it left a new commit behind.
+fn run_git_action(
+    worktree: &Path,
+    action: GitAction,
+    message: &str,
+) -> (bool, Result<String, String>) {
+    let text = |error: tempa_git::Error| error.to_string();
+    if action == GitAction::Push {
+        return (false, tempa_git::push_branch(worktree).map_err(text));
+    }
+    if let Ok(repo) = tempa_git::Repo::discover(worktree)
+        && let Ok(Some(branch)) = repo.current_branch()
+        && tempa_git::is_protected_branch(&branch)
+    {
+        return (
+            false,
+            Err(format!(
+                "Refusing to commit directly to protected branch `{branch}`. Switch to a feature branch first."
+            )),
+        );
+    }
+    let commit = if action == GitAction::CommitStaged {
+        tempa_git::commit_staged(worktree, message)
+    } else {
+        tempa_git::commit_all(worktree, message)
+    };
+    match commit {
+        Ok(_) if action == GitAction::CommitAndPush => {
+            (true, tempa_git::push_branch(worktree).map_err(text))
+        }
+        Ok(sha) => (true, Ok(sha)),
+        Err(error) => (false, Err(text(error))),
+    }
 }
 
 /// Where the list of changed files stands.
@@ -171,6 +208,8 @@ pub struct ReviewView {
     commit_message: Entity<InputState>,
     /// A commit or push is running in the background.
     committing: bool,
+    /// Stops the running commit or push.
+    git_cancel: Arc<AtomicBool>,
     /// Outcome of the last commit or push: `(is_error, text)`.
     commit_status: Option<(bool, SharedString)>,
     /// The unsent comments, shared with the composer.
@@ -287,6 +326,7 @@ impl ReviewView {
             repositories: Vec::new(),
             commit_message,
             committing: false,
+            git_cancel: Arc::default(),
             commit_status: None,
             comments,
             comments_observer,
@@ -815,50 +855,50 @@ impl ReviewView {
         }
         self.committing = true;
         self.commit_status = None;
+        self.git_cancel = Arc::default();
+        let cancel = self.git_cancel.clone();
         let worktree = self.worktree.clone();
         self._git_task = cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let stop = cancel.clone();
+            let (committed, result) = cx
                 .background_spawn(async move {
-                    if push {
-                        tempa_git::push_branch(&worktree)
-                    } else {
-                        if let Ok(repo) = tempa_git::Repo::discover(&worktree)
-                            && let Ok(Some(branch)) = repo.current_branch()
-                            && tempa_git::is_protected_branch(&branch)
-                        {
-                            return Err(format!(
-                                "Refusing to commit directly to protected branch `{branch}`. Switch to a feature branch first."
-                            ));
-                        }
-                        if action == GitAction::CommitStaged {
-                            tempa_git::commit_staged(&worktree, &message)
-                        } else {
-                            tempa_git::commit_all(&worktree, &message)
-                        }
-                    }
-                    .map_err(|error| error.to_string())
+                    tempa_git::cancellable(cancel, || run_git_action(&worktree, action, &message))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.committing = false;
-                match result {
+                if committed {
+                    this.commit_message
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
+                // A commit that finished stays, even when the push after it did not.
+                if action != GitAction::Push {
+                    this.load_changes(cx);
+                    cx.emit(ReviewEvent::ChangesReverted);
+                }
+                this.commit_status = Some(match result {
                     Ok(output) => {
-                        let output = output.trim();
-                        let text = if push { "Pushed." } else { "Committed." };
-                        let text = match output.lines().next() {
+                        let text = match action {
+                            GitAction::Push => "Pushed.",
+                            GitAction::CommitAndPush => "Committed and pushed.",
+                            _ => "Committed.",
+                        };
+                        let text = match output.trim().lines().next() {
                             Some(line) if !line.is_empty() && push => format!("{text} {line}"),
                             _ => text.to_string(),
                         };
-                        this.commit_status = Some((false, text.into()));
-                        if !push {
-                            this.commit_message
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            this.load_changes(cx);
-                            cx.emit(ReviewEvent::ChangesReverted);
-                        }
+                        (false, text.into())
                     }
-                    Err(error) => this.commit_status = Some((true, error.into())),
-                }
+                    Err(_) if stop.load(Ordering::Relaxed) => (
+                        false,
+                        if committed {
+                            "Push cancelled. The commit is kept.".into()
+                        } else {
+                            "Cancelled.".into()
+                        },
+                    ),
+                    Err(error) => (true, error.into()),
+                });
                 cx.notify();
             });
         });
@@ -991,6 +1031,16 @@ impl ReviewView {
                     })),
             )
             .child(
+                Button::new("review-commit-push")
+                    .outline()
+                    .small()
+                    .label("Commit & push")
+                    .disabled(self.committing || self.reverting)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_git(GitAction::CommitAndPush, window, cx)
+                    })),
+            )
+            .child(
                 Button::new("review-push")
                     .outline()
                     .small()
@@ -1011,6 +1061,18 @@ impl ReviewView {
                     .disabled(self.committing || self.reverting)
                     .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
             )
+            .when(self.committing, |this| {
+                this.child(
+                    Button::new("review-git-cancel")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .tooltip("Stop the running action; finished commits are kept")
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.git_cancel.store(true, Ordering::Relaxed);
+                        })),
+                )
+            })
             .into_any_element()
     }
 

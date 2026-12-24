@@ -1,10 +1,12 @@
 //! Low-level plumbing: running `git`, temporary index files and work-tree snapshots.
 
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
@@ -33,6 +35,26 @@ impl Output {
     pub fn raw_text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
+}
+
+thread_local! {
+    static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Runs `run`, stopping any git command it starts on this thread once `cancel` is set. A
+/// stopped command fails with a "cancelled" I/O error; what already finished stays.
+pub fn cancellable<T>(cancel: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
+    let outer = CANCEL.replace(Some(cancel));
+    let out = run();
+    CANCEL.set(outer);
+    out
+}
+
+fn cancelled() -> bool {
+    CANCEL.with_borrow(|flag| {
+        flag.as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    })
 }
 
 /// Builder for one git invocation. Never goes through a shell.
@@ -195,6 +217,10 @@ fn run_with_input(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let stopped = || io::Error::new(io::ErrorKind::Interrupted, "cancelled");
+    if cancelled() {
+        return Err(stopped());
+    }
     let mut child = cmd.spawn()?;
     let pid = child.id();
     let out_t = drain(child.stdout.take());
@@ -209,11 +235,24 @@ fn run_with_input(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if Instant::now() < deadline && !cancelled() => {
                 thread::sleep(delay);
                 delay = (delay * 2).min(Duration::from_millis(25));
             }
             other => {
+                #[cfg(unix)]
+                if cancelled() {
+                    // Ask first, so git removes its lock files.
+                    let _ = Command::new("kill")
+                        .args(["-TERM", "--", &format!("-{pid}")])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let grace = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < grace && matches!(child.try_wait(), Ok(None)) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 #[cfg(unix)]
                 {
                     let _ = Command::new("kill")
@@ -227,6 +266,7 @@ fn run_with_input(
                 // The drain threads are detached: a grandchild may still hold the pipes open.
                 return Err(match other {
                     Err(e) => e,
+                    _ if cancelled() => stopped(),
                     _ => io::Error::new(
                         io::ErrorKind::TimedOut,
                         format!("command timed out after {}s", timeout.as_secs_f32()),
