@@ -1,7 +1,7 @@
 //! What the user sets per agent: environment variables applied when the agent
 //! starts, and model ids it does not list itself.
 
-use tempa_acp::{AgentLaunch, PresetModel};
+use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
@@ -59,7 +59,7 @@ impl Engine {
 
     /// Adds the user's variables for this agent to a launch that is about to
     /// start. A Tempa account keeps the variables that point at its own folder,
-    /// and never gets back the ones its isolation removes.
+    /// and never gets the ones that would change who or where it talks to.
     pub(crate) fn apply_provider_env(
         &self,
         choice: &AgentChoice,
@@ -67,13 +67,13 @@ impl Engine {
     ) -> Result<()> {
         let settings = self.settings().unwrap_or_default();
         // What a named account relies on, before anything else is added: what
-        // points at its folder, and what its isolation removes.
+        // points at its folder, and the fixed deny list.
         let account_vars: Vec<String> = if choice.account.is_some() {
             launch
                 .env
                 .iter()
                 .map(|(name, _)| name.clone())
-                .chain(launch.env_remove.iter().cloned())
+                .chain(named_account_denied(&choice.provider).map(str::to_owned))
                 .collect()
         } else {
             Vec::new()
@@ -344,6 +344,9 @@ mod tests {
                 vec![
                     var("ANTHROPIC_API_KEY", "sk-user", true),
                     var("CLAUDE_CONFIG_DIR", "/elsewhere", false),
+                    var("ANTHROPIC_BASE_URL", "https://proxy.test", false),
+                    var("CLAUDE_CODE_OAUTH_TOKEN", "sk-other", true),
+                    var("CLAUDE_CODE_USE_BEDROCK", "1", false),
                     var(COMPACT_WINDOW_VAR, "150000", false),
                 ],
             )
@@ -357,7 +360,9 @@ mod tests {
         });
         let mut launch = choice.launch.clone();
         launch.env = vec![("CLAUDE_CONFIG_DIR".into(), "/account".into())];
-        launch.env_remove = vec!["ANTHROPIC_API_KEY".into()];
+        // As when Tempa was started from a shell that had the window set: that
+        // must not decide what the account may get, either way.
+        launch.env_remove = vec![COMPACT_WINDOW_VAR.into()];
         engine.apply_provider_env(&choice, &mut launch).unwrap();
         assert_eq!(
             launch.env,

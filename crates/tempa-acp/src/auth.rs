@@ -43,6 +43,52 @@ const CREDENTIAL_VARS: [&str; 9] = [
     "CURSOR_AUTH_TOKEN",
 ];
 
+/// What would sign Claude in as someone else, move its traffic to another
+/// backend, or redirect it.
+const CLAUDE_DENIED: [&str; 17] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "AWS_BEARER_TOKEN_BEDROCK",
+];
+const CODEX_DENIED: [&str; 2] = ["CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"];
+const GOOGLE_DENIED: [&str; 6] = [
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_GCA",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "CODE_ASSIST_ENDPOINT",
+];
+
+/// The variables a named account of `provider` never gets from the user's
+/// per-agent settings. Fixed, whatever Tempa itself was started with.
+pub fn named_account_denied(provider: &str) -> impl Iterator<Item = &'static str> {
+    let own: &[&[&str]] = match provider {
+        "claude-code" => &[&CLAUDE_DENIED],
+        "codex" => &[&CODEX_DENIED],
+        "gemini" | "antigravity" => &[&GOOGLE_DENIED],
+        // These reach several vendors.
+        _ => &[&CLAUDE_DENIED, &CODEX_DENIED, &GOOGLE_DENIED],
+    };
+    CREDENTIAL_VARS
+        .into_iter()
+        .chain(own.iter().flat_map(|list| list.iter().copied()))
+}
+
 /// How an account signs in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

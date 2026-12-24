@@ -145,15 +145,13 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("{set:?}").to_lowercase();
-        // Names a named account removes from the agent's environment; the
-        // engine never puts them back.
-        let removed: HashSet<&String> = self
-            .agents
+        // Names the engine never gives a named account.
+        let denied: HashSet<&str> = self
+            .instance
+            .provider
             .iter()
-            .filter(|agent| {
-                set == RowSet::Provider && self.instance.provider.as_ref() == Some(&agent.provider)
-            })
-            .flat_map(|agent| &agent.launch.env_remove)
+            .filter(|_| set == RowSet::Provider)
+            .flat_map(|provider| tempa_acp::named_account_denied(provider))
             .collect();
         let lines: Vec<AnyElement> = rows
             .0
@@ -216,7 +214,7 @@ impl SettingsView {
                 v_flex()
                     .gap_1()
                     .child(line)
-                    .when(removed.contains(&name), |col| {
+                    .when(denied.contains(name.as_str()), |col| {
                         col.child(
                             div()
                                 .text_xs()
