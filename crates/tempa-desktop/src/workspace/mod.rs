@@ -618,6 +618,8 @@ pub struct Workspace {
     last_quit_press: Option<std::time::Instant>,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// A passage quoted into a chat's side chat and not asked yet.
+    side_quotes: HashMap<ThreadId, String>,
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
@@ -682,6 +684,7 @@ mod scroll;
 mod send_keys;
 mod ship;
 mod shortcuts;
+mod side_actions;
 mod side_chat;
 mod sidebar;
 mod snooze;
@@ -1096,6 +1099,7 @@ impl Workspace {
             open_comparison: None,
             last_quit_press: None,
             side_chats: HashMap::new(),
+            side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
             settings,

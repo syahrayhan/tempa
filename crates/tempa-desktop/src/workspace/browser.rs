@@ -175,7 +175,12 @@ impl Workspace {
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
     /// focuses it so the user can edit before sending.
-    fn append_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn append_to_composer(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self.composer.read(cx).value().to_string();
         let joined = if current.trim().is_empty() {
             text.to_owned()

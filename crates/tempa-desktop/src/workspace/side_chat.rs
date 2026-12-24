@@ -77,11 +77,23 @@ impl Workspace {
 
     /// Enter or the Ask button in the side chat's input.
     pub(super) fn ask_from_side_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = self.side_chat_input.read(cx).value().trim().to_string();
+        let typed = self.side_chat_input.read(cx).value().trim().to_string();
+        let thread = self.open.as_ref().map(|open| open.thread.id.clone());
+        let quote = thread
+            .as_ref()
+            .and_then(|thread| self.side_quotes.get(thread))
+            .map(|quote| super::side_actions::block_quote(quote));
+        let question = match quote {
+            Some(quote) => format!("{quote}\n\n{typed}").trim_end().to_string(),
+            None => typed,
+        };
         if question.is_empty() {
             return;
         }
         if self.ask_side_question(question, cx) {
+            if let Some(thread) = thread {
+                self.side_quotes.remove(&thread);
+            }
             self.side_chat_input
                 .update(cx, |state, cx| state.set_value("", window, cx));
         }
@@ -427,11 +439,15 @@ impl Workspace {
 
     /// Ends the open thread's side chat and hides the panel.
     pub(super) fn close_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = &self.open
-            && let Some(chat) = self.side_chats.remove(&open.thread.id)
-            && let Some(connection) = chat.connection
-        {
-            connection.shutdown();
+        if let Some(open) = &self.open {
+            self.side_quotes.remove(&open.thread.id);
+            if let Some(connection) = self
+                .side_chats
+                .remove(&open.thread.id)
+                .and_then(|chat| chat.connection)
+            {
+                connection.shutdown();
+            }
         }
         self.close_surface(Surface::SideChat, window, cx);
         cx.notify();
@@ -439,6 +455,7 @@ impl Workspace {
 
     /// Ends the side chats of threads that are gone.
     pub(super) fn drop_side_chats(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+        self.side_quotes.retain(|thread_id, _| !gone(thread_id));
         self.side_chats.retain(|thread_id, chat| {
             let keep = !gone(thread_id);
             if !keep && let Some(connection) = &chat.connection {
@@ -542,6 +559,10 @@ impl Workspace {
                                     .child(text.clone())
                                     .into_any_element(),
                                 SideEntry::Answer(text) => div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_1()
                                     .w_full()
                                     .min_w_0()
                                     .text_sm()
@@ -555,6 +576,22 @@ impl Workspace {
                                             crate::links::on_click(Workspace::link_opener(cx)),
                                         ),
                                     )
+                                    // The last answer may still be streaming.
+                                    .when(!busy || ix + 1 < entries.len(), |this| {
+                                        let answer = text.clone();
+                                        this.child(
+                                            Button::new(SharedString::from(format!(
+                                                "side-answer-add-{ix}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Add to chat")
+                                            .accessibility_label("Add to chat")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.add_side_answer_to_chat(&answer, window, cx);
+                                            })),
+                                        )
+                                    })
                                     .into_any_element(),
                                 SideEntry::Note(text) => div()
                                     .text_xs()
@@ -616,6 +653,7 @@ impl Workspace {
                 .bg(cx.theme().background)
                 .child(header)
                 .child(body)
+                .children(self.render_side_quote(&open.thread.id, cx))
                 .child(composer)
                 .into_any_element(),
         )

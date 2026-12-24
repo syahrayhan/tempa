@@ -550,13 +550,20 @@ pub(super) fn slash_matches(text: &str) -> Vec<SlashCommand> {
     }
     SlashCommand::ALL
         .into_iter()
-        .filter(|command| command.name().starts_with(&typed))
+        .filter(|command| {
+            command.name().starts_with(&typed)
+                || (*command == SlashCommand::Btw && "/side".starts_with(&typed))
+        })
         .collect()
 }
 
 /// The command `text` spells out in full.
 pub(super) fn slash_exact(text: &str) -> Option<SlashCommand> {
     let typed = text.trim().to_lowercase();
+    // T3's other name for the side chat.
+    if typed == "/side" {
+        return Some(SlashCommand::Btw);
+    }
     SlashCommand::ALL
         .into_iter()
         .find(|command| command.name() == typed)
@@ -1610,6 +1617,11 @@ mod tests {
             slash_parse("/btw"),
             Some((SlashCommand::Btw, String::new()))
         );
+        assert_eq!(
+            slash_parse("/side why"),
+            Some((SlashCommand::Btw, "why".to_string()))
+        );
+        assert!(slash_matches("/si").contains(&SlashCommand::Btw));
         assert_eq!(
             slash_parse("/plan  fix the login bug "),
             Some((SlashCommand::Plan, "fix the login bug".to_string()))

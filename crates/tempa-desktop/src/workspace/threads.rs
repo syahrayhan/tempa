@@ -251,9 +251,19 @@ impl Workspace {
     }
 
     pub(super) fn fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fork_at(None, window, cx);
+    }
+
+    /// Forks the open thread, up to `from_item` or whole.
+    pub(super) fn fork_at(
+        &mut self,
+        from_item: Option<&ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         let title = format!("{} (fork)", open.thread.title);
-        match self.engine.fork_thread(&open.thread.id, None, &title) {
+        match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
                 self.reload_projects();
                 self.open_thread(&thread.id, window, cx);
