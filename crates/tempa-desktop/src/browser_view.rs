@@ -41,7 +41,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{AppSettings, local_endpoint, normalize_address};
+use tempa_engine::{AppSettings, BrowserAppearance, local_endpoint, normalize_address};
 #[cfg(target_os = "macos")]
 use {
     std::path::PathBuf,
@@ -174,9 +174,11 @@ pub struct BrowserView {
     /// The address last handed to the page.
     #[cfg(target_os = "macos")]
     requested: Option<String>,
-    /// The colour scheme last handed to the page.
+    /// The color scheme pages are told to prefer.
+    appearance: BrowserAppearance,
+    /// The one last handed to the page.
     #[cfg(target_os = "macos")]
-    dark: Option<bool>,
+    applied_appearance: Option<BrowserAppearance>,
     /// Why the native page could not be created, if it failed.
     page_error: Option<SharedString>,
     #[cfg(target_os = "macos")]
@@ -241,8 +243,9 @@ impl BrowserView {
             page: None,
             #[cfg(target_os = "macos")]
             requested: None,
+            appearance: BrowserAppearance::System,
             #[cfg(target_os = "macos")]
-            dark: None,
+            applied_appearance: None,
             page_error: None,
             #[cfg(target_os = "macos")]
             preview_scope: None,
@@ -312,6 +315,10 @@ impl BrowserView {
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
+        }
+        if self.appearance != settings.browser_appearance {
+            self.appearance = settings.browser_appearance;
+            cx.notify();
         }
     }
 
@@ -512,7 +519,7 @@ impl BrowserView {
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
-                self.dark = None;
+                self.applied_appearance = None;
                 self.applied_zoom = None;
             }
             Err(error) => {
@@ -522,7 +529,7 @@ impl BrowserView {
         }
     }
 
-    /// Points the page at the current address and colour scheme.
+    /// Points the page at the current address, zoom and color scheme.
     #[cfg(target_os = "macos")]
     fn sync_page(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.page.clone() else {
@@ -541,13 +548,12 @@ impl BrowserView {
                 log::debug!("browser pane zoom: {error}");
             }
         }
-        let dark = gpui_kit::component::ActiveTheme::theme(&**cx).is_dark();
-        if self.dark != Some(dark) {
-            self.dark = Some(dark);
-            let theme = if dark {
-                wry::Theme::Dark
-            } else {
-                wry::Theme::Light
+        if self.applied_appearance != Some(self.appearance) {
+            self.applied_appearance = Some(self.appearance);
+            let theme = match self.appearance {
+                BrowserAppearance::System => wry::Theme::Auto,
+                BrowserAppearance::Light => wry::Theme::Light,
+                BrowserAppearance::Dark => wry::Theme::Dark,
             };
             if let Err(error) = page.read(cx).set_theme(theme) {
                 log::debug!("browser pane theme: {error}");

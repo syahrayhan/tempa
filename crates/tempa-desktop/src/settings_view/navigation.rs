@@ -151,7 +151,11 @@ impl Group {
                 "App Information",
                 "tempa version setup wizard onboarding system",
             ),
-            Self::Browser => (SettingsTab::Browser, "Browsing", "browser pane page zoom"),
+            Self::Browser => (
+                SettingsTab::Browser,
+                "Browsing",
+                "browser pane page zoom appearance color scheme light dark system",
+            ),
             Self::Diagnostics => (
                 SettingsTab::About,
                 "Diagnostics & Privacy",
@@ -244,7 +248,10 @@ impl Group {
                 project_folders => "Group chats by project",
                 auto_settle_days => "Settle quiet chats",
             },
-            Self::Browser => compare! { browser_zoom => "Default browser zoom" },
+            Self::Browser => compare! {
+                browser_zoom => "Default browser zoom",
+                browser_appearance => "Default browser appearance",
+            },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {

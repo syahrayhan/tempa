@@ -197,6 +197,16 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// The color scheme the browser pane tells pages to prefer.
+    BrowserAppearance {
+        #[default]
+        System => ("system", "System"),
+        Light => ("light", "Light"),
+        Dark => ("dark", "Dark"),
+    }
+}
+
+settings_enum! {
     /// How quitting the app is triggered.
     QuitShortcut {
         #[default]
@@ -443,6 +453,7 @@ pub struct AppSettings {
     // Browser
     /// Page zoom in percent the browser pane starts with.
     pub browser_zoom: u16,
+    pub browser_appearance: BrowserAppearance,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -536,6 +547,7 @@ impl Default for AppSettings {
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
             browser_zoom: 100,
+            browser_appearance: BrowserAppearance::default(),
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,

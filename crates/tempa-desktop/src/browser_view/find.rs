@@ -200,9 +200,14 @@ mod tests {
         cx.update_window(frame.into(), |_, window, app| {
             let settings = tempa_engine::AppSettings {
                 browser_zoom: 125,
+                browser_appearance: tempa_engine::BrowserAppearance::Dark,
                 ..Default::default()
             };
             view.update(app, |view, cx| view.apply_settings(&settings, cx));
+            assert_eq!(
+                view.read(app).appearance,
+                tempa_engine::BrowserAppearance::Dark
+            );
             view.read(app).focus_handle.clone().focus(window, app);
             window.render_frame(app);
             assert!(window.try_find("browser-zoom-reset").is_some());

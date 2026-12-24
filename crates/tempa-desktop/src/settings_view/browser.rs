@@ -5,7 +5,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::{AnyElement, Context, IntoElement as _, SharedString, px};
-use tempa_engine::{AppSettings, BROWSER_ZOOM_LEVELS};
+use tempa_engine::{AppSettings, BROWSER_ZOOM_LEVELS, BrowserAppearance};
 
 use super::{Group, Look, Sections, SettingsView, card, section_with_action, setting_row};
 use crate::motion::Button;
@@ -25,12 +25,33 @@ impl SettingsView {
             |s, v| s.browser_zoom = v,
             cx,
         );
-        let rows = vec![setting_row(
-            &look,
-            "Default browser zoom",
-            Some("Page zoom the browser pane starts with.".into()),
-            zoom,
-        )];
+        let appearance = self.segmented(
+            "browser-appearance",
+            &BrowserAppearance::ALL
+                .iter()
+                .map(|&value| (value.label(), value))
+                .collect::<Vec<_>>(),
+            s.browser_appearance,
+            |this, v, _, cx| this.set(cx, |s| s.browser_appearance = v),
+            cx,
+        );
+        let rows = vec![
+            setting_row(
+                &look,
+                "Default browser zoom",
+                Some("Page zoom the browser pane starts with.".into()),
+                zoom,
+            ),
+            setting_row(
+                &look,
+                "Default browser appearance",
+                Some(
+                    "The color scheme pages are told to prefer. System follows your OS setting."
+                        .into(),
+                ),
+                appearance,
+            ),
+        ];
         vec![(
             Group::Browser,
             section_with_action(&look, Group::Browser.title(), None, card(&look, rows)),
