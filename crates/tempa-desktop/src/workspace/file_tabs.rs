@@ -411,4 +411,68 @@ mod tests {
             "typed old"
         );
     }
+
+    #[gpui_kit::test]
+    fn a_folder_rename_waits_for_unsaved_files_and_takes_the_tabs(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/x.txt"), "old").unwrap();
+        let explorer = |app: &App| owner.read(app).file_explorer.as_ref().unwrap().0.clone();
+        let tab = |app: &App| {
+            let tabs = owner.read(app).shown_tabs().unwrap();
+            tabs.files.values().map(FileTab::rel).collect::<Vec<_>>()
+        };
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+        });
+        step(&|window, app| window.click("file-row-sub", app));
+        step(&|window, app| window.click("file-row-sub/x.txt", app));
+        step(&|_, _| {});
+        step(&|window, app| {
+            window.input("typed ", app);
+        });
+        step(&|window, app| {
+            explorer(app).update(app, |files, cx| {
+                files.rename_as_typed("sub", "moved", window, cx)
+            });
+        });
+        assert!(dir.join("sub/x.txt").exists(), "refused while unsaved");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            explorer(app).update(app, |files, cx| {
+                files.rename_as_typed("sub", "moved", window, cx)
+            });
+        });
+        step(&|_, _| {});
+        step(&|_, app| assert_eq!(tab(app), ["moved/x.txt"]));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("moved/x.txt")).unwrap(),
+            "typed old"
+        );
+    }
 }

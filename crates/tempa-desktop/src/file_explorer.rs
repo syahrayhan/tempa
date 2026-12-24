@@ -27,7 +27,7 @@ use tempa_engine::FileViewSettings;
 use tempa_git::{ChangeKind, FileChange};
 
 use crate::theme::{self, Palette};
-use crate::working_copy::{EditEvent, FileKey, WorkingCopy};
+use crate::working_copy::{EditEvent, FileKey, WorkingCopy, unsaved_below};
 
 mod comments;
 mod surface;
@@ -791,7 +791,7 @@ impl FileExplorerView {
             InputMode::Create(kind) => {
                 create_entry(&self.root, kind, &input).map(|rel| (rel, kind == CreateKind::Folder))
             }
-            InputMode::Rename(from) if self.protected_edit(&from, cx) => {
+            InputMode::Rename(from) if unsaved_below(&self.root.join(&from), cx) => {
                 Err("Save or discard your edits before renaming.".into())
             }
             InputMode::Rename(from) => rename_entry(&self.root, &from, &input).map(|rel| {
@@ -866,6 +866,8 @@ impl FileExplorerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Asking for the box that is open closes it.
+        self.show_new_file = false;
         self.open_input(InputMode::Rename(from.into()), window, cx);
         self.new_file_input
             .update(cx, |state, cx| state.set_value(to.to_string(), window, cx));
@@ -914,7 +916,7 @@ impl FileExplorerView {
     }
 
     fn delete_selected(&mut self, rel: &str, cx: &mut Context<Self>) {
-        if self.protected_edit(rel, cx) {
+        if unsaved_below(&self.root.join(rel), cx) {
             self.new_file_error = Some("Save or discard your edits before deleting.".into());
             cx.notify();
             return;

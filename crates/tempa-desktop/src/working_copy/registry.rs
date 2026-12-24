@@ -19,6 +19,21 @@ pub(super) fn register(key: &FileKey, cx: &mut Context<WorkingCopy>) {
     copies.0.push(entry);
 }
 
+/// Whether a file at or below `path` has text that is not on disk, in any editor.
+pub(crate) fn unsaved_below(path: &Path, cx: &App) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = canonical(path);
+    cx.try_global::<Copies>()
+        .into_iter()
+        .flat_map(|copies| &copies.0)
+        .filter(|(key, _)| canonical(&key.root.join(&key.path)).starts_with(&path))
+        .filter_map(|(_, copy)| copy.upgrade())
+        .any(|copy| {
+            let copy = copy.read(cx);
+            copy.dirty || copy.saving
+        })
+}
+
 /// Saves every unsaved editor of files under `worktree`. The error names a file whose text
 /// is not on disk, so the caller must not commit.
 pub(crate) fn save_pending(worktree: &Path, cx: &mut App) -> Task<Result<(), String>> {

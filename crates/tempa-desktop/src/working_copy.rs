@@ -7,7 +7,7 @@ mod registry;
 pub(crate) use dialog::notice_button;
 pub(crate) use disk::{Document, FileKey};
 pub(crate) use recovery::{Recovery, init as init_recovery};
-pub(crate) use registry::save_pending;
+pub(crate) use registry::{save_pending, unsaved_below};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
