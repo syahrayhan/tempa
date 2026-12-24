@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input as edit;
 use gpui_kit::*;
 use tempa_terminal::{
     Modifiers as KeyModifiers, Row, Screen, StyledRun, TermColor, Terminal, TerminalConfig,
@@ -28,7 +29,13 @@ actions!(
         SendBackTab,
         CopyScreen,
         PasteClipboard,
-        SendInterrupt
+        SendInterrupt,
+        ScrollPageUp,
+        ScrollPageDown,
+        ScrollToStart,
+        ScrollToLatest,
+        NextTerminal,
+        PreviousTerminal
     ]
 );
 
@@ -71,6 +78,30 @@ fn install_bindings(cx: &mut App) {
         KeyBinding::new("ctrl-shift-v", PasteClipboard, Some(KEY_CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-c", SendInterrupt, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-pagedown", ScrollPageDown, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-home", ScrollToStart, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-end", ScrollToLatest, Some(KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-home", ScrollToStart, Some(KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-end", ScrollToLatest, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-a", edit::SelectAll, Some(KEY_CONTEXT)),
+        // Plain Ctrl+A stays "start of line" in the shell.
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-a", edit::SelectAll, Some(KEY_CONTEXT)),
+        // macOS reports Cmd+Shift+] as Cmd+}.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-}", NextTerminal, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-{", PreviousTerminal, Some(KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-alt-]", NextTerminal, Some(KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-alt-[", PreviousTerminal, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -145,6 +176,8 @@ pub struct TerminalView {
     selection: Option<Selection>,
     /// Whether a mouse drag selection is currently in progress.
     selecting: bool,
+    /// Whether all retained output, scrollback included, is selected.
+    all_selected: bool,
     /// When enabled (Interactive Auth Terminal), automatically opens newly
     /// printed sign-in URLs in the system browser after output settles.
     auto_open_urls: bool,
@@ -266,6 +299,7 @@ impl TerminalView {
             grid_origin: Rc::default(),
             selection: None,
             selecting: false,
+            all_selected: false,
             auto_open_urls: false,
             last_auto_opened_url: None,
             _url_open_task: Task::ready(()),
@@ -339,6 +373,13 @@ impl TerminalView {
     /// Returns the active selection with soft-wrapped lines unwrapped, or the
     /// visible screen text when nothing is selected.
     pub fn copy_text(&self) -> String {
+        if self.all_selected {
+            return self
+                .terminal
+                .as_ref()
+                .map(Terminal::all_text)
+                .unwrap_or_default();
+        }
         if let Some(sel) = self.selection {
             let selected = extract_selection(&self.screen.rows, sel);
             if !selected.is_empty() {
@@ -587,6 +628,37 @@ impl TerminalView {
     fn clear_selection(&mut self) {
         self.selection = None;
         self.selecting = false;
+        self.all_selected = false;
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.clear_selection();
+        self.all_selected = true;
+        cx.notify();
+    }
+
+    /// Moves the view `lines` into history (negative towards the latest
+    /// output). Returns whether it moved.
+    fn scroll_by(&mut self, lines: isize, cx: &mut Context<Self>) -> bool {
+        let offset = self
+            .scroll_offset
+            .saturating_add_signed(lines)
+            .min(self.screen.total_scrollback);
+        if offset == self.scroll_offset {
+            return false;
+        }
+        // A grid selection is relative to what is on screen.
+        self.selection = None;
+        self.selecting = false;
+        self.scroll_offset = offset;
+        self.refresh();
+        cx.notify();
+        true
+    }
+
+    /// One screenful, keeping a line of context.
+    fn page(&self) -> isize {
+        self.screen.rows.len().saturating_sub(1).max(1) as isize
     }
 
     fn grid_point(&self, pos: Point<Pixels>, window: &Window, cx: &App) -> Option<GridPoint> {
@@ -607,6 +679,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        self.all_selected = false;
         let Some(pt) = self.grid_point(event.position, window, cx) else {
             return;
         };
@@ -676,15 +749,8 @@ impl TerminalView {
         let lines = (self.scroll_remainder / line_height).trunc();
         if lines != 0. {
             self.scroll_remainder -= line_height * lines;
-            let max = self.screen.total_scrollback as f32;
-            let offset = (self.scroll_offset as f32 + lines).clamp(0., max) as usize;
-            if offset == self.scroll_offset {
+            if !self.scroll_by(lines as isize, cx) {
                 self.scroll_remainder = px(0.);
-            } else {
-                self.clear_selection();
-                self.scroll_offset = offset;
-                self.refresh();
-                cx.notify();
             }
         }
         cx.stop_propagation();
@@ -1278,7 +1344,17 @@ impl Render for TerminalView {
         let focused = self.focus_handle.is_focused(window);
         let running = matches!(self.status, Status::Running);
         let cursor = self.screen.cursor.filter(|_| running);
-        let ordered_selection = self.selection.map(|sel| sel.ordered());
+        let ordered_selection = if self.all_selected {
+            Some((
+                GridPoint { row: 0, col: 0 },
+                GridPoint {
+                    row: self.screen.rows.len(),
+                    col: 0,
+                },
+            ))
+        } else {
+            self.selection.map(|sel| sel.ordered())
+        };
         let selection_bg = cx.theme().accent.opacity(0.32);
 
         let rows: Vec<Div> = self
@@ -1395,6 +1471,19 @@ impl Render for TerminalView {
                 this.send_key("c", modifiers, cx);
             }))
             .on_action(cx.listener(Self::copy_screen))
+            .on_action(cx.listener(|this, _: &edit::SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| {
+                this.scroll_by(this.page(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| {
+                this.scroll_by(-this.page(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
+                this.scroll_by(isize::MAX, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToLatest, _, cx| {
+                this.scroll_by(isize::MIN, cx);
+            }))
             .on_action(cx.listener(Self::paste))
             .size_full()
             .p(px(GRID_INSET))
@@ -1687,5 +1776,81 @@ mod tests {
             "Listening on http://127.0.0.1:4321/cb",
             "http://127.0.0.1:4321/cb"
         ));
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn keys_scroll_by_page_and_to_both_ends_and_select_everything(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, px, size};
+        use std::time::Duration;
+
+        use super::TerminalView;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = None;
+        let frame = cx.open_window(size(px(600.), px(300.)), |window, app| {
+            let view = app.new(|cx| {
+                TerminalView::with_command(
+                    dir.path().into(),
+                    "/bin/sh",
+                    &["-c", "seq 1 200; sleep 30"],
+                    window,
+                    cx,
+                )
+            });
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !cx.read(|app| view.read(app).recent_text(1000).ends_with("200")) {
+            assert!(std::time::Instant::now() < deadline, "no output");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            // The grid is measured while painting and applied after the frame.
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (start, end) = if cfg!(target_os = "macos") {
+            ("cmd-shift-home", "cmd-shift-end")
+        } else {
+            ("ctrl-shift-home", "ctrl-shift-end")
+        };
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-shift-a"
+        };
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |view, _| view.refresh());
+            view.read(app).focus_handle().focus(window, app);
+            window.render_frame(app);
+            let (history, page) = {
+                let view = view.read(app);
+                (view.screen.total_scrollback, view.page() as usize)
+            };
+            assert!(history > page && page > 1);
+            window.press("shift-pageup", app);
+            assert_eq!(view.read(app).scroll_offset, page);
+            window.press("shift-pagedown", app);
+            assert_eq!(view.read(app).scroll_offset, 0);
+            window.press(start, app);
+            assert_eq!(view.read(app).scroll_offset, history);
+            assert_eq!(view.read(app).screen.rows[0].text(), "1");
+            window.press(end, app);
+            assert_eq!(view.read(app).scroll_offset, 0);
+            window.press(all, app);
+            let copied = view.read(app).copy_text();
+            assert!(copied.starts_with("1\n2\n") && copied.ends_with("199\n200"));
+        })
+        .unwrap();
     }
 }

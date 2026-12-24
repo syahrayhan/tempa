@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, build_screen, recent_lines};
+use crate::screen::{Screen, all_text, build_screen, recent_lines};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -475,6 +475,12 @@ impl Terminal {
     /// oldest first, without trailing spaces or trailing empty lines.
     pub fn recent_text(&self, max_lines: usize) -> String {
         recent_lines(&lock(&self.inner.term), max_lines).join("\n")
+    }
+
+    /// Everything retained, scrollback included, with soft-wrapped lines
+    /// joined as they were printed.
+    pub fn all_text(&self) -> String {
+        all_text(&lock(&self.inner.term))
     }
 
     /// The visible screen as plain text: rows joined by `\n`, without

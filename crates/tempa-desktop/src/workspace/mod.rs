@@ -60,7 +60,7 @@ use crate::pr_view::{PrView, PrViewEvent};
 use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_view::{ReviewEvent, ReviewView};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
 use crate::theme;
 
 gpui_kit::actions!(

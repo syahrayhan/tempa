@@ -329,6 +329,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows the shell tab `step` places from the active one, wrapping around.
+    pub(super) fn cycle_terminal_tab(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.terminal_dir();
+        let Some(count) = self.terminals.get(&cwd).map(Vec::len).filter(|&n| n > 1) else {
+            return;
+        };
+        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        let next = (ix.min(count - 1) as isize + step).rem_euclid(count as isize) as usize;
+        self.select_terminal_tab(next, window, cx);
+    }
+
     /// Closes shell tab `ix`; closing the last one hides the drawer.
     pub(super) fn close_terminal_tab(
         &mut self,
@@ -1055,5 +1071,54 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod terminal_tab_tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{base::Root, px, size};
+
+    #[gpui_kit::test]
+    fn keys_move_between_terminal_tabs(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        let (next, previous) = if cfg!(target_os = "macos") {
+            ("cmd-}", "cmd-{")
+        } else {
+            ("ctrl-alt-]", "ctrl-alt-[")
+        };
+        cx.update_window(frame.into(), |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.toggle_terminal(window, cx);
+                view.add_terminal_tab(window, cx);
+            });
+            let active = |app: &App| {
+                let view = owner.read(app);
+                view.active_terminal[&view.terminal_dir()]
+            };
+            window.render_frame(app);
+            assert_eq!(active(app), 1);
+            window.press(next, app);
+            assert_eq!(active(app), 0);
+            window.render_frame(app);
+            window.press(previous, app);
+            assert_eq!(active(app), 1);
+        })
+        .unwrap();
     }
 }

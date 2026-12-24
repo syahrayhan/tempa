@@ -337,6 +337,20 @@ fn ansi_palette_spot_checks() {
 }
 
 #[test]
+fn all_text_joins_soft_wrapped_lines_and_includes_scrollback() {
+    let config = TerminalConfig {
+        rows: 4,
+        cols: 10,
+        ..sh_config("printf 'first\\nabcdefghijklmnop\\n'; seq 1 20; echo done")
+    };
+    let (term, _rx) = Terminal::spawn(config).expect("spawn");
+    wait_for_line(&term, "done");
+    let text = term.all_text();
+    assert!(text.starts_with("first\nabcdefghijklmnop\n1\n"), "{text:?}");
+    assert!(text.ends_with("\n20\ndone"), "{text:?}");
+}
+
+#[test]
 fn recent_text_reaches_into_scrollback() {
     let (term, rx) = spawn_script("i=1; while [ $i -le 60 ]; do echo line$i; i=$((i+1)); done");
     wait_for_exit(&rx);
