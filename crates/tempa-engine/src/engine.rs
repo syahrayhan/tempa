@@ -42,6 +42,10 @@ pub(crate) struct Inner {
     pub(crate) secrets: crate::secrets::Secrets,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
+    /// Made on first use: helper processes must not touch the device hub.
+    pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// Throwaway homes `agy` reads its limits in.
+    pub(crate) agy: crate::provider_usage::AgyHomes,
 }
 
 /// The orchestration layer. Cloning is cheap (a shared handle) and the type
@@ -292,6 +296,8 @@ impl Engine {
                 preamble_owed: Mutex::default(),
                 secrets,
                 builtin_mcp: Mutex::new(None),
+                devices: OnceLock::new(),
+                agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
     }
@@ -1020,6 +1026,14 @@ impl Engine {
     // ---- storage -----------------------------------------------------------
 
     /// The directory that holds the database and the worktrees.
+    /// The device hub of this data folder, shared by the panel and Settings.
+    pub fn devices(&self) -> Arc<crate::Devices> {
+        self.inner
+            .devices
+            .get_or_init(|| Arc::new(crate::Devices::new(&self.inner.data_dir)))
+            .clone()
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.inner.data_dir
     }

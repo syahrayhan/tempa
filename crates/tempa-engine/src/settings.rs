@@ -574,6 +574,13 @@ pub struct AppSettings {
     /// arguments. Blank, or not found, uses the login shell. A project's own
     /// shell choice wins.
     pub terminal_shell: String,
+    // Devices
+    /// "Use devices": Tempa may install and run the device hub.
+    pub use_devices: bool,
+    /// "Agents can use devices".
+    pub agent_device_access: bool,
+    /// The first-time setup was finished.
+    pub devices_set_up: bool,
     // Browser
     /// Page zoom in percent the browser pane starts with.
     pub browser_zoom: u16,
@@ -683,6 +690,8 @@ pub struct AppSettings {
     pub jira_site: String,
     // Onboarding
     pub onboarding_completed: bool,
+    /// Which histories the Usage page may read, and how it prices them.
+    pub usage: crate::usage::UsageSettings,
 }
 
 impl Default for AppSettings {
@@ -718,6 +727,9 @@ impl Default for AppSettings {
             streaming_mode: StreamingMode::default(),
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
+            use_devices: false,
+            agent_device_access: false,
+            devices_set_up: false,
             browser_zoom: 100,
             browser_appearance: BrowserAppearance::default(),
             browser_link_target: BrowserLinkTarget::default(),
@@ -778,6 +790,7 @@ impl Default for AppSettings {
             linear_workspace: String::new(),
             jira_site: String::new(),
             onboarding_completed: false,
+            usage: Default::default(),
         }
     }
 }

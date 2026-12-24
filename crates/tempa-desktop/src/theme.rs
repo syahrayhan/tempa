@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, px, rgb, rgba};
+use gpui_kit::{
+    App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, WindowAppearance, px, rgb, rgba,
+};
 use tempa_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
 };
@@ -1152,6 +1154,13 @@ fn move_single_mode(settings: &mut AppSettings) -> bool {
     true
 }
 
+pub(crate) fn system_is_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
 /// Installs the themes the settings name for light and dark, then shows `mode`.
 pub fn apply_settings(
     settings: &AppSettings,
@@ -1339,6 +1348,18 @@ fn palette_of(s: &Scheme) -> Palette {
     }
 }
 
+/// The colour of each agent on the Usage page, T3 Code's `usageProviders.ts`.
+/// Codex is the text colour there, so it follows the mode.
+pub fn usage_color(provider: tempa_engine::UsageProvider, cx: &App) -> Hsla {
+    use tempa_engine::UsageProvider;
+    match provider {
+        UsageProvider::Codex => cx.theme().foreground,
+        UsageProvider::Claude => solid(0xd97757),
+        UsageProvider::OpenCode => solid(0x5b9bbd),
+        UsageProvider::Antigravity => solid(0x8c7bd1),
+    }
+}
+
 /// Shared 4px spacing, radius, and shell geometry tokens so every surface
 /// speaks the same visual rhythm.
 #[allow(dead_code)]
@@ -1438,8 +1459,8 @@ pub mod layout {
     pub const RIGHT_DOCK_W_PX: f32 = 540.;
     pub const RIGHT_DOCK_MIN_W_PX: f32 = 240.;
     pub const INSPECTOR_LIST_W_PX: f32 = 280.;
-    pub const SETTINGS_RAIL_W_PX: f32 = 216.;
-    pub const PAGE_MAX_W_PX: f32 = 760.;
+    pub const SETTINGS_RAIL_W_PX: f32 = 240.;
+    pub const PAGE_MAX_W_PX: f32 = 896.;
 
     pub fn sidebar_w() -> Pixels {
         px(SIDEBAR_W_PX)

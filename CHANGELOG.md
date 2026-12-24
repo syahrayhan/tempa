@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
+- Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
+- Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
+- A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
+- Your own model prices, "Map to" for models without a price, hidden models, and how long usage history is kept.
+- Limits for Claude Code, Antigravity and OpenCode beside Codex, and the `/usage-limits` command. They follow the account and the variables set for the agent, and are dropped when the sign-in changes.
 - Pull request panel: one column with one main action and a `⋯` menu. Edit the title and description, resolve review threads, comment, approve, change the draft state, revert, and add findings to the chat.
 - Merging, approving, marking ready, closing, reverting and updating a branch ask for a second press. Merging and approving apply only to the commit that is shown. A branch is deleted only if it still ends at the commit that was checked.
 - Text typed in the pull request panel is kept while it is sent and after a failure, and closing the window warns about it.
@@ -62,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
 - Changing a project's folder restarts its chats and repairs worktrees that were moved with it.

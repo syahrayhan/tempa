@@ -1,14 +1,19 @@
 //! On-demand account quota. ACP context tokens belong to a chat, not to this meter.
 //! Codex protocol: https://developers.openai.com/codex/app-server/#rate-limits-chatgpt
-//! No credential files, session transcripts, login flows or model turns are needed.
+//! No session transcripts, login flows or model turns are needed. The other
+//! agents are read only with usage access, see [`limits`].
+
+mod limits;
+
+pub(crate) use limits::AgyHomes;
 
 use std::io::{BufRead, BufReader, Read as _, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::Engine;
+use crate::{Engine, UsageProvider};
 use serde_json::{Value, json};
 use tempa_acp::{AgentLaunch, AuthMode, Profile};
 
@@ -55,6 +60,8 @@ const MISSING_PROFILE: ProviderUsage = ProviderUsage::Unavailable {
 };
 const TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
+/// `claude` starts slowly, and `agy` asks its server first.
+const SLOW_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A provider account ID can be removed and reused while the process is running.
 // Keep a handle to the original directory until the reading is delivered, so a
@@ -79,29 +86,65 @@ impl ProfileGuard {
     }
 }
 
+/// The command [`Engine::provider_usage`] runs for a provider's limits, on the
+/// login shell's PATH. OpenCode needs none.
+pub fn limits_cli(provider: &str) -> Option<PathBuf> {
+    match provider {
+        "claude-code" => tempa_acp::resolve_program("claude"),
+        "codex" => tempa_acp::resolve_program("codex"),
+        "antigravity" => tempa_acp::resolve_program("agy"),
+        "opencode" => Some(PathBuf::new()),
+        _ => None,
+    }
+}
+
 impl Engine {
+    /// Removes the copies of Antigravity sign-ins that an earlier run left.
+    /// Call it at startup, before any limits are read.
+    pub fn sweep_sign_in_copies(&self) {
+        self.inner.agy.sweep();
+    }
+
+    /// Stops the running `agy` and removes its copy of the sign-in. Call it
+    /// when the app quits.
+    pub fn stop_usage_reads(&self) {
+        self.inner.agy.quit();
+    }
+
     /// Blocking, read-only, explicitly requested quota of one sign-in. `None` selects
     /// only the terminal account. No cache, active-account lookup or cross-profile fallback.
+    /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode).
+    ///
+    /// Unsupported until usage access is allowed for that agent; nothing is
+    /// started before. Antigravity is read only for a Tempa account.
     pub fn provider_usage(
         &self,
         provider: &str,
         account_id: Option<&str>,
         cli: &Path,
     ) -> ProviderUsage {
-        if provider != "codex" {
-            // In particular, bare "agy usage" targets the terminal login, not
-            // the Tempa-managed ACP profile, and OpenCode stats are local activity.
-            return ProviderUsage::Unsupported;
+        let allowed = |usage| self.settings().is_ok_and(|s| s.usage.allowed(usage));
+        let usage = match UsageProvider::from_id(provider) {
+            Some(usage) if allowed(usage) => usage,
+            _ => return ProviderUsage::Unsupported,
+        };
+        // Bare "agy usage" targets the terminal's own sign-in store, which
+        // cannot be read without writing to it.
+        if account_id.is_none() && usage == UsageProvider::Antigravity {
+            return ProviderUsage::Unavailable {
+                reason: "Antigravity limits need an account added in Tempa.",
+            };
         }
         // Hold this named login until the quota request returns. Sign-out
         // uses an exclusive reservation; the terminal login borrows nothing.
-        let _profile_use = if let Some(id) = account_id {
-            match self.use_provider_profile(provider, id) {
-                Ok(lease) => Some(lease),
-                Err(_) => return MISSING_PROFILE,
+        let _profile_use = match account_id {
+            Some(id) if crate::supported_named_provider(provider) => {
+                match self.use_provider_profile(provider, id) {
+                    Ok(lease) => Some(lease),
+                    Err(_) => return MISSING_PROFILE,
+                }
             }
-        } else {
-            None
+            _ => None,
         };
         let dir = if let Some(id) = account_id {
             let Some(account) = self
@@ -121,6 +164,19 @@ impl Engine {
         } else {
             None
         };
+        // The terminal login runs with what the user set for the agent, as its
+        // chats do: a `CODEX_HOME` there is another account.
+        let env = match dir {
+            Some(_) => Vec::new(),
+            None => match self.provider_env(provider) {
+                Ok(env) => env,
+                Err(_) => {
+                    return ProviderUsage::Unavailable {
+                        reason: "The variables set for this agent in Settings can't be read.",
+                    };
+                }
+            },
+        };
         #[cfg(unix)]
         let guard = match dir.as_ref() {
             Some(dir) => match ProfileGuard::open(dir) {
@@ -129,23 +185,28 @@ impl Engine {
             },
             None => None,
         };
-        let profile = Profile {
-            dir: dir.as_deref(),
-            mode: AuthMode::OfficialCli,
+        let result = match (usage, dir.as_deref()) {
+            (UsageProvider::Codex, dir) => {
+                let mut cmd = agent_command(provider, dir, cli, env);
+                cmd.args(["app-server", "--listen", "stdio://"]);
+                codex_probe(cmd, TIMEOUT)
+            }
+            (UsageProvider::Claude, dir) => {
+                claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT)
+            }
+            (UsageProvider::Antigravity, Some(dir)) => {
+                limits::antigravity(&self.inner.agy, dir, cli, SLOW_TIMEOUT)
+            }
+            (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
+            (UsageProvider::OpenCode, dir) => {
+                let curl = if cfg!(unix) { "/usr/bin/curl" } else { "curl" };
+                limits::opencode(
+                    &limits::OpenCodeAuth::of(dir, &env),
+                    Path::new(curl),
+                    Duration::from_secs(5),
+                )
+            }
         };
-        let mut launch = AgentLaunch::default();
-        tempa_acp::isolate(provider, &mut launch, &profile);
-        let mut cmd = Command::new(cli);
-        cmd.args(["app-server", "--listen", "stdio://"]);
-        for k in &launch.env_remove {
-            cmd.env_remove(k);
-        }
-        cmd.envs(launch.env).env("PATH", tempa_acp::login_path());
-        // Do not discover configuration from the open repository.
-        if let Some(root) = cli.ancestors().last().filter(|p| p.is_absolute()) {
-            cmd.current_dir(root);
-        }
-        let result = codex_probe(cmd, TIMEOUT);
         #[cfg(unix)]
         if guard.is_some_and(|(handle, dir)| !handle.matches(dir)) {
             return MISSING_PROFILE;
@@ -154,9 +215,70 @@ impl Engine {
     }
 }
 
+/// The agent's command, isolated to the account in `dir`. `env` is what the
+/// user set for the agent.
+fn agent_command(
+    provider: &str,
+    dir: Option<&Path>,
+    cli: &Path,
+    env: Vec<(String, String)>,
+) -> Command {
+    let profile = Profile {
+        dir,
+        mode: AuthMode::OfficialCli,
+    };
+    let mut launch = AgentLaunch::default();
+    tempa_acp::isolate(provider, &mut launch, &profile);
+    let mut cmd = Command::new(cli);
+    for k in &launch.env_remove {
+        cmd.env_remove(k);
+    }
+    cmd.envs(launch.env)
+        .env("PATH", tempa_acp::login_path())
+        .envs(env);
+    // Do not discover configuration from the open repository.
+    if let Some(root) = cli.ancestors().last().filter(|p| p.is_absolute()) {
+        cmd.current_dir(root);
+    }
+    cmd
+}
+
+/// Claude Code as T3's probe runs it: none of the user's hooks, MCP servers or
+/// IDE connections, and no saved session.
+fn claude_command(dir: Option<&Path>, cli: &Path, env: Vec<(String, String)>) -> Command {
+    let mut cmd = agent_command("claude-code", dir, cli, env);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ])
+    .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+    .env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0")
+    .env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
+    cmd
+}
+
+type Input = BufReader<std::io::Take<ChildStdout>>;
+
 // Keep the child alive until both requests are answered. Closing stdin immediately
 // after writing would race app-server shutdown against the HTTP rate-limit read.
-fn codex_probe(mut cmd: Command, timeout: Duration) -> ProviderUsage {
+fn probe(
+    mut cmd: Command,
+    timeout: Duration,
+    cannot_start: &'static str,
+    talk: impl FnOnce(&mut ChildStdin, &mut Input) -> Result<ProviderUsage, ProviderUsage>
+    + Send
+    + 'static,
+) -> ProviderUsage {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -169,7 +291,7 @@ fn codex_probe(mut cmd: Command, timeout: Duration) -> ProviderUsage {
         .spawn()
     else {
         return ProviderUsage::Unavailable {
-            reason: "Could not start the installed Codex CLI.",
+            reason: cannot_start,
         };
     };
     let stdout = child.stdout.take().expect("piped stdout");
@@ -177,19 +299,7 @@ fn codex_probe(mut cmd: Command, timeout: Duration) -> ProviderUsage {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut input = BufReader::new(stdout.take(MAX_RESPONSE_BYTES));
-        let result = (|| {
-            send(
-                &mut stdin,
-                &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"tempa","title":"Tempa","version":env!("CARGO_PKG_VERSION")}}}),
-            )?;
-            response(&mut input, 1)?;
-            send(&mut stdin, &json!({"method":"initialized"}))?;
-            send(
-                &mut stdin,
-                &json!({"method":"account/rateLimits/read","id":2}),
-            )?;
-            Ok(parse_codex(&response(&mut input, 2)?))
-        })();
+        let result = talk(&mut stdin, &mut input);
         let _ = tx.send(result.unwrap_or_else(|err| err));
     });
     let result = rx
@@ -198,16 +308,65 @@ fn codex_probe(mut cmd: Command, timeout: Duration) -> ProviderUsage {
             reason: "Timed out reading account quota.",
         });
     // Always reap our child; a wrapper may have started a helper which still owns the pipes.
-    #[cfg(unix)]
-    let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
+    limits::kill(&mut child);
     result
+}
+
+fn codex_probe(cmd: Command, timeout: Duration) -> ProviderUsage {
+    probe(
+        cmd,
+        timeout,
+        "Could not start the installed Codex CLI.",
+        |stdin, input| {
+            send(
+                stdin,
+                &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"tempa","title":"Tempa","version":env!("CARGO_PKG_VERSION")}}}),
+            )?;
+            response(input, 1)?;
+            send(stdin, &json!({"method":"initialized"}))?;
+            send(stdin, &json!({"method":"account/rateLimits/read","id":2}))?;
+            Ok(parse_codex(&response(input, 2)?))
+        },
+    )
+}
+
+/// Claude Code's stream-json control protocol: no prompt, so no model turn.
+fn claude_probe(cmd: Command, timeout: Duration) -> ProviderUsage {
+    probe(
+        cmd,
+        timeout,
+        "Could not start the installed Claude Code.",
+        |stdin, input| {
+            send(stdin, &limits::claude_request("tempa-init", "initialize"))?;
+            control_response(input, "tempa-init")?;
+            send(stdin, &limits::claude_request("tempa-usage", "get_usage"))?;
+            Ok(limits::parse_claude(&control_response(
+                input,
+                "tempa-usage",
+            )?))
+        },
+    )
+}
+
+fn control_response(input: &mut impl BufRead, id: &str) -> Result<Value, ProviderUsage> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line).map_err(|_| PROTOCOL_ERROR)? == 0 {
+            return Err(PROTOCOL_ERROR);
+        }
+        // Skip system messages and anything a hook printed.
+        let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if msg["type"] != "control_response" || msg["response"]["request_id"] != id {
+            continue;
+        }
+        if msg["response"]["subtype"] != "success" {
+            return Err(UNAVAILABLE);
+        }
+        return Ok(msg["response"]["response"].take());
+    }
 }
 
 fn send(out: &mut impl Write, message: &Value) -> Result<(), ProviderUsage> {

@@ -193,33 +193,6 @@ impl Workspace {
         self.pr_view = Some((view, subscription));
     }
 
-    /// The iOS Simulator and Android devices.
-    pub(super) fn ensure_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.device_view.is_some() {
-            return;
-        }
-        let dir = self.data_dir.join("screenshots");
-        let view = cx.new(|cx| DeviceView::new(dir, window, cx));
-        let subscription =
-            cx.subscribe_in(&view, window, |this, _, event: &DeviceEvent, window, cx| {
-                match event {
-                    DeviceEvent::Close => this.close_surface(Surface::Device, window, cx),
-                    DeviceEvent::AttachScreenshot(path) => {
-                        let workdir = this.terminal_dir();
-                        let shown = attachment_label(path, &workdir);
-                        if !this.attached_files.contains(&shown) {
-                            this.attached_files.push(shown);
-                        }
-                        this.uncover_chat(window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            });
-        self.device_view = Some((view, subscription));
-    }
-
     /// Opens the rich file preview, on `file` when given. Without a file to
     /// show, opens the files to pick one from.
     pub(super) fn open_preview(
@@ -586,12 +559,26 @@ impl Workspace {
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Settings {
-            self.composer_scopes = composer_scopes(&self.engine, &self.agents);
-            self.panel = Panel::Chat;
-            cx.notify();
-            return;
+            self.close_settings(window, cx);
+        } else {
+            self.show_settings(false, window, cx);
         }
-        self.show_settings(false, window, cx);
+    }
+
+    /// Goes back to what Settings was opened over.
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer_scopes = composer_scopes(&self.engine, &self.agents);
+        self.panel = self.page();
+        self.focus_content(window, cx);
+        cx.notify();
+    }
+
+    /// The page on screen, also while Settings lies over it.
+    pub(super) fn page(&self) -> Panel {
+        match self.panel {
+            Panel::Settings => self.behind_settings,
+            page => page,
+        }
     }
 
     pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,6 +587,19 @@ impl Workspace {
 
     fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
+        self.behind_settings = self.page();
+        self.panel = Panel::Settings;
+        // Text not saved yet and a running sign-in are still there.
+        if let Some((view, _)) = &self.settings_view
+            && view.read(cx).unfinished(cx)
+        {
+            view.clone().update(cx, |view, cx| {
+                view.resume(current_project, providers, window, cx);
+                view.focus_surface(window, cx);
+            });
+            cx.notify();
+            return;
+        }
         let view = cx.new(|cx| {
             if providers {
                 SettingsView::provider_setup(self.engine.clone(), current_project, window, cx)
@@ -612,12 +612,14 @@ impl Workspace {
             window,
             |this, _, event: &SettingsEvent, window, cx| {
                 match event {
-                    SettingsEvent::Close => {
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
-                        this.panel = Panel::Chat;
+                    SettingsEvent::Close => this.close_settings(window, cx),
+                    SettingsEvent::UsageAccessChanged => {
+                        if let Err(error) = this.sync_usage_access(cx) {
+                            this.fail("Couldn't read usage settings", error);
+                        }
                     }
-                    SettingsEvent::AccountStatusChanged => {
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                    SettingsEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
@@ -648,14 +650,15 @@ impl Workspace {
                 cx.notify();
             },
         );
+        view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
-        self.panel = Panel::Settings;
         cx.notify();
     }
 
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        self.apply_device_settings(&settings, cx);
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
         if self.settings.keybindings != settings.keybindings {
@@ -670,7 +673,11 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        // The caller's copy may predate an answer given on the Usage page.
+        let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
+        self.settings.usage = usage;
+        self.provider_env_changed(cx);
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.
@@ -692,6 +699,7 @@ impl Workspace {
         // A sign-in, removal, or replacement invalidates old account readings and
         // any profile handle captured by a turn still being prepared.
         self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
+        self.forget_limits(None);
         for live in self.live.values_mut() {
             live.quota = None;
             live.connection.forget_account_quota();
@@ -776,6 +784,9 @@ impl Workspace {
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();
+                    }
+                    OnboardingEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                 }
                 cx.notify();
@@ -984,7 +995,7 @@ impl Workspace {
                     PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
-                    PaletteEvent::OpenDevices => this.open_surface(Surface::Device, window, cx),
+                    PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),
                     PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
                     PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),
                     PaletteEvent::OpenMemory => {
@@ -1023,7 +1034,11 @@ impl Workspace {
     }
 
     pub(super) fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_covered(window) {
+        if self.panel == Panel::Settings
+            && let Some((view, _)) = &self.settings_view
+        {
+            view.update(cx, |view, cx| view.focus_surface(window, cx));
+        } else if self.chat_covered(window) {
             self.areas.dock.focus(window, cx);
         } else if self.open.is_some() && self.panel == Panel::Chat {
             self.composer
