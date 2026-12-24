@@ -15,7 +15,11 @@ fn gitlab() -> RepoId {
 }
 
 fn command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
-    action_command(repo, number, action, "PR_x")
+    let live = Live {
+        id: "PR_x".to_string(),
+        head: SHA.to_string(),
+    };
+    action_command(repo, number, action, &live)
 }
 
 fn every_action(text: &str) -> Vec<PrAction> {
@@ -105,7 +109,10 @@ fn every_github_action() {
              {{\"reviewers\":[\"x\"]}}"
         ),
         resolve.to_string(),
-        format!("{api} DELETE repos/o/r/git/refs/heads/x"),
+        format!(
+            "gh api --hostname github.com graphql -f query={DELETE_REF} -f repo=PR_x \
+             -f ref=refs/heads/x -f head={SHA}"
+        ),
     ];
     assert_eq!(got, want);
 }
@@ -234,13 +241,24 @@ fn path_parts_are_encoded() {
             .unwrap(),
         "repos/o/r/issues/5/labels/a%2Fb%20%3F%23%2E%2E"
     );
-    assert_eq!(
-        call(PrAction::DeleteBranch("feat/a#1".into()))
-            .args
-            .last()
-            .unwrap(),
-        "repos/o/r/git/refs/heads/feat/a%231"
-    );
+}
+
+#[test]
+fn a_branch_goes_only_at_the_checked_commit() {
+    let action = PrAction::DeleteBranch("feat/a#1".into());
+    let call = command(&github(), 5, &action).unwrap();
+    assert!(call.args.iter().any(|a| a == "ref=refs/heads/feat/a#1"));
+    assert!(call.args.contains(&format!("head={SHA}")));
+    let query = call.args.iter().find(|a| a.starts_with("query=")).unwrap();
+    assert!(query.contains("beforeOid: $head") && query.contains(&"0".repeat(40)));
+    // Without the commit it was checked at, nothing is sent.
+    for head in ["", "HEAD"] {
+        let live = Live {
+            id: "R_1".to_string(),
+            head: head.to_string(),
+        };
+        assert!(action_command(&github(), 5, &action, &live).is_err());
+    }
 }
 
 /// What [`DELETABLE_QUERY`] answers for a merged pull request whose branch can go.
