@@ -6,6 +6,7 @@ mod browser;
 mod devices;
 mod diagnostics;
 mod keyboard;
+mod maintenance;
 mod mcp;
 mod navigation;
 mod pages;
@@ -541,6 +542,7 @@ pub struct SettingsView {
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
+    show_background_advanced: bool,
     show_add_workflow: bool,
     show_unavailable_agents: bool,
 }
@@ -802,6 +804,7 @@ impl SettingsView {
             show_add_custom_provider: false,
             adding_provider: None,
             show_add_mcp: false,
+            show_background_advanced: false,
             show_add_workflow: false,
             show_unavailable_agents: false,
         }
@@ -865,6 +868,15 @@ impl SettingsView {
             Group::Overrides => self.show_overrides = true,
             Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
+            // Rows that only show under "Advanced".
+            Group::Activity
+                if !matches!(
+                    found.title,
+                    "Background activity" | "Keep awake while agents work"
+                ) =>
+            {
+                self.show_background_advanced = true;
+            }
             _ => {}
         }
         cx.notify();
@@ -1610,6 +1622,8 @@ mod changed_settings_ui_tests {
         let settings = AppSettings {
             separate_fonts: true,
             browser_search_engine: tempa_engine::BrowserSearchEngine::Custom,
+            // Shows the advanced background rows.
+            auto_fetch_secs: Some(0),
             ..AppSettings::default()
         };
         let (_data, _, view, window) = open(&settings, cx);

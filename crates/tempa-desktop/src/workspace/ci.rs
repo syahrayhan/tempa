@@ -3,7 +3,7 @@
 //! with auto-send on, and starts threads from issues picked in the pull
 //! request panel.
 
-use tempa_engine::{CiFix, CiWatch, FeedbackBatch, PowerProfile};
+use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch, host_power};
 use tempa_git::IssueInfo;
 
 use super::*;
@@ -19,8 +19,8 @@ pub(super) type SessionHint = Option<(String, String)>;
 
 impl Workspace {
     /// Starts the background loop that watches the CI of every thread with
-    /// auto-fix on. It runs while the window lives; a round is skipped on
-    /// the battery saver profile.
+    /// auto-fix on. It runs while the window lives; a round is skipped while
+    /// the power profile pauses background work.
     pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -46,6 +46,21 @@ impl Workspace {
                     continue;
                 }
                 let engine = engine.clone();
+                let Ok(background) = this.update(cx, |this, _| Background::of(&this.settings))
+                else {
+                    break;
+                };
+                // The computer is locked or saving power: try next round.
+                if !cx
+                    .background_spawn(async move { background.allows(host_power()) })
+                    .await
+                {
+                    // Nothing is watched, so nothing holds the computer awake.
+                    if this.update(cx, |this, _| this.ci_waiting.clear()).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let found = cx
                     .background_spawn(async move {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
@@ -125,9 +140,6 @@ impl Workspace {
     /// Idle threads with a worktree of their own; the engine skips those
     /// with auto-fix off.
     fn ci_watch_candidates(&self) -> Vec<ThreadId> {
-        if self.settings.power_profile == PowerProfile::BatterySaver {
-            return Vec::new();
-        }
         self.projects
             .iter()
             .flat_map(|entry| entry.threads.iter())

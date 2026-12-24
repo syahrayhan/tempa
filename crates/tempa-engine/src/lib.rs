@@ -33,6 +33,7 @@
 
 mod accounts;
 mod agent_requests;
+mod background;
 mod browser;
 mod check;
 mod ci_fix;
@@ -113,6 +114,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
     ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,

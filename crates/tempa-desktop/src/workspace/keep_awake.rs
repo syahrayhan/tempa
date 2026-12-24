@@ -37,7 +37,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
-    use super::*;
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]

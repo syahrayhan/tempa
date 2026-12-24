@@ -19,8 +19,8 @@ use gpui_kit::{
     AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 use tempa_engine::{
-    DiffColors, DiffLayout, InteractionMode, PowerProfile, ProjectOrder, QuitShortcut, RuleAction,
-    RuntimeMode, SendShortcut, SidebarDensity, StreamingMode, parse_permission_rules,
+    DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
+    SendShortcut, SidebarDensity, StreamingMode, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,64 +755,6 @@ impl SettingsView {
         ]
     }
 
-    fn maintenance_page(&self, cx: &mut Context<Self>) -> Sections {
-        let look = self.look(cx);
-        let s = &self.settings;
-        let fetch = self.segmented(
-            "fetch",
-            "Git fetch interval",
-            &[("Off", 0u32), ("1 minute", 60), ("5 minutes", 300)],
-            s.auto_fetch_secs,
-            |this, v, _, cx| this.set(cx, |s| s.auto_fetch_secs = v),
-            cx,
-        );
-        let power = self.segmented(
-            "power",
-            "Power profile",
-            &[
-                ("Balanced", PowerProfile::Balanced),
-                ("Performance", PowerProfile::Performance),
-                ("Battery", PowerProfile::BatterySaver),
-            ],
-            s.power_profile,
-            |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
-            cx,
-        );
-        let keep_awake = self.switch_row(
-            &look,
-            "keep-awake",
-            "Keep awake while agents work",
-            "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
-            s.keep_awake,
-            |s, v| s.keep_awake = v,
-            cx,
-        );
-        let background = vec![
-            self.switch_row(
-                &look,
-                "continue-interrupted-turns",
-                "Continue threads after restarts",
-                "At launch, carry on turns that stopped because Tempa closed.",
-                s.continue_interrupted_turns,
-                |s, v| s.continue_interrupted_turns = v,
-                cx,
-            ),
-            setting_row(&look, "Power profile", None, power),
-            setting_row(
-                &look,
-                "Git fetch interval",
-                Some("Run git fetch in the background.".into()),
-                fetch,
-            ),
-            keep_awake,
-        ];
-        vec![
-            self.section(&look, Group::Activity, background),
-            (Group::Storage, self.storage_section(&look, cx)),
-            (Group::Diagnostics, self.render_diagnostics(&look, cx)),
-        ]
-    }
-
     /// `group` with its rows in one card.
     pub(super) fn section(
         &self,
@@ -826,7 +768,7 @@ impl SettingsView {
 
     /// A row with a switch; an empty `note` leaves the second line out.
     #[allow(clippy::too_many_arguments)]
-    fn switch_row(
+    pub(super) fn switch_row(
         &self,
         look: &Look,
         id: &'static str,

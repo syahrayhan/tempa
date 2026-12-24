@@ -40,6 +40,7 @@ pub(super) enum Group {
     Trackers,
     NewWorktrees,
     Cleanup,
+    Updates,
     Activity,
     Storage,
     Diagnostics,
@@ -238,10 +239,15 @@ impl Group {
                 "Cleanup",
                 "prune clean unused git worktrees remove",
             ),
+            Self::Updates => (
+                SettingsTab::Maintenance,
+                "Updates",
+                "provider agent CLI version releases interrupted continue restart",
+            ),
             Self::Activity => (
                 SettingsTab::Maintenance,
                 "Background activity",
-                "auto fetch interval power profile battery performance interrupted continue restart",
+                "auto fetch interval power profile battery performance locked pause advanced health",
             ),
             Self::Storage => (
                 SettingsTab::Maintenance,
@@ -342,10 +348,16 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::NewWorktrees => &["Start from remote"],
             Self::Cleanup => &["Unused worktrees"],
+            Self::Updates => &["Provider update checks", "Continue threads after restarts"],
             Self::Activity => &[
-                "Continue threads after restarts",
-                "Power profile",
+                "Background activity",
+                "Shared policy",
                 "Git fetch interval",
+                "Provider health interval",
+                "Pause when host is locked",
+                "Pause on host low power",
+                "Pause on battery",
+                "Reset background activity",
                 "Keep awake while agents work",
             ],
             Self::Storage => &["Device screenshots"],
@@ -373,6 +385,8 @@ impl Group {
             "Auto-settle inactive threads" => "settle quiet chats",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
+            "Background activity" => "power profile balanced performance battery saver advanced",
+            "Provider update checks" => "newer versions available codex claude",
             "Keep awake while agents work" => {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
             }
@@ -425,6 +439,7 @@ impl Group {
         Self::Trackers,
         Self::NewWorktrees,
         Self::Cleanup,
+        Self::Updates,
         Self::Activity,
         Self::Storage,
         Self::Diagnostics,
@@ -509,7 +524,12 @@ impl Group {
                 browser_search_engine => "Search engine",
             },
             Self::Activity => restore! {
-                power_profile => "Power profile",
+                power_profile => "Background activity",
+                auto_fetch_secs => "Git fetch interval",
+                provider_health_secs => "Provider health interval",
+                pause_when_locked => "Pause when host is locked",
+                pause_when_low_power => "Pause on host low power",
+                pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
             Self::Keybindings => {

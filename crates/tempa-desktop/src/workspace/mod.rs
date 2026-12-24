@@ -44,9 +44,9 @@ use tempa_core::{
     ProjectId, ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use tempa_engine::{
-    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, PowerProfile,
-    ProjectOrder, QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut,
-    SidebarDensity, StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
+    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, ProjectOrder,
+    QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut, SidebarDensity,
+    StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
     parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -624,6 +624,7 @@ mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod background;
+mod background_activity;
 mod board;
 mod browser;
 mod checks;
@@ -1132,6 +1133,7 @@ impl Workspace {
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
+        this.start_provider_health(cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {

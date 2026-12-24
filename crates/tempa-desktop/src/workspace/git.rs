@@ -1,11 +1,12 @@
 //! Git actions on the open thread: branches, push, fetch and pull requests.
 
 use super::*;
+use tempa_engine::{Background, host_power};
 
 impl Workspace {
-    /// The auto-fetch interval in effect: the setting, limited by the power profile.
+    /// The auto-fetch interval in effect.
     fn auto_fetch_secs(&self) -> u64 {
-        effective_auto_fetch_secs(self.settings.auto_fetch_secs, self.settings.power_profile)
+        Background::of(&self.settings).git_fetch_secs.into()
     }
 
     /// Fetches origin on the `auto_fetch_secs` interval while the current
@@ -24,18 +25,25 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_secs(secs))
                     .await;
-                let alive = this
-                    .update(cx, |this, _| {
-                        this.revision == revision && this.auto_fetch_secs() > 0
-                    })
-                    .unwrap_or(false);
-                if !alive {
+                let Ok(Some(background)) = this.update(cx, |this, cx| {
+                    (this.revision == revision && this.auto_fetch_secs() > 0)
+                        .then(|| this.background_work(cx))
+                }) else {
                     break;
-                }
+                };
+                let Some(background) = background else {
+                    continue;
+                };
                 let (engine, id) = (engine.clone(), thread_id.clone());
                 // Best effort: offline or remote-less repos just skip the round.
                 let _ = cx
-                    .background_spawn(async move { engine.fetch_origin(&id) })
+                    .background_spawn(async move {
+                        if background.allows(host_power()) {
+                            engine.fetch_origin(&id)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .await;
                 let refreshed = this.update(cx, |this, cx| {
                     if this.revision == revision {
