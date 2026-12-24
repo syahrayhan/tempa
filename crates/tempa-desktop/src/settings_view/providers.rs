@@ -116,6 +116,44 @@ fn login_vars(
         .map_err(|_| "the variables set for this agent can't be read")
 }
 
+enum SignOut {
+    Done,
+    /// The CLI asks questions: it needs a terminal, with these variables.
+    Interactive(Vec<(String, String)>),
+    /// Not done: the variables are not the ones whose status was on screen.
+    OtherLogin,
+    Failed(String),
+}
+
+/// Signs `target` out, if its variables are still `shown`. Blocks: run it off
+/// the UI thread.
+fn sign_out_job(
+    engine: &tempa_engine::Engine,
+    target: &AuthTarget,
+    cli: &Path,
+    shown: &[tempa_engine::EnvVar],
+) -> SignOut {
+    let vars = match login_vars(engine, target) {
+        Ok(vars) => vars,
+        Err(reason) => return SignOut::Failed(reason.to_owned()),
+    };
+    if target.account.is_none() {
+        let settings = match engine.settings() {
+            Ok(settings) => settings,
+            Err(error) => return SignOut::Failed(error.to_string()),
+        };
+        let now = settings.provider_env.get(&target.provider);
+        if now.map_or(&[][..], Vec::as_slice) != shown {
+            return SignOut::OtherLogin;
+        }
+    }
+    match logout(&target.provider, cli, &target.profile(), &vars) {
+        Ok(()) => SignOut::Done,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => SignOut::Interactive(vars),
+        Err(e) => SignOut::Failed(e.to_string()),
+    }
+}
+
 /// Resolves the CLI and asks it for the status of `target`'s account. Blocks:
 /// run it off the UI thread.
 fn probe(
@@ -529,6 +567,16 @@ impl SettingsView {
         self.usage.close_if(&key);
         let insert_key = key.clone();
         self.probing.insert(key.clone());
+        // It was asked about the login that is read again now.
+        if self.confirm_signout.as_deref() == Some(key.as_str()) {
+            self.confirm_signout = None;
+        }
+        let vars = match target.account {
+            Some(_) => None,
+            None => self.settings.provider_env.get(&target.provider).cloned(),
+        };
+        self.probed_vars
+            .insert(key.clone(), vars.unwrap_or_default());
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
         let provider = target.provider.clone();
@@ -689,14 +737,14 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         match login_command(&target.provider, cli, &target.profile()) {
-            Some(command) => self.open_login_terminal(target, command, window, cx),
+            Some(command) => self.open_cli_terminal(target, command, window, cx),
             None => self.notice = Some("This provider has no CLI sign-in.".into()),
         }
     }
 
     /// Opens `command` with the variables of the login it is for, so it acts on
     /// the account whose status is shown.
-    fn open_login_terminal(
+    fn open_cli_terminal(
         &mut self,
         target: AuthTarget,
         command: CliCommand,
@@ -704,7 +752,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if target.account.is_some() || !self.settings.provider_env.contains_key(&target.provider) {
-            return self.open_cli_terminal(target, command, window, cx);
+            return self.start_cli_terminal(target, command, window, cx);
         }
         let (engine, job) = (self.engine.clone(), target.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -712,7 +760,7 @@ impl SettingsView {
                 .background_spawn(async move { login_vars(&engine, &job) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match vars {
-                Ok(vars) => this.open_cli_terminal(target, command.with_vars(&vars), window, cx),
+                Ok(vars) => this.start_cli_terminal(target, command.with_vars(&vars), window, cx),
                 Err(reason) => {
                     this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
                     cx.notify();
@@ -879,8 +927,9 @@ impl SettingsView {
     }
 
     /// Opens (or replaces) the guided sign-in flow on the vendor CLI `command`,
-    /// run directly without a shell. The raw terminal stays hidden by default.
-    fn open_cli_terminal(
+    /// run directly without a shell. For the terminal login go through
+    /// [`Self::open_cli_terminal`], which adds its variables. The raw terminal stays hidden by default.
+    fn start_cli_terminal(
         &mut self,
         target: AuthTarget,
         command: CliCommand,
@@ -1033,33 +1082,48 @@ impl SettingsView {
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
         let engine = self.engine.clone();
+        let shown = self.probed_vars.get(&key).cloned().unwrap_or_default();
         let task = cx.spawn_in(window, async move |this, cx| {
             let (job, job_cli) = (target.clone(), cli.clone());
             let result = cx
-                .background_spawn(async move {
-                    let vars = login_vars(&engine, &job).map_err(std::io::Error::other)?;
-                    logout(&job.provider, &job_cli, &job.profile(), &vars)
-                })
+                .background_spawn(async move { sign_out_job(&engine, &job, &job_cli, &shown) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
                 match result {
-                    Ok(()) => {
+                    SignOut::Done => {
                         this.status = Some("Signed out.".into());
                         this.notice = None;
                         emit_acted(Some(&target.provider), cx);
                         this.probe_target(target.clone(), cx);
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                    SignOut::Interactive(vars) => {
                         match logout_command(&target.provider, &cli, &target.profile()) {
-                            Some(command) => {
-                                this.open_login_terminal(target.clone(), command, window, cx)
-                            }
+                            Some(command) => this.start_cli_terminal(
+                                target.clone(),
+                                command.with_vars(&vars),
+                                window,
+                                cx,
+                            ),
                             None => this.notice = Some("This provider has no sign-out.".into()),
                         }
                     }
-                    Err(e) => this.notice = Some(format!("Couldn't sign out: {e}").into()),
+                    SignOut::OtherLogin => {
+                        this.notice = Some(
+                            "Nobody was signed out: the variables of this agent changed, so it \
+                             may use another login. Check the status, then sign out again."
+                                .into(),
+                        );
+                        if let Ok(saved) = this.engine.settings() {
+                            let vars = saved.provider_env;
+                            this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
+                        }
+                        this.probe_target(target.clone(), cx);
+                    }
+                    SignOut::Failed(e) => {
+                        this.notice = Some(format!("Couldn't sign out: {e}").into())
+                    }
                 }
                 cx.notify();
             });
@@ -1233,7 +1297,7 @@ impl SettingsView {
                     )
                 },
             )
-            .when(can_logout && confirming && !is_signing_out, |row| {
+            .when(can_logout && confirming && !is_probing && !is_signing_out, |row| {
                 let target = target.clone();
                 row.child(
                     Button::new(SharedString::from(format!("signout-confirm-{}", agent.id)))
@@ -2337,6 +2401,127 @@ mod tests {
         .unwrap();
         assert_eq!(changes.get(), 2, "when a sign-in starts");
         cx.update(|app| settings.update(app, |this, cx| this.cancel_auth_terminal(cx)));
+    }
+
+    /// A CLI that writes the login it was started for beside itself.
+    #[cfg(unix)]
+    fn cli_that_tells_its_login(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (cli, told) = (dir.join("cli"), dir.join("told"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s %s' \"$LOGIN_HOME\" \"$*\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
+            told.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (cli, told)
+    }
+
+    #[cfg(unix)]
+    fn login_home(value: &str) -> Vec<tempa_engine::EnvVar> {
+        vec![tempa_engine::EnvVar {
+            name: "LOGIN_HOME".into(),
+            value: value.into(),
+            ..Default::default()
+        }]
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_sign_in_button_signs_in_the_login_it_shows(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size, test::TestWindowExt as _};
+
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let (cli, told) = cli_that_tells_its_login(data.path());
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        engine
+            .set_provider_env("opencode", login_home("work"))
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = super::super::SettingsTab::Providers;
+                this.agents = this.engine.agents();
+                this.agents.retain(|agent| agent.id == "opencode");
+                this.agents[0].available = true;
+                let status = AuthStatus::SignedOut;
+                let cli = Some(cli.clone());
+                this.auth
+                    .insert("opencode".into(), AuthProbe { cli, status });
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("signin-opencode", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..500 {
+            if told.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&told).unwrap_or_default(),
+            "work auth login"
+        );
+        let view = view.unwrap();
+        cx.update(|app| view.update(app, |this, cx| this.cancel_auth_terminal(cx)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signing_out_never_reaches_a_login_that_was_not_shown() {
+        let data = tempfile::tempdir().unwrap();
+        let (cli, told) = cli_that_tells_its_login(data.path());
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        let target = AuthTarget {
+            provider: "codex".into(),
+            account: None,
+            dir: None,
+        };
+        let shown = login_home("work");
+        for rows in [login_home("personal"), Vec::new()] {
+            engine.set_provider_env("codex", rows).unwrap();
+            let result = sign_out_job(&engine, &target, &cli, &shown);
+            assert!(matches!(result, SignOut::OtherLogin));
+        }
+        assert!(!told.exists());
+        engine.set_provider_env("codex", shown.clone()).unwrap();
+        let result = sign_out_job(&engine, &target, &cli, &shown);
+        assert!(matches!(result, SignOut::Done));
+        assert_eq!(std::fs::read_to_string(&told).unwrap(), "work logout");
+    }
+
+    #[gpui_kit::test]
+    fn reading_a_status_again_withdraws_the_question_to_sign_out(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        window
+            .update(cx, |this, _, cx| {
+                let target = this.cli_target("claude-code");
+                this.confirm_signout = Some("codex".into());
+                this.probe_target(target.clone(), cx);
+                assert_eq!(this.confirm_signout.as_deref(), Some("codex"));
+                this.confirm_signout = Some(target.key());
+                this.probe_target(target, cx);
+                assert_eq!(this.confirm_signout, None);
+            })
+            .unwrap();
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]

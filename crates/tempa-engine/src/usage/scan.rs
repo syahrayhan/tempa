@@ -23,10 +23,42 @@ const GUARD: u64 = 64;
 /// Folders under one root, so a link into a huge tree cannot run away.
 const MAX_DIRS: usize = 100_000;
 
+/// The variables that say where an agent keeps its history.
+pub(super) const FOLDER_VARS: [&str; 5] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "OPENCODE_DATA_DIR",
+    "XDG_DATA_HOME",
+    "ANTIGRAVITY_DATA_DIR",
+];
+
 /// Where one agent's histories may be.
 pub(super) struct Sources {
     pub provider: UsageProvider,
     pub roots: Vec<PathBuf>,
+    /// Tempa's account folders. What a removed account's files held counts on.
+    pub accounts: PathBuf,
+}
+
+impl Sources {
+    /// Whether the history file `path`, there or deleted, is of these logins.
+    fn hold(&self, path: &Path) -> bool {
+        path.starts_with(&self.accounts)
+            || self.roots.iter().any(|root| {
+                let under = |dir: &str| path.starts_with(root.join(dir));
+                let directly = path.parent() == Some(root);
+                match self.provider {
+                    UsageProvider::Claude => under("projects"),
+                    UsageProvider::Codex => under("sessions") || under("archived_sessions"),
+                    UsageProvider::OpenCode => directly || under("storage/message"),
+                    UsageProvider::Antigravity => {
+                        directly
+                            || under("conversations")
+                            || !root.join("conversations").is_dir() && path.starts_with(root)
+                    }
+                }
+            })
+    }
 }
 
 /// The environment's folders for `provider`, then Tempa's account folders
@@ -97,7 +129,11 @@ pub(super) fn sources(
             UsageProvider::Antigravity => dir.join("antigravity-acp"),
         });
     }
-    Sources { provider, roots }
+    Sources {
+        provider,
+        roots,
+        accounts: accounts.into(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -579,8 +615,8 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
 
 /// Updates the history at `history` from `sources` and returns every kept
 /// record of those agents. Records of a deleted file stay until they age out;
-/// a file that is there but in no folder of `sources` is another login's and
-/// is not counted.
+/// a file, there or deleted, in no history folder of `sources` is another
+/// login's and is not counted.
 /// `allowed` is asked before each file and again before anything is saved: a
 /// refusal stops that agent's reading and removes what was kept of it.
 pub(super) fn scan(
@@ -599,7 +635,10 @@ pub(super) fn scan(
     let mut applied = None;
     let mut seen = HashSet::new();
     let mut report = Vec::new();
-    for Sources { provider, roots } in sources {
+    for Sources {
+        provider, roots, ..
+    } in sources
+    {
         if !before.contains(provider) {
             continue;
         }
@@ -659,15 +698,11 @@ pub(super) fn scan(
         // An empty entry still saves reading its file again.
         present || !file.records.is_empty() || !file.tail.is_empty() || !file.broken.is_empty()
     });
-    let current = |path: &Path, provider| {
-        let mut roots = sources
+    let counted = cache.files.iter().filter(|(path, file)| {
+        sources
             .iter()
-            .filter(|source| source.provider == provider)
-            .flat_map(|source| &source.roots);
-        roots.any(|root| path.starts_with(root)) || !path.is_file()
-    };
-    let counted = cache.files.iter();
-    let counted = counted.filter(|(path, file)| current(path, file.provider));
+            .any(|source| source.provider == file.provider && source.hold(path))
+    });
     let records = dedupe(counted.map(|(_, file)| file), cutoff);
     write(history, &cache)?;
     Ok((records, report))
@@ -687,6 +722,7 @@ mod tests {
         vec![Sources {
             provider,
             roots: vec![root.into()],
+            accounts: "/no/accounts".into(),
         }]
     }
 

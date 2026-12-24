@@ -68,6 +68,16 @@ impl Engine {
         }
     }
 
+    /// The values of some of `provider`'s variables. Blocks as
+    /// [`Self::provider_env`] does when one is in the Keychain.
+    pub(crate) fn load_provider_vars(
+        &self,
+        provider: &str,
+        vars: &[EnvVar],
+    ) -> Result<Vec<(String, String)>> {
+        self.load_vars(&scope(provider), vars)
+    }
+
     /// Adds the user's variables for this agent to a launch that is about to
     /// start. A Tempa account keeps the variables that point at its own folder,
     /// and never gets the ones that would change who or where it talks to.

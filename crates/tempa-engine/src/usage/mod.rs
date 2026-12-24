@@ -287,26 +287,30 @@ impl Engine {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let sources: Vec<_> = UsageProvider::ALL
-            .into_iter()
-            .filter(|p| settings.allowed(*p))
-            .map(|provider| {
-                // A folder set for the agent in Settings is where its chats write.
-                let env = |key: &str| {
-                    provider_env
-                        .get(provider.id())
-                        .and_then(|vars| vars.iter().find(|v| v.name == key && !v.sensitive))
-                        .map(|var| var.value.clone())
-                        .or_else(|| std::env::var(key).ok())
-                };
-                scan::sources(
-                    provider,
-                    &home,
-                    &env,
-                    &self.data_dir().join("accounts").join(provider.id()),
-                )
-            })
-            .collect();
+        let mut sources = Vec::new();
+        for provider in UsageProvider::ALL {
+            if !settings.allowed(provider) {
+                continue;
+            }
+            // A folder set for the agent in Settings is where its chats write.
+            // One marked sensitive is read from the Keychain, and only that row.
+            let mut folders = provider_env.get(provider.id()).cloned().unwrap_or_default();
+            folders.retain(|var| scan::FOLDER_VARS.contains(&var.name.as_str()));
+            let folders = self.load_provider_vars(provider.id(), &folders)?;
+            let env = |key: &str| {
+                folders
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| std::env::var(key).ok())
+            };
+            sources.push(scan::sources(
+                provider,
+                &home,
+                &env,
+                &self.data_dir().join("accounts").join(provider.id()),
+            ));
+        }
         let cutoff = match settings.retention_days {
             0 => i64::MIN,
             days => jiff::Timestamp::now().as_millisecond() - i64::from(days) * 86_400_000,
@@ -408,6 +412,7 @@ mod tests {
         let sources = [scan::Sources {
             provider: UsageProvider::Claude,
             roots: vec![dir.join("claude")],
+            accounts: dir.join("accounts"),
         }];
         scan::scan(
             &engine.data_dir().join(HISTORY_FILE),
@@ -466,9 +471,12 @@ mod tests {
         assert_eq!(records("other"), 0);
         assert!(keeps(&engine));
         assert_eq!(records("claude"), 1);
-        // What a deleted file held still counts.
+        // What a deleted file held still counts, for its own login only.
         std::fs::remove_file(dir.path().join("claude/projects/p/a.jsonl")).unwrap();
         assert_eq!(records("claude"), 1);
+        assert_eq!(records("other"), 0);
+        // Nor is a login in a folder inside another's part of that one.
+        assert_eq!(records(""), 0);
     }
 
     #[test]

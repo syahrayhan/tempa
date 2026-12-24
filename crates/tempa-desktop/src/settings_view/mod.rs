@@ -467,6 +467,8 @@ pub struct SettingsView {
     asked: HashSet<String>,
     /// Auth key (see `providers::auth_key`) whose sign-out awaits confirmation.
     confirm_signout: Option<String>,
+    /// The variables each status in `auth` was asked with, without their secrets.
+    probed_vars: HashMap<String, Vec<tempa_engine::EnvVar>>,
     /// Tempa's own accounts per managed provider id.
     accounts: HashMap<String, Vec<ProviderAccount>>,
     /// Auth key of the account whose removal awaits confirmation.
@@ -732,6 +734,7 @@ impl SettingsView {
             probing: HashSet::new(),
             asked: HashSet::new(),
             confirm_signout: None,
+            probed_vars: HashMap::new(),
             accounts: HashMap::new(),
             confirm_remove: None,
             auth_terminal_target: None,
