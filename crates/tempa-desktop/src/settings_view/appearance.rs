@@ -435,6 +435,18 @@ impl SettingsView {
         );
     }
 
+    /// Takes the appearance the workspace changed, such as from a shortcut.
+    pub(crate) fn sync_appearance(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        for target in [&mut self.settings, &mut self.saved_settings] {
+            target.theme_preset.clone_from(&settings.theme_preset);
+            target.theme_light.clone_from(&settings.theme_light);
+            target.theme_dark.clone_from(&settings.theme_dark);
+            target.dark_mode = settings.dark_mode;
+            target.follow_system_appearance = settings.follow_system_appearance;
+        }
+        cx.notify();
+    }
+
     fn choose_mode(&mut self, choice: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.follow_system_appearance = choice.is_none();
         let system = matches!(

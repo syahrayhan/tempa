@@ -318,17 +318,44 @@ impl Workspace {
         }
     }
 
+    /// The command palette, listing System, Light and Dark.
+    pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.open_command_palette(window, cx);
+        }
+        if let Some((palette, _, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.show_appearance(window, cx));
+        }
+    }
+
+    /// `None` follows the system; otherwise whether to be dark.
+    pub(super) fn set_appearance(
+        &mut self,
+        mode: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.follow_system_appearance = mode.is_none();
+        let dark = mode.unwrap_or_else(|| system_is_dark(window));
+        self.show_mode(dark, window, cx);
+    }
+
     pub(super) fn set_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let custom = self.engine.custom_themes().unwrap_or_default();
         theme::pick_theme(&mut self.settings, &custom, id, None);
         let mode = mode_of(self.settings.dark_mode);
         theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
-        self.save_appearance();
+        self.save_appearance(cx);
         cx.notify();
     }
 
-    /// Writes only the appearance, over the settings as they are on disk.
-    fn save_appearance(&mut self) {
+    /// Writes only the appearance, over the settings as they are on disk, and
+    /// tells an open Settings page.
+    pub(super) fn save_appearance(&mut self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.settings_view {
+            let settings = self.settings.clone();
+            view.update(cx, |view, cx| view.sync_appearance(&settings, cx));
+        }
         let saved = self.engine.settings().and_then(|mut settings| {
             settings.theme_preset = self.settings.theme_preset.clone();
             settings.theme_light = self.settings.theme_light.clone();
@@ -361,7 +388,7 @@ impl Workspace {
     fn show_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.dark_mode = dark;
         theme::set_mode(mode_of(dark), Some(window), cx);
-        self.save_appearance();
+        self.save_appearance(cx);
         cx.notify();
     }
 

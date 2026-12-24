@@ -838,7 +838,9 @@ impl Workspace {
                     event,
                     PaletteEvent::Close
                         | PaletteEvent::ToggleAppearance
-                        | PaletteEvent::CycleAppearance
+                        | PaletteEvent::ChooseAppearance
+                        | PaletteEvent::SetAppearance(_)
+                        | PaletteEvent::ChooseTheme
                         | PaletteEvent::SetTheme(_)
                         | PaletteEvent::ToggleSidebar
                 ) {
@@ -869,7 +871,8 @@ impl Workspace {
                     }
                     PaletteEvent::OpenSettings => this.open_settings(window, cx),
                     PaletteEvent::ToggleAppearance => this.toggle_appearance(window, cx),
-                    PaletteEvent::CycleAppearance => this.cycle_appearance(window, cx),
+                    PaletteEvent::ChooseAppearance => this.open_appearance_picker(window, cx),
+                    PaletteEvent::SetAppearance(mode) => this.set_appearance(*mode, window, cx),
                     PaletteEvent::ChooseTheme => this.open_theme_picker(window, cx),
                     PaletteEvent::SetTheme(id) => this.set_theme(id, window, cx),
                     PaletteEvent::OpenOnboarding => this.open_onboarding(window, cx),
@@ -907,20 +910,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = if cx.theme().is_dark() {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        theme::set_mode(mode, Some(window), cx);
-        let mut settings = self.engine.settings().unwrap_or_default();
-        settings.dark_mode = mode == ThemeMode::Dark;
-        settings.follow_system_appearance = false;
-        self.settings.dark_mode = settings.dark_mode;
-        self.settings.follow_system_appearance = false;
-        // Best effort: the toggle still works when the preference can't be saved.
-        let _ = self.engine.save_settings(&settings);
-        cx.notify();
+        self.set_appearance(Some(!cx.theme().is_dark()), window, cx);
     }
 
     /// Saves the note typed in the memory panel.
