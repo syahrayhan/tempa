@@ -412,9 +412,12 @@ impl TerminalView {
             && self.terminal.as_ref().is_some_and(Terminal::is_alive)
     }
 
-    /// Whether the child process could not be started; no exit event follows.
-    pub fn failed_to_start(&self) -> bool {
-        matches!(self.status, Status::Failed(_))
+    /// Why the child process could not be started; no exit event follows.
+    pub fn start_error(&self) -> Option<&SharedString> {
+        match &self.status {
+            Status::Failed(reason) => Some(reason),
+            _ => None,
+        }
     }
 
     /// Ends the current session, if any, and starts a new one with the same

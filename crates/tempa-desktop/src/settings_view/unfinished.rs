@@ -75,12 +75,13 @@ impl SettingsView {
         self.projects = self.engine.projects().unwrap_or_default();
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
+        // A failed read of the registry is tried again.
+        self.registry.error = None;
         if providers {
             self.select_tab(SettingsTab::Providers, window, cx);
         } else {
             // As in a new view: a login may have changed meanwhile, and a theme was put aside.
             self.probe_all_auth(cx);
-            self.registry.error = None;
             self.open_registry(cx);
             if self.tab == SettingsTab::Appearance {
                 self.restore_theme_editor(window, cx);

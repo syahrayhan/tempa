@@ -844,6 +844,12 @@ impl SettingsView {
             terminal.set_auto_open_urls(true);
             terminal
         });
+        // No exit event would end this sign-in.
+        if let Some(reason) = view.read(cx).start_error() {
+            self.notice = Some(format!("Could not start {program}: {reason}").into());
+            cx.notify();
+            return;
+        }
         let probe_target = target.clone();
         let supported = guarded.is_some();
         let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {

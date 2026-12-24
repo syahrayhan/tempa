@@ -332,7 +332,7 @@ impl SettingsView {
                     cx,
                 )
             });
-            let failed = view.read(cx).failed_to_start();
+            let failed = view.read(cx).start_error().cloned();
             let exit_id = id.clone();
             let exited = cx.subscribe(&view, move |this, source, event: &TerminalExited, cx| {
                 let Some(active) = this.auth_terminal.as_ref() else {
@@ -382,11 +382,12 @@ impl SettingsView {
                 )
             };
             // A program that never started sends no exit event.
-            let state = if failed {
-                self.auth_terminal = None;
-                SignIn::Failed(format!("Could not start {program}."))
-            } else {
-                SignIn::Waiting(note)
+            let state = match failed {
+                Some(reason) => {
+                    self.auth_terminal = None;
+                    SignIn::Failed(format!("Could not start {program}: {reason}"))
+                }
+                None => SignIn::Waiting(note),
             };
             self.registry.sign_in.insert(id, state);
             cx.notify();
