@@ -8,6 +8,7 @@
 //! - **About**: app info, storage stats, maintenance, diagnostics.
 
 mod browser;
+mod devices;
 mod diagnostics;
 mod keyboard;
 mod navigation;
@@ -73,6 +74,7 @@ enum SettingsTab {
     Appearance,
     Providers,
     Browser,
+    Devices,
     Keybindings,
     Workspace,
     Integrations,
@@ -80,12 +82,13 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 8] = [
+    const ALL: [SettingsTab; 9] = [
         Self::General,
         Self::Appearance,
         Self::Providers,
         Self::Workspace,
         Self::Browser,
+        Self::Devices,
         Self::Keybindings,
         Self::Integrations,
         Self::About,
@@ -98,6 +101,7 @@ impl SettingsTab {
             Self::Providers => "Providers",
             Self::Workspace => "Workspace",
             Self::Browser => "Browser",
+            Self::Devices => "Devices",
             Self::Keybindings => "Keybindings",
             Self::Integrations => "Integrations",
             Self::About => "About",
@@ -117,6 +121,7 @@ impl SettingsTab {
                 "Set defaults for new threads. Title instructions and permission rules have their own Save buttons."
             }
             Self::Browser => "Set up the browser pane beside the chat. Changes save as you go.",
+            Self::Devices => "Simulators and emulators beside the chat. Changes save as you go.",
             Self::Keybindings => "Edit workspace shortcuts and see which combinations are in use.",
             Self::Integrations => {
                 "Add tools and workflows, or link the issue trackers used by your team."
@@ -132,6 +137,7 @@ impl SettingsTab {
             Self::Providers => IconName::Bot,
             Self::Workspace => IconName::GitBranch,
             Self::Browser => IconName::Globe,
+            Self::Devices => IconName::Smartphone,
             Self::Keybindings => IconName::SquareTerminal,
             Self::Integrations => IconName::Plug,
             Self::About => IconName::Info,
@@ -434,6 +440,7 @@ pub struct SettingsView {
     keyboard: keyboard::KeyboardEditor,
     focused_group: Option<Group>,
     portable: portable::PortablePanel,
+    devices: devices::DevicePage,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -714,6 +721,7 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             focused_group: None,
             portable: portable::PortablePanel::new(window, cx),
+            devices: devices::DevicePage::new(window, cx),
             saved_settings: settings.clone(),
             settings,
             custom_providers,
@@ -869,6 +877,9 @@ impl SettingsView {
         if tab == SettingsTab::Providers {
             self.probe_all_auth(cx);
             self.open_registry(cx);
+        }
+        if tab == SettingsTab::Devices {
+            self.check_devices(cx);
         }
         if tab == SettingsTab::About {
             self.refresh_stats(cx);
@@ -1165,6 +1176,7 @@ impl Render for SettingsView {
                 SettingsTab::Providers => self.render_providers_tab(cx),
                 SettingsTab::Workspace => self.render_workspace_tab(cx),
                 SettingsTab::Browser => self.render_browser_tab(cx),
+                SettingsTab::Devices => self.render_devices_tab(cx),
                 SettingsTab::Keybindings => self.render_keybindings_tab(cx),
                 SettingsTab::Integrations => self.render_integrations_tab(cx),
                 SettingsTab::About => self.render_about_tab(cx),

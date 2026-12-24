@@ -20,6 +20,8 @@ pub(super) enum Group {
     Threads,
     Sidebar,
     Browser,
+    Devices,
+    Wifi,
     Keybindings,
     Git,
     Titles,
@@ -156,6 +158,16 @@ impl Group {
                 "Browsing",
                 "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
+            Self::Devices => (
+                SettingsTab::Devices,
+                "Devices",
+                "simulator emulator ios android xcode adb ffmpeg device hub agents versions",
+            ),
+            Self::Wifi => (
+                SettingsTab::Devices,
+                "Android over Wi-Fi",
+                "adb pair connect wireless debugging phone",
+            ),
             Self::Diagnostics => (
                 SettingsTab::About,
                 "Diagnostics & Privacy",
@@ -192,6 +204,8 @@ impl Group {
         Self::Threads,
         Self::Sidebar,
         Self::Browser,
+        Self::Devices,
+        Self::Wifi,
         Self::Keybindings,
         Self::Git,
         Self::Titles,
@@ -254,6 +268,10 @@ impl Group {
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
+            },
+            Self::Devices => compare! {
+                use_devices => "Use devices",
+                agent_device_access => "Agents can use devices",
             },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
