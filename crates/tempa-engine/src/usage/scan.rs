@@ -520,30 +520,51 @@ fn write(history: &Path, cache: &Cache) -> Result<()> {
 /// not be taken as "none": it would delete the history.
 pub(super) type Allowed<'a> = &'a dyn Fn() -> Result<Vec<UsageProvider>>;
 
-/// Asks again, and removes from disk at once what a refused agent left.
+#[cfg(test)]
+thread_local! {
+    static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Asks again, and removes from disk at once what a refused agent left. The
+/// history is walked only when the answer differs from `applied`, the last one
+/// it was walked for: this runs before every file.
 fn drop_refused(
     history: &Path,
     cache: &mut Cache,
     allowed: Allowed<'_>,
+    applied: &mut Option<Vec<UsageProvider>>,
 ) -> Result<Vec<UsageProvider>> {
     let now = allowed()?;
-    let held = cache.files.len();
-    cache.files.retain(|_, file| now.contains(&file.provider));
-    if cache.files.len() != held {
-        write(history, cache)?;
+    if applied.as_ref() != Some(&now) {
+        #[cfg(test)]
+        WALKS.set(WALKS.get() + 1);
+        let held = cache.files.len();
+        cache.files.retain(|_, file| now.contains(&file.provider));
+        if cache.files.len() != held {
+            write(history, cache)?;
+        }
+        *applied = Some(now.clone());
     }
     Ok(now)
 }
 
-/// Drops everything kept for agents that are not in `allowed`.
+/// Drops everything kept for agents that are not in `allowed`. The file is
+/// written even when nothing was read from it: one of another version or a
+/// damaged one can still hold a refused agent's history.
 pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
     let _one_at_a_time = lock();
     if !history.exists() {
         return Ok(());
     }
+    let now = allowed()?;
+    // Nothing is refused: a file that cannot be read just now stays.
+    if UsageProvider::ALL.iter().all(|p| now.contains(p)) {
+        return Ok(());
+    }
     let mut cache = load(history);
     cache.version = VERSION;
-    drop_refused(history, &mut cache, allowed).map(drop)
+    cache.files.retain(|_, file| now.contains(&file.provider));
+    write(history, &cache)
 }
 
 /// Updates the history at `history` from `sources` and returns every kept
@@ -563,6 +584,7 @@ pub(super) fn scan(
     }
     let mut cache = load(history);
     cache.version = VERSION;
+    let mut applied = None;
     let mut seen = HashSet::new();
     let mut report = Vec::new();
     for Sources { provider, roots } in sources {
@@ -570,7 +592,7 @@ pub(super) fn scan(
             continue;
         }
         'roots: for root in roots {
-            if !drop_refused(history, &mut cache, allowed)?.contains(provider) {
+            if !drop_refused(history, &mut cache, allowed, &mut applied)?.contains(provider) {
                 break;
             }
             let mut source = UsageSource {
@@ -590,7 +612,7 @@ pub(super) fn scan(
                 if !seen.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
                     continue;
                 }
-                if !drop_refused(history, &mut cache, allowed)?.contains(provider) {
+                if !drop_refused(history, &mut cache, allowed, &mut applied)?.contains(provider) {
                     break 'roots;
                 }
                 let compressed = path.extension().is_some_and(|e| e == "zst");
@@ -724,6 +746,35 @@ mod tests {
         assert!(records.is_empty());
         assert!(!kept("m1") && !kept("m2") && !kept("m3"));
         assert_eq!(asked.get(), 5);
+    }
+
+    #[test]
+    fn the_history_is_walked_for_refused_rows_once_and_not_for_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let day = "2026-01-02T03:04:05Z";
+        let files = [("a.jsonl", "m1", day), ("b.jsonl", "m2", day)];
+        let sources = claude_history(dir.path(), &files);
+        WALKS.set(0);
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert_eq!(WALKS.get(), 1);
+    }
+
+    #[test]
+    fn a_purge_replaces_a_history_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        for unreadable in [r#"{"version":0,"files":{"SECRET":{}}}"#, "{damaged SECRET"] {
+            std::fs::write(&history, unreadable).unwrap();
+            purge(&history, &all).unwrap();
+            assert_eq!(std::fs::read_to_string(&history).unwrap(), unreadable);
+            purge(&history, &none).unwrap();
+            assert!(
+                !std::fs::read_to_string(&history)
+                    .unwrap()
+                    .contains("SECRET")
+            );
+        }
     }
 
     #[test]

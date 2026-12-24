@@ -30,8 +30,8 @@ use tempa_engine::{
 };
 
 use super::{
-    AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input,
-    disclosure, labeled_field, read_text, section_with_action, slugify,
+    AccountStatus, AuthProbe, AuthTerminal, Group, Look, Sections, SettingsEvent, SettingsView,
+    card, clear_input, disclosure, labeled_field, read_text, section_with_action, slugify,
 };
 use crate::terminal_view::{TerminalExited, TerminalView};
 use crate::theme;
@@ -81,6 +81,12 @@ fn auth_key(provider: &str, account: Option<&str>) -> String {
         Some(id) => format!("{provider}/{id}"),
         None => provider.to_owned(),
     }
+}
+
+fn emit_acted(provider: Option<&str>, cx: &mut Context<SettingsView>) {
+    cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Acted(
+        provider.map(str::to_owned),
+    )));
 }
 
 /// The program to resolve for `preset`'s vendor CLI. A binary override replaces
@@ -435,6 +441,7 @@ impl SettingsView {
         self.probing.insert(key.clone());
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
+        let provider = target.provider.clone();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
         let override_set = supported_named && self.named_override(&target.provider);
@@ -517,7 +524,11 @@ impl SettingsView {
                     }
                 }
                 // Limits shown may belong to an earlier login.
-                cx.emit(SettingsEvent::AccountStatusChanged);
+                cx.emit(SettingsEvent::AccountStatusChanged(AccountStatus::Probed {
+                    provider,
+                    key: insert_key.clone(),
+                    status: result.status.clone(),
+                }));
                 this.auth.insert(insert_key.clone(), result);
                 this.maybe_check_release(&insert_key, cx);
                 cx.notify();
@@ -623,7 +634,7 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
-        cx.emit(SettingsEvent::AccountStatusChanged);
+        emit_acted(Some(&account.provider_id), cx);
         if self
             .auth_terminal_target
             .as_ref()
@@ -780,7 +791,7 @@ impl SettingsView {
         self.confirm_signout = None;
         self.confirm_remove = None;
         self.usage.close_if(&target.key());
-        cx.emit(SettingsEvent::AccountStatusChanged);
+        emit_acted(Some(&target.provider), cx);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let label = self.auth_target_label(&target);
@@ -812,6 +823,7 @@ impl SettingsView {
             }
             let cancelled = auth.cancelling;
             auth._profile_use = None;
+            emit_acted(Some(&probe_target.provider), cx);
             if !cancelled && (!supported || event.0 == Some(0)) {
                 this.probe_target(probe_target.clone(), cx);
             }
@@ -860,7 +872,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        cx.emit(SettingsEvent::AccountStatusChanged);
+        emit_acted(None, cx);
         self.show_auth_terminal = false;
         clear_input(&self.auth_code_input, window, cx);
         let cwd = self.terminal_cwd();
@@ -898,7 +910,7 @@ impl SettingsView {
         };
         let key = target.key();
         self.usage.close_if(&key);
-        cx.emit(SettingsEvent::AccountStatusChanged);
+        emit_acted(Some(&target.provider), cx);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -913,6 +925,7 @@ impl SettingsView {
                     Ok(()) => {
                         this.status = Some("Signed out.".into());
                         this.notice = None;
+                        emit_acted(Some(&target.provider), cx);
                         this.probe_target(target.clone(), cx);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
@@ -2120,7 +2133,7 @@ mod tests {
         let _subscription = cx.update(|app| {
             let changes = changes.clone();
             app.subscribe(&settings, move |_, event: &SettingsEvent, _| {
-                if matches!(event, SettingsEvent::AccountStatusChanged) {
+                if matches!(event, SettingsEvent::AccountStatusChanged(_)) {
                     changes.set(changes.get() + 1);
                 }
             })

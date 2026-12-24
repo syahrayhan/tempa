@@ -50,6 +50,20 @@ type Sections = Vec<(Group, AnyElement)>;
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
+/// What happened to a sign-in.
+#[derive(Clone, Debug)]
+pub enum AccountStatus {
+    /// A sign-in or sign-out started or ended. `None`: a shell, which can
+    /// reach any agent.
+    Acted(Option<String>),
+    /// What a probe of one sign-in found.
+    Probed {
+        provider: String,
+        key: String,
+        status: AuthStatus,
+    },
+}
+
 /// Events emitted by [`SettingsView`].
 #[derive(Clone, Debug)]
 pub enum SettingsEvent {
@@ -60,8 +74,9 @@ pub enum SettingsEvent {
     /// A shortcut edit should not reset the active chat’s permission or send mode.
     KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
-    /// A scoped sign-in probe changed which profiles the composer can offer.
-    AccountStatusChanged,
+    /// A sign-in moved or was probed: the profiles the composer can offer and
+    /// the limits shown may be out of date.
+    AccountStatusChanged(AccountStatus),
     /// Which agents' usage may be read changed.
     UsageAccessChanged,
     /// Re-open the first-run setup wizard.

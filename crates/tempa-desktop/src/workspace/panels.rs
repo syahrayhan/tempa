@@ -545,9 +545,8 @@ impl Workspace {
                             this.fail("Couldn't read usage settings", error);
                         }
                     }
-                    SettingsEvent::AccountStatusChanged => {
-                        this.forget_limits();
-                        this.composer_scopes = composer_scopes(&this.engine, &this.agents);
+                    SettingsEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                     SettingsEvent::SettingsChanged(settings) => {
                         this.apply_settings((**settings).clone(), cx)
@@ -623,7 +622,7 @@ impl Workspace {
         // A sign-in, removal, or replacement invalidates old account readings and
         // any profile handle captured by a turn still being prepared.
         self.quota_profile_revision = self.quota_profile_revision.wrapping_add(1);
-        self.forget_limits();
+        self.forget_limits(None);
         for live in self.live.values_mut() {
             live.quota = None;
             live.connection.forget_account_quota();
@@ -708,6 +707,9 @@ impl Workspace {
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();
+                    }
+                    OnboardingEvent::AccountStatusChanged(status) => {
+                        this.account_status_changed(status, cx);
                     }
                 }
                 cx.notify();

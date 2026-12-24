@@ -2,9 +2,9 @@
 //! reads verified Codex logins, profile-bound live ACP connections, and the
 //! agents the user gave usage access.
 use super::*;
-use crate::settings_view::VerifiedCodex;
+use crate::settings_view::{AccountStatus, VerifiedCodex};
 use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
-use tempa_acp::AccountQuotaSnapshot;
+use tempa_acp::{AccountQuotaSnapshot, AuthStatus};
 use tempa_engine::{ProviderUsage, UsageAmount, UsageProvider, limits_cli};
 use time::OffsetDateTime;
 
@@ -20,8 +20,22 @@ pub(super) struct UsageOverview {
     /// Direct readings by provider and account.
     readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
     reading: HashSet<LimitsKey>,
-    /// Bumped when the sign-ins change, so an older read is discarded.
-    epoch: u64,
+    /// Bumped per agent (`None`: all) when a sign-in changes, so a read
+    /// started before it is dropped and done again.
+    epochs: HashMap<Option<String>, u64>,
+    /// What each sign-in's last probe found, to tell a real change.
+    sign_ins: HashMap<String, AuthStatus>,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl UsageOverview {
+    fn epoch(&self, provider: &str) -> u64 {
+        [None, Some(provider.to_owned())]
+            .iter()
+            .filter_map(|key| self.epochs.get(key))
+            .sum()
+    }
 }
 
 type LimitsKey = (String, Option<String>);
@@ -287,7 +301,8 @@ impl Workspace {
                         .usage_overview
                         .codex
                         .get(&origin.account_id)
-                        .filter(|reading| &reading.origin == origin)
+                        // A probe that found the same login again keeps it.
+                        .filter(|reading| reading.origin.cli == origin.cli)
                     {
                         blocks.push(codex_block(&snapshot.reading, snapshot.at, now));
                     }
@@ -402,6 +417,17 @@ impl Workspace {
         self.refresh_codex(self.verified_codex(cx), cx);
     }
 
+    /// The sign-in changed under this read: starts it again for a login that
+    /// is still verified.
+    fn check_codex_again(&mut self, origin: &VerifiedCodex, cx: &mut Context<Self>) {
+        self.usage_overview.checking.remove(&origin.account_id);
+        let mut sources = self.verified_codex(cx);
+        sources.retain(|source| source.account_id == origin.account_id);
+        self.refresh_codex(sources, cx);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
     /// Codex is read only through a login Settings has verified.
     fn refresh_codex(&mut self, sources: Vec<VerifiedCodex>, cx: &mut Context<Self>) {
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
@@ -417,16 +443,14 @@ impl Workspace {
         }
         for queue in queues.into_iter().filter(|queue| !queue.is_empty()) {
             let engine = self.engine.clone();
+            let epoch = self.usage_overview.epoch("codex");
             cx.spawn(async move |this, cx| {
                 for origin in queue {
                     if !this
-                        .update(cx, |this, cx| this.verified_codex(cx).contains(&origin))
+                        .update(cx, |this, _| this.usage_overview.epoch("codex") == epoch)
                         .unwrap_or(false)
                     {
-                        let _ = this.update(cx, |this, cx| {
-                            this.usage_overview.checking.remove(&origin.account_id);
-                            cx.notify();
-                        });
+                        let _ = this.update(cx, |this, cx| this.check_codex_again(&origin, cx));
                         continue;
                     }
                     let lookup = origin.clone();
@@ -441,10 +465,12 @@ impl Workspace {
                         })
                         .await;
                     let _ = this.update(cx, |this, cx| {
+                        if this.usage_overview.epoch("codex") != epoch {
+                            this.check_codex_again(&origin, cx);
+                            return;
+                        }
                         this.usage_overview.checking.remove(&origin.account_id);
-                        if this.verified_codex(cx).contains(&origin)
-                            && this.settings.usage.allowed(UsageProvider::Codex)
-                        {
+                        if this.settings.usage.allowed(UsageProvider::Codex) {
                             this.usage_overview.codex.insert(
                                 origin.account_id.clone(),
                                 CodexReading {
@@ -495,12 +521,71 @@ impl Workspace {
         }
     }
 
-    /// A sign-in changed: a reading may belong to the earlier one.
-    pub(super) fn forget_limits(&mut self) {
-        self.usage_overview.epoch += 1;
-        self.usage_overview.codex.clear();
-        self.usage_overview.readings.clear();
-        self.usage_overview.reading.clear();
+    /// A sign-in changed: a reading may belong to the earlier one. Reads on
+    /// their way stay marked, and start again when they return.
+    pub(super) fn forget_limits(&mut self, only: Option<&str>) {
+        let kept = |provider: &str| only.is_some_and(|only| only != provider);
+        let overview = &mut self.usage_overview;
+        *overview.epochs.entry(only.map(str::to_owned)).or_default() += 1;
+        overview.readings.retain(|(provider, _), _| kept(provider));
+        if !kept("codex") {
+            overview.codex.clear();
+        }
+    }
+
+    /// From Settings or onboarding. A probe clears the agent's limits, and
+    /// reads them again, only when it found something else than the last one.
+    pub(super) fn account_status_changed(
+        &mut self,
+        status: &AccountStatus,
+        cx: &mut Context<Self>,
+    ) {
+        match status {
+            AccountStatus::Acted(provider) => self.forget_limits(provider.as_deref()),
+            AccountStatus::Probed {
+                provider,
+                key,
+                status,
+            } if !matches!(status, AuthStatus::Unknown { .. }) => {
+                let before = self
+                    .usage_overview
+                    .sign_ins
+                    .insert(key.clone(), status.clone());
+                if before.is_some_and(|before| before != *status) {
+                    let shown: Vec<LimitsKey> = self
+                        .usage_overview
+                        .readings
+                        .keys()
+                        .filter(|(shown, _)| shown == provider)
+                        .cloned()
+                        .collect();
+                    let codex: Vec<_> = self.usage_overview.codex.keys().cloned().collect();
+                    self.forget_limits(Some(provider));
+                    for key in shown {
+                        self.read_again(key, cx);
+                    }
+                    if provider == "codex" {
+                        let mut sources = self.verified_codex(cx);
+                        sources.retain(|source| codex.contains(&source.account_id));
+                        self.refresh_codex(sources, cx);
+                    }
+                }
+            }
+            AccountStatus::Probed { .. } => {}
+        }
+        self.composer_scopes = composer_scopes(&self.engine, &self.agents);
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    /// Reads a dropped login's limits again, if it is still there and allowed.
+    fn read_again(&mut self, key: LimitsKey, cx: &mut Context<Self>) {
+        let there = self.agents.iter().any(|choice| {
+            !choice.offline && choice.provider == key.0 && choice.account_id() == key.1.as_deref()
+        });
+        if there && self.quota_allowed(&key.0) {
+            self.read_limits(key, cx);
+        }
     }
 
     /// Accounts whose limits are read directly: those of the agents the user
@@ -535,7 +620,11 @@ impl Workspace {
         }
         let engine = self.engine.clone();
         let (provider, account) = key.clone();
-        let epoch = self.usage_overview.epoch;
+        let epoch = self.usage_overview.epoch(&key.0);
+        #[cfg(test)]
+        {
+            self.usage_overview.reads += 1;
+        }
         cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move {
@@ -553,12 +642,11 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.usage_overview.epoch != epoch {
-                    return;
-                }
                 this.usage_overview.reading.remove(&key);
+                if this.usage_overview.epoch(&key.0) != epoch {
+                    this.read_again(key, cx);
                 // Refused meanwhile: keep only that there is nothing to show.
-                if this.quota_allowed(&key.0) {
+                } else if this.quota_allowed(&key.0) {
                     this.usage_overview
                         .readings
                         .insert(key, (OffsetDateTime::now_utc(), reading));
@@ -911,15 +999,85 @@ mod tests {
                 assert!(rows[0].title.ends_with("Terminal login"));
                 assert!(rows[0].blocks[0].lines[0].contains("Session: 25% used"));
 
-                // A sign-in changes while a read is on its way.
-                this.forget_limits();
+                // A sign-in changes while a read is on its way: what it
+                // read is dropped and the read starts again.
+                this.usage_overview.reads = 0;
+                this.forget_limits(None);
                 this.read_limits(key.clone(), cx);
-                this.forget_limits();
+                this.forget_limits(None);
+                assert!(this.usage_overview.readings.is_empty());
             });
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update(|app| assert!(workspace.read(app).usage_overview.readings.is_empty()));
+        let other: LimitsKey = ("antigravity".into(), None);
+        let probe = |email: &str| AccountStatus::Probed {
+            provider: "claude-code".into(),
+            key: "claude-code".into(),
+            status: AuthStatus::SignedIn {
+                detail: Some(email.into()),
+            },
+        };
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 2);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                this.usage_overview.readings.insert(
+                    other.clone(),
+                    (OffsetDateTime::now_utc(), ProviderUsage::Unsupported),
+                );
+                // The first probe, and one that finds the same or nothing,
+                // keep what is shown and a read on its way.
+                this.account_status_changed(&probe("a@x.dev"), cx);
+                this.read_limits(key.clone(), cx);
+                this.account_status_changed(&probe("a@x.dev"), cx);
+                this.account_status_changed(
+                    &AccountStatus::Probed {
+                        provider: "claude-code".into(),
+                        key: "claude-code".into(),
+                        status: AuthStatus::Unknown {
+                            reason: "timed out".into(),
+                        },
+                    },
+                    cx,
+                );
+                assert_eq!(this.usage_overview.readings.len(), 2);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 3);
+                assert_eq!(this.usage_overview.readings.len(), 2);
+                // Another login: only that agent's limits go and are read again.
+                this.account_status_changed(&probe("b@x.dev"), cx);
+                assert!(!this.usage_overview.readings.contains_key(&key));
+                assert!(this.usage_overview.readings.contains_key(&other));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // A sign-in from onboarding reaches the limits too.
+        cx.update_window(window.into(), |_, w, app| {
+            workspace.update(app, |this, cx| {
+                assert_eq!(this.usage_overview.reads, 4);
+                assert!(this.usage_overview.readings.contains_key(&key));
+                this.open_onboarding(w, cx);
+                let onboarding = this.onboarding.as_ref().unwrap().0.clone();
+                onboarding.update(cx, |view, cx| {
+                    let acted = AccountStatus::Acted(Some("antigravity".into()));
+                    view.on_sign_in_event(&SettingsEvent::AccountStatusChanged(acted), cx);
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let readings = &workspace.read(app).usage_overview.readings;
+            assert!(!readings.contains_key(&other));
+            assert!(readings.contains_key(&key));
+        });
     }
 
     #[cfg(unix)]
@@ -1013,8 +1171,9 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 for choice in &mut this.agents {
                     choice.available = choice.account_id() != Some(claude.id.as_str());
                 }
-                let view =
-                    cx.new(|cx| SettingsView::usage_fixture(engine.clone(), cli, &accounts, w, cx));
+                let view = cx.new(|cx| {
+                    SettingsView::usage_fixture(engine.clone(), cli.clone(), &accounts, w, cx)
+                });
                 let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
                 this.settings_view = Some((view, sub));
                 cx.notify();
@@ -1078,6 +1237,19 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(!rendered.contains("do not relay this identity"));
             assert!(ws.live.is_empty());
             assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
+            // Settings opened again while a read is on its way, and it finds
+            // the same logins: what was shown stays and the read counts.
+            workspace.update(app, |this, cx| {
+                this.refresh_usage_overview(cx);
+                let view = cx.new(|cx| {
+                    SettingsView::usage_fixture(engine.clone(), cli.clone(), &accounts, w, cx)
+                });
+                let sub = cx.subscribe(&view, |_, _, _: &SettingsEvent, _| {});
+                this.settings_view = Some((view, sub));
+                let rows = this.usage_rows(&this.verified_codex(cx), OffsetDateTime::now_utc());
+                let row = rows.iter().find(|row| row.title.contains("Work")).unwrap();
+                assert!(row.blocks[0].lines.iter().any(|l| l.contains("11% used")));
+            });
             w.press("escape", app);
             assert!(workspace.read(app).panel == Panel::Chat);
             // Refusing Codex drops what was shown, and a sign-in change too.
