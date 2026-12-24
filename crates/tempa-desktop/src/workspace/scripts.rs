@@ -240,8 +240,7 @@ impl Workspace {
                 view.update(cx, |view, cx| view.restart_shell(cx));
             }
             self.active_terminal.insert(cwd, ix);
-            self.terminal_open = true;
-            self.focus_terminal(window, cx);
+            self.show_terminal(window, cx);
             cx.notify();
             return;
         }
@@ -289,8 +288,7 @@ impl Workspace {
             }
         };
         self.active_terminal.insert(cwd, ix);
-        self.terminal_open = true;
-        self.focus_terminal(window, cx);
+        self.show_terminal(window, cx);
         cx.notify();
     }
 }
