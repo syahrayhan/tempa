@@ -62,6 +62,8 @@ pub enum SettingsEvent {
     ProvidersChanged,
     /// A scoped sign-in probe changed which profiles the composer can offer.
     AccountStatusChanged,
+    /// Which agents' usage may be read changed.
+    UsageAccessChanged,
     /// Re-open the first-run setup wizard.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.

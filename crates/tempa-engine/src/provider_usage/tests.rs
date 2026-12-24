@@ -81,6 +81,7 @@ fn fixture(dir: &Path, body: &str) -> std::path::PathBuf {
 fn scoped_engine_reads_never_follow_active_selection_or_unknown_ids() {
     let temp = tempfile::tempdir().unwrap();
     let engine = Engine::open(temp.path()).unwrap();
+    allow(&engine, crate::UsageProvider::Codex);
     let work = engine.add_provider_account("codex", "Work").unwrap();
     let personal = engine.add_provider_account("codex", "Personal").unwrap();
     engine
@@ -199,7 +200,10 @@ fn claude_limits_need_access_and_use_no_model_turn() {
     let cli = fixture(
         temp.path(),
         r#"
-case "$CLAUDE_CONFIG_DIR" in */accounts/claude-code/*) :;; *) exit 11;; esac
+case "${CLAUDE_CONFIG_DIR-}" in ""|*/accounts/claude-code/*) :;; *) exit 11;; esac
+case "$*" in *'--settings {"disableAllHooks":true}'*) :;; *) exit 14;; esac
+case "$*" in *--strict-mcp-config*--no-session-persistence*) :;; *) exit 15;; esac
+[ "$ENABLE_CLAUDEAI_MCP_SERVERS" = false ] || exit 16
 IFS= read -r first; case "$first" in *'"subtype":"initialize"'*) :;; *) exit 12;; esac
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"tempa-init","response":{}}}'
@@ -212,11 +216,11 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"t
         ProviderUsage::Unsupported
     );
     allow(&engine, crate::UsageProvider::Claude);
-    // The terminal login is never used.
-    assert_eq!(
+    // The terminal login has limits too.
+    assert!(matches!(
         engine.provider_usage("claude-code", None, &cli),
-        ProviderUsage::Unsupported
-    );
+        ProviderUsage::Reported { .. }
+    ));
     assert_eq!(
         engine.provider_usage("claude-code", Some(&account.id), &cli),
         ProviderUsage::Reported {
@@ -232,7 +236,7 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"t
 
 #[cfg(unix)]
 #[test]
-fn antigravity_limits_link_the_sign_in_into_a_throwaway_home() {
+fn antigravity_limits_use_a_private_copy_of_the_sign_in() {
     let temp = tempfile::tempdir().unwrap();
     let account = temp.path().join("account");
     std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
@@ -240,7 +244,10 @@ fn antigravity_limits_link_the_sign_in_into_a_throwaway_home() {
         temp.path(),
         r#"
 [ "$3 $4" = "usage --json" ] || exit 8
-[ -z "${GEMINI_HOME+x}" ] && [ -L "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ] || exit 9
+copy="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+[ -z "${GEMINI_HOME+x}" ] && [ -f "$copy" ] && [ ! -L "$copy" ] || exit 9
+case "$(ls -l "$copy")" in -rw-------*) :;; *) exit 10;; esac
+echo changed > "$copy"
 echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"1970-01-01T00:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5}]}]}}}'
 "#,
     );
@@ -270,6 +277,96 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
         limits::antigravity(&account, &old, timeout),
         ProviderUsage::Unavailable { reason } if reason.starts_with("Update")
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let account = temp.path().join("account");
+    std::fs::create_dir_all(account.join("antigravity-acp")).unwrap();
+    let token = account.join("antigravity-acp/antigravity-oauth-token");
+    std::fs::write(&token, "synthetic").unwrap();
+    let seen = temp.path().join("home");
+    let note = format!("echo \"$HOME\" > '{}'", seen.display());
+    let gone = || {
+        let home = std::fs::read_to_string(&seen).unwrap();
+        std::fs::remove_file(&seen).unwrap();
+        !Path::new(home.trim()).exists()
+    };
+    for (end, timeout) in [("exit 1", 10_000), ("sleep 30", 2_000)] {
+        let cli = fixture(temp.path(), &format!("{note}\n{end}"));
+        assert!(matches!(
+            limits::antigravity(&account, &cli, Duration::from_millis(timeout)),
+            ProviderUsage::Unavailable { .. }
+        ));
+        assert!(gone(), "{end}");
+    }
+    let answer = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[{"remaining_fraction":0.5}]}]}}}"#;
+    let cli = fixture(
+        temp.path(),
+        &format!(
+            "{note}\necho other > '{}'\necho '{answer}'",
+            token.display()
+        ),
+    );
+    assert!(matches!(
+        limits::antigravity(&account, &cli, Duration::from_secs(10)),
+        ProviderUsage::Unavailable { .. }
+    ));
+    assert!(gone());
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_started_before_access_is_allowed_or_after_it_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let started = temp.path().join("started");
+    let cli = fixture(temp.path(), &format!("touch '{}'", started.display()));
+    let accounts: Vec<_> = ["codex", "claude-code", "antigravity", "opencode"]
+        .into_iter()
+        .map(|p| (p, engine.add_provider_account(p, "Work").unwrap()))
+        .collect();
+    let read_all = || {
+        for (provider, account) in &accounts {
+            for id in [None, Some(account.id.as_str())] {
+                assert_eq!(
+                    engine.provider_usage(provider, id, &cli),
+                    ProviderUsage::Unsupported
+                );
+            }
+        }
+        assert!(!started.exists());
+    };
+    // Not asked yet.
+    read_all();
+    for (provider, _) in &accounts {
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert((*provider).into(), false);
+            })
+            .unwrap();
+    }
+    read_all();
+}
+
+#[test]
+fn an_inline_opencode_sign_in_replaces_the_stored_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = rusqlite::Connection::open(temp.path().join("opencode.db")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER);
+             INSERT INTO credential VALUES ('1','opencode','{\"type\":\"key\",\"key\":\"stored\"}',1,1);",
+        )
+        .unwrap();
+    let auth = limits::OpenCodeAuth {
+        data: temp.path().into(),
+        content: Some(r#"{"opencode-go":{"type":"api","key":"inline"}}"#.into()),
+        ..Default::default()
+    };
+    assert_eq!(auth.keys(), ["inline"]);
 }
 
 #[cfg(unix)]

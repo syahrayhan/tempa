@@ -355,7 +355,10 @@ fn by_type(tokens: &Tokens, hour_writes: u64, rates: &Rates) -> CostByType {
 }
 
 fn rates_at(rate: &ModelRate, speed: Speed, tokens: &Tokens) -> Rates {
-    let prompt = tokens.input + tokens.cached + tokens.cache_write;
+    let prompt = tokens
+        .input
+        .saturating_add(tokens.cached)
+        .saturating_add(tokens.cache_write);
     let tier = rate
         .tiers
         .iter()

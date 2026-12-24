@@ -69,8 +69,12 @@ impl UsageProvider {
     /// What allowing it reads, for the permission question.
     pub fn reads(self) -> &'static str {
         match self {
-            Self::Claude => "Reads token counts from Claude Code's session files.",
-            Self::Codex => "Reads token counts from Codex's session files.",
+            Self::Claude => {
+                "Reads token counts from Claude Code's session files, and uses its sign-in to show limits."
+            }
+            Self::Codex => {
+                "Reads token counts from Codex's session files, and uses its sign-in to show limits."
+            }
             Self::OpenCode => {
                 "Reads token counts from OpenCode's database, and its Go key to show limits."
             }
@@ -188,6 +192,21 @@ pub struct ModelFilter {
     pub exclude: Vec<ModelSelector>,
 }
 
+impl ModelFilter {
+    /// Excludes every name of a model row.
+    pub fn hide(&mut self, provider: UsageProvider, models: &[String]) {
+        for model in models {
+            let selector = ModelSelector {
+                provider: Some(provider.id().into()),
+                model: model.clone(),
+            };
+            if !self.exclude.contains(&selector) {
+                self.exclude.push(selector);
+            }
+        }
+    }
+}
+
 /// Days of scanned history kept by default, as T3 Code does. It outlives
 /// Claude Code's own 30-day cleanup.
 pub const DEFAULT_RETENTION_DAYS: u32 = 92;
@@ -259,6 +278,8 @@ impl Engine {
     /// call it off the UI thread.
     pub fn scan_usage(&self) -> Result<UsageScan> {
         let settings = self.settings()?.usage;
+        // Asked again around the scan: the user may refuse an agent meanwhile.
+        let allowed = || self.allowed_usage();
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
@@ -279,8 +300,27 @@ impl Engine {
             0 => i64::MIN,
             days => jiff::Timestamp::now().as_millisecond() - i64::from(days) * 86_400_000,
         };
-        let (records, sources) = scan::scan(&self.data_dir().join(HISTORY_FILE), &sources, cutoff)?;
+        let history = self.data_dir().join(HISTORY_FILE);
+        let (records, sources) = scan::scan(&history, &sources, cutoff, &allowed)?;
         Ok(UsageScan { records, sources })
+    }
+
+    fn allowed_usage(&self) -> Vec<UsageProvider> {
+        let settings = self.settings().map(|s| s.usage).unwrap_or_default();
+        UsageProvider::ALL
+            .into_iter()
+            .filter(|p| settings.allowed(*p))
+            .collect()
+    }
+
+    /// Removes the stored history of agents that are no longer allowed. It
+    /// waits for a running scan, so call it off the UI thread.
+    pub fn purge_usage(&self) -> Result<()> {
+        // A failed read must not look like every agent was refused.
+        self.settings()?;
+        scan::purge(&self.data_dir().join(HISTORY_FILE), &|| {
+            self.allowed_usage()
+        })
     }
 
     /// Scans, then totals every range. Blocking: call it off the UI thread.
@@ -344,5 +384,40 @@ mod tests {
         engine.save_settings(&settings).unwrap();
         let scan = engine.scan_usage().unwrap();
         assert!(scan.records.is_empty() && scan.sources.is_empty());
+    }
+
+    #[test]
+    fn purging_after_a_refusal_removes_that_agents_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = dir.path().join("claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("a.jsonl"),
+            r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","message":{"id":"kept-id","model":"m","usage":{"output_tokens":1}}}"#,
+        )
+        .unwrap();
+        let history = engine.data_dir().join(HISTORY_FILE);
+        let sources = [scan::Sources {
+            provider: UsageProvider::Claude,
+            roots: vec![dir.path().join("claude")],
+        }];
+        scan::scan(&history, &sources, i64::MIN, &|| {
+            vec![UsageProvider::Claude]
+        })
+        .unwrap();
+        let kept = || {
+            std::fs::read_to_string(&history)
+                .unwrap()
+                .contains("kept-id")
+        };
+        assert!(kept());
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert("claude-code".into(), false);
+            })
+            .unwrap();
+        engine.purge_usage().unwrap();
+        assert!(!kept());
     }
 }

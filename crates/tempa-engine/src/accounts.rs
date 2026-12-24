@@ -848,6 +848,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let (temp, engine) = engine();
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert("codex".into(), true);
+            })
+            .unwrap();
         let work = engine.add_provider_account("codex", "Work").unwrap();
         let other = engine.add_provider_account("codex", "Other").unwrap();
         let cli = temp.path().join("dummy-codex");

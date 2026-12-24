@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui_kit::component::{switch::Switch, tooltip::Tooltip};
 use gpui_kit::{Div, FocusHandle, Hsla, Stateful, relative};
 use tempa_engine::{
-    ModelSelector, Savings, SourceState, UsageData, UsageProvider, UsageRange, UsageReport,
-    UsageSettings, format_percent, format_tokens, format_usd,
+    Savings, SourceState, UsageData, UsageProvider, UsageRange, UsageReport, UsageSettings,
+    format_percent, format_tokens, format_usd,
 };
 
 use super::*;
@@ -76,38 +76,41 @@ pub(super) struct Page {
     range: UsageRange,
     /// The breakdown table shows days or hours instead of models.
     by_time: bool,
-    data: Option<Result<Arc<UsageData>, String>>,
+    pub(super) data: Option<Result<Arc<UsageData>, String>>,
     pub(super) settings: UsageSettings,
     loading: bool,
     generation: u64,
     focus: Option<FocusHandle>,
     previous: Option<Panel>,
     pub(super) price_error: Option<&'static str>,
+    /// Why the settings, and so the access answers, could not be read.
+    unreadable: Option<String>,
     /// Agents switched off in the access question.
     declined: HashSet<UsageProvider>,
 }
 
-fn provider_color(provider: UsageProvider, cx: &App) -> Hsla {
-    match provider {
-        UsageProvider::Codex => cx.theme().chart_2,
-        UsageProvider::Claude => cx.theme().chart_1,
-        UsageProvider::OpenCode => cx.theme().chart_3,
-        UsageProvider::Antigravity => cx.theme().chart_4,
-    }
-}
+/// How much of the agent's colour each further model of it keeps.
+const SHADES: [f32; CHART_MODELS] = [1., 0.68, 0.48, 0.34, 0.24];
 
-fn series_color(rank: usize, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    [
-        theme.chart_1,
-        theme.chart_2,
-        theme.chart_3,
-        theme.chart_4,
-        theme.chart_5,
-    ]
-    .get(rank)
-    .copied()
-    .unwrap_or(theme.muted_foreground)
+/// One colour per model row: its agent's, fainter for each further model. Rows
+/// past [`CHART_MODELS`] share the grey of "Other".
+fn model_colors(report: &UsageReport, cx: &App) -> Vec<Hsla> {
+    let background = cx.theme().background;
+    (0..report.models.len())
+        .map(|rank| {
+            let provider = report.models[rank].provider;
+            let nth = report.models[..rank]
+                .iter()
+                .filter(|m| m.provider == provider)
+                .count();
+            match SHADES.get(nth) {
+                Some(shade) if rank < CHART_MODELS => {
+                    background.blend(theme::usage_color(provider, cx).opacity(*shade))
+                }
+                _ => cx.theme().muted_foreground,
+            }
+        })
+        .collect()
 }
 
 fn card(cx: &App) -> Div {
@@ -206,8 +209,9 @@ impl Workspace {
 
     fn close_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = match self.usage_overview.page.previous.take() {
-            // These pages rebuild their view when opened, so it may be gone.
-            Some(Panel::Settings) | None => Panel::Chat,
+            // Its view may be gone, so it is opened rather than shown.
+            Some(Panel::Settings) => return self.open_settings(window, cx),
+            None => Panel::Chat,
             Some(panel) => panel,
         };
         self.composer
@@ -217,12 +221,8 @@ impl Workspace {
 
     /// Rescans in the background and keeps showing the last totals meanwhile.
     pub(super) fn load_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage_overview.page.unreadable = self.sync_usage_access(cx).err();
         let page = &mut self.usage_overview.page;
-        page.settings = self
-            .engine
-            .settings()
-            .map(|settings| settings.usage)
-            .unwrap_or_default();
         page.generation += 1;
         page.loading = true;
         let generation = page.generation;
@@ -244,14 +244,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes the stored access answers live, dropping from the screen what was
+    /// read from an agent that is no longer allowed.
+    pub(super) fn sync_usage_access(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let usage = self.engine.settings().map_err(|e| e.to_string())?.usage;
+        let overview = &mut self.usage_overview;
+        let revoked = UsageProvider::ALL.into_iter().any(|p| {
+            !usage.allowed(p)
+                && (overview.page.settings.allowed(p) || self.settings.usage.allowed(p))
+        });
+        overview.page.settings = usage.clone();
+        self.settings.usage = usage;
+        if revoked {
+            // Also discards a scan still running.
+            overview.page.generation += 1;
+            overview.page.loading = false;
+            overview.page.data = None;
+            self.forget_refused_limits();
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// Returns whether it was saved.
     pub(super) fn change_usage_settings(
         &mut self,
         change: impl FnOnce(&mut UsageSettings),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         match self.engine.update_usage_settings(change) {
-            Ok(()) => self.load_usage(cx),
-            Err(error) => self.fail("Couldn't save usage settings", error),
+            Ok(()) => {
+                self.load_usage(cx);
+                true
+            }
+            Err(error) => {
+                self.fail("Couldn't save usage settings", error);
+                false
+            }
         }
     }
 
@@ -289,7 +318,9 @@ impl Workspace {
             _ => None,
         };
         let question = !page.settings.unasked().is_empty();
-        let body = if question {
+        let body = if let Some(error) = &page.unreadable {
+            muted(format!("Usage settings could not be read: {error}"), cx).into_any_element()
+        } else if question {
             self.render_usage_question(cx)
         } else if metric == Metric::Limits {
             self.render_usage_limits(cx)
@@ -564,7 +595,7 @@ impl Workspace {
                                 div()
                                     .size_2()
                                     .rounded_full()
-                                    .bg(provider_color(provider.provider, cx)),
+                                    .bg(theme::usage_color(provider.provider, cx)),
                             )
                             .child(div().flex_1().child(provider.provider.label()))
                             .child(value),
@@ -812,6 +843,7 @@ impl Workspace {
             .child(number("Share".into()))
             .child(number("Tokens".into()))
             .child(div().w(px(128.)).flex_none());
+        let colors = model_colors(report, cx);
         let rows = report.models.iter().enumerate().map(|(rank, model)| {
             let share = if tokens {
                 ratio(model.tokens as f64, total_tokens as f64)
@@ -819,6 +851,7 @@ impl Workspace {
                 ratio(model.cost, report.totals.cost)
             };
             let (name, provider) = (model.model.clone(), model.provider);
+            let sources = model.sources.clone();
             let priced = name.clone();
             h_flex()
                 .id(SharedString::from(format!("usage-model-{rank}")))
@@ -829,14 +862,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .gap_2()
-                        .child(div().size_2().rounded_full().bg(series_color(
-                            if rank < CHART_MODELS {
-                                rank
-                            } else {
-                                usize::MAX
-                            },
-                            cx,
-                        )))
+                        .child(div().size_2().rounded_full().bg(colors[rank]))
                         .child(div().min_w_0().truncate().child(model.model.clone()))
                         .child(muted(model.provider.label(), cx)),
                 )
@@ -872,14 +898,10 @@ impl Workspace {
                                 .label("Hide")
                                 .accessibility_label(format!("Hide {name}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let selector = ModelSelector {
-                                        provider: Some(provider.id().into()),
-                                        model: name.clone(),
-                                    };
                                     this.change_usage_settings(
-                                        |s| s.model_filter.exclude.push(selector),
+                                        |s| s.model_filter.hide(provider, &sources),
                                         cx,
-                                    )
+                                    );
                                 })),
                         ),
                 )
@@ -904,6 +926,8 @@ fn usage_chart(report: &UsageReport, tokens: bool, cx: &App) -> Stateful<Div> {
         .iter()
         .map(|p| p.models.iter().map(value).sum::<f64>())
         .fold(0., f64::max);
+    let colors = model_colors(report, cx);
+    let other = cx.theme().muted_foreground;
     let bars = report.periods.iter().enumerate().map(|(ix, period)| {
         let total: f64 = period.models.iter().map(value).sum();
         let rest: f64 = period.models.iter().skip(CHART_MODELS).map(value).sum();
@@ -920,14 +944,11 @@ fn usage_chart(report: &UsageReport, tokens: bool, cx: &App) -> Stateful<Div> {
                     .w_full()
                     .flex_none()
                     .h(px((ratio(part, peak) as f32 * CHART_HEIGHT).max(1.)))
-                    .bg(series_color(
-                        if rank < CHART_MODELS {
-                            rank
-                        } else {
-                            usize::MAX
-                        },
-                        cx,
-                    ))
+                    .bg(colors
+                        .get(rank)
+                        .filter(|_| rank < CHART_MODELS)
+                        .copied()
+                        .unwrap_or(other))
             });
         let text = if tokens {
             format!("{}: {} tokens", period.label, format_tokens(total as u64))
@@ -966,14 +987,13 @@ fn usage_chart(report: &UsageReport, tokens: bool, cx: &App) -> Stateful<Div> {
             .map(|(rank, name)| {
                 h_flex()
                     .gap_1()
-                    .child(div().size_2().rounded_full().bg(series_color(
-                        if rank < CHART_MODELS {
-                            rank
-                        } else {
-                            usize::MAX
-                        },
-                        cx,
-                    )))
+                    .child(
+                        div().size_2().rounded_full().bg(colors
+                            .get(rank)
+                            .filter(|_| rank < CHART_MODELS)
+                            .copied()
+                            .unwrap_or(other)),
+                    )
                     .child(muted(name, cx))
             }),
     );
@@ -1049,6 +1069,14 @@ mod tests {
             w.render_frame(app);
             w.press(&format!("{main}-u"), app);
             assert!(workspace.read(app).panel == Panel::Usage);
+            // Opened from Settings, Esc goes back to Settings.
+            workspace.update(app, |this, cx| {
+                this.close_usage(w, cx);
+                this.open_settings(w, cx);
+                this.open_usage(w, cx);
+                this.close_usage(w, cx);
+                assert!(this.panel == Panel::Settings);
+            });
         })
         .unwrap();
     }

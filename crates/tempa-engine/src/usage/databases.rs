@@ -65,7 +65,7 @@ pub(super) fn parse_opencode(
         input: count(&usage["input"]),
         cached: count(&usage["cache"]["read"]),
         cache_write: count(&usage["cache"]["write"]),
-        output: count(&usage["output"]) + reasoning,
+        output: count(&usage["output"]).saturating_add(reasoning),
         reasoning,
     };
     let cost = message["cost"].as_f64().filter(|c| c.is_finite());
@@ -478,7 +478,7 @@ struct Metadata {
 fn usage(message: &Message) -> Usage {
     let output = message
         .number(3)
-        .max(message.number(9) + message.number(10));
+        .max(message.number(9).saturating_add(message.number(10)));
     Usage {
         tokens: Tokens {
             input: message.number(2),

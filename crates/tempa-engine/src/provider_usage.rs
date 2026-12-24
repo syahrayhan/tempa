@@ -101,8 +101,8 @@ impl Engine {
     /// only the terminal account. No cache, active-account lookup or cross-profile fallback.
     /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode).
     ///
-    /// Claude, Antigravity and OpenCode are unsupported until usage access is
-    /// allowed; the first two only for a Tempa account.
+    /// Unsupported until usage access is allowed for that agent; nothing is
+    /// started before. Antigravity is read only for a Tempa account.
     pub fn provider_usage(
         &self,
         provider: &str,
@@ -111,16 +111,15 @@ impl Engine {
     ) -> ProviderUsage {
         let allowed = |usage| self.settings().is_ok_and(|s| s.usage.allowed(usage));
         let usage = match UsageProvider::from_id(provider) {
-            Some(UsageProvider::Codex) => UsageProvider::Codex,
-            // In particular, bare "agy usage" targets the terminal login, not
-            // the Tempa-managed ACP profile.
             Some(usage) if allowed(usage) => usage,
             _ => return ProviderUsage::Unsupported,
         };
-        if account_id.is_none()
-            && matches!(usage, UsageProvider::Claude | UsageProvider::Antigravity)
-        {
-            return ProviderUsage::Unsupported;
+        // Bare "agy usage" targets the terminal's own sign-in store, which
+        // cannot be read without writing to it.
+        if account_id.is_none() && usage == UsageProvider::Antigravity {
+            return ProviderUsage::Unavailable {
+                reason: "Antigravity limits need an account added in Tempa.",
+            };
         }
         // Hold this named login until the quota request returns. Sign-out
         // uses an exclusive reservation; the terminal login borrows nothing.
@@ -165,18 +164,7 @@ impl Engine {
                 cmd.args(["app-server", "--listen", "stdio://"]);
                 codex_probe(cmd, TIMEOUT)
             }
-            (UsageProvider::Claude, dir) => {
-                let mut cmd = agent_command(provider, dir, cli);
-                cmd.args([
-                    "-p",
-                    "--input-format",
-                    "stream-json",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                ]);
-                claude_probe(cmd, SLOW_TIMEOUT)
-            }
+            (UsageProvider::Claude, dir) => claude_probe(claude_command(dir, cli), SLOW_TIMEOUT),
             (UsageProvider::Antigravity, Some(dir)) => limits::antigravity(dir, cli, SLOW_TIMEOUT),
             (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
             (UsageProvider::OpenCode, dir) => {
@@ -213,6 +201,30 @@ fn agent_command(provider: &str, dir: Option<&Path>, cli: &Path) -> Command {
     if let Some(root) = cli.ancestors().last().filter(|p| p.is_absolute()) {
         cmd.current_dir(root);
     }
+    cmd
+}
+
+/// Claude Code as T3's probe runs it: none of the user's hooks, MCP servers or
+/// IDE connections, and no saved session.
+fn claude_command(dir: Option<&Path>, cli: &Path) -> Command {
+    let mut cmd = agent_command("claude-code", dir, cli);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ])
+    .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+    .env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0")
+    .env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     cmd
 }
 

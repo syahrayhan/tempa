@@ -174,7 +174,7 @@ impl Workspace {
                     );
                     let saved = owner.update(cx, |this, cx| match entry {
                         Ok((model, entry)) => {
-                            this.change_usage_settings(
+                            let saved = this.change_usage_settings(
                                 |s| {
                                     s.prices.remove(&model);
                                     s.aliases.remove(&model);
@@ -189,7 +189,9 @@ impl Workspace {
                                 },
                                 cx,
                             );
-                            true
+                            this.usage_overview.page.price_error =
+                                (!saved).then_some("Couldn't save the price. Try again.");
+                            saved
                         }
                         Err(error) => {
                             this.usage_overview.page.price_error = Some(error);

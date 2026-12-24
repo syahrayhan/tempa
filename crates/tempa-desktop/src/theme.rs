@@ -724,6 +724,18 @@ fn palette_for(preset: ThemePreset, dark: bool) -> Palette {
     }
 }
 
+/// The colour of each agent on the Usage page, T3 Code's `usageProviders.ts`.
+/// Codex is the text colour there, so it follows the mode.
+pub fn usage_color(provider: tempa_engine::UsageProvider, cx: &App) -> Hsla {
+    use tempa_engine::UsageProvider;
+    match provider {
+        UsageProvider::Codex => cx.theme().foreground,
+        UsageProvider::Claude => solid(0xd97757),
+        UsageProvider::OpenCode => solid(0x5b9bbd),
+        UsageProvider::Antigravity => solid(0x8c7bd1),
+    }
+}
+
 /// Shared 4px spacing, radius, and shell geometry tokens so every surface
 /// speaks the same visual rhythm.
 #[allow(dead_code)]

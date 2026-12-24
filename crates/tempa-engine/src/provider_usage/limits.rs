@@ -240,10 +240,12 @@ impl Drop for TempHome {
     }
 }
 
-/// Runs `agy usage` against a throwaway home that links to the account's
-/// sign-in. T3 copies the token there; Tempa never reads or copies it.
+/// Runs `agy usage` against a throwaway home holding a private copy of the
+/// account's sign-in, as T3 does, so `agy` cannot write to the real one. The
+/// copy goes with the folder on every path.
 #[cfg(unix)]
 pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> ProviderUsage {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     const LEGACY: &str = "antigravity-oauth-token";
     const UNIFIED: &str = "antigravity-oauth-token-unified";
     const MARKER: &str = "antigravity-oauth-token-unified-session";
@@ -254,25 +256,43 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
             "" | "1" | "true" | "on"
         )
     });
-    let token = if allow_unified && profile.join(MARKER).exists() {
-        UNIFIED
-    } else {
-        LEGACY
+    let active = || {
+        if allow_unified && profile.join(MARKER).exists() {
+            UNIFIED
+        } else {
+            LEGACY
+        }
     };
-    if !profile.join(token).is_file() {
+    let token = active();
+    let original = profile.join(token);
+    if !original.is_file() {
         return AGY_SIGN_IN;
     }
+    // Kept in memory only, to tell whether it changed while `agy` ran.
+    let Ok(signed_in) = std::fs::read(&original) else {
+        return AGY_FAILED;
+    };
     let Some(home) = TempHome::new() else {
         return AGY_FAILED;
     };
     let dir = home.0.join(".gemini/antigravity-cli");
-    let linked = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::os::unix::fs::symlink(profile.join(token), dir.join(token)))
+    let copied = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .and_then(|_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.join(token))?
+                .write_all(&signed_in)
+        })
         .and_then(|_| match token {
             UNIFIED => std::fs::write(dir.join(MARKER), ""),
             _ => Ok(()),
         });
-    if linked.is_err() {
+    if copied.is_err() {
         return AGY_FAILED;
     }
     let mut command = Command::new(agy);
@@ -304,6 +324,10 @@ pub(super) fn antigravity(account: &Path, agy: &Path, timeout: Duration) -> Prov
     let Some(run) = run(command, "", timeout) else {
         return AGY_FAILED;
     };
+    // A session may have signed in again meanwhile: that answer is not ours.
+    if active() != token || std::fs::read(&original).ok().as_ref() != Some(&signed_in) {
+        return AGY_FAILED;
+    }
     let stderr = run.stderr.to_ascii_lowercase();
     if stderr.contains("please sign in") {
         AGY_SIGN_IN
@@ -395,9 +419,12 @@ impl OpenCodeAuth {
             .database
             .clone()
             .unwrap_or_else(|| self.data.join("opencode.db"));
-        let database =
+        // An inline sign-in replaces the stored ones.
+        let database = self.content.is_none().then(|| {
             rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .ok();
+                .ok()
+        });
+        let database = database.flatten();
         let stored = |integration| {
             database
                 .as_ref()

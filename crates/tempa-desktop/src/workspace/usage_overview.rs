@@ -20,6 +20,8 @@ pub(super) struct UsageOverview {
     /// Direct readings by provider and account.
     readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
     reading: HashSet<LimitsKey>,
+    /// Bumped when the sign-ins change, so an older read is discarded.
+    epoch: u64,
 }
 
 type LimitsKey = (String, Option<String>);
@@ -274,7 +276,11 @@ impl Workspace {
                     choice.provider == "codex"
                         && source.account_id.as_deref() == choice.account_id()
                 });
-                let live = self.bound_quota(choice).map(|(_, live)| live);
+                let allowed = self.quota_allowed(&choice.provider);
+                let live = self
+                    .bound_quota(choice)
+                    .map(|(_, live)| live)
+                    .filter(|_| allowed);
                 let mut blocks = Vec::new();
                 if let Some(origin) = verified {
                     if let Some(snapshot) = self
@@ -344,6 +350,8 @@ impl Workspace {
                     "Provider-reported data"
                 } else if !choice.available && live.is_none() {
                     "Provider CLI unavailable"
+                } else if !allowed {
+                    "Allow usage access in Settings → Providers to see limits."
                 } else if verified.is_some() {
                     "Verified login · Not checked yet"
                 } else if live.is_some() {
@@ -391,8 +399,14 @@ impl Workspace {
         for key in self.limits_keys() {
             self.read_limits(key, cx);
         }
+        self.refresh_codex(self.verified_codex(cx), cx);
+    }
+
+    /// Codex is read only through a login Settings has verified.
+    fn refresh_codex(&mut self, sources: Vec<VerifiedCodex>, cx: &mut Context<Self>) {
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
-        for (index, verified) in self.verified_codex(cx).into_iter().enumerate() {
+        let allowed = self.settings.usage.allowed(UsageProvider::Codex);
+        for (index, verified) in sources.into_iter().filter(|_| allowed).enumerate() {
             if self
                 .usage_overview
                 .checking
@@ -428,7 +442,9 @@ impl Workspace {
                         .await;
                     let _ = this.update(cx, |this, cx| {
                         this.usage_overview.checking.remove(&origin.account_id);
-                        if this.verified_codex(cx).contains(&origin) {
+                        if this.verified_codex(cx).contains(&origin)
+                            && this.settings.usage.allowed(UsageProvider::Codex)
+                        {
                             this.usage_overview.codex.insert(
                                 origin.account_id.clone(),
                                 CodexReading {
@@ -447,11 +463,44 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the user lets this agent's sign-in be used to read limits. An
+    /// agent without a usage access question is not held back.
+    pub(super) fn quota_allowed(&self, provider: &str) -> bool {
+        UsageProvider::from_id(provider).is_none_or(|p| self.settings.usage.allowed(p))
+    }
+
+    /// Drops the limits of agents that are no longer allowed.
+    pub(super) fn forget_refused_limits(&mut self) {
+        let usage = &self.settings.usage;
+        let allowed =
+            |provider: &str| UsageProvider::from_id(provider).is_none_or(|p| usage.allowed(p));
+        self.usage_overview
+            .readings
+            .retain(|(provider, _), _| allowed(provider));
+        if !usage.allowed(UsageProvider::Codex) {
+            self.usage_overview.codex.clear();
+        }
+        for live in self.live.values_mut() {
+            let provider = live.quota.as_ref().map(|q| q.provider());
+            if provider.is_some_and(|p| !allowed(p)) {
+                live.connection.forget_account_quota();
+            }
+        }
+    }
+
+    /// A sign-in changed: a reading may belong to the earlier one.
+    pub(super) fn forget_limits(&mut self) {
+        self.usage_overview.epoch += 1;
+        self.usage_overview.codex.clear();
+        self.usage_overview.readings.clear();
+        self.usage_overview.reading.clear();
+    }
+
     /// Accounts whose limits are read directly: those of the agents the user
     /// gave usage access. Codex has its own verified-login route.
     fn limits_keys(&self) -> Vec<LimitsKey> {
-        // Loaded when the page opened; this runs while drawing it.
-        let settings = &self.usage_overview.page.settings;
+        // Kept live in memory; this runs while drawing.
+        let settings = &self.settings.usage;
         let mut keys: Vec<LimitsKey> = self
             .agents
             .iter()
@@ -479,13 +528,12 @@ impl Workspace {
         }
         let engine = self.engine.clone();
         let (provider, account) = key.clone();
+        let epoch = self.usage_overview.epoch;
         cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move {
-                    let allowed = UsageProvider::from_id(&provider).is_none_or(|p| {
-                        p == UsageProvider::Codex
-                            || engine.settings().is_ok_and(|s| s.usage.allowed(p))
-                    });
+                    let allowed = UsageProvider::from_id(&provider)
+                        .is_none_or(|p| engine.settings().is_ok_and(|s| s.usage.allowed(p)));
                     match limits_cli(&provider) {
                         _ if !allowed => ProviderUsage::Unavailable {
                             reason: "Allow usage access in Settings → Providers to see limits.",
@@ -498,10 +546,16 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.usage_overview.epoch != epoch {
+                    return;
+                }
                 this.usage_overview.reading.remove(&key);
-                this.usage_overview
-                    .readings
-                    .insert(key, (OffsetDateTime::now_utc(), reading));
+                // Refused meanwhile: keep only that there is nothing to show.
+                if this.quota_allowed(&key.0) {
+                    this.usage_overview
+                        .readings
+                        .insert(key, (OffsetDateTime::now_utc(), reading));
+                }
                 cx.notify();
                 // A dialog over the page does not observe the workspace.
                 cx.refresh_windows();
@@ -512,11 +566,13 @@ impl Workspace {
     }
 
     fn limits_can_refresh(&self, verified: &[VerifiedCodex]) -> bool {
-        !verified.is_empty()
+        !verified.is_empty() && self.settings.usage.allowed(UsageProvider::Codex)
             || !self.limits_keys().is_empty()
             || self.agents.iter().any(|choice| {
-                self.bound_quota(choice)
-                    .is_some_and(|(_, live)| live.connection.can_read_account_quota())
+                self.quota_allowed(&choice.provider)
+                    && self
+                        .bound_quota(choice)
+                        .is_some_and(|(_, live)| live.connection.can_read_account_quota())
             })
     }
 
@@ -534,10 +590,9 @@ impl Workspace {
         let rows = self.usage_rows(&verified, OffsetDateTime::now_utc());
         let busy = self.limits_busy();
         let can_refresh = self.limits_can_refresh(&verified);
-        let settings = &self.usage_overview.page.settings;
         let denied = UsageProvider::ALL
             .into_iter()
-            .any(|p| p != UsageProvider::Codex && !settings.allowed(p));
+            .any(|p| !self.settings.usage.allowed(p));
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_2()
@@ -569,8 +624,8 @@ impl Workspace {
             )
             .when(denied, |view| {
                 view.child(div().text_xs().text_color(muted).child(
-                    "Limits for Claude Code, OpenCode and Antigravity need usage access in \
-                     Settings → Providers.",
+                    "Limits for Claude Code, Codex, OpenCode and Antigravity need usage access \
+                     in Settings → Providers.",
                 ))
             })
             .when(rows.is_empty(), |view| {
@@ -600,7 +655,11 @@ impl Workspace {
             self.refresh_bound_quota(key, false, cx);
         }
         // Asking for one login's limits by name is enough to read them.
-        if UsageProvider::from_id(&choice.provider).is_some() {
+        if choice.provider == "codex" {
+            let mut verified = self.verified_codex(cx);
+            verified.retain(|source| source.account_id.as_deref() == choice.account_id());
+            self.refresh_codex(verified, cx);
+        } else if UsageProvider::from_id(&choice.provider).is_some() {
             self.read_limits(
                 (
                     choice.provider.clone(),
@@ -878,10 +937,29 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             w.click("open-usage-overview", app);
             w.render_frame(app);
             assert!(w.find("usage-overview-row-0").visible());
+            // Denied: neither the button nor the command starts Codex.
+            workspace.update(app, |this, cx| {
+                this.refresh_usage_overview(cx);
+                assert!(this.usage_overview.checking.is_empty());
+                assert!(!this.limits_can_refresh(&this.verified_codex(cx)));
+            });
             assert!(
                 workspace.read(app).usage_overview.codex.is_empty(),
                 "opening is cached/read only"
             );
+        })
+        .unwrap();
+        // The page's scan has read the settings, so allowing Codex now starts
+        // no scan of this machine's own history.
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, app| {
+            engine
+                .update_usage_settings(|usage| {
+                    usage.access.insert("codex".into(), true);
+                })
+                .unwrap();
+            workspace.update(app, |this, cx| this.sync_usage_access(cx).unwrap());
+            w.render_frame(app);
             w.click("refresh-usage-overview", app);
         })
         .unwrap();
@@ -917,6 +995,25 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
             assert!(engine.store().list_runs(&thread.id).unwrap().is_empty());
             w.press("escape", app);
             assert!(workspace.read(app).panel == Panel::Chat);
+            // Refusing Codex drops what was shown, and a sign-in change too.
+            workspace.update(app, |this, cx| {
+                assert!(!this.usage_overview.codex.is_empty());
+                engine
+                    .update_usage_settings(|usage| {
+                        usage.access.insert("codex".into(), false);
+                    })
+                    .unwrap();
+                this.sync_usage_access(cx).unwrap();
+                assert!(this.usage_overview.codex.is_empty());
+                assert!(this.usage_overview.page.data.is_none());
+                let key = ("claude-code".to_owned(), None);
+                let at = OffsetDateTime::now_utc();
+                this.usage_overview
+                    .readings
+                    .insert(key, (at, ProviderUsage::Unsupported));
+                this.reload_agents();
+                assert!(this.usage_overview.readings.is_empty());
+            });
         })
         .unwrap();
     }

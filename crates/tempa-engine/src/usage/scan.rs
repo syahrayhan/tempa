@@ -15,7 +15,7 @@ use super::{Record, UsageProvider};
 use crate::error::{Error, Result};
 
 /// Bumped when a parser changes what it records.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// A longer line is skipped without being held in memory.
 const MAX_LINE: u64 = 32 * 1024 * 1024;
 /// Bytes before the resume point that must be unchanged.
@@ -133,7 +133,11 @@ struct Cached {
     records: Vec<Record>,
     /// From an unfinished last line, read again next time.
     tail: Vec<Record>,
-    broken: usize,
+    /// When each malformed record was, so it ages out like the others.
+    broken: Vec<i64>,
+    /// Records older than this were dropped; an earlier cutoff reads the file
+    /// again.
+    cutoff: i64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -306,7 +310,7 @@ fn read_transcript(
     entry.guard = guard(&mut file, entry.offset)?;
     entry.stamp = stamp;
     entry.tail = tail;
-    entry.broken = state.malformed.len();
+    entry.broken.clone_from(&state.malformed);
     entry.state = (provider == UsageProvider::Codex).then_some(state);
     Ok(entry)
 }
@@ -381,10 +385,12 @@ fn read(
     if modified < cutoff && !database {
         return Ok(());
     }
-    if cache.get(path).is_some_and(|c| c.stamp == current) {
+    // Retention was lengthened past what this entry kept.
+    let stale = cache.get(path).is_some_and(|c| cutoff < c.cutoff);
+    if !stale && cache.get(path).is_some_and(|c| c.stamp == current) {
         return Ok(());
     }
-    let whole = |records: Vec<Record>, broken: usize| Cached {
+    let whole = |records: Vec<Record>, broken: Vec<i64>| Cached {
         provider,
         stamp: current.clone(),
         records,
@@ -393,19 +399,21 @@ fn read(
     };
     let entry = match provider {
         UsageProvider::Claude | UsageProvider::Codex => {
-            let cached = cache.get(path).map(|c| Cached {
+            let cached = cache.get(path).filter(|_| !stale).map(|c| Cached {
                 provider: c.provider,
                 offset: c.offset,
                 guard: c.guard,
                 state: c.state.clone(),
                 records: c.records.clone(),
+                broken: c.broken.clone(),
+                cutoff: c.cutoff,
                 ..Cached::default()
             });
             read_transcript(path, provider, current.clone(), size, cached).map_err(drop)?
         }
         UsageProvider::OpenCode if database => whole(
             databases::read_opencode(path, cutoff.max(0)).map_err(drop)?,
-            0,
+            Vec::new(),
         ),
         UsageProvider::OpenCode => {
             if size > MAX_LINE {
@@ -414,16 +422,17 @@ fn read(
             let data = std::fs::read_to_string(path).map_err(drop)?;
             let id = path.file_stem().and_then(|s| s.to_str());
             let record = databases::parse_opencode(&data, id, None, None);
-            whole(record.into_iter().collect(), 0)
+            whole(record.into_iter().collect(), Vec::new())
         }
         UsageProvider::Antigravity => {
             match databases::read_antigravity(path, modified).map_err(drop)? {
-                Some(read) => whole(read.records, read.broken),
-                None => whole(Vec::new(), 0),
+                // The database gives no time for them: take the file's.
+                Some(read) => whole(read.records, vec![modified; read.broken]),
+                None => whole(Vec::new(), Vec::new()),
             }
         }
     };
-    cache.insert(path.into(), entry);
+    cache.insert(path.into(), Cached { cutoff, ..entry });
     Ok(())
 }
 
@@ -495,16 +504,46 @@ fn dedupe<'a>(files: impl Iterator<Item = &'a Cached> + Clone, cutoff: i64) -> V
     out
 }
 
+/// One scan or removal writes the history at a time.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write(history: &Path, cache: &Cache) -> Result<()> {
+    save(history, cache)
+        .map_err(|e| Error::Invalid(format!("saving the usage history failed: {e}")))
+}
+
+/// Drops everything kept for agents that are not in `allowed`.
+pub(super) fn purge(history: &Path, allowed: &dyn Fn() -> Vec<UsageProvider>) -> Result<()> {
+    let _one_at_a_time = lock();
+    if !history.exists() {
+        return Ok(());
+    }
+    let mut cache = load(history);
+    cache.version = VERSION;
+    let allowed = allowed();
+    cache
+        .files
+        .retain(|_, file| allowed.contains(&file.provider));
+    write(history, &cache)
+}
+
 /// Updates the history at `history` from `sources` and returns every kept
 /// record of those agents. Records of a deleted file stay until they age out.
+/// `allowed` is asked before reading and again before anything is saved, so an
+/// agent refused in between leaves nothing behind.
 pub(super) fn scan(
     history: &Path,
     sources: &[Sources],
     cutoff: i64,
+    allowed: &dyn Fn() -> Vec<UsageProvider>,
 ) -> Result<(Vec<Record>, Vec<UsageSource>)> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if sources.is_empty() {
+    let _one_at_a_time = lock();
+    let before = allowed();
+    if before.is_empty() && !history.exists() {
         return Ok(Default::default());
     }
     let mut cache = load(history);
@@ -512,6 +551,9 @@ pub(super) fn scan(
     let mut seen = HashSet::new();
     let mut report = Vec::new();
     for Sources { provider, roots } in sources {
+        if !before.contains(provider) {
+            continue;
+        }
         for root in roots {
             let mut source = UsageSource {
                 provider: *provider,
@@ -535,7 +577,7 @@ pub(super) fn scan(
                     source.skipped += 1;
                 } else if let Some(entry) = cache.files.get(&path) {
                     source.files += 1;
-                    source.malformed += entry.broken;
+                    source.malformed += entry.broken.iter().filter(|t| **t >= cutoff).count();
                 }
             }
             if source.skipped + unread > 0 {
@@ -544,22 +586,26 @@ pub(super) fn scan(
             report.push(source);
         }
     }
-    cache.files.retain(|_, file| {
+    let now = allowed();
+    report.retain(|source| now.contains(&source.provider));
+    cache.files.retain(|path, file| {
+        if !now.contains(&file.provider) {
+            return false;
+        }
         file.records.retain(|r| r.time >= cutoff);
         file.tail.retain(|r| r.time >= cutoff);
+        file.broken.retain(|t| *t >= cutoff);
+        if let Some(state) = &mut file.state {
+            state.malformed.retain(|t| *t >= cutoff);
+        }
+        // Kept when a longer retention could not read the file again.
+        file.cutoff = file.cutoff.max(cutoff);
+        let present = path.is_file();
         // An empty entry still saves reading its file again.
-        !file.records.is_empty() || !file.tail.is_empty() || file.offset > 0 || file.broken > 0
+        present || !file.records.is_empty() || !file.tail.is_empty() || !file.broken.is_empty()
     });
-    let allowed: Vec<_> = sources.iter().map(|s| s.provider).collect();
-    let records = dedupe(
-        cache
-            .files
-            .values()
-            .filter(|f| allowed.contains(&f.provider)),
-        cutoff,
-    );
-    save(history, &cache)
-        .map_err(|e| Error::Invalid(format!("saving the usage history failed: {e}")))?;
+    let records = dedupe(cache.files.values(), cutoff);
+    write(history, &cache)?;
     Ok((records, report))
 }
 
@@ -578,6 +624,97 @@ mod tests {
             provider,
             roots: vec![root.into()],
         }]
+    }
+
+    fn all() -> Vec<UsageProvider> {
+        UsageProvider::ALL.to_vec()
+    }
+
+    /// A Claude folder with one request per `(file, id, time)`.
+    fn claude_history(dir: &Path, files: &[(&str, &str, &str)]) -> Vec<Sources> {
+        let project = dir.join("claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        for (file, id, time) in files {
+            let line = claude_line(id, 1).replace("2026-01-02T03:04:05Z", time);
+            std::fs::write(project.join(file), line + "\n").unwrap();
+        }
+        only(UsageProvider::Claude, &dir.join("claude"))
+    }
+
+    #[test]
+    fn refusing_an_agent_after_or_during_a_scan_removes_what_was_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", "2026-01-02T03:04:05Z")]);
+        let kept = || std::fs::read_to_string(&history).unwrap().contains("m1");
+
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert!(kept());
+        purge(&history, &Vec::new).unwrap();
+        assert!(!kept());
+
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        // A later scan without the agent drops it too, though it reads nothing.
+        scan(&history, &[], i64::MIN, &Vec::new).unwrap();
+        assert!(!kept());
+
+        // Refused while the files were being read.
+        let asked = std::cell::Cell::new(0);
+        let once = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 { all() } else { Vec::new() }
+        };
+        let (records, report) = scan(&history, &sources, i64::MIN, &once).unwrap();
+        assert!(records.is_empty() && report.is_empty() && !kept());
+    }
+
+    #[test]
+    fn a_longer_retention_reads_again_and_keeps_what_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", "2026-01-02T03:04:05Z")]);
+        let line = claude_line("m2", 1).replace("2026-01-02", "2026-03-02");
+        let file = dir.path().join("claude/projects/p/a.jsonl");
+        let mut append = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        writeln!(append, "{line}").unwrap();
+        let february = transcripts::time_ms("2026-02-01T00:00:00Z").unwrap();
+        let count = |cutoff| scan(&history, &sources, cutoff, &all).unwrap().0.len();
+
+        assert_eq!(count(i64::MIN), 2);
+        assert_eq!(count(february), 1);
+        assert_eq!(count(i64::MIN), 2);
+
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(count(february), 1);
+        assert_eq!(count(i64::MIN), 1);
+    }
+
+    #[test]
+    fn malformed_records_age_out_and_an_emptied_entry_of_a_gone_file_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        std::fs::create_dir_all(dir.path().join("sessions")).unwrap();
+        let file = dir.path().join("sessions/r.jsonl");
+        std::fs::write(
+            &file,
+            concat!(
+                r#"{"type":"turn_context","timestamp":"2026-01-02T03:00:00Z","payload":{"model":"m"}}"#,
+                "\n",
+                r#"{"type":"event_msg","timestamp":"2026-01-02T03:00:01Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":4,"output_tokens":2,"total_tokens":99},"total_token_usage":{"input_tokens":4,"output_tokens":2}}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let sources = only(UsageProvider::Codex, dir.path());
+        let malformed = |cutoff| scan(&history, &sources, cutoff, &all).unwrap().1[0].malformed;
+        assert_eq!(malformed(i64::MIN), 1);
+        assert_eq!(malformed(i64::MAX), 0);
+        std::fs::remove_file(&file).unwrap();
+        scan(&history, &sources, i64::MAX, &all).unwrap();
+        assert!(load(&history).files.is_empty());
     }
 
     #[test]
@@ -599,7 +736,7 @@ mod tests {
         std::fs::write(&file, format!("{first}{}", claude_line("m2", 7))).unwrap();
         // A resumed session copies the message into another file.
         std::fs::write(project.join("b.jsonl"), claude_line("m1", 3) + "\n").unwrap();
-        let (records, report) = scan(&history, &sources, i64::MIN).unwrap();
+        let (records, report) = scan(&history, &sources, i64::MIN, &all).unwrap();
         assert_eq!((records.len(), total(&records)), (2, 12));
         assert_eq!((report[0].files, report[0].skipped), (2, 0));
         assert!(
@@ -613,14 +750,14 @@ mod tests {
             .open(&file)
             .unwrap();
         writeln!(more, "\n{}", claude_line("m3", 11)).unwrap();
-        let (records, _) = scan(&history, &sources, i64::MIN).unwrap();
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
         assert_eq!((records.len(), total(&records)), (3, 23));
 
         std::fs::remove_file(&file).unwrap();
-        let (records, _) = scan(&history, &sources, i64::MIN).unwrap();
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
         assert_eq!(total(&records), 23);
         // Older than the retention cutoff: gone.
-        let (records, _) = scan(&history, &sources, i64::MAX).unwrap();
+        let (records, _) = scan(&history, &sources, i64::MAX, &all).unwrap();
         assert!(records.is_empty());
     }
 
@@ -643,6 +780,7 @@ mod tests {
             &dir.path().join("history.json"),
             &only(UsageProvider::Codex, dir.path()),
             i64::MIN,
+            &all,
         )
         .unwrap();
         assert_eq!(records.len(), 1);

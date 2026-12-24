@@ -72,7 +72,11 @@ pub struct UsageTotals {
 impl UsageTotals {
     /// The share of prompt tokens read from the cache.
     pub fn cache_hit_rate(&self) -> Option<f64> {
-        let prompt = self.tokens.input + self.tokens.cached + self.tokens.cache_write;
+        let prompt = self
+            .tokens
+            .input
+            .saturating_add(self.tokens.cached)
+            .saturating_add(self.tokens.cache_write);
         (prompt > 0).then(|| self.tokens.cached as f64 / prompt as f64)
     }
 
@@ -101,6 +105,9 @@ pub struct ModelTotals {
     pub tokens: u64,
     pub records: u64,
     pub unpriced_records: u64,
+    /// The names counted in this row, which "Map to" may make differ from
+    /// [`Self::model`].
+    pub sources: Vec<String>,
 }
 
 impl ModelTotals {
@@ -270,19 +277,23 @@ pub fn usage_report(
         };
         totals.speed_cost[speed] += priced.cost;
         totals.speed_premium += priced.speed_premium;
-        match priced.cache_savings {
-            Some(savings) if !priced.unpriced => {
-                saved += savings;
-                known = true;
+        // Without cache reads there is nothing to save, known price or not.
+        if record.tokens.cached > 0 {
+            match priced.cache_savings {
+                Some(savings) if !priced.unpriced => {
+                    saved += savings;
+                    known = true;
+                }
+                _ => unknown = true,
             }
-            _ => unknown = true,
         }
-        sessions.insert((record.provider, record.session.as_str()));
+        let session = Some(record.session.as_str()).filter(|s| !s.is_empty());
+        sessions.extend(session.map(|session| (record.provider, session)));
 
         let provider = providers.entry(record.provider).or_default();
         provider.0 += priced.cost;
         provider.1 = provider.1.saturating_add(tokens);
-        provider.2.insert(&record.session);
+        provider.2.extend(session);
 
         let at = *model_index
             .entry((record.provider, record_as.model.clone()))
@@ -294,10 +305,15 @@ pub fn usage_report(
                     tokens: 0,
                     records: 0,
                     unpriced_records: 0,
+                    sources: Vec::new(),
                 });
                 models.len() - 1
             });
         let model = &mut models[at];
+        let source = record.model.trim();
+        if !model.sources.iter().any(|held| held == source) {
+            model.sources.push(source.to_owned());
+        }
         model.cost += priced.cost;
         model.tokens = model.tokens.saturating_add(tokens);
         model.records += 1;
@@ -457,7 +473,7 @@ mod tests {
         assert_eq!(week.window, "Dec 27 to Jan 2");
         assert_eq!(week.totals.cost, 21.);
         assert_eq!((week.totals.records, week.totals.unpriced_records), (3, 1));
-        assert_eq!(week.totals.savings, Savings::Partial(9.));
+        assert_eq!(week.totals.savings, Savings::Complete(9.));
         assert_eq!(week.totals.sessions, 3);
         assert_eq!(week.models[0].model, "big");
         assert_eq!(week.models[0].records, 2);
@@ -489,5 +505,51 @@ mod tests {
         assert_eq!(format_percent(0.0001), "<0.1%");
         assert_eq!(format_percent(0.99999), ">99.9%");
         assert_eq!(format_percent(0.5), "50%");
+    }
+
+    #[test]
+    fn hiding_a_row_hides_every_model_mapped_into_it_once() {
+        let mut settings = UsageSettings::default();
+        settings.aliases.insert("old".into(), "new".into());
+        let records = [record("old", 1, 1, 0), record("new", 1, 1, 0)];
+        let row = report(&records, &settings, UsageRange::Week).models;
+        assert_eq!(row.len(), 1);
+        let filter = &mut settings.model_filter;
+        filter.hide(row[0].provider, &row[0].sources);
+        filter.hide(row[0].provider, &row[0].sources);
+        assert_eq!(filter.exclude.len(), 2);
+        assert!(
+            report(&records, &settings, UsageRange::Week)
+                .models
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn savings_are_partial_only_for_cache_reads_and_blank_sessions_do_not_count() {
+        let mut settings = UsageSettings::default();
+        let price = ModelPrice {
+            input: 10.,
+            output: 0.,
+            cache_read: Some(1.),
+            cache_write: None,
+        };
+        settings.prices.insert("big".into(), price);
+        let mut blank = record("big", 1, 0, 1_000_000);
+        blank.session.clear();
+        let priced = report(
+            &[blank.clone(), record("unknown", 1, 5, 0)],
+            &settings,
+            UsageRange::Week,
+        );
+        assert_eq!(priced.totals.savings, Savings::Complete(9.));
+        assert_eq!(priced.totals.sessions, 1);
+        assert_eq!(priced.providers[0].sessions, 1);
+        let partial = report(
+            &[blank, record("unknown", 1, 5, 1)],
+            &settings,
+            UsageRange::Week,
+        );
+        assert_eq!(partial.totals.savings, Savings::Partial(9.));
     }
 }

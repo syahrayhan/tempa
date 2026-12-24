@@ -14,6 +14,17 @@ impl SettingsView {
             .and_then(|_| self.engine.settings());
         match saved {
             Ok(current) => {
+                if self.settings.usage.access != current.usage.access {
+                    let engine = self.engine.clone();
+                    cx.background_spawn(async move {
+                        if let Err(error) = engine.purge_usage() {
+                            // The next scan removes it too.
+                            log::warn!("Couldn't remove usage history: {error}");
+                        }
+                    })
+                    .detach();
+                    cx.emit(SettingsEvent::UsageAccessChanged);
+                }
                 self.settings.usage = current.usage.clone();
                 self.saved_settings.usage = current.usage;
                 self.notice = None;

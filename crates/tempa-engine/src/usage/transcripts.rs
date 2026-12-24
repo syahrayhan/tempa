@@ -149,10 +149,10 @@ const TOTAL: usize = 5;
 
 fn valid(usage: Usage) -> Option<Usage> {
     (usage.iter().all(|n| *n >= 0)
-        && usage[CACHED] + usage[WRITE] <= usage[INPUT]
+        && usage[CACHED].saturating_add(usage[WRITE]) <= usage[INPUT]
         && usage[REASONING] <= usage[OUTPUT]
-        && usage[TOTAL] >= usage[INPUT] + usage[OUTPUT])
-        .then_some(usage)
+        && usage[TOTAL] >= usage[INPUT].saturating_add(usage[OUTPUT]))
+    .then_some(usage)
 }
 
 fn codex_usage(value: &Value) -> Option<Usage> {
@@ -216,7 +216,7 @@ impl CodexState {
         self.cumulative = Some(cumulative);
         self.date_baseline(time);
         self.pending = None;
-        if cumulative[INPUT] + cumulative[OUTPUT] == 0 {
+        if cumulative[INPUT].saturating_add(cumulative[OUTPUT]) == 0 {
             self.sequence_start = None;
         }
     }
@@ -296,7 +296,7 @@ fn unreported(
                 usage: remainder,
                 ..final_one.clone()
             }])
-            .filter(|p| p.usage[INPUT] + p.usage[OUTPUT] > 0)
+            .filter(|p| p.usage[INPUT].saturating_add(p.usage[OUTPUT]) > 0)
             .collect(),
     )
 }
@@ -469,14 +469,14 @@ pub(super) fn parse_codex(line: &str, state: &mut CodexState, out: &mut Vec<Reco
         return;
     };
     // Zero counters report context size, not a request.
-    if last[INPUT] + last[OUTPUT] == 0 {
+    if last[INPUT].saturating_add(last[OUTPUT]) == 0 {
         state.last_signature = None;
         return;
     }
     if cumulative.is_some() && cumulative == previous {
         return;
     }
-    if last[TOTAL] != last[INPUT] + last[OUTPUT] {
+    if last[TOTAL] != last[INPUT].saturating_add(last[OUTPUT]) {
         state.malformed.push(time);
         return;
     }
@@ -510,7 +510,9 @@ pub(super) fn parse_codex(line: &str, state: &mut CodexState, out: &mut Vec<Reco
                 // the next baseline.
                 let replayed = previous_at.is_some_and(|at| {
                     time < at
-                        || (time == at && lowered && cumulative[INPUT] + cumulative[OUTPUT] > 0)
+                        || (time == at
+                            && lowered
+                            && cumulative[INPUT].saturating_add(cumulative[OUTPUT]) > 0)
                 });
                 if replayed {
                     state.cumulative = previous;
