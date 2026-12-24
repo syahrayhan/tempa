@@ -2838,6 +2838,7 @@ impl Render for Workspace {
         use crate::motion::Edge;
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
+        self.note_closed_panels();
         let browser = self.right_dock == Some(RightDockTab::Browser);
         let split_frame = self.motion.split.frame(
             (self.panel == Panel::Chat && self.open.is_some() && self.split.is_some())
@@ -3006,6 +3007,7 @@ impl Render for Workspace {
                     this.toggle_side_chat(window, cx)
                 }),
             )
+            .map(|root| self.on_shortcuts(root, cx))
             .child(
                 div()
                     .relative()

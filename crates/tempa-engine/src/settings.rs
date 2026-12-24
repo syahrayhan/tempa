@@ -412,6 +412,8 @@ pub struct AppSettings {
     // Appearance
     pub theme_preset: String,
     pub dark_mode: bool,
+    /// Keep `dark_mode` matching the system's light or dark mode.
+    pub follow_system_appearance: bool,
     pub font_size: u16,
     pub mono_font_size: u16,
     /// True forces reduced motion in Tempa only. False follows platform preferences.
@@ -505,6 +507,7 @@ impl Default for AppSettings {
         Self {
             theme_preset: "tempa".to_owned(),
             dark_mode: true,
+            follow_system_appearance: false,
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,

@@ -8,7 +8,10 @@ use gpui_kit::{
 };
 
 use crate::workspace::{
-    CloseWindow, KEY_CONTEXT, MinimizeWindow, NewChat, OpenCommandPalette, OpenSettings, QuitApp,
+    ChangeTheme, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, JumpThread1,
+    JumpThread2, JumpThread3, JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8,
+    JumpThread9, KEY_CONTEXT, MinimizeWindow, NavigateBack, NavigateForward, NewChat, NextThread,
+    OpenCommandPalette, OpenSettings, PreviousThread, QuitApp, ReopenClosedPanel, StopTurn,
     ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
     ToggleTerminal, ZoomWindow,
 };
@@ -78,6 +81,120 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         default: "mod-shift-l",
         action: &ToggleAppearance,
     },
+    Shortcut {
+        id: "thread.next",
+        label: "Next Thread",
+        default: "ctrl-tab",
+        action: &NextThread,
+    },
+    Shortcut {
+        id: "thread.previous",
+        label: "Previous Thread",
+        default: "ctrl-shift-tab",
+        action: &PreviousThread,
+    },
+    Shortcut {
+        id: "thread.jump.1",
+        label: "Jump to Thread 1",
+        default: "mod-1",
+        action: &JumpThread1,
+    },
+    Shortcut {
+        id: "thread.jump.2",
+        label: "Jump to Thread 2",
+        default: "mod-2",
+        action: &JumpThread2,
+    },
+    Shortcut {
+        id: "thread.jump.3",
+        label: "Jump to Thread 3",
+        default: "mod-3",
+        action: &JumpThread3,
+    },
+    Shortcut {
+        id: "thread.jump.4",
+        label: "Jump to Thread 4",
+        default: "mod-4",
+        action: &JumpThread4,
+    },
+    Shortcut {
+        id: "thread.jump.5",
+        label: "Jump to Thread 5",
+        default: "mod-5",
+        action: &JumpThread5,
+    },
+    Shortcut {
+        id: "thread.jump.6",
+        label: "Jump to Thread 6",
+        default: "mod-6",
+        action: &JumpThread6,
+    },
+    Shortcut {
+        id: "thread.jump.7",
+        label: "Jump to Thread 7",
+        default: "mod-7",
+        action: &JumpThread7,
+    },
+    Shortcut {
+        id: "thread.jump.8",
+        label: "Jump to Thread 8",
+        default: "mod-8",
+        action: &JumpThread8,
+    },
+    Shortcut {
+        id: "thread.jump.9",
+        label: "Jump to Thread 9",
+        default: "mod-9",
+        action: &JumpThread9,
+    },
+    Shortcut {
+        id: "thread.stop",
+        label: "Stop Turn",
+        default: "escape",
+        action: &StopTurn,
+    },
+    Shortcut {
+        id: "thread.copyReference",
+        label: "Copy Link or Thread",
+        default: "mod-shift-c",
+        action: &CopyPullRequest,
+    },
+    Shortcut {
+        id: "pullRequest.copyNumber",
+        label: "Copy Number",
+        default: "mod-shift-k",
+        action: &CopyPullRequestNumber,
+    },
+    Shortcut {
+        id: "navigation.back",
+        label: "Go Back",
+        default: "mod-[",
+        action: &NavigateBack,
+    },
+    Shortcut {
+        id: "navigation.forward",
+        label: "Go Forward",
+        default: "mod-]",
+        action: &NavigateForward,
+    },
+    Shortcut {
+        id: "theme.select",
+        label: "Change Theme",
+        default: "mod-alt-a",
+        action: &ChangeTheme,
+    },
+    Shortcut {
+        id: "appearance.cycle",
+        label: "Cycle Appearance",
+        default: "mod-alt-shift-a",
+        action: &CycleAppearance,
+    },
+    Shortcut {
+        id: "rightPanel.reopen",
+        label: "Reopen Closed Panel Tab",
+        default: "mod-shift-t",
+        action: &ReopenClosedPanel,
+    },
 ];
 
 pub(crate) const fn primary_label() -> &'static str {
@@ -104,20 +221,39 @@ pub(crate) const fn quit_key() -> &'static str {
     }
 }
 
+/// Some defaults, such as Escape and Ctrl+Tab, have no main modifier.
 fn native_chord(chord: &str) -> String {
-    format!(
-        "{}-{}",
-        primary_modifier(),
-        chord.strip_prefix("mod-").unwrap_or(chord)
-    )
+    match chord.strip_prefix("mod-") {
+        Some(key) => format!("{}-{key}", primary_modifier()),
+        None => chord.to_owned(),
+    }
 }
 
 pub(crate) fn display_chord(chord: &str) -> String {
-    let other = chord.strip_prefix("mod-").unwrap_or(chord);
-    let (shift, key) = other
-        .strip_prefix("shift-")
-        .map_or(("", other), |key| ("Shift+", key));
-    format!("{}+{shift}{}", primary_label(), key.to_ascii_uppercase())
+    let alt = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    let modifiers = [
+        ("mod-", primary_label()),
+        ("ctrl-", "Ctrl"),
+        ("alt-", alt),
+        ("shift-", "Shift"),
+    ];
+    let (mut shown, mut key) = (String::new(), chord);
+    while let Some((name, rest)) = modifiers
+        .iter()
+        .find_map(|(prefix, name)| Some((*name, key.strip_prefix(prefix)?)))
+    {
+        shown = shown + name + "+";
+        key = rest;
+    }
+    match key {
+        "escape" => shown + "Esc",
+        "tab" => shown + "Tab",
+        key => shown + &key.to_ascii_uppercase(),
+    }
 }
 
 impl Shortcut {
@@ -410,6 +546,10 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Toggle Browser", ToggleBrowser),
             MenuItem::action("Command Palette", OpenCommandPalette),
             MenuItem::action("Toggle Appearance", ToggleAppearance),
+            MenuItem::action("Change Theme…", ChangeTheme),
+            MenuItem::separator(),
+            MenuItem::action("Back", NavigateBack),
+            MenuItem::action("Forward", NavigateForward),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", MinimizeWindow),
@@ -422,6 +562,24 @@ fn refresh_menus(cx: &App) {
 mod tests {
     use super::*;
     use gpui_kit::{KeyContext, Keymap, TestAppContext};
+
+    #[test]
+    fn chords_read_like_the_keys_you_press() {
+        let main = primary_label();
+        assert_eq!(display_chord("mod-1"), format!("{main}+1"));
+        assert_eq!(display_chord("mod-shift-k"), format!("{main}+Shift+K"));
+        assert_eq!(display_chord("ctrl-shift-tab"), "Ctrl+Shift+Tab");
+        assert_eq!(display_chord("escape"), "Esc");
+        assert_eq!(display_chord("mod-["), format!("{main}+["));
+    }
+
+    #[test]
+    fn default_shortcuts_never_collide() {
+        let mut defaults: Vec<_> = SHORTCUTS.iter().map(|item| item.default).collect();
+        defaults.sort_unstable();
+        defaults.dedup();
+        assert_eq!(defaults.len(), SHORTCUTS.len());
+    }
 
     #[gpui_kit::test]
     fn terminal_guard_preserves_shell_input_without_removing_workspace_hints(

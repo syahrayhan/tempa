@@ -63,6 +63,12 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
+pub(crate) use shortcuts::{
+    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, JumpThread1, JumpThread2,
+    JumpThread3, JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9,
+    NavigateBack, NavigateForward, NextThread, PreviousThread, ReopenClosedPanel, StopTurn,
+};
+
 gpui_kit::actions!(
     tempa,
     [
@@ -246,7 +252,7 @@ struct OpenThread {
     scripts: Option<tempa_engine::WorktreeScripts>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
     Chat,
     Review,
@@ -467,6 +473,7 @@ pub struct Workspace {
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
+    keys: shortcuts::KeyState,
     settings: AppSettings,
     /// Next run of each scheduled workflow; only ticks while the app is open.
     scheduler: WorkflowScheduler,
@@ -579,6 +586,7 @@ mod rewind;
 mod scripts;
 mod scroll;
 mod ship;
+mod shortcuts;
 mod side_chat;
 mod sidebar;
 mod spec;
@@ -934,6 +942,7 @@ impl Workspace {
             side_chat_input,
             split: None,
             settings,
+            keys: Default::default(),
             scheduler: WorkflowScheduler::new(),
             pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
@@ -951,6 +960,7 @@ impl Workspace {
         this.start_ship_watch(window, cx);
         this.start_workflow_schedule(window, cx);
         this.start_browser_watch(window, cx);
+        this.start_shortcuts(window, cx);
         this.ensure_model_list(cx);
         this
     }

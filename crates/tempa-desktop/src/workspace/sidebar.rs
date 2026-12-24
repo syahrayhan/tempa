@@ -76,6 +76,30 @@ fn working_label(elapsed_ms: i64) -> String {
 
 type Listed<'a> = (&'a Thread, &'a Project);
 
+fn rows<'a>(
+    chats: Vec<Listed<'a>>,
+    section: &'static str,
+    kind: RowKind,
+) -> impl Iterator<Item = Entry<'a>> {
+    chats
+        .into_iter()
+        .map(move |chat| Entry::Row(chat, section, kind))
+}
+
+/// One line of the sidebar's list.
+enum Entry<'a> {
+    /// A chat, with the prefix of its element ids.
+    Row(Listed<'a>, &'static str, RowKind),
+    /// A section's id, name, size and whether it is open.
+    Header(&'static str, &'static str, usize, bool),
+    /// A project's folder, and whether it is collapsed.
+    Folder(&'a ProjectEntry, bool),
+    Empty(&'static str),
+    /// More settled chats to show.
+    ShowMore,
+    Archived(&'a Project, &'a Thread),
+}
+
 impl Workspace {
     pub(super) fn thread_flags(&self, thread: &Thread) -> ThreadFlags {
         let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
@@ -134,7 +158,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    /// The sidebar's list, top to bottom, so that what the keyboard steps
+    /// through is what is drawn.
+    fn sidebar_entries(&self) -> Vec<Entry<'_>> {
         let query = self.sidebar_query.as_str();
         let searching = !query.is_empty();
         let folders = self.settings.project_folders;
@@ -173,79 +199,66 @@ impl Workspace {
                 .iter()
                 .position(|id| id == thread.id.as_str())
         });
-        for chat in pinned {
-            rows.push(self.render_thread_row(chat, PINNED_SECTION, RowKind::Card, cx));
-        }
-
+        let mut list: Vec<Entry> = pinned
+            .into_iter()
+            .map(|chat| Entry::Row(chat, PINNED_SECTION, RowKind::Card))
+            .collect();
         if nothing_found {
-            rows.push(self.empty_line("No chats match.", cx));
+            list.push(Entry::Empty("No chats match."));
         }
         if folders {
-            self.push_folders(rows, &active, cx);
+            self.folder_entries(&mut list, &active);
         } else {
             if self.projects.is_empty() {
-                rows.push(self.empty_line("Add a project to start your first chat.", cx));
+                list.push(Entry::Empty("Add a project to start your first chat."));
             }
-            for chat in active {
-                rows.push(self.render_thread_row(chat, "thread", RowKind::Card, cx));
-            }
+            list.extend(rows(active, "thread", RowKind::Card));
         }
 
         if !working.is_empty() {
             let open = self.working_open || searching;
-            rows.push(self.section_header("working", "Working", working.len(), open, cx));
+            list.push(Entry::Header("working", "Working", working.len(), open));
             if open {
-                for chat in working {
-                    rows.push(self.render_thread_row(chat, "thread", RowKind::Card, cx));
-                }
+                list.extend(rows(working, "thread", RowKind::Card));
             }
         }
         if !snoozed.is_empty() {
             let open = self.snoozed_open || searching;
-            rows.push(self.section_header("snoozed", "Snoozed", snoozed.len(), open, cx));
+            list.push(Entry::Header("snoozed", "Snoozed", snoozed.len(), open));
             if open {
-                for chat in snoozed {
-                    rows.push(self.render_thread_row(chat, "snoozed", RowKind::Slim, cx));
-                }
+                list.extend(rows(snoozed, "snoozed", RowKind::Slim));
             }
         }
         if !settled.is_empty() || (!searching && !self.projects.is_empty()) {
             let open = !settled.is_empty() && (self.settled_open || searching);
             let count = settled.len();
-            rows.push(self.section_header("settled", "Settled", count, open, cx));
+            list.push(Entry::Header("settled", "Settled", count, open));
             if open {
-                for chat in settled.into_iter().take(self.settled_shown) {
-                    rows.push(self.render_thread_row(chat, "settled", RowKind::Slim, cx));
-                }
+                let page = settled.into_iter().take(self.settled_shown).collect();
+                list.extend(rows(page, "settled", RowKind::Slim));
                 if count > self.settled_shown {
-                    rows.push(
-                        Button::new("settled-more")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .label("Show more")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settled_shown += SETTLED_PAGE;
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    );
+                    list.push(Entry::ShowMore);
                 }
             }
         }
         if !self.archived.is_empty() && !searching {
             let open = self.archived_open;
-            rows.push(self.section_header("archived", "Archived", self.archived.len(), open, cx));
+            list.push(Entry::Header(
+                "archived",
+                "Archived",
+                self.archived.len(),
+                open,
+            ));
             if open {
-                for (project, thread) in &self.archived {
-                    rows.push(self.render_archived_row(project, thread, cx));
-                }
+                let archived = self.archived.iter();
+                list.extend(archived.map(|(project, thread)| Entry::Archived(project, thread)));
             }
         }
+        list
     }
 
     /// The active chats below their projects' folders.
-    fn push_folders(&self, rows: &mut Vec<AnyElement>, active: &[Listed], cx: &mut Context<Self>) {
+    fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
         let searching = !self.sidebar_query.is_empty();
         let keys: Vec<ProjectKey> = self
             .projects
@@ -276,17 +289,64 @@ impl Workspace {
                 continue;
             }
             let collapsed = !searching && self.collapsed_projects.contains(&entry.project.id);
-            rows.push(self.render_project_header(entry, collapsed, cx));
+            list.push(Entry::Folder(entry, collapsed));
             if collapsed {
                 continue;
             }
             if entry.threads.is_empty() {
-                rows.push(self.empty_line("No chats yet", cx));
+                list.push(Entry::Empty("No chats yet"));
             }
-            for chat in chats {
-                rows.push(self.render_thread_row(chat, "thread", RowKind::Folder, cx));
-            }
+            let folder = chats.into_iter();
+            list.extend(folder.map(|chat| Entry::Row(chat, "thread", RowKind::Folder)));
         }
+    }
+
+    /// The chats listed right now, top to bottom; `mod+1` opens the first.
+    pub(super) fn visible_threads(&self) -> Vec<ThreadId> {
+        self.sidebar_entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Row((thread, _), ..) => Some(thread.id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let mut number = 0;
+        for entry in self.sidebar_entries() {
+            rows.push(match entry {
+                Entry::Row(chat, section, kind) => {
+                    number += 1;
+                    let hint = (self.keys.jump_hints && number <= 9).then_some(number);
+                    self.render_thread_row(chat, section, kind, hint, cx)
+                }
+                Entry::Header(id, label, count, open) => {
+                    self.section_header(id, label, count, open, cx)
+                }
+                Entry::Folder(entry, collapsed) => self.render_project_header(entry, collapsed, cx),
+                Entry::Empty(text) => self.empty_line(text, cx),
+                Entry::ShowMore => Button::new("settled-more")
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .label("Show more")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settled_shown += SETTLED_PAGE;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                Entry::Archived(project, thread) => self.render_archived_row(project, thread, cx),
+            });
+        }
+    }
+
+    /// The key that opens the `number`th chat, shown while the modifier is held.
+    fn jump_label(&self, number: usize, cx: &App) -> Option<String> {
+        let id = format!("thread.jump.{number}");
+        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
+        let chord = (*keys.get(id.as_str())?)?;
+        Some(crate::keybindings::display_chord(chord))
     }
 
     fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
@@ -566,6 +626,7 @@ impl Workspace {
         (thread, project): Listed,
         section: &'static str,
         kind: RowKind,
+        jump: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = theme::palette(cx);
@@ -604,7 +665,19 @@ impl Workspace {
             .is_some_and(|open| open.thread.id == thread.id);
         let hover_key = row_id("row");
         let hovered = self.hovered_row.as_ref() == Some(&hover_key);
-        let corner = if hovered {
+        let jump = jump.and_then(|number| self.jump_label(number, cx));
+        let corner = if let Some(jump) = jump {
+            div()
+                .flex_none()
+                .px_1()
+                .rounded(px(4.))
+                .bg(palette.inset)
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().sidebar_foreground)
+                .child(jump)
+                .into_any_element()
+        } else if hovered {
             self.render_row_actions(thread, section, flags, cx)
         } else if let Some(status) = self.row_status(thread, now, cx) {
             h_flex()
