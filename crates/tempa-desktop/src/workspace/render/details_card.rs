@@ -221,6 +221,7 @@ impl Workspace {
             .filter(|rows| !rows.is_empty())
             .collect();
         let empty = sections.is_empty();
+        let floating = !self.details_fit();
         let owner = cx.entity().downgrade();
         let hidden = self.settings.hidden_details.clone();
         let card =
@@ -235,13 +236,7 @@ impl Workspace {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(theme::palette(cx).surface)
-                .when(!self.details_fit(), |card| {
-                    card.shadow_lg()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.details_over_chat = false;
-                            cx.notify();
-                        }))
-                })
+                .when(floating, |card| card.shadow_lg())
                 .children(sections.into_iter().enumerate().map(|(nth, rows)| {
                     separated(v_flex(), cx)
                         .when(nth == 0, |section| section.border_t_0())
@@ -278,14 +273,35 @@ impl Workspace {
                         ))
                     })
                 });
+        let placed = div()
+            .absolute()
+            .top(px(CARD_GAP))
+            .bottom(px(CARD_GAP))
+            .right(px(CARD_GAP))
+            .w(px(CARD_W))
+            .child(card);
+        if !floating {
+            return Some(placed.into_any_element());
+        }
+        // A click on the chat closes the card and still reaches the chat. The
+        // card's own menus reach past its edge, so "outside the card" would
+        // be too much.
         Some(
             div()
                 .absolute()
-                .top(px(CARD_GAP))
-                .bottom(px(CARD_GAP))
-                .right(px(CARD_GAP))
-                .w(px(CARD_W))
-                .child(card)
+                .size_full()
+                .child(
+                    div()
+                        .id("details-backdrop")
+                        .test_support()
+                        .absolute()
+                        .size_full()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.details_over_chat = false;
+                            cx.notify();
+                        })),
+                )
+                .child(placed)
                 .into_any_element(),
         )
     }
@@ -439,7 +455,7 @@ impl Workspace {
                 (branch.name.clone(), label.into(), branch.is_current)
             })
             .collect();
-        let busy = open.running.is_some() || self.preparing_open();
+        let busy = self.git_step_blocked(open);
         let owner = cx.entity().downgrade();
         row("branch-picker", IconName::GitBranch, label, cx)
             .w_full()
@@ -483,24 +499,27 @@ impl Workspace {
         let current = open.branches.iter().find(|branch| branch.is_current)?;
         let protected = tempa_git::is_protected_branch(&current.name);
         let dirty = !open.changes.is_empty();
-        let has_pr = open.current_pr.is_some();
+        let has_pr = has_open_pr(open);
         let unpushed = current.ahead > 0 || current.upstream.is_none();
         // A chat that hasn't run yet has nothing to push.
         let step =
             next_git_step(dirty, unpushed, has_pr).filter(|_| dirty || !open.items.is_empty());
-        let busy = open.running.is_some() || self.preparing_open();
+        let busy = self.git_step_blocked(open);
         let owner = cx.entity().downgrade();
-        let act = move |label: &'static str,
-                        enabled: bool,
-                        run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let owner = owner.clone();
-            PopupMenuItem::new(label)
-                .disabled(!enabled)
-                .on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| run(this, window, cx));
-                })
-        };
+        let menu_branch = current.name.clone();
+        let act =
+            move |label: &'static str,
+                  enabled: bool,
+                  run: fn(&mut Self, String, &mut Window, &mut Context<Self>)| {
+                let (owner, branch) = (owner.clone(), menu_branch.clone());
+                PopupMenuItem::new(label)
+                    .disabled(!enabled)
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| run(this, branch.clone(), window, cx));
+                    })
+            };
         let worktree = open.thread.worktree_path.is_some();
+        let branch = current.name.clone();
         Some(
             h_flex()
                 .w_full()
@@ -518,7 +537,9 @@ impl Workspace {
                     } else {
                         "Uses the chat's title for the commit and the pull request"
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.commit_push_pr(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.publish(branch.clone(), true, !has_pr, cx)
+                    })),
                 )
                 .child(
                     icon_button("git-actions", IconName::ChevronDown)
@@ -528,22 +549,22 @@ impl Workspace {
                         .tooltip("Git actions")
                         .disabled(busy)
                         .dropdown_menu(move |menu, _, _| {
-                            menu.item(act("Review and commit…", dirty, |this, window, cx| {
+                            menu.item(act("Review and commit…", dirty, |this, _, window, cx| {
                                 this.open_review(window, cx)
                             }))
-                            .item(act("Push branch", !protected, |this, _, cx| {
-                                this.push_branch(cx)
+                            .item(act("Push branch", !protected, |this, branch, _, cx| {
+                                this.publish(branch, false, false, cx)
                             }))
                             .item(act(
                                 "Create pull request",
                                 !protected && !has_pr,
-                                |this, _, cx| this.create_pr(cx),
+                                |this, branch, _, cx| this.publish(branch, false, true, cx),
                             ))
                             .separator()
                             .item(act(
                                 "Ship it…",
                                 worktree,
-                                |this, window, cx| this.confirm_ship(window, cx),
+                                |this, _, window, cx| this.confirm_ship(window, cx),
                             ))
                         }),
                 )
@@ -709,6 +730,14 @@ mod tests {
                 // Only the docked card is a lasting choice.
                 let saved = workspace.read(app).engine.settings().unwrap();
                 assert_eq!(saved.show_details, !beside);
+                if !beside {
+                    // The button that opened it closes it, and so does the chat.
+                    w.click("toggle-details", app);
+                    assert!(w.try_find("details-card").is_none());
+                    w.click("toggle-details", app);
+                    w.click_at("details-backdrop", gpui_kit::point(px(20.), px(200.)), app);
+                    assert!(w.try_find("details-card").is_none());
+                }
             })
             .unwrap();
         }

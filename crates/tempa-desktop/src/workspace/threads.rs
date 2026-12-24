@@ -323,17 +323,19 @@ impl Workspace {
     }
 
     pub(super) fn toggle_pin(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        let before = self.settings.placement(thread_id.as_str());
         match self.engine.toggle_pin_thread(thread_id.as_str()) {
-            Ok(settings) => self.settings = settings,
+            Ok(settings) => {
+                let pinned = settings
+                    .pinned_threads
+                    .iter()
+                    .any(|id| id == thread_id.as_str());
+                let verb = if pinned { "Pinned" } else { "Unpinned" };
+                self.settings = settings;
+                let revert = undo::Revert::Place(thread_id.clone(), before);
+                self.offer_undo(verb, revert, cx);
+            }
             Err(error) => self.fail("Couldn't pin the thread", error),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn toggle_snooze(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
-        match self.engine.toggle_snooze_thread(thread_id.as_str()) {
-            Ok(settings) => self.settings = settings,
-            Err(error) => self.fail("Couldn't snooze the thread", error),
         }
         cx.notify();
     }
@@ -345,11 +347,84 @@ impl Workspace {
         settled: bool,
         cx: &mut Context<Self>,
     ) {
+        let before = self.settings.placement(thread_id.as_str());
         match self.engine.settle_threads(&[thread_id.as_str()], settled) {
-            Ok(settings) => self.settings = settings,
+            Ok(settings) => {
+                self.settings = settings;
+                if settled {
+                    let revert = undo::Revert::Place(thread_id.clone(), before);
+                    self.offer_undo("Settled", revert, cx);
+                } else {
+                    self.undo.forget(thread_id);
+                }
+            }
             Err(error) => self.fail("Couldn't settle the thread", error),
         }
         cx.notify();
+    }
+
+    /// Keeps the window title on the open chat and what it is doing, whether
+    /// or not the window is being drawn.
+    pub(super) fn watch_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_in(&cx.entity(), window, |this, _, window, _| {
+            let title = this.window_title();
+            if title != this.window_title {
+                window.set_window_title(&title);
+                this.window_title = title;
+            }
+        })
+        .detach();
+    }
+
+    fn window_title(&self) -> String {
+        let Some(open) = &self.open else {
+            return "Tempa".to_owned();
+        };
+        let id = &open.thread.id;
+        // The open chat's own copy is not refreshed while a turn runs.
+        let thread = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .find(|thread| thread.id == *id)
+            .unwrap_or(&open.thread);
+        let status = if thread.status == ThreadStatus::NeedsApproval || open.permission.is_some() {
+            Some("Needs approval")
+        } else if thread.status == ThreadStatus::Running || self.preparing.contains(id) {
+            Some("Working")
+        } else {
+            None
+        };
+        match status {
+            Some(status) => format!("{status}: {} — Tempa", thread.title),
+            None => format!("{} — Tempa", thread.title),
+        }
+    }
+
+    /// Lets a chat follow the automatic settle rules, or never settle by itself.
+    pub(super) fn set_auto_settle(
+        &mut self,
+        thread_id: &ThreadId,
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self.engine.set_auto_settle(thread_id.as_str(), follow) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.fail("Couldn't change auto-settle", error),
+        }
+        cx.notify();
+    }
+
+    /// Settles a chat whose pull request merged or closed.
+    pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
+        match self.engine.settle_for_pr(thread_id, number, state) {
+            Ok(Some(settings)) => {
+                self.settings = settings;
+                self.undo.forget(thread_id);
+            }
+            Ok(None) => {}
+            Err(error) => self.fail("Couldn't settle the thread", error),
+        }
     }
 
     /// Opens the chat visited before (`back`) or after the one on screen.
@@ -488,6 +563,7 @@ impl Workspace {
     }
 
     pub(super) fn restore_thread(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        self.undo.forget(thread_id);
         match self.engine.unarchive_thread(thread_id) {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
@@ -559,7 +635,6 @@ impl Workspace {
                     self.open = None;
                     self.review = None;
                     self.panel = Panel::Chat;
-                    window.set_window_title("Tempa");
                 }
             }
         }
@@ -588,14 +663,21 @@ impl Workspace {
         }
         let engine = self.engine.clone();
         let target = thread_id.clone();
+        let was_open = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let (before, result) = cx
                 .background_spawn(async move {
-                    if delete {
+                    // What an undone archive puts back.
+                    let before = engine.store().get_thread(&target).ok().flatten();
+                    let result = if delete {
                         engine.delete_thread(&target, true)
                     } else {
                         engine.archive_thread(&target, false)
-                    }
+                    };
+                    (before, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -605,6 +687,14 @@ impl Workspace {
                         if delete {
                             this.drafts.remove(&thread_id);
                             this.spare_drafts.remove(&thread_id);
+                        } else if let Some(before) = before {
+                            let revert = undo::Revert::Archive(
+                                thread_id.clone(),
+                                was_open,
+                                before.status,
+                                before.updated_at,
+                            );
+                            this.offer_undo("Archived", revert, cx);
                         }
                     }
                     Err(error) => this.fail(
@@ -656,7 +746,6 @@ impl Workspace {
                 self.open = None;
                 self.review = None;
                 self.panel = Panel::Chat;
-                window.set_window_title("Tempa");
             }
         }
     }
@@ -689,6 +778,35 @@ fn carried_notice(carried: usize, thread: &Thread) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn the_window_title_leads_with_what_the_chat_is_doing(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut title = |status: ThreadStatus| {
+            cx.update_window(window, |_, _, app| {
+                owner.update(app, |view, cx| {
+                    for entry in &mut view.projects {
+                        for thread in &mut entry.threads {
+                            assert_eq!(thread.id, ids[0]);
+                            thread.status = status;
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            // The test platform keeps no title; this is what was last set.
+            cx.update(|app| owner.read(app).window_title.clone())
+        };
+        assert_eq!(title(ThreadStatus::Running), "Working: One — Tempa");
+        assert_eq!(
+            title(ThreadStatus::NeedsApproval),
+            "Needs approval: One — Tempa"
+        );
+        assert_eq!(title(ThreadStatus::Idle), "One — Tempa");
+    }
 
     #[test]
     fn carried_notice_counts_files() {

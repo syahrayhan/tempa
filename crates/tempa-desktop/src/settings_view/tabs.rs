@@ -668,6 +668,7 @@ impl SettingsView {
             dark,
             |this, is_dark, window, cx| {
                 this.settings.dark_mode = is_dark;
+                this.settings.follow_system_appearance = false;
                 let current = ThemePreset::from_id(&this.settings.theme_preset);
                 let preset =
                     if !current.has_both_modes() && current.default_mode().is_dark() != is_dark {
@@ -714,6 +715,7 @@ impl SettingsView {
                         this.settings.theme_preset = preset.id().to_owned();
                         let mode = preset.default_mode();
                         this.settings.dark_mode = mode.is_dark();
+                        this.settings.follow_system_appearance = false;
                         theme::apply_preset(preset, mode, Some(window), cx);
                         theme::apply_custom_colors(&this.settings.custom_theme_colors, cx);
                         this.save_settings(cx);

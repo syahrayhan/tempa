@@ -103,6 +103,8 @@ impl PortablePreset {
     fn apply(&self, settings: &mut AppSettings) {
         settings.theme_preset.clone_from(&self.theme_preset);
         settings.dark_mode = self.dark_mode;
+        // The preset names its mode, so the system's must not replace it.
+        settings.follow_system_appearance = false;
         settings.font_size = self.font_size;
         settings.mono_font_size = self.mono_font_size;
         settings.always_reduce_motion = self.always_reduce_motion;
@@ -412,6 +414,8 @@ mod tests {
             target.chat_width = 920;
             let mut expect = settings.clone();
             expect.chat_width = 920;
+            // Importing stops following the system's appearance.
+            settings.follow_system_appearance = true;
             target.apply(&mut settings);
             assert_eq!(settings, expect);
         });

@@ -98,9 +98,13 @@ impl Rows {
                         || turn
                             .iter()
                             .any(|item| item.kind == ItemKind::RunInterruptResult));
+            // Images arrive as replies without text; the last words are the
+            // answer, and the pictures after them stay in sight too.
+            let said = |item: &Item| item.kind == ItemKind::AssistantMessage;
             let reply = turn
                 .iter()
-                .rposition(|item| item.kind == ItemKind::AssistantMessage)
+                .rposition(|item| said(item) && !item.text.trim().is_empty())
+                .or_else(|| turn.iter().rposition(said))
                 .map(|ix| start + ix)
                 .filter(|&reply| {
                     !open
@@ -181,6 +185,30 @@ impl Rows {
         match self.entries.get(self.row_for(item)) {
             Some(Row::Fold { end, .. }) => Some(*end),
             _ => None,
+        }
+    }
+}
+
+impl OpenThread {
+    /// Leaves a turn unfolded when it would fold away under a reader who
+    /// scrolled into its work.
+    pub(super) fn keep_reader_in_turn(&mut self, list: &gpui_kit::ListState) {
+        if list.is_following_tail() {
+            return;
+        }
+        let Some(shown) = self.transcript.rows.borrow().clone() else {
+            return;
+        };
+        let Some(row) = shown.entries.get(list.logical_scroll_top().item_ix) else {
+            return;
+        };
+        let item = row.item();
+        if shown.folded_under(item).is_some() {
+            return;
+        }
+        let next = Rows::new(&self.items, self.running.is_some(), &self.expanded_runs);
+        if let Some(reply) = next.folded_under(item) {
+            self.expanded_runs.insert(self.items[reply].id.clone());
         }
     }
 }
@@ -326,6 +354,94 @@ mod tests {
             run_status: None,
             created_at: 0,
         }
+    }
+
+    /// A chat with one prompt, plenty of work and a reply, in a small window.
+    fn long_turn(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::base::Root>,
+        Entity<Workspace>,
+        [tempfile::TempDir; 2],
+    ) {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::open(dirs[0].path()).unwrap();
+        let project = engine.add_project(dirs[1].path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Long turn", Isolation::ProjectRoot)
+            .unwrap();
+        for ix in 0..40 {
+            let mut message = item(match ix {
+                0 => ItemKind::UserMessage,
+                _ => ItemKind::AssistantMessage,
+            });
+            message.thread_id = thread.id.clone();
+            message.created_at = ix;
+            message.text = format!("Message {ix}");
+            engine.store().insert_item(&message).unwrap();
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, dirs[0].path().into(), window, cx));
+            workspace = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        cx.run_until_parked();
+        (handle, workspace.unwrap(), dirs)
+    }
+
+    #[gpui_kit::test]
+    fn unfolding_a_turn_at_the_bottom_keeps_the_reader_there(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (handle, workspace, _dirs) = long_turn(cx);
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            let ws = workspace.read(app);
+            assert!(ws.transcript_scroll.is_following_tail());
+            let reply = ws.open.as_ref().unwrap().items[39].id.clone();
+            let fold = SharedString::from(format!("turn-fold-{reply}"));
+            let before = window.find(fold.clone()).bounds();
+            window.click(fold.clone(), app);
+            window.render_frame(app);
+            assert_eq!(window.find(fold).bounds().origin.y, before.origin.y);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_that_ends_stays_open_under_its_reader(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (handle, workspace, _dirs) = long_turn(cx);
+        cx.update_window(handle.into(), |_, window, app| {
+            let mut finish = |reading: bool, app: &mut App| {
+                workspace.update(app, |ws, cx| {
+                    let list = ws.transcript_scroll.clone();
+                    let open = ws.open.as_mut().unwrap();
+                    open.expanded_runs.clear();
+                    open.running = Some("agent".into());
+                    open.transcript.changed(0);
+                    open.transcript.sync(open, &list);
+                    if reading {
+                        list.scroll_to(gpui_kit::ListOffset {
+                            item_ix: 10,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                    cx.notify();
+                });
+                window.render_frame(app);
+                workspace.update(app, |ws, _| {
+                    let open = ws.open.as_mut().unwrap();
+                    open.running = None;
+                    open.keep_reader_in_turn(&ws.transcript_scroll);
+                    open.expanded_runs.contains(&open.items[39].id)
+                })
+            };
+            assert!(!finish(false, app), "at the tail the work folds away");
+            assert!(finish(true, app), "the work being read stays open");
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -833,6 +949,14 @@ mod tests {
         assert_eq!(opened.row_for(3), 4);
         assert_eq!(opened.folded_under(3), None);
         assert_eq!(opened.folded_under(6), Some(7));
+
+        // A picture after the answer doesn't take the answer's place.
+        let mut pictured = items.clone();
+        pictured[7].text = "Done.".into();
+        pictured.push(item(ItemKind::AssistantMessage));
+        let with_picture = Rows::new(&pictured, false, &HashSet::new());
+        assert_eq!(with_picture.folded_under(6), Some(7));
+        assert_eq!(with_picture.folded_under(8), None);
 
         // After a stop the reader sees how far the turn got.
         items.push(item(ItemKind::RunInterruptResult));
