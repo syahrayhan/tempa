@@ -103,30 +103,37 @@ impl Workspace {
 
     fn drag_sidebar_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let open = x >= theme::layout::sidebar_min_w() * HIDE_SHARE;
+        // One dragged away went through its smallest width, and comes back so.
+        let width = x.clamp(theme::layout::sidebar_min_w(), max_width(window));
+        self.sidebar_width = width;
         if self.sidebar_open != open {
-            if !open {
-                // It was dragged through its smallest width, and comes back so.
-                self.sidebar_width = theme::layout::sidebar_min_w();
-                self.sidebar_unplaced = true;
-            }
             self.show_sidebar(open, window, cx);
         } else if open && !self.columns.read(cx).is_resizing() {
             // Hiding the column ended the kit's own drag; go on with it here.
-            let width = x.clamp(theme::layout::sidebar_min_w(), max_width(window));
             self.columns
                 .update(cx, |columns, cx| columns.resize_panel(0, width, window, cx));
         }
     }
 
-    /// A column that starts hidden is squeezed when it first shows: the kit
-    /// learns only then that it is fixed. Gives it its width once that frame is laid out.
-    pub(super) fn place_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sidebar_open || !std::mem::take(&mut self.sidebar_unplaced) {
+    /// Gives the sidebar its width when it or the right panel comes or goes.
+    /// The kit squeezes a column that starts hidden, and a drag beside a hidden
+    /// column leaves it with another width to go back to. Both are known only
+    /// once that frame is laid out.
+    pub(super) fn place_sidebar(
+        &mut self,
+        right_dock: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = (self.sidebar_open, right_dock);
+        if std::mem::replace(&mut self.columns_shown, shown) == shown || !self.sidebar_open {
             return;
         }
-        let width = self.sidebar_width;
-        cx.defer_in(window, move |this, window, cx| {
-            if !this.sidebar_drag {
+        cx.defer_in(window, |this, window, cx| {
+            let widest = max_width(window);
+            let width = this.sidebar_width.min(widest);
+            let now = this.columns.read(cx).sizes().first().copied();
+            if this.sidebar_open && now.is_some_and(|now| now.min(widest) != width) {
                 this.columns
                     .update(cx, |columns, cx| columns.resize_panel(0, width, window, cx));
             }
@@ -151,12 +158,16 @@ impl Workspace {
                             if !on_edge {
                                 return;
                             }
-                            this.sidebar_drag = this.sidebar_open;
                             if this.sidebar_open && event.click_count == 2 {
                                 let width = theme::layout::sidebar_w();
                                 this.columns.update(cx, |columns, cx| {
                                     columns.resize_panel(0, width, window, cx)
                                 });
+                                this.save_sidebar(cx);
+                                // The kit would go on and drag it from here.
+                                cx.stop_propagation();
+                            } else {
+                                this.sidebar_drag = this.sidebar_open;
                             }
                         });
                     }
@@ -253,24 +264,44 @@ mod tests {
         point(px(x), px(390.))
     }
 
-    fn press(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32) {
-        let position = at(x);
+    fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32) {
         let hover = MouseMoveEvent {
-            position,
-            ..Default::default()
-        };
-        let down = MouseDownEvent {
-            position,
-            button: MouseButton::Left,
-            click_count: 1,
+            position: at(x),
             ..Default::default()
         };
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
             window.dispatch_event(hover.to_platform_input(), app);
-            window.dispatch_event(down.to_platform_input(), app);
         })
         .unwrap();
+    }
+
+    fn down(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32, click_count: usize) {
+        let down = MouseDownEvent {
+            position: at(x),
+            button: MouseButton::Left,
+            click_count,
+            ..Default::default()
+        };
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_event(down.to_platform_input(), app);
+            window.render_frame(app);
+        })
+        .unwrap();
+    }
+
+    fn press(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32) {
+        hover(cx, window, x);
+        down(cx, window, x, 1);
+    }
+
+    /// Draws until nothing deferred is left.
+    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| window.render_frame(app))
+                .unwrap();
+        }
     }
 
     /// Moves with the button held through `path`, a frame for each step.
@@ -381,7 +412,7 @@ mod tests {
         cx.update_window(window, |_, window, app| {
             owner.update(app, |this, cx| {
                 this.sidebar_open = saved.open;
-                this.sidebar_unplaced = !saved.open;
+                this.columns_shown = (saved.open, false);
                 this.sidebar_width = px(saved.width);
                 this.columns = saved.columns(cx);
             });
@@ -431,6 +462,81 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_width_dragged_beside_a_closed_panel_stays_when_the_panel_opens(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        let wide = SavedSidebar {
+            open: true,
+            width: 900.,
+        };
+        let toggle_panel = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                window.click("toggle-right-panel", app);
+            })
+            .unwrap();
+            settle(cx, window);
+        };
+        let toggle_sidebar = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |this, cx| this.toggle_sidebar(window, cx));
+            })
+            .unwrap();
+            settle(cx, window);
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.sidebar_width = px(wide.width);
+                this.columns = wide.columns(cx);
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        toggle_panel(cx);
+        toggle_panel(cx);
+        drag(cx, window, 1200. - MAIN_MIN_W.as_f32(), &[450., 390.]);
+        for toggle in [&toggle_panel as &dyn Fn(&mut TestAppContext), &toggle_panel] {
+            toggle(cx);
+            assert_eq!(state(cx, &owner).1, px(390.));
+        }
+        toggle_sidebar(cx);
+        assert_eq!(state(cx, &owner).2.width, 390.);
+        toggle_sidebar(cx);
+        assert_eq!(state(cx, &owner).1, px(390.));
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_resets_the_width_also_when_the_pointer_trembles(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        drag(cx, window, 256., &[300., 400.]);
+        press(cx, window, 400.);
+        release(cx, window, 400.);
+        down(cx, window, 400., 2);
+        pull(cx, window, &[401., 405., 406.]);
+        release(cx, window, 406.);
+        let (_, width, saved) = state(cx, &owner);
+        assert_eq!(width, theme::layout::sidebar_w());
+        assert_eq!(px(saved.width), width);
+    }
+
+    #[gpui_kit::test]
+    fn one_quick_pull_on_the_handle_opens_the_sidebar_at_the_pointer(cx: &mut TestAppContext) {
+        let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            owner.update(app, |this, cx| this.toggle_sidebar(window, cx));
+        })
+        .unwrap();
+        settle(cx, window);
+        press(cx, window, 12.);
+        pull(cx, window, &[300.]);
+        settle(cx, window);
+        release(cx, window, 300.);
+        let (open, width, saved) = state(cx, &owner);
+        assert!(open);
+        assert_eq!(width, px(300.));
+        assert_eq!(saved.width, 300.);
+    }
+
+    #[gpui_kit::test]
     fn the_key_ends_a_drag_and_so_does_a_lost_release(cx: &mut TestAppContext) {
         let (owner, window, _, _folders) = window_with_chats(cx, &["One"]);
         press(cx, window, 256.);
@@ -454,7 +560,7 @@ mod tests {
         pull(cx, window, &[230., 20.]);
         assert!(!state(cx, &owner).0);
         // No release came. The next press in the chat is about something else.
-        press(cx, window, 700.);
+        down(cx, window, 700., 1);
         pull(cx, window, &[720.]);
         let (open, _, saved) = state(cx, &owner);
         assert!(!open && !saved.open);
