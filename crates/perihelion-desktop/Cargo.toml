@@ -59,6 +59,8 @@ ttf-parser = "0.25.1"
 # WebKitGTK or WebView2.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui-webview = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5" }
+# The patched copy in vendor/, for the window zoom.
+gpui-pre-macos = "=0.3.16"
 wry = "0.57.3"
 raw-window-handle = "0.6"
 # Decode and compare the native preview viewport in memory.

@@ -236,6 +236,7 @@ fn main() {
             settings.mono_font_size,
             cx,
         );
+        perihelion_desktop::zoom::install(&engine, cx);
         open_main_window(engine, data_dir, cx);
     });
 }

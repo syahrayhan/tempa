@@ -29,6 +29,7 @@ pub mod updates;
 mod working_copy;
 pub mod workspace;
 mod writer;
+pub mod zoom;
 
 /// Posts from Perihelion itself on macOS so Notification Center can use the app
 /// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.

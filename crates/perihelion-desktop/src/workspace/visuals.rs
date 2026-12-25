@@ -384,6 +384,10 @@ mod native {
                     FAILED
                 })?;
             let held = visual_page::harden(view.handle(), WebViewHandle::raw, dark, document)?;
+            // The frame grows with the window's zoom; the page's own content does too.
+            if let Err(error) = view.set_zoom(f64::from(crate::zoom::factor())) {
+                log::warn!("zooming a visual's web view: {error}");
+            }
             let view = cx.new(|_| view);
             if let Some(full) = &mut this.visuals.full {
                 full.page = Some(FullPage { view, _held: held });
