@@ -242,7 +242,10 @@ impl Engine {
     }
 
     fn can_write(&self, choice: &AgentChoice) -> bool {
-        !choice.offline && !choice.needs_account && self.writer_cli(&choice.provider).is_some()
+        !choice.offline
+            && choice.enabled
+            && !choice.needs_account
+            && self.writer_cli(&choice.provider).is_some()
     }
 
     /// The chat's agent as it last ran, and the model it used.

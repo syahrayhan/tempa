@@ -116,6 +116,8 @@ pub struct AgentChoice {
     /// The provider only runs on Tempa's own accounts and none is set up yet:
     /// [`Engine::connect`] refuses until one is added in Settings.
     pub needs_account: bool,
+    /// Switched on in Settings. A choice that is off is not `available`.
+    pub enabled: bool,
 }
 
 impl AgentChoice {
@@ -135,6 +137,24 @@ impl AgentChoice {
         copy.model = model.into();
         copy
     }
+}
+
+/// Puts the user's binary path and arguments into what `preset` starts.
+fn apply_override(preset: &mut tempa_acp::AgentPreset, over: Option<&crate::ProviderOverride>) {
+    let Some(over) = over else { return };
+    if let Some(bin) = over.binary_path.as_deref().map(str::trim)
+        && !bin.is_empty()
+    {
+        preset.launch.program = bin.to_owned();
+    }
+    preset.launch.args.extend(over.extra_args.iter().cloned());
+}
+
+/// What a chat on a switched-off provider is told.
+pub fn disabled_message(label: &str) -> String {
+    format!(
+        "{label} is disabled. Choose another provider or enable it in Settings → Providers before sending this message."
+    )
 }
 
 /// Backend guard: committing straight to `main`, `master` or `trunk` is refused.
@@ -504,25 +524,15 @@ impl Engine {
                 }],
                 account: None,
                 needs_account: false,
+                enabled: true,
             }
         };
         let mut choices = vec![
             demo("tempa-demo", "Tempa Demo Agent", "demo"),
             demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
         ];
-        let overrides = self
-            .settings()
-            .map(|s| s.provider_overrides)
-            .unwrap_or_default();
+        let settings = self.settings().unwrap_or_default();
         choices.extend(tempa_acp::presets().into_iter().map(|mut preset| {
-            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
-                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-                    && !bin.is_empty()
-                {
-                    preset.launch.program = bin.to_owned();
-                }
-                preset.launch.args.extend(over.extra_args.iter().cloned());
-            }
             let default_model = preset
                 .models
                 .first()
@@ -534,6 +544,9 @@ impl Engine {
             let account = managed
                 .then(|| self.active_provider_account(&preset.id).ok().flatten())
                 .flatten();
+            let instance =
+                tempa_core::provider_scope(&preset.id, account.as_ref().map(|a| a.id.as_str()));
+            apply_override(&mut preset, settings.override_of(&instance));
             let account_dir = account
                 .as_ref()
                 .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
@@ -542,10 +555,12 @@ impl Engine {
                 mode: tempa_acp::AuthMode::OfficialCli,
             };
             tempa_acp::isolate(&preset.id, &mut preset.launch, &profile);
+            let enabled = !settings.is_off(&instance);
             AgentChoice {
                 needs_account: managed && account_dir.is_none(),
                 account,
-                available: tempa_acp::is_preset_available(&preset),
+                enabled,
+                available: enabled && tempa_acp::is_preset_available(&preset),
                 id: preset.id.clone(),
                 label: preset.label,
                 provider: preset.id,
@@ -557,14 +572,16 @@ impl Engine {
             }
         }));
         if let Ok(custom) = self.custom_providers() {
-            for cfg in custom.into_iter().filter(|c| c.enabled) {
+            for cfg in custom {
                 if choices.iter().any(|existing| existing.id == cfg.id) {
                     continue;
                 }
                 let launch = cfg.to_launch();
                 let default_model = cfg.default_model.clone();
+                let enabled = cfg.enabled && !settings.is_off(&cfg.id);
                 choices.push(AgentChoice {
-                    available: tempa_acp::is_available(&launch),
+                    enabled,
+                    available: enabled && tempa_acp::is_available(&launch),
                     id: cfg.id.clone(),
                     label: cfg.label,
                     provider: cfg.id,
@@ -622,27 +639,16 @@ impl Engine {
                 }],
                 account: None,
                 needs_account: false,
+                enabled: true,
             }
         };
         let mut choices = vec![
             demo("tempa-demo", "Tempa Demo Agent", "demo"),
             demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
         ];
-        let overrides = self
-            .settings()
-            .map(|s| s.provider_overrides)
-            .unwrap_or_default();
+        let settings = self.settings().unwrap_or_default();
         let pending = self.pending_supported_profiles();
-        for mut preset in tempa_acp::presets() {
-            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
-                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-                    && !bin.is_empty()
-                {
-                    preset.launch.program = bin.to_owned();
-                }
-                preset.launch.args.extend(over.extra_args.iter().cloned());
-            }
-            let available = tempa_acp::is_preset_available(&preset);
+        for preset in tempa_acp::presets() {
             let default_model = preset
                 .models
                 .first()
@@ -663,7 +669,13 @@ impl Engine {
                 });
             }
             let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
-                let mut launch = preset.launch.clone();
+                let mut own = preset.clone();
+                let instance =
+                    tempa_core::provider_scope(&preset.id, account.as_ref().map(|a| a.id.as_str()));
+                apply_override(&mut own, settings.override_of(&instance));
+                let enabled = !settings.is_off(&instance);
+                let available = enabled && tempa_acp::is_preset_available(&own);
+                let mut launch = own.launch;
                 let account_dir = account
                     .as_ref()
                     .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
@@ -679,10 +691,12 @@ impl Engine {
                     ),
                     _ => (preset.id.clone(), preset.label.clone()),
                 };
+                let label = settings.name_of(&instance).map_or(label, str::to_owned);
                 AgentChoice {
                     needs_account: managed && account_dir.is_none(),
                     account,
                     available,
+                    enabled,
                     id,
                     label,
                     provider: preset.id.clone(),
@@ -694,39 +708,31 @@ impl Engine {
                 }
             };
 
-            if managed {
-                if accounts.is_empty() {
-                    choices.push(build_choice(None, false));
-                } else {
-                    if let Ok(Some(active)) = self.active_provider_account(&preset.id)
-                        && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
-                    {
-                        let first = accounts.remove(pos);
-                        accounts.insert(0, first);
-                    }
-                    let qualified = accounts.len() > 1;
-                    for account in accounts {
-                        choices.push(build_choice(Some(account), qualified));
-                    }
-                }
-            } else {
-                choices.push(build_choice(None, false));
-                for account in accounts {
-                    choices.push(build_choice(Some(account), true));
-                }
+            // An agent that runs on accounts offers the active one first.
+            if managed
+                && let Ok(Some(active)) = self.active_provider_account(&preset.id)
+                && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
+            {
+                accounts[..=pos].rotate_right(1);
+            }
+            for account in crate::instances(&preset.id, &accounts) {
+                let qualified = account.is_some() && (!managed || accounts.len() > 1);
+                choices.push(build_choice(account.cloned(), qualified));
             }
         }
         if let Ok(custom) = self.custom_providers() {
-            for cfg in custom.into_iter().filter(|c| c.enabled) {
+            for cfg in custom {
                 if choices.iter().any(|existing| existing.id == cfg.id) {
                     continue;
                 }
                 let launch = cfg.to_launch();
                 let default_model = cfg.default_model.clone();
+                let enabled = cfg.enabled && !settings.is_off(&cfg.id);
                 choices.push(AgentChoice {
-                    available: tempa_acp::is_available(&launch),
+                    enabled,
+                    available: enabled && tempa_acp::is_available(&launch),
                     id: cfg.id.clone(),
-                    label: cfg.label,
+                    label: settings.name_of(&cfg.id).map_or(cfg.label, str::to_owned),
                     provider: cfg.id,
                     model: default_model.clone(),
                     launch,
@@ -767,6 +773,10 @@ impl Engine {
         let watch = self.diagnostic_start();
         let result = (|| {
             self.ensure_current_account(choice)?;
+            // Read now: the choice may be older than the switch.
+            if self.settings()?.is_off(&choice.provider_scope()) || !choice.enabled {
+                return Err(Error::Invalid(disabled_message(&choice.label)));
+            }
             if choice.needs_account {
                 return Err(Error::Invalid(format!(
                     "{} runs on its own Tempa account. Add and sign in to one in Settings → Providers.",

@@ -2,7 +2,7 @@
 use super::*;
 use std::sync::Arc;
 use tempa_acp::{AccountQuotaError, AccountQuotaSnapshot};
-use tempa_engine::{ProviderAccount, UsageProvider};
+use tempa_engine::ProviderAccount;
 use time::OffsetDateTime;
 
 pub(super) struct LiveQuota {
@@ -20,7 +20,7 @@ impl LiveQuota {
     /// metadata only, before opening the connection for this explicit account.
     pub(super) fn bind(choice: &AgentChoice, engine: &Engine) -> Option<Self> {
         let account = choice.account.as_ref()?;
-        if choice.provider != account.provider_id || choice.needs_account {
+        if choice.provider != account.provider_id || choice.needs_account || !choice.enabled {
             return None;
         }
         let mut official = tempa_acp::presets()
@@ -60,8 +60,8 @@ impl LiveQuota {
         })
     }
 
-    pub(super) fn provider(&self) -> &str {
-        &self.account.provider_id
+    pub(super) fn scope(&self) -> String {
+        tempa_core::provider_scope(&self.account.provider_id, Some(&self.account.id))
     }
 
     pub(super) fn current(&self, choice: &AgentChoice) -> bool {
@@ -139,7 +139,7 @@ impl Workspace {
         let live = self.active_live()?;
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
-            || !self.quota_allowed(&choice.provider)
+            || !self.quota_allowed(&choice.provider_scope())
             || !live.connection.can_read_account_quota()
             || live.native.is_none()
         {
@@ -181,7 +181,7 @@ impl Workspace {
         let binding = live.quota.as_ref()?;
         if !binding.matches(choice)
             || !binding.expanded
-            || !self.quota_allowed(&choice.provider)
+            || !self.quota_allowed(&choice.provider_scope())
             || !live.connection.can_read_account_quota()
         {
             return None;
@@ -261,8 +261,7 @@ impl Workspace {
         let Some(binding) = live.quota.as_mut() else {
             return;
         };
-        let allowed = UsageProvider::from_id(&binding.account.provider_id)
-            .is_none_or(|p| self.settings.usage.allowed(p));
+        let allowed = self.settings.reads_usage(&binding.scope());
         if !allowed
             || !self.agents.iter().any(|choice| binding.current(choice))
             || binding.loading

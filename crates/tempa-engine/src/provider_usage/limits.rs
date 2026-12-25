@@ -380,6 +380,7 @@ pub(super) fn antigravity(
     homes: &AgyHomes,
     account: &Path,
     agy: &Path,
+    set: &[(String, String)],
     timeout: Duration,
 ) -> ProviderUsage {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -433,20 +434,7 @@ pub(super) fn antigravity(
         return AGY_FAILED;
     }
     let mut command = Command::new(agy);
-    command
-        .args(["--log-file"])
-        .arg(home.dir.join("usage.log"))
-        .args(["usage", "--json"])
-        .current_dir(&home.dir)
-        .env_clear()
-        .env("PATH", tempa_acp::login_path())
-        .env("HOME", &home.dir)
-        .env("USERPROFILE", &home.dir)
-        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        // Stops `agy` from opening a browser to sign in.
-        .env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
+    command.env_clear();
     for key in [
         "HTTPS_PROXY",
         "HTTP_PROXY",
@@ -458,6 +446,21 @@ pub(super) fn antigravity(
             command.env(key, value);
         }
     }
+    // What the user set for the account; what keeps the run apart comes after.
+    command
+        .envs(set.iter().map(|(name, value)| (name, value)))
+        .args(["--log-file"])
+        .arg(home.dir.join("usage.log"))
+        .args(["usage", "--json"])
+        .current_dir(&home.dir)
+        .env("PATH", tempa_acp::login_path())
+        .env("HOME", &home.dir)
+        .env("USERPROFILE", &home.dir)
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        // Stops `agy` from opening a browser to sign in.
+        .env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
     let Some(run) = run(command, "", timeout, |c| home.spawn(c)) else {
         return AGY_FAILED;
     };
@@ -478,7 +481,13 @@ pub(super) fn antigravity(
 }
 
 #[cfg(not(unix))]
-pub(super) fn antigravity(_: &AgyHomes, _: &Path, _: &Path, _: Duration) -> ProviderUsage {
+pub(super) fn antigravity(
+    _: &AgyHomes,
+    _: &Path,
+    _: &Path,
+    _: &[(String, String)],
+    _: Duration,
+) -> ProviderUsage {
     ProviderUsage::Unsupported
 }
 
