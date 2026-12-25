@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The Welcome page shows the state of each agent, installs Claude Code, Codex and Antigravity, signs in, and offers "Set up all" and "Add to PATH". Open it again from Help, the command palette or Settings → About.
+- Bring in projects and their conversations from the histories of Claude Code, Codex and Pi. Their files are only read.
 - Settings → Scheduled tasks: run a prompt once, every few minutes or hours, or on chosen days and times, in a new chat or an existing one, with its own agent, model and permissions. "Run now" starts one at once, and every task keeps its last 50 runs with their results.
 - "Runs" lists what every scheduled task did, with the ones that wait for an answer first.
 - A scheduled run with nothing to report and no changed files settles its chat without an alert.
