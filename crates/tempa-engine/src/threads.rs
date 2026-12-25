@@ -195,18 +195,7 @@ impl Engine {
         if repo.head_commit()?.is_none() {
             return Ok((None, None, 0));
         }
-        let compact = id.as_str().replace('-', "");
-        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
-        let leaf = format!("{}-{suffix}", tempa_git::sanitize_branch_name(title));
-        let branch = format!("tempa/{leaf}");
-        let dir = self
-            .worktrees_root()?
-            .join(path_component(&project.name))
-            .join(&leaf);
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
-        }
+        let (dir, branch) = self.worktree_place(project, id, title)?;
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
         let base = if carry {
@@ -214,7 +203,42 @@ impl Engine {
         } else {
             self.remote_base(&project.id, &repo, root)
         };
-        let worktree = self.make_worktree(&repo, &dir, &branch, base.as_deref())?;
+        let (path, carried) =
+            self.build_worktree(project, id, &repo, (&dir, &branch), base.as_deref(), carry)?;
+        Ok((Some(path), Some(branch), carried))
+    }
+
+    /// The folder and the placeholder branch of a new worktree of thread `id`.
+    pub(crate) fn worktree_place(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        title: &str,
+    ) -> Result<(PathBuf, String)> {
+        let compact = id.as_str().replace('-', "");
+        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
+        let leaf = format!("{}-{suffix}", tempa_git::sanitize_branch_name(title));
+        let dir = self
+            .worktrees_root()?
+            .join(path_component(&project.name))
+            .join(&leaf);
+        Ok((dir, format!("tempa/{leaf}")))
+    }
+
+    /// Checks `branch` out at `dir` and prepares it: the project's copied
+    /// files, linked repositories and submodules. Returns its path and how
+    /// many changed files came along with `carry`.
+    pub(crate) fn build_worktree(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        repo: &tempa_git::Repo,
+        (dir, branch): (&Path, &str),
+        base: Option<&str>,
+        carry: bool,
+    ) -> Result<(PathBuf, usize)> {
+        let root = Path::new(&project.root_path);
+        let worktree = self.make_worktree(repo, dir, branch, base)?;
         let carried = if carry {
             match tempa_git::carry_changes(root, &worktree.path) {
                 Ok(carried) => carried.files(),
@@ -228,9 +252,9 @@ impl Engine {
         };
         self.prepare_new_worktree(root, &worktree.path);
         self.leave_out_many_repos(project, id)?;
-        self.create_linked_worktrees(project, id, &worktree.path, &branch);
+        self.create_linked_worktrees(project, id, &worktree.path, branch);
         self.init_worktree_submodules(&project.id, &worktree.path);
-        Ok((Some(worktree.path), Some(branch), carried))
+        Ok((worktree.path, carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
@@ -240,10 +264,8 @@ impl Engine {
             return None;
         }
         let remote = format!("origin/{}", repo.default_branch().ok()?);
-        tempa_git::list_branches(root)
-            .ok()?
-            .iter()
-            .any(|b| b.name == remote)
+        tempa_git::remote_branch_exists(root, &remote)
+            .is_ok_and(|there| there)
             .then_some(remote)
     }
 
@@ -348,6 +370,7 @@ impl Engine {
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
         self.forget_tool_repo(thread_id)?;
+        self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)
