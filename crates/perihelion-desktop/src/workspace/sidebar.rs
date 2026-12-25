@@ -1,0 +1,1980 @@
+//! The sidebar: every chat as a card, newest first, with quiet sections for
+//! chats that are working, snoozed, settled or archived.
+
+use perihelion_engine::LocalCommits;
+use std::cmp::Reverse;
+
+use gpui_kit::KeyDownEvent;
+
+use perihelion_engine::{RowLayout, SidebarList};
+
+use super::folders::{Folder, folder_key, more_key};
+use super::header::icon_button;
+use super::render::context_menu;
+use super::thread_row::{ChatRow, RowKind, RowStatus};
+use super::*;
+
+/// Settled chats listed before "Show more".
+pub(super) const SETTLED_PAGE: usize = 10;
+const SETTLED_MORE: &str = "settled-more";
+
+/// Which part of the sidebar a chat is listed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Section {
+    Pinned,
+    Active,
+    Working,
+    Snoozed,
+    Settled,
+}
+
+impl Section {
+    /// The list chats can be dragged into, if this section is one.
+    pub(super) fn list(self) -> Option<SidebarList> {
+        match self {
+            Self::Pinned => Some(SidebarList::Pinned),
+            Self::Active => Some(SidebarList::Active),
+            Self::Settled => Some(SidebarList::Settled),
+            Self::Working | Self::Snoozed => None,
+        }
+    }
+}
+
+/// What decides a chat's [`Section`], besides its status.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ThreadFlags {
+    pub(super) pinned: bool,
+    pub(super) snoozed: bool,
+    /// Put away, and in no other section that explains why it is out of sight.
+    pub(super) settled: bool,
+    /// Set to never settle by itself.
+    pub(super) keep_active: bool,
+    /// Works or waits for the user, so it can't be settled.
+    pub(super) busy: bool,
+    /// Waits for the user's approval, so it can't be snoozed.
+    pub(super) approval: bool,
+    pub(super) confirm_archive: bool,
+    pub(super) confirm_delete: bool,
+    /// A chat without a project.
+    pub(super) scratch: bool,
+    /// Its title is being written again.
+    pub(super) regenerating: bool,
+}
+
+impl ThreadFlags {
+    fn offers_snooze(self) -> bool {
+        !self.settled && !self.snoozed && !self.approval
+    }
+}
+
+/// How many of a folder's terminals work on something.
+fn count_busy(tabs: &[Entity<TerminalView>], cx: &App) -> usize {
+    tabs.iter().filter(|tab| tab.read(cx).is_busy()).count()
+}
+
+/// `collect_working` moves running chats out of the way of the ones that wait
+/// for the user. A chat that needs a decision always stays in sight.
+pub(super) fn section_of(
+    status: ThreadStatus,
+    flags: ThreadFlags,
+    collect_working: bool,
+) -> Section {
+    if flags.snoozed && status != ThreadStatus::NeedsApproval {
+        Section::Snoozed
+    } else if flags.pinned {
+        Section::Pinned
+    } else if flags.settled {
+        Section::Settled
+    } else if collect_working && status == ThreadStatus::Running {
+        Section::Working
+    } else {
+        Section::Active
+    }
+}
+
+/// Where a row is drawn.
+struct Place<'a> {
+    /// Keeps element ids unique between the lists a chat can appear in.
+    section: &'static str,
+    kind: RowKind,
+    /// The number of the key that opens it, while the keys are shown.
+    jump: Option<usize>,
+    /// Its line in the list.
+    at: usize,
+    layout: &'a RowLayout,
+}
+
+/// What becomes of a chat's commits that are not pushed when the chat goes.
+pub(super) struct CommitsNote {
+    pub(super) text: String,
+    /// They are only there, or nobody knows: asked even with the question off.
+    pub(super) only_there: bool,
+}
+
+/// What to say about commits of the chat `id` that are only on a local branch,
+/// or only in its worktree. Blocking: it runs git.
+pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    let commits = match engine.local_only_commits(id) {
+        Ok(commits) => commits?,
+        Err(error) => {
+            log::warn!("couldn't check the commits of {id}: {error}");
+            return Some(CommitsNote {
+                text: "Perihelion could not check whether the worktree holds commits that are \
+                       nowhere else."
+                    .to_owned(),
+                only_there: true,
+            });
+        }
+    };
+    let only_there = matches!(commits, LocalCommits::Lost { .. });
+    let text = match commits {
+        LocalCommits::OnBranch(branch) => {
+            format!("Some commits are not pushed: they stay only on the local branch {branch}.")
+        }
+        LocalCommits::Lost { count, head } => {
+            let commits = if count == 1 {
+                "commit is"
+            } else {
+                "commits are"
+            };
+            format!("{count} {commits} on no branch (at {head}), so the worktree stays on disk.")
+        }
+    };
+    Some(CommitsNote { text, only_there })
+}
+
+/// What to say once a chat is deleted: about its commits, and about the
+/// worktrees that stay.
+pub(super) fn after_delete(note: Option<CommitsNote>, kept: &[PathBuf]) -> Option<String> {
+    let told = note.as_ref().is_some_and(|note| note.only_there);
+    let mut said: Vec<String> = note.map(|note| note.text).into_iter().collect();
+    if !kept.is_empty() {
+        let kept: Vec<_> = kept.iter().map(|dir| dir.display().to_string()).collect();
+        let why = if told {
+            "Still on disk"
+        } else {
+            "Locked, or with work that is nowhere else, so it stays on disk"
+        };
+        said.push(format!("{why}: {}.", kept.join(", ")));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// How long a turn has been going: `41s`, `12m`, `1h 5m`.
+fn working_label(elapsed_ms: i64) -> String {
+    let seconds = elapsed_ms.max(0) / 1000;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+pub(super) type Listed<'a> = (&'a Thread, &'a Project);
+
+pub(super) fn rows<'a>(
+    chats: Vec<Listed<'a>>,
+    section: &'static str,
+    kind: RowKind,
+) -> impl Iterator<Item = Entry<'a>> {
+    chats
+        .into_iter()
+        .map(move |chat| Entry::Row(chat, section, kind))
+}
+
+/// The element id of a chat's row.
+pub(super) fn thread_key(section: &str, id: &ThreadId) -> SharedString {
+    format!("{section}-{id}").into()
+}
+
+/// A line of the list the keyboard can stop at, with its element id.
+enum Target {
+    Thread(SharedString, ThreadId),
+    Section(SharedString, &'static str),
+    Folder(SharedString, ProjectId),
+    More(SharedString),
+}
+
+impl Target {
+    fn key(&self) -> &SharedString {
+        match self {
+            Self::Thread(key, _)
+            | Self::Section(key, _)
+            | Self::Folder(key, _)
+            | Self::More(key) => key,
+        }
+    }
+}
+
+/// One line of the sidebar's list.
+pub(super) enum Entry<'a> {
+    /// A chat, with the prefix of its element ids.
+    Row(Listed<'a>, &'static str, RowKind),
+    /// A section's id, name, size and whether it is open.
+    Header(&'static str, &'static str, usize, bool),
+    Folder(Folder<'a>),
+    /// A folder's chats beyond its preview: how many there are to show, or
+    /// none left and a way back.
+    FolderMore(&'a ProjectId, usize),
+    Empty(&'static str),
+    /// Where to drop into an empty list.
+    Zone(SidebarList, &'static str),
+    /// How many more settled chats a click shows.
+    ShowMore(usize),
+    Archived(&'a Project, &'a Thread),
+}
+
+impl Workspace {
+    pub(super) fn thread_flags(&self, thread: &Thread) -> ThreadFlags {
+        let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
+        let keep_active = listed(&self.settings.keep_active);
+        let pinned = listed(&self.settings.pinned_threads);
+        let snoozed = listed(&self.settings.snoozed_threads);
+        ThreadFlags {
+            keep_active,
+            pinned,
+            snoozed,
+            settled: !pinned
+                && !snoozed
+                && perihelion_engine::is_settled(
+                    thread,
+                    self.settings.settle_marks.get(thread.id.as_str()).copied(),
+                    if keep_active {
+                        0
+                    } else {
+                        self.settings.auto_settle_days
+                    },
+                    now_ms(),
+                ),
+            busy: matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::NeedsApproval
+            ),
+            approval: thread.status == ThreadStatus::NeedsApproval,
+            confirm_archive: self.settings.confirm_archive,
+            confirm_delete: self.settings.confirm_delete,
+            regenerating: self.regenerating_titles.contains(&thread.id),
+            scratch: self
+                .projects
+                .iter()
+                .any(|entry| entry.scratch && entry.project.id == thread.project_id),
+        }
+    }
+
+    /// Whether the user snoozed `thread` out of the main lists.
+    pub(super) fn is_snoozed(&self, thread: &Thread) -> bool {
+        self.thread_flags(thread).snoozed
+    }
+
+    pub(super) fn new_chat_button(&self, cx: &mut Context<Self>) -> Button {
+        icon_button("new-chat", IconName::SquarePen)
+            .accessibility_label("New chat")
+            .tooltip_with_action(
+                "New chat (Shift+click: in the current project)",
+                &NewChat,
+                Some(KEY_CONTEXT),
+            )
+            .on_click(
+                cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                    if event.modifiers().shift {
+                        this.new_chat(window, cx)
+                    } else {
+                        this.start_chat(window, cx)
+                    }
+                }),
+            )
+    }
+
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(self.render_import(cx));
+        self.push_chats(&mut rows, cx);
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .text_color(cx.theme().sidebar_foreground)
+            .track_focus(&self.areas.sidebar)
+            .on_key_down(cx.listener(Self::browse_key))
+            .child(self.render_sidebar_search(cx))
+            .child(
+                v_flex()
+                    .id("thread-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.areas.list_scroll)
+                    .px_2()
+                    .pb_2()
+                    .children(rows),
+            )
+            .child(self.render_sidebar_footer(cx))
+            .into_any_element()
+    }
+
+    /// The chats `keep` lets through, by [`Section`] in its order, each in
+    /// the order it is listed in.
+    fn sections(&self, keep: impl Fn(&Project, &Thread) -> bool) -> [Vec<Listed<'_>>; 5] {
+        let folders = self.settings.project_folders;
+        let mut sections: [Vec<Listed>; 5] = Default::default();
+        for entry in &self.projects {
+            for thread in &entry.threads {
+                if keep(&entry.project, thread) {
+                    let section = section_of(
+                        thread.status,
+                        self.thread_flags(thread),
+                        self.settings.working_section && !folders,
+                    );
+                    sections[section as usize].push((thread, &entry.project));
+                }
+            }
+        }
+        for listed in &mut sections {
+            listed.sort_by_key(|(thread, _)| Reverse(thread.updated_at));
+        }
+        let [pinned, active, _, _, settled] = &mut sections;
+        // A dragged chat sorts where it was dropped.
+        let dropped = |(thread, _): &Listed| {
+            let key = self.settings.thread_keys.get(thread.id.as_str()).copied();
+            Reverse(perihelion_engine::order_key(key, thread.updated_at))
+        };
+        if !folders {
+            active.sort_by_key(dropped);
+        }
+        settled.sort_by_key(dropped);
+        // Pins keep the order they were made in.
+        pinned.sort_by_key(|(thread, _)| {
+            self.settings
+                .pinned_threads
+                .iter()
+                .position(|id| id == thread.id.as_str())
+        });
+        sections
+    }
+
+    /// Every chat of `list`, top to bottom, also those a filter or the
+    /// Settled page keeps out of sight.
+    pub(super) fn list_order(&self, list: SidebarList) -> Vec<String> {
+        let section = match list {
+            SidebarList::Pinned => Section::Pinned,
+            SidebarList::Active => Section::Active,
+            SidebarList::Settled => Section::Settled,
+        };
+        self.sections(|_, _| true)[section as usize]
+            .iter()
+            .map(|(thread, _)| thread.id.to_string())
+            .collect()
+    }
+
+    /// The sidebar's list, top to bottom, so that what the keyboard steps
+    /// through is what is drawn.
+    pub(super) fn sidebar_entries(&self) -> Vec<Entry<'_>> {
+        let query = self.sidebar_query.as_str();
+        let searching = !query.is_empty();
+        let folders = self.settings.project_folders;
+        let in_scope = |project: &ProjectId| {
+            self.project_scope
+                .as_ref()
+                .is_none_or(|scope| scope == project)
+        };
+        let sections = self.sections(|project, thread| {
+            in_scope(&project.id)
+                && (!searching
+                    || project.name.to_lowercase().contains(query)
+                    || thread.title.to_lowercase().contains(query))
+        });
+        let nothing_found = searching && sections.iter().all(Vec::is_empty);
+        let [pinned, active, working, snoozed, settled] = sections;
+        let mut list: Vec<Entry> = pinned
+            .into_iter()
+            .map(|chat| Entry::Row(chat, PINNED_SECTION, RowKind::Card))
+            .collect();
+        if list.is_empty() && !searching {
+            list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
+        }
+        if nothing_found {
+            list.push(Entry::Empty("No chats match."));
+        }
+        if folders {
+            self.folder_entries(&mut list, &active);
+        } else {
+            if self.projects.is_empty() {
+                list.push(Entry::Empty("Add a project to start your first chat."));
+            }
+            if active.is_empty() && !searching {
+                list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
+            }
+            list.extend(rows(active, "thread", RowKind::Card));
+        }
+
+        if !working.is_empty() {
+            let open = self.working_open || searching;
+            list.push(Entry::Header("working", "Working", working.len(), open));
+            if open {
+                list.extend(rows(working, "thread", RowKind::Card));
+            }
+        }
+        if !snoozed.is_empty() {
+            let open = self.snoozed_open || searching;
+            list.push(Entry::Header("snoozed", "Snoozed", snoozed.len(), open));
+            if open {
+                list.extend(rows(snoozed, "snoozed", RowKind::Slim));
+            }
+        }
+        if !settled.is_empty() || (!searching && !self.projects.is_empty()) {
+            let open = !settled.is_empty() && (self.settled_open || searching);
+            let count = settled.len();
+            list.push(Entry::Header("settled", "Settled", count, open));
+            if open {
+                let page = settled.into_iter().take(self.settled_shown).collect();
+                list.extend(rows(page, "settled", RowKind::Slim));
+                if count > self.settled_shown {
+                    let more = (count - self.settled_shown).min(SETTLED_PAGE);
+                    list.push(Entry::ShowMore(more));
+                }
+            }
+        }
+        let archived: Vec<_> = self
+            .archived
+            .iter()
+            .filter(|(project, _)| in_scope(&project.id))
+            .collect();
+        if !archived.is_empty() && !searching {
+            let open = self.archived_open;
+            list.push(Entry::Header("archived", "Archived", archived.len(), open));
+            if open {
+                let archived = archived.into_iter();
+                list.extend(archived.map(|(project, thread)| Entry::Archived(project, thread)));
+            }
+        }
+        list
+    }
+
+    /// The chats listed right now, top to bottom; `mod+1` opens the first.
+    pub(super) fn visible_threads(&self) -> Vec<ThreadId> {
+        self.sidebar_entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Row((thread, _), ..) => Some(thread.id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn list_targets(&self) -> Vec<Target> {
+        self.sidebar_entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Row((thread, _), section, _) => Some(Target::Thread(
+                    thread_key(section, &thread.id),
+                    thread.id.clone(),
+                )),
+                Entry::Header(id, ..) => Some(Target::Section(format!("{id}-toggle").into(), id)),
+                Entry::Folder(folder) => {
+                    Some(Target::Folder(folder_key(folder.id()), folder.id().clone()))
+                }
+                Entry::FolderMore(id, _) => Some(Target::More(more_key(id))),
+                Entry::ShowMore(_) => Some(Target::More(SETTLED_MORE.into())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The row of the chat on screen, else the first one.
+    pub(super) fn current_row(&self) -> Option<SharedString> {
+        let open = self.open.as_ref().map(|open| &open.thread.id);
+        let targets = self.list_targets();
+        let threads = || {
+            targets.iter().filter_map(|target| match target {
+                Target::Thread(key, id) => Some((key, id)),
+                _ => None,
+            })
+        };
+        threads()
+            .find(|(_, id)| Some(*id) == open)
+            .or_else(|| threads().next())
+            .map(|(key, _)| key.clone())
+    }
+
+    fn section_open(&mut self, id: &str) -> &mut bool {
+        match id {
+            "working" => &mut self.working_open,
+            "snoozed" => &mut self.snoozed_open,
+            "settled" => &mut self.settled_open,
+            _ => &mut self.archived_open,
+        }
+    }
+
+    /// Up and Down move between chats without opening them, Right and Left
+    /// open and fold groups, F2 renames. Enter and Space click the line, and
+    /// Shift+F10 opens its menu.
+    fn browse_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let targets = self.list_targets();
+        let at = targets
+            .iter()
+            .position(|target| self.areas.row_is_focused(target.key(), window));
+        // The filter and the rename box keep their own keys.
+        if at.is_none() && !self.areas.sidebar.is_focused(window) {
+            return;
+        }
+        let focused = at.map(|at| &targets[at]);
+        match event.keystroke.key.as_str() {
+            key @ ("up" | "down") => {
+                let chat = |target: &&Target| matches!(target, Target::Thread(..));
+                let next = match at {
+                    Some(at) if key == "up" => targets[..at].iter().rev().find(chat),
+                    Some(at) => targets[at + 1..].iter().find(chat),
+                    None => targets.iter().find(chat),
+                };
+                if let Some(next) = next {
+                    self.areas.focus_row(next.key(), window, cx);
+                }
+            }
+            key @ ("left" | "right") => {
+                let open = key == "right";
+                match focused {
+                    Some(Target::Section(_, id)) => *self.section_open(id) = open,
+                    Some(Target::Folder(_, id)) => {
+                        if self.collapsed_projects.contains(id) == open {
+                            self.toggle_project_collapsed(id, cx);
+                        }
+                    }
+                    _ => return,
+                }
+            }
+            "f2" => match focused {
+                Some(Target::Thread(_, id)) => self.start_rename(id.clone(), false, window, cx),
+                _ => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        let mut number = 0;
+        let layout = RowLayout::resolve(&self.settings.sidebar_row_layout);
+        for entry in self.sidebar_entries() {
+            let at = rows.len();
+            rows.push(match entry {
+                Entry::Row(chat, section, kind) => {
+                    number += 1;
+                    let place = Place {
+                        section,
+                        kind,
+                        jump: (self.keys.jump_hints && number <= 9).then_some(number),
+                        at,
+                        layout: &layout,
+                    };
+                    self.render_thread_row(chat, place, cx)
+                }
+                Entry::Header(id @ "settled", label, count, open) => {
+                    let header = self.section_header(id, label, count, open, at, cx);
+                    let line = cx.theme().primary;
+                    div()
+                        .id("settled-drop")
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
+                        .rounded(cx.theme().radius)
+                        .child(header)
+                        .drag_over::<drag::DraggedThread>(move |style, _, _, _| {
+                            style.border_color(line)
+                        })
+                        .on_drop(cx.listener(|this, dragged: &drag::DraggedThread, _, cx| {
+                            this.move_thread(&dragged.id, SidebarList::Settled, &[], cx)
+                        }))
+                        .into_any_element()
+                }
+                Entry::Header(id, label, count, open) => {
+                    self.section_header(id, label, count, open, at, cx)
+                }
+                Entry::Folder(folder) => self.render_folder(folder, at, cx),
+                Entry::FolderMore(id, more) => {
+                    let project = id.clone();
+                    self.reveal_row(more_key(id), more, at, cx, move |this, _| {
+                        if !this.whole_folders.remove(&project) {
+                            this.whole_folders.insert(project.clone());
+                        }
+                    })
+                }
+                Entry::Empty(text) => self.empty_line(text, cx),
+                Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
+                    Some(zone) => zone,
+                    None => continue,
+                },
+                Entry::ShowMore(more) => {
+                    self.reveal_row(SETTLED_MORE.into(), more, at, cx, |this, _| {
+                        this.settled_shown += SETTLED_PAGE
+                    })
+                }
+                Entry::Archived(project, thread) => self.render_archived_row(project, thread, cx),
+            });
+        }
+    }
+
+    /// The key that opens the `number`th chat, shown while the modifier is held.
+    fn jump_label(&self, number: usize, cx: &App) -> Option<String> {
+        let id = format!("thread.jump.{number}");
+        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
+        let chord = (*keys.get(id.as_str())?)?;
+        Some(crate::keybindings::display_chord(chord))
+    }
+
+    /// "Show 4 more", or "Show less" when there is nothing `more`.
+    fn reveal_row(
+        &self,
+        key: SharedString,
+        more: usize,
+        at: usize,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
+        let (icon, label) = if more > 0 {
+            (IconName::ChevronDown, format!("Show {more} more"))
+        } else {
+            (IconName::ChevronUp, "Show less".to_owned())
+        };
+        ListItem::new(key)
+            .track_focus(&focus)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+            .h(px(36.))
+            .px_2p5()
+            .rounded(cx.theme().radius)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                click(this, cx);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(icon).small())
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
+        div()
+            .px_2p5()
+            .py_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    /// Search, then the project filter, "add project" and "new chat".
+    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let projects: Vec<_> = self
+            .projects
+            .iter()
+            .map(|entry| {
+                (
+                    entry.project.clone(),
+                    entry.repos.clone(),
+                    entry.meta.clone(),
+                )
+            })
+            .collect();
+        let scope = self.project_scope.clone();
+        let scoped = scope.is_some();
+        h_flex()
+            .flex_none()
+            .px_2()
+            .py_2()
+            .gap_0p5()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().child(
+                    // `Input::h` only sizes multi-line inputs and shadows
+                    // `Styled::h`, so set the height through the trait.
+                    gpui_kit::Styled::h(
+                        Input::new(&self.sidebar_filter)
+                            .appearance(false)
+                            .px_2()
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                        px(32.),
+                    ),
+                ),
+            )
+            .child(
+                icon_button("project-scope", IconName::ListFilter)
+                    .toggled(scoped)
+                    .selected(scoped)
+                    .accessibility_label("Filter by project")
+                    .tooltip("Filter by project")
+                    .dropdown_menu_with_anchor(
+                        gpui_kit::Anchor::TopRight,
+                        move |menu, window, cx| {
+                            let pick = |id: Option<ProjectId>| {
+                                let owner = owner.clone();
+                                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.project_scope = id.clone();
+                                        cx.notify();
+                                    });
+                                }
+                            };
+                            let menu = menu
+                                .item(
+                                    PopupMenuItem::new("All projects")
+                                        .checked(scope.is_none())
+                                        .on_click(pick(None)),
+                                )
+                                .separator();
+                            let listed = projects.iter().filter(|(_, _, meta)| !meta.archived);
+                            let menu = listed.fold(menu, |menu, (project, ..)| {
+                                menu.item(
+                                    PopupMenuItem::new(project.name.clone())
+                                        .checked(scope.as_ref() == Some(&project.id))
+                                        .on_click(pick(Some(project.id.clone()))),
+                                )
+                            });
+                            let (owner, projects) = (owner.clone(), projects.clone());
+                            menu.separator().submenu(
+                                "Manage projects",
+                                window,
+                                cx,
+                                move |menu, window, cx| {
+                                    projects.iter().fold(menu, |menu, (project, repos, meta)| {
+                                        let (owner, item) = (owner.clone(), project.clone());
+                                        let (repos, meta) = (repos.clone(), meta.clone());
+                                        let label = if meta.archived {
+                                            format!("{} (archived)", project.name)
+                                        } else {
+                                            project.name.clone()
+                                        };
+                                        menu.submenu(label, window, cx, move |menu, _, _| {
+                                            Self::project_menu(menu, &owner, &item, &repos, &meta)
+                                        })
+                                    })
+                                },
+                            )
+                        },
+                    ),
+            )
+            .child(
+                icon_button("add-project", IconName::FolderPlus)
+                    .accessibility_label("Add project")
+                    .tooltip("Add project…")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_add_project(None, window, cx)),
+                    ),
+            )
+            .when(self.sidebar_open, |this| {
+                this.child(self.new_chat_button(cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let has_open = self.open.is_some();
+        let memories = self.memories.len();
+        let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
+        let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
+        h_flex()
+            .flex_none()
+            .p_2()
+            .gap_0p5()
+            .items_center()
+            .child(
+                icon_button("open-settings", IconName::Settings)
+                    .toggled(self.panel == Panel::Settings)
+                    .selected(self.panel == Panel::Settings)
+                    .accessibility_label("Settings")
+                    .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
+            .children(linked("pullRequests").then(|| {
+                icon_button("open-pull-requests", IconName::GitPullRequest)
+                    .toggled(self.page() == Panel::Prs)
+                    .selected(self.page() == Panel::Prs)
+                    .disabled(!has_open)
+                    .accessibility_label("Pull requests")
+                    .tooltip("Pull requests")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            }))
+            .children(linked("usage").then(|| {
+                icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                    .toggled(self.panel == Panel::Usage)
+                    .selected(self.panel == Panel::Usage)
+                    .accessibility_label("Usage")
+                    .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+            }))
+            .child(
+                icon_button("sidebar-tools", IconName::Ellipsis)
+                    .toggled(tools_active)
+                    .selected(tools_active)
+                    .accessibility_label("More tools")
+                    .tooltip("Board, memory and devices")
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
+                        let (board, memory, devices) =
+                            (owner.clone(), owner.clone(), owner.clone());
+                        let memory_label = if memories > 0 {
+                            format!("Memory ({memories})")
+                        } else {
+                            "Memory".to_owned()
+                        };
+                        menu.item(PopupMenuItem::new("Board").on_click(move |_, _, cx| {
+                            let _ = board.update(cx, |this, cx| this.toggle_board(cx));
+                        }))
+                        .item(
+                            PopupMenuItem::new(memory_label)
+                                .disabled(!has_open)
+                                .on_click(move |_, _, cx| {
+                                    let _ = memory.update(cx, |this, cx| {
+                                        this.panel = Panel::Memory;
+                                        this.refresh_side_data(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Devices").disabled(!has_open).on_click(
+                                move |_, window, cx| {
+                                    let _ = devices.update(cx, |this, cx| {
+                                        this.open_surface(Surface::Device(0), window, cx)
+                                    });
+                                },
+                            ),
+                        )
+                    }),
+            )
+            .children(self.undo_notice(cx))
+            .children(self.update_button(cx))
+            .into_any_element()
+    }
+
+    /// A section's name and size; a click folds it.
+    fn section_header(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        count: usize,
+        open: bool,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = SharedString::from(format!("{id}-toggle"));
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
+        ListItem::new(key)
+            .track_focus(&focus)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+            .mt_1()
+            .h(px(32.))
+            .px_2p5()
+            .rounded(cx.theme().radius)
+            .accessibility_label(format!("{label}, {count}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = this.section_open(id);
+                *open = !*open;
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().font_medium().child(label))
+                    .child(count.to_string())
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall(),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// What `thread` is up to, when that is more useful than its age.
+    fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
+        let palette = theme::palette(cx);
+        let status = |label: SharedString, icon, color| Some(RowStatus { label, icon, color });
+        if thread.status == ThreadStatus::Running {
+            let word = if self.goals.contains_key(&thread.id) {
+                "Goal"
+            } else {
+                "Working"
+            };
+            let label = match self.working_since.get(&thread.id) {
+                Some(since) => format!("{word} {}", working_label(now - since)),
+                None => word.to_owned(),
+            };
+            return status(label.into(), IconName::CircleDashed, palette.info);
+        }
+        if self.preparing.contains(&thread.id) {
+            return status("Setting up".into(), IconName::CircleDashed, palette.info);
+        }
+        if thread.status == ThreadStatus::NeedsApproval {
+            return status("Approval".into(), IconName::ShieldAlert, palette.warning);
+        }
+        if self.resumes.contains_key(&thread.id) {
+            return status("Limited".into(), IconName::CircleAlert, palette.warning);
+        }
+        if thread.status == ThreadStatus::Failed {
+            return status("Failed".into(), IconName::CircleAlert, cx.theme().danger);
+        }
+        match self
+            .needs_you_reason(thread)
+            .filter(|reason| *reason != "Needs approval")
+        {
+            Some(needs_you::DONE_UNSEEN) => {
+                status("Done".into(), IconName::CircleCheck, palette.added)
+            }
+            Some(reason) => status(reason.into(), IconName::CircleAlert, palette.warning),
+            None => None,
+        }
+    }
+
+    /// A row whose snooze button left with its menu open, since the chat asks
+    /// for approval or moved, is let go: that menu never says it closed.
+    pub(super) fn sync_snoozing_row(&mut self) {
+        if !self.snoozing_row_drawn.take() {
+            self.snoozing_row = None;
+        }
+    }
+
+    /// Redraws the rows when a program in a terminal started or ended: the
+    /// shell does not tell.
+    pub(super) fn sync_busy_terminals(&self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for (folder, shown) in self.busy_terminals.borrow_mut().iter_mut() {
+            let busy = self
+                .terminals
+                .get(folder)
+                .map_or(0, |tabs| count_busy(tabs, cx));
+            // Noted for rows out of sight too, or they would redraw for ever.
+            changed |= std::mem::replace(shown, busy) != busy;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// What `thread`'s row shows.
+    pub(super) fn chat_row(
+        &self,
+        (thread, project): Listed,
+        flags: ThreadFlags,
+        cx: &App,
+    ) -> ChatRow {
+        let now = now_ms();
+        let selected = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread.id);
+        let unseen = self.unseen.contains(&thread.id);
+        let wakes = self
+            .settings
+            .snooze_marks
+            .get(thread.id.as_str())
+            .filter(|_| flags.snoozed)
+            .and_then(|mark| mark.until)
+            .map(|until| perihelion_engine::wake_label(now, until));
+        let status = self.row_status(thread, now, cx).or_else(|| {
+            // The clock tells a wake time from an age at a glance.
+            wakes.map(|label| RowStatus {
+                label: label.into(),
+                icon: IconName::AlarmClock,
+                color: theme::palette(cx).info,
+            })
+        });
+        let folder = thread
+            .worktree_path
+            .as_deref()
+            .map(std::path::Path::new)
+            .or_else(|| selected.then_some(std::path::Path::new(&project.root_path)));
+        // shortcut: chats in the project's own folder share its terminals, so
+        // only the one on screen shows them; count per chat once terminals
+        // belong to a chat.
+        let terminals = folder.map_or(0, |folder| {
+            let tabs = self.terminals.get(folder);
+            let busy = tabs.map_or(0, |tabs| count_busy(tabs, cx));
+            let mut shown = self.busy_terminals.borrow_mut();
+            shown.insert(folder.to_path_buf(), busy);
+            busy
+        });
+        let subagents = self
+            .projects
+            .iter()
+            .filter(|entry| entry.project.id == project.id)
+            .flat_map(|entry| &entry.threads)
+            .filter(|child| {
+                child.parent_thread_id.as_ref() == Some(&thread.id)
+                    && child.forked_from_item_id.is_none()
+                    && child.status == ThreadStatus::Running
+            })
+            .count();
+        ChatRow {
+            title: thread.title.clone().into(),
+            project: project.name.clone().into(),
+            icon: self.project_icon(&project.id).cloned(),
+            branch: thread
+                .branch
+                .clone()
+                .filter(|branch| !branch.is_empty())
+                .map(Into::into),
+            worktree: thread.worktree_path.is_some(),
+            terminals,
+            subagents,
+            // A named account is `provider@profile`.
+            provider: self.thread_providers.get(&thread.id).map(|scope| {
+                scope
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+                    .into()
+            }),
+            accent: self
+                .thread_providers
+                .get(&thread.id)
+                .and_then(|scope| identity::account_accent(&self.settings, scope)),
+            pinned: flags.pinned,
+            draft: self
+                .drafts
+                .get(&thread.id)
+                .is_some_and(|draft| !draft.is_empty()),
+            status,
+            time: age(now, thread.updated_at).to_string().into(),
+            selected,
+            hovered: false,
+            recedes: !selected
+                && match thread.status {
+                    ThreadStatus::Running => true,
+                    ThreadStatus::Failed => false,
+                    _ => !unseen && !self.resumes.contains_key(&thread.id),
+                },
+            open_terminal: None,
+        }
+    }
+
+    /// One chat in the sidebar.
+    fn render_thread_row(
+        &self,
+        (thread, project): Listed,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Place {
+            section,
+            kind,
+            jump,
+            at,
+            layout,
+        } = place;
+        let palette = theme::palette(cx);
+        let flags = self.thread_flags(thread);
+        let row_id = |part: &str| SharedString::from(format!("{part}-{section}-{}", thread.id));
+        if self.renaming_thread.as_ref() == Some(&thread.id) && !self.renaming_in_header {
+            return h_flex()
+                .h(px(36.))
+                .px_1()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    Button::new(row_id("rename-cancel"))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel rename")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        let key = thread_key(section, &thread.id);
+        let hover_key = row_id("row");
+        let snoozing = flags.offers_snooze() && self.snoozing_row.as_ref() == Some(&key);
+        let mut row = self.chat_row((thread, project), flags, cx);
+        row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
+            || snoozing
+            || self.areas.keyboard_row.as_ref() == Some(&key);
+        if row.terminals > 0 {
+            let (owner, id) = (cx.entity().downgrade(), thread.id.clone());
+            row.open_terminal = Some(Rc::new(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.open_thread(&id, window, cx);
+                    if !this.terminal_open {
+                        this.toggle_terminal(window, cx);
+                    }
+                });
+            }));
+        }
+        let jump = jump.and_then(|number| self.jump_label(number, cx));
+        let corner = if let Some(jump) = jump {
+            Some(
+                div()
+                    .flex_none()
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(palette.inset)
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().sidebar_foreground)
+                    .child(jump)
+                    .into_any_element(),
+            )
+        } else {
+            row.hovered
+                .then(|| self.render_row_actions(thread, &key, kind, flags, cx))
+        };
+        let label = [
+            Some(row.title.clone()),
+            row.status.as_ref().map(|status| status.label.clone()),
+            Some(row.project.clone()),
+        ];
+        let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let selected = row.selected;
+        let draft = (row.draft && !selected).then(|| {
+            palette
+                .warning
+                .opacity(if row.hovered { 0.08 } else { 0.04 })
+        });
+        let steps_back = row.recedes && !row.hovered && thread.status == ThreadStatus::Running;
+        let body = row.render(&key, kind, layout, corner, cx);
+        let thread_id = thread.id.clone();
+        let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        let focus = self.areas.row(&key, at, cx);
+        let ring = cx.theme().ring;
+        let row =
+            div().id(row_id("drag")).child(
+                ListItem::new(key)
+                    .track_focus(&focus)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(move |style| style.border_color(ring))
+                    .py_2()
+                    .px_2p5()
+                    .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
+                    .rounded(cx.theme().radius)
+                    .when_some(draft, |this, color| this.bg(color))
+                    .when(steps_back, |this| this.opacity(0.7))
+                    .selected(selected)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_thread(&thread_id, window, cx)
+                    }))
+                    // Hover is tracked in state, not toggled with `group_hover` on
+                    // `display`: a child that is hidden in prepaint but shown in paint
+                    // was never prepainted, and gpui aborts with "must call prepaint
+                    // before paint".
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_row = Some(hover_key.clone());
+                        } else if this.hovered_row.as_ref() == Some(&hover_key) {
+                            this.hovered_row = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }))
+                    .child(body)
+                    .context_menu(move |menu, window, cx| {
+                        Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
+                    }),
+            );
+        self.draggable_row(row, thread, cx).into_any_element()
+    }
+
+    /// Snooze and settle, in place of a hovered row's status.
+    fn render_row_actions(
+        &self,
+        thread: &Thread,
+        key: &SharedString,
+        kind: RowKind,
+        flags: ThreadFlags,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (draft_id, wake_id, settle_id) =
+            (thread.id.clone(), thread.id.clone(), thread.id.clone());
+        let button = |action: &str, icon, label: &'static str| {
+            Button::new(SharedString::from(format!("{action}-{key}")))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .accessibility_label(label)
+                .tooltip(label)
+        };
+        let (settle_icon, settle_label) = if flags.settled {
+            (IconName::Undo2, "Bring back")
+        } else {
+            (IconName::Check, "Settle")
+        };
+        let has_draft = self
+            .drafts
+            .get(&thread.id)
+            .is_some_and(|draft| !draft.is_empty());
+        let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        let (open_owner, open_key) = (menu_owner.clone(), key.clone());
+        h_flex()
+            .flex_none()
+            .gap_px()
+            // Clicking an action must never fall through to the row's own click.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(has_draft && kind == RowKind::Card, |this| {
+                this.child(
+                    button("discard", IconName::X, "Discard draft").on_click(
+                        cx.listener(move |this, _, _, cx| this.discard_draft(&draft_id, cx)),
+                    ),
+                )
+            })
+            .when(flags.snoozed, |this| {
+                this.child(
+                    button("snooze", IconName::AlarmClockOff, "Wake").on_click(
+                        cx.listener(move |this, _, _, cx| this.wake_thread(&wake_id, cx)),
+                    ),
+                )
+            })
+            .when(flags.offers_snooze(), |this| {
+                if self.snoozing_row.as_ref() == Some(key) {
+                    self.snoozing_row_drawn.set(true);
+                }
+                this.child(
+                    button("snooze", IconName::Clock, "Snooze")
+                        .dropdown_menu(move |menu, _, cx| {
+                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
+                        })
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        // The open menu takes the pointer, so the row is
+                        // held as if it were still under it.
+                        .on_open_change(move |open, _, cx| {
+                            let row = open.then(|| open_key.clone());
+                            let _ = open_owner.update(cx, |this, cx| {
+                                this.snoozing_row = row;
+                                this.snoozing_row_drawn.set(true);
+                                cx.notify();
+                            });
+                        }),
+                )
+            })
+            .when(!flags.busy && !flags.snoozed, |this| {
+                this.child(
+                    button("settle", settle_icon, settle_label)
+                        .when(kind == RowKind::Card && !flags.settled, |this| {
+                            this.label(settle_label)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settle_thread(&settle_id, !flags.settled, cx)
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_archived_row(
+        &self,
+        project: &Project,
+        thread: &Thread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let confirm_delete = self.settings.confirm_delete;
+        let (restore_id, delete_id) = (thread.id.clone(), thread.id.clone());
+        h_flex()
+            .h(px(36.))
+            .px_2p5()
+            .gap_2p5()
+            .items_center()
+            .child(
+                identity::project_tile(&project.name, self.project_icon(&project.id), 16., cx)
+                    .opacity(0.7),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme::palette(cx).text_secondary)
+                    .child(thread.title.clone()),
+            )
+            .child(
+                Button::new(SharedString::from(format!("restore-{}", thread.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Undo2)
+                    .accessibility_label("Restore thread")
+                    .tooltip("Restore")
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.restore_thread(&restore_id, cx)),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("delete-archived-{}", thread.id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Trash)
+                    .accessibility_label("Delete thread")
+                    .tooltip("Delete")
+                    .on_click(move |_, window, cx| {
+                        Self::ask_remove(
+                            &owner,
+                            delete_id.clone(),
+                            true,
+                            confirm_delete,
+                            window,
+                            cx,
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The new-chat / reveal / remove menu of a project.
+    pub(super) fn project_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        project: &Project,
+        repos: &[perihelion_engine::LinkedRepo],
+        meta: &perihelion_engine::ProjectMeta,
+    ) -> PopupMenu {
+        let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
+        let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
+        let (import_owner, import_id) = (owner.clone(), project.id.clone());
+        let (root_owner, root_id) = (owner.clone(), project.id.clone());
+        let path = project.root_path.clone();
+        let (rm_owner, rm_project) = (owner.clone(), project.clone());
+        let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
+        let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
+        let menu = menu
+            .item(
+                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
+                    let _ = wt_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("New chat (Worktree, with my changes)").on_click(
+                    move |_, window, cx| {
+                        let _ = carry_owner.update(cx, |this, cx| {
+                            this.new_chat_with_changes(&carry_id, window, cx)
+                        });
+                    },
+                ),
+            )
+            .item(
+                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
+                    let _ = import_owner
+                        .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
+                }),
+            )
+            .item(context_menu::command("New chat (Project root)").on_click(
+                move |_, window, cx| {
+                    let _ = root_owner.update(cx, |this, cx| {
+                        this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
+                    });
+                },
+            ))
+            .separator()
+            .item(
+                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
+                    let _ = defaults_owner.update(cx, |this, cx| {
+                        this.open_project_defaults(&defaults_project, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command("Publish repository…").on_click(move |_, window, cx| {
+                    let _ = publish_owner
+                        .update(cx, |this, cx| this.open_publish(&publish_root, window, cx));
+                }),
+            )
+            .item(context_menu::command("Link another repository…").on_click(
+                move |_, window, cx| {
+                    let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
+                },
+            ));
+        let menu = repos.iter().fold(menu, |menu, repo| {
+            let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
+            menu.item(
+                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
+                }),
+            )
+        });
+        let menu = Self::project_meta_menu(menu.separator(), owner, &project.id, meta);
+        menu.separator()
+            .item(
+                context_menu::command(REVEAL_LABEL)
+                    .on_click(move |_, _, _| reveal_in_file_manager(&path)),
+            )
+            .separator()
+            .item(
+                context_menu::command("Remove project from Perihelion…").on_click(
+                    move |_, window, cx| {
+                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
+                    },
+                ),
+            )
+    }
+
+    /// Asks before archiving or deleting `id`, then does it. Without `confirm`
+    /// it asks only when a delete would lose commits.
+    pub(super) fn ask_remove(
+        owner: &WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let owner = owner.clone();
+        // What a delete would leave behind is asked of git first, off the UI
+        // thread.
+        let asked = id.clone();
+        let engine = delete
+            .then(|| owner.upgrade().map(|this| this.read(cx).engine.clone()))
+            .flatten();
+        let worktree = engine.filter(|engine| {
+            engine
+                .store()
+                .get_thread(&id)
+                .is_ok_and(|thread| thread.is_some_and(|t| t.worktree_path.is_some()))
+        });
+        let decide = move |note: Option<CommitsNote>, window: &mut Window, cx: &mut App| {
+            if confirm || note.as_ref().is_some_and(|note| note.only_there) {
+                let note = note.map(|note| note.text);
+                Self::confirm_remove(owner, id, delete, note, window, cx);
+            } else {
+                let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
+            }
+        };
+        let Some(engine) = worktree else {
+            decide(None, window, cx);
+            return;
+        };
+        let note = cx.background_spawn(async move { local_only_note(&engine, &asked) });
+        window
+            .spawn(cx, async move |cx| {
+                let note = note.await;
+                let _ = cx.update(|window, cx| decide(note, window, cx));
+            })
+            .detach();
+    }
+
+    fn confirm_remove(
+        owner: WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = id.clone();
+            let alert = if delete {
+                let mut description = "This permanently deletes the thread history. A clean \
+                    worktree is removed; one with uncommitted or unfinished work stays on disk."
+                    .to_owned();
+                if let Some(note) = &note {
+                    description = format!("{description} {note}");
+                }
+                alert
+                    .title("Delete thread?")
+                    .description(description)
+                    .ok_text("Delete")
+                    .ok_variant(ButtonVariant::Danger)
+            } else {
+                alert
+                    .title("Archive thread?")
+                    .description(
+                        "The thread leaves the sidebar. Restore it from Archived at any time.",
+                    )
+                    .ok_text("Archive")
+            };
+            alert.confirm().on_ok(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.remove_thread(id.clone(), delete, window, cx)
+                });
+                true
+            })
+        });
+    }
+
+    /// Always asks before removing a project from Perihelion.
+    pub(super) fn ask_remove_project(
+        owner: &WeakEntity<Self>,
+        project: Project,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let owner = owner.clone();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = project.id.clone();
+            alert
+                .title(format!("Remove {} from Perihelion?", project.name))
+                .description(
+                    "The project and its chat history leave Perihelion. Files on disk, including \
+                     worktrees, are not touched.",
+                )
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
+                .on_ok(move |_, window, cx| {
+                    let _ =
+                        owner.update(cx, |this, cx| this.remove_project(id.clone(), window, cx));
+                    true
+                })
+        });
+    }
+
+    /// The pin / rename / fork / archive / delete menu of a thread row, used by
+    /// the right-click menu and the header's title menu.
+    pub(super) fn thread_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        thread_id: &ThreadId,
+        flags: ThreadFlags,
+        in_header: bool,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let ThreadFlags {
+            pinned,
+            snoozed,
+            settled,
+            keep_active,
+            busy,
+            approval,
+            confirm_archive,
+            confirm_delete,
+            scratch,
+            regenerating,
+        } = flags;
+        let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
+        let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
+        let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
+        let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
+        let (title_owner, title_id) = (owner.clone(), thread_id.clone());
+        let copy_id = thread_id.to_string();
+        let (link_owner, link_id) = (owner.clone(), thread_id.clone());
+        let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
+        let (split_owner, split_id) = (owner.clone(), thread_id.clone());
+        let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
+        let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
+        let menu = menu.item(
+            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
+                move |_, _, cx| {
+                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
+                },
+            ),
+        );
+        let menu = if approval && !snoozed {
+            menu.item(context_menu::command("Snooze thread").disabled(true))
+        } else {
+            Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
+        };
+        let menu = menu.item(
+            context_menu::command(if settled {
+                "Bring back thread"
+            } else {
+                "Settle thread"
+            })
+            .disabled(busy)
+            .on_click(move |_, _, cx| {
+                let _ = settle_owner
+                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
+            }),
+        );
+        let menu = menu
+            .submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
+                let choice = |label: &'static str, follow: bool| {
+                    let (owner, id) = (auto_owner.clone(), auto_id.clone());
+                    context_menu::command(label)
+                        .checked(follow != keep_active)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
+                        })
+                };
+                menu.item(choice("Follow settings", true))
+                    .item(choice("Never", false))
+            })
+            .item(
+                context_menu::command("Rename thread").on_click(move |_, window, cx| {
+                    let _ = rename_owner.update(cx, |this, cx| {
+                        this.start_rename(rename_id.clone(), in_header, window, cx)
+                    });
+                }),
+            )
+            .item(
+                context_menu::command(if regenerating {
+                    "Regenerating…"
+                } else {
+                    "Regenerate title"
+                })
+                .disabled(regenerating)
+                .on_click(move |_, _, cx| {
+                    let _ = title_owner
+                        .update(cx, |this, cx| this.regenerate_title(title_id.clone(), cx));
+                }),
+            )
+            .item(
+                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Fork thread").on_click(move |_, window, cx| {
+                    let _ =
+                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
+                }),
+            )
+            .item(
+                context_menu::command("Open in split view").on_click(move |_, _, cx| {
+                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
+                }),
+            );
+        let menu = Self::move_menu(menu, owner, thread_id, busy);
+        let menu = if scratch {
+            Self::scratch_menu(menu, owner, thread_id, busy)
+        } else {
+            menu
+        };
+        let menu = menu.item(
+            context_menu::command("Link pull request or issue…").on_click(move |_, window, cx| {
+                let _ = link_owner.update(cx, |this, cx| {
+                    this.open_link_dialog(link_id.clone(), window, cx)
+                });
+            }),
+        );
+        menu.separator()
+            .item(
+                context_menu::command("Archive thread").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &archive_owner,
+                        archive_id.clone(),
+                        false,
+                        confirm_archive,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .item(
+                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
+                    Self::ask_remove(
+                        &delete_owner,
+                        delete_id.clone(),
+                        true,
+                        confirm_delete,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delete_names_every_folder_that_stays() {
+        let kept = [PathBuf::from("/w/app"), PathBuf::from("/w/api")];
+        let note = |only_there| CommitsNote {
+            text: "2 commits.".into(),
+            only_there,
+        };
+        let said = after_delete(Some(note(true)), &kept).unwrap();
+        assert_eq!(said, "2 commits. Still on disk: /w/app, /w/api.");
+        let said = after_delete(Some(note(false)), &kept[..1]).unwrap();
+        assert!(said.starts_with("2 commits. Locked, or") && said.ends_with("/w/app."));
+        assert_eq!(after_delete(None, &[]), None);
+    }
+
+    #[test]
+    fn a_decision_stays_in_sight_and_quiet_chats_step_aside() {
+        use ThreadStatus::{Idle, NeedsApproval, Running};
+        let none = ThreadFlags::default();
+        let snoozed = ThreadFlags {
+            snoozed: true,
+            ..none
+        };
+        let pinned = ThreadFlags {
+            pinned: true,
+            ..none
+        };
+        let settled = ThreadFlags {
+            settled: true,
+            ..none
+        };
+        assert_eq!(section_of(Idle, none, true), Section::Active);
+        assert_eq!(section_of(Running, none, true), Section::Working);
+        assert_eq!(section_of(Running, none, false), Section::Active);
+        assert_eq!(section_of(Running, pinned, true), Section::Pinned);
+        assert_eq!(section_of(Idle, settled, true), Section::Settled);
+        assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
+        assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[gpui_kit::test]
+    fn a_hovered_row_discards_a_draft_with_undo_and_snoozes_from_a_menu(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let row = thread_key("thread", &ids[1]);
+        let button = |action: &str| SharedString::from(format!("{action}-{row}"));
+        let (discard, snooze) = (button("discard"), button("snooze"));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_thread(&ids[1], window, cx);
+                this.composer
+                    .update(cx, |input, cx| input.set_value("Not sent", window, cx));
+                this.open_thread(&ids[0], window, cx);
+            });
+            window.render_frame(app);
+            assert!(window.try_find(discard.clone()).is_none(), "only on hover");
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(discard, app);
+            owner.update(app, |this, cx| {
+                assert!(!this.drafts.contains_key(&ids[1]));
+                this.undo_last(window, cx);
+                assert_eq!(this.open.as_ref().unwrap().thread.id, ids[0]);
+                assert_eq!(this.drafts[&ids[1]].text, "Not sent");
+            });
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(snooze, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(owner.read(app).snoozing_row, Some(row));
+            crate::settings_view::choose_menu_item(window, "Indefinitely", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let this = owner.read(app);
+            let thread = &this.projects[0].threads;
+            let thread = thread.iter().find(|thread| thread.id == ids[1]).unwrap();
+            assert!(this.is_snoozed(thread));
+            assert_eq!(this.snoozing_row, None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_let_go_when_its_snooze_button_leaves_with_the_menu_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let row = thread_key("thread", &ids[1]);
+        let asks: fn(&mut Workspace, bool) = |this, asks| {
+            let threads = &mut this.projects[0].threads;
+            let thread = threads.iter_mut().find(|t| t.title == "Two").unwrap();
+            thread.status = if asks {
+                ThreadStatus::NeedsApproval
+            } else {
+                ThreadStatus::Idle
+            };
+        };
+        // Holding Cmd puts the jump keys in the buttons' place.
+        let holds_cmd: fn(&mut Workspace, bool) = |this, held| this.keys.jump_hints = held;
+        for change in [asks, holds_cmd] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.hover(row.clone(), app);
+                window.render_frame(app);
+                window.click(SharedString::from(format!("snooze-{row}")), app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                assert_eq!(owner.read(app).snoozing_row, Some(row.clone()));
+                let set = |on: bool, app: &mut App| {
+                    owner.update(app, |this, cx| {
+                        change(this, on);
+                        cx.notify();
+                    });
+                };
+                set(true, app);
+                window.render_frame(app);
+                window.hover(thread_key("thread", &ids[0]), app);
+                window.render_frame(app);
+                set(false, app);
+                window.render_frame(app);
+                assert_eq!(owner.read(app).snoozing_row, None);
+                let button = SharedString::from(format!("snooze-{row}"));
+                assert!(window.try_find(button).is_none());
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn rows_redraw_once_when_their_terminal_mark_is_out_of_date(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| window.render_frame(app))
+            .unwrap();
+        let redraws = std::rc::Rc::new(Cell::new(0));
+        let counted = redraws.clone();
+        let _watch =
+            cx.update(|app| app.observe(&owner, move |_, _| counted.set(counted.get() + 1)));
+        let sync = |stale: bool| {
+            cx.update(|app| {
+                owner.update(app, |this, cx| {
+                    if stale {
+                        let mut shown = this.busy_terminals.borrow_mut();
+                        *shown.values_mut().next().expect("the open chat's folder") = 1;
+                    }
+                    this.sync_busy_terminals(cx);
+                })
+            });
+            cx.run_until_parked();
+            redraws.replace(0)
+        };
+        assert_eq!(sync(false), 0);
+        assert_eq!(sync(true), 1);
+        assert_eq!(sync(false), 0);
+    }
+
+    #[gpui_kit::test]
+    fn removing_the_filtered_project_shows_the_others_and_back_skips_the_open_chat(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let (kept_dir, gone_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let engine = Engine::open(data.path()).unwrap();
+        let kept = engine.add_project(kept_dir.path()).unwrap();
+        let gone = engine.add_project(gone_dir.path()).unwrap();
+        let chat = |project: &Project, title: &str| {
+            engine
+                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .unwrap()
+        };
+        let (first, second, doomed) = (
+            chat(&kept, "First"),
+            chat(&kept, "Second"),
+            chat(&gone, "Doomed"),
+        );
+        engine
+            .settle_threads(&[first.id.as_str()], true)
+            .and_then(|_| engine.settings())
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut ws = None;
+        let frame = cx.open_window(gpui_kit::size(px(1200.), px(800.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            ws = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            ws.update(app, |view, cx| {
+                // A pinned or snoozed chat is never also "settled".
+                assert!(view.thread_flags(&first).settled);
+                view.toggle_pin(&first.id, cx);
+                assert!(!view.thread_flags(&first).settled);
+
+                view.open_thread(&second.id, window, cx);
+                view.visited_before = vec![first.id.clone(), second.id.clone(), doomed.id.clone()];
+                view.project_scope = Some(gone.id.clone());
+                view.remove_project(gone.id.clone(), window, cx);
+                assert_eq!(view.project_scope, None);
+                view.visit_history(true, window, cx);
+                assert_eq!(view.open.as_ref().unwrap().thread.id, first.id);
+            });
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn working_time_reads_in_one_or_two_units() {
+        assert_eq!(working_label(-5), "0s");
+        assert_eq!(working_label(41_000), "41s");
+        assert_eq!(working_label(134_000), "2m");
+        assert_eq!(working_label(3_900_000), "1h 5m");
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_with_no_saved_pick_keeps_its_account(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                let session = perihelion_core::ProviderSession {
+                    id: perihelion_core::ProviderSessionId::generate(),
+                    thread_id: ids[0].clone(),
+                    provider: "codex".into(),
+                    account_id: Some("work".into()),
+                    model: "default".into(),
+                    native_session_id: None,
+                    last_completed_run_ordinal: 0,
+                    context_window: None,
+                    used_tokens: None,
+                    cost_micros: None,
+                    native_cost_micros: None,
+                    cost_currency: None,
+                    created_at: 0,
+                };
+                this.engine.store().upsert_session(&session).unwrap();
+                this.thread_models.remove(&ids[0]);
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.active_session_id = Some(session.id.clone());
+                }
+                this.reload_row_details();
+                assert_eq!(this.thread_providers[&ids[0]], "codex@work");
+            })
+        });
+    }
+}

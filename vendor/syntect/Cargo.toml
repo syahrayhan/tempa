@@ -8,7 +8,7 @@ authors = ["Tristan Hume <tristan@thume.ca>"]
 edition = "2021"
 publish = false
 
-# Only the features Tempa builds.
+# Only the features Perihelion builds.
 [dependencies]
 fancy-regex = { version = "0.16.2", optional = true }
 walkdir = "2.0"
