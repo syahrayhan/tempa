@@ -122,6 +122,8 @@ pub struct FileExplorerView {
     selected: Option<String>,
     preview: Option<Preview>,
     focus: FocusHandle,
+    /// The keyboard place of an editor closed because its file changed on disk.
+    stale_focus: Option<FocusHandle>,
     chrome: surface::Chrome,
     // Keep drafts and in-flight saves across file/thread switches. Clean inactive editors
     // are released; reopening then reads fresh bytes from disk.
@@ -213,6 +215,7 @@ impl FileExplorerView {
             selected: None,
             preview: None,
             focus: cx.focus_handle(),
+            stale_focus: None,
             chrome: surface::Chrome::default(),
             editors: HashMap::new(),
             edit_error: None,
@@ -304,7 +307,8 @@ impl FileExplorerView {
                     !copy.dirty && !copy.saving && !matches!(&read, Ok((_, text)) if copy.is(text))
                 });
                 if stale {
-                    this.editors.remove(&key);
+                    this.stale_focus = (this.editors.remove(&key))
+                        .map(|(editor, _)| editor.read(cx).input.focus_handle(cx));
                     if this.root == key.root && this.selected.as_ref() == Some(&key.path) {
                         this.load_preview(key.path.clone(), cx);
                     }
@@ -450,6 +454,23 @@ impl FileExplorerView {
     pub(crate) fn cursor_line(&self, rel: &str, cx: &App) -> Option<u32> {
         let (editor, _) = self.editors.get(&self.key(rel))?;
         Some(editor.read(cx).input.read(cx).cursor_position().line)
+    }
+
+    /// A click on a line number, as the tests of the owner need it.
+    #[cfg(test)]
+    pub(crate) fn click_line_for_test(
+        &mut self,
+        rel: &str,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.click_line(rel, line as usize, false, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn comment_text(&self, cx: &App) -> String {
+        self.comment_input.read(cx).value().to_string()
     }
 
     /// The text in the editor of `rel`.
@@ -656,12 +677,16 @@ impl FileExplorerView {
                         // A new editor and the jump to a line both take the keyboard:
                         // give it back unless the user is still waiting for this file.
                         let before = window.focused(cx);
+                        let stale = this.stale_focus.take();
                         let asked = std::mem::take(&mut this.chrome.want_focus)
                             && this.focus.is_focused(window)
                             || this.text_focused(&key, window, cx)
-                            // Nothing else in a dialog wants it, also after the
-                            // file changed and its editor was read again.
-                            || this.chrome.dialog;
+                            // An editor read again in a dialog keeps the keyboard of who
+                            // had it: a comment or a search box keeps its words.
+                            || this.chrome.dialog
+                                && (before.is_none()
+                                    || before == stale
+                                    || this.focus.is_focused(window));
                         // Typed while the file was read: that text wins. An editor that
                         // has the file as it is keeps its undo history.
                         let open = this.unwritten_editor(&key, cx).or_else(|| {

@@ -386,6 +386,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_editor_read_again_takes_the_keyboard_from_nobody(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let view = |app: &App| owner.read(app).file_dialog.as_ref().unwrap().view.clone();
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            view(app).update(app, |files, cx| {
+                files.click_line_for_test("a.txt", 1, window, cx);
+            });
+        });
+        step(&mut |window, app| window.input("see ", app));
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        step(&mut |_, app| owner.update(app, |this, cx| this.refresh_side_data(cx)));
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.input("this", app));
+        step(&mut |_, app| {
+            let files = view(app).read(app);
+            assert_eq!(files.editor_text("a.txt", app).unwrap(), "two\n");
+            assert_eq!(files.comment_text(app), "see this");
+        });
+    }
+
+    #[gpui_kit::test]
     fn open_in_panel_keeps_to_the_folder_the_dialog_reads(cx: &mut gpui_kit::TestAppContext) {
         let (owner, window, ids, _dirs) = two_folders(cx);
         cx.executor().allow_parking();
