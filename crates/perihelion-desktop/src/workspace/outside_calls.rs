@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
 use perihelion_engine::{AppCall, AppCommand, ClientToken, OutsideStep};
@@ -60,14 +59,12 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let call = Rc::new(RefCell::new(Some(call)));
         self.asking_for_client = Rc::downgrade(&call);
-        let asked = Instant::now();
         let scroll = gpui_kit::ScrollHandle::new();
         crate::motion::alert(window, cx, move |alert, _, cx| {
             let decide = |allow: bool| {
                 let (owner, call) = (owner.clone(), call.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                     if let Some(call) = call.borrow_mut().take() {
-                        let allow = allow && asked.elapsed() < ASK_WAIT;
                         let _ = owner.update(cx, |this, cx| {
                             this.decide_for_client(call, allow, window, cx)
                         });
@@ -94,7 +91,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !allow {
+        if !allow || call.arrived.elapsed() >= ASK_WAIT {
             return call.answer(Err("The user did not allow this.".into()));
         }
         let AppCommand::Mcp { token, tool, args } = call.command.clone() else {

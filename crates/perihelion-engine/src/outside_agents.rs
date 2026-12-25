@@ -257,7 +257,7 @@ impl Engine {
                     what: format!(
                         "Start the chat {} in {}, {place}{with}.",
                         quoted(&title),
-                        short_line(&project.name)
+                        quoted(&project.name)
                     ),
                     message: Some(message),
                 });
@@ -299,7 +299,7 @@ impl Engine {
             let project = self
                 .project_of(&thread.project_id)
                 .map_err(|error| error.to_string())?;
-            let chat = format!("{} in {}", quoted(&thread.title), short_line(&project.name));
+            let chat = format!("{} in {}", quoted(&thread.title), quoted(&project.name));
             return Ok(OutsideStep::Ask {
                 client: client.name,
                 what: if stop {
@@ -642,7 +642,7 @@ mod tests {
             panic!("a person is asked");
         };
         let name = engine.project_of(&project).unwrap().name;
-        let name = short_line(&name);
+        let name = quoted(&name);
         assert_eq!(
             what,
             format!("Send to \u{201c}Fix it\", for\u{201d} in {name}.")

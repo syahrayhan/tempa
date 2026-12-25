@@ -99,6 +99,8 @@ pub enum AppCommand {
 /// One command waiting for the app's answer.
 pub struct AppCall {
     pub command: AppCommand,
+    /// The sender's wait counts from here, not from when a question is shown.
+    pub arrived: std::time::Instant,
     reply: SyncSender<Result<Value, String>>,
 }
 
@@ -109,7 +111,13 @@ impl AppCall {
     /// A call as the socket makes it, and where its answer arrives.
     pub fn new(command: AppCommand) -> (Self, AppAnswer) {
         let (reply, answered) = sync_channel(1);
-        (Self { command, reply }, answered)
+        let arrived = std::time::Instant::now();
+        let call = Self {
+            command,
+            arrived,
+            reply,
+        };
+        (call, answered)
     }
 
     pub fn answer(self, answer: Result<Value, String>) {
@@ -301,7 +309,7 @@ fn serve(stream: &std::os::unix::net::UnixStream, calls: &async_channel::Sender<
             .map_err(|error| match error {
                 std::sync::mpsc::RecvTimeoutError::Timeout => "Perihelion did not answer in time.",
                 std::sync::mpsc::RecvTimeoutError::Disconnected => {
-                    "The question was closed without an answer."
+                    "Perihelion closed the request without an answer. It may have been done: look before you ask again."
                 }
             })?
     });

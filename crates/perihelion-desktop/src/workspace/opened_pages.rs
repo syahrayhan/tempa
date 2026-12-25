@@ -22,22 +22,6 @@ fn local_page(url: &str) -> Option<String> {
     url::Url::from_file_path(path).ok().map(String::from)
 }
 
-impl Workspace {
-    pub(super) fn show_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        // The browser belongs to a chat.
-        if self.open.is_none() {
-            self.new_scratch_chat(window, cx);
-        }
-        if self.open.is_none() {
-            return;
-        }
-        self.browser_urls.insert(self.terminal_dir(), url);
-        self.show_browser(window, cx);
-        self.sync_browser(cx);
-        cx.notify();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

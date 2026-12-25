@@ -451,22 +451,42 @@ impl Workspace {
         if on_screen {
             return self.load_page(url, window, cx);
         }
-        let Some(project) = self.scratch_project() else {
-            return;
-        };
-        let load = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+        self.in_scratch_chat(window, cx, move |this, window, cx| {
             this.load_page(url, window, cx);
             if !this.right_panel_maximized() {
                 this.toggle_panel_size(window, cx);
             }
+        });
+    }
+
+    /// A web page opened with the app shows beside the open chat.
+    fn show_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            return self.load_page(url, window, cx);
+        }
+        // The browser belongs to a chat.
+        self.in_scratch_chat(window, cx, move |this, window, cx| {
+            this.load_page(url, window, cx)
+        });
+    }
+
+    /// Does `then` in an empty chat without a project, made when there is none.
+    fn in_scratch_chat(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(project) = self.scratch_project() else {
+            return;
         };
         match self.empty_idle_thread(&project) {
             Some(thread) => {
                 self.open_thread_inner(&thread, false, window, cx);
-                load(self, window, cx);
+                then(self, window, cx);
             }
             None => self.new_chat_then(project, window, cx, move |this, _, window, cx| {
-                load(this, window, cx)
+                then(this, window, cx)
             }),
         }
     }
@@ -644,6 +664,49 @@ mod tests {
                 Some("https://example.invalid/next")
             );
         });
+    }
+
+    /// The app was started by the page itself, so no chat is open yet.
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_page_that_starts_the_app_is_shown(cx: &mut TestAppContext) {
+        for with_project in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let engine = Engine::in_memory(data.path()).unwrap();
+            if with_project {
+                engine.add_project(folder.path()).unwrap();
+            }
+            cx.update(|app| {
+                gpui_kit::init(app);
+                super::super::init(app);
+                opening_window(app);
+                assert!(!receive(Incoming::Page("file:///a.html".into()), app));
+            });
+            cx.run_until_parked();
+            let mut owner = None;
+            let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+                let entity =
+                    app.new(|cx| Workspace::at_home(engine, data.path().into(), window, cx));
+                owner = Some(entity.clone());
+                Root::new(entity, window, app)
+            });
+            let owner = owner.unwrap();
+            cx.update(|app| take_incoming(frame.into(), &owner, app));
+            cx.run_until_parked();
+            owner.read_with(cx, |view, _| {
+                assert!(view.open.is_some(), "with a project: {with_project}");
+                assert_eq!(view.surface(), Some(Surface::Browser));
+                let page = view.browser_urls.get(&view.terminal_dir());
+                assert_eq!(page.map(String::as_str), Some("file:///a.html"));
+            });
+            // The next round starts without a window again.
+            drop(owner);
+            frame
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui_kit::test]
