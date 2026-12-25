@@ -153,6 +153,10 @@ impl Workspace {
         }) else {
             return;
         };
+        // The file can have been read again since the card was drawn.
+        if !self.have_read(&scripts.fingerprint) {
+            return cx.notify();
+        }
         if let Err(error) = self
             .engine
             .trust_project_scripts(&project_id, &scripts.fingerprint)
@@ -206,8 +210,7 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let read = self.scripts_read.seen
-            && self.scripts_read.shown.as_ref() == Some(&scripts.fingerprint);
+        let read = self.have_read(&scripts.fingerprint);
         let more = self.scripts_read.more;
         // Allowing is allowing these exact strings, so they show whole, and
         // the end has to have been on screen.
@@ -335,6 +338,11 @@ impl Workspace {
         scroll.set_offset(offset);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Whether the commands with this fingerprint were on the card to their end.
+    fn have_read(&self, fingerprint: &str) -> bool {
+        self.scripts_read.seen && self.scripts_read.shown.as_deref() == Some(fingerprint)
     }
 
     /// The approval card was drawn with `more` lines still below.
@@ -743,6 +751,20 @@ mod tests {
         cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
         draw(cx);
         read_all(cx);
+        // A press on the old card just after the file was read again.
+        cx.update_window(frame, |_, window, app| {
+            owner.update(app, |view, cx| {
+                let scripts = |view: &mut Workspace| view.open.as_mut().unwrap().scripts.take();
+                let shown = scripts(view).unwrap();
+                let mut unseen = shown.clone();
+                unseen.fingerprint = "other".into();
+                view.open.as_mut().unwrap().scripts = Some(unseen);
+                view.allow_project_scripts(window, cx);
+                assert!(!scripts(view).unwrap().trusted);
+                view.open.as_mut().unwrap().scripts = Some(shown);
+            });
+        })
+        .unwrap();
         cx.update_window(frame, |_, window, app| {
             assert!(window.try_find("scripts-more").is_none());
             window.click("scripts-allow", app);
