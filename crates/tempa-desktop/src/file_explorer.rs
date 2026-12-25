@@ -15,12 +15,13 @@ use gpui_kit::component::{
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Position, RopeExt as _},
+    menu::PopupMenu,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::FileViewSettings;
@@ -49,6 +50,8 @@ pub enum FileExplorerEvent {
     CopyMention(String),
     /// The user picked this file; `kept` asks for a tab of its own.
     Open { rel: String, kept: bool },
+    /// A file asked for at a line was read. The owner shows it, if it still waits for it.
+    Arrived(String),
     /// The text of this file was edited or saved.
     Edited(String),
     /// A file or folder of this root got another name.
@@ -106,6 +109,8 @@ pub struct FileExplorerView {
     tree_focus: FocusHandle,
     /// The row the keyboard is on.
     cursor: Option<String>,
+    /// The marked row's menu, when a key opened it.
+    key_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     /// The row to scroll to once its folder is listed.
     reveal: Option<String>,
     filter: Entity<InputState>,
@@ -199,6 +204,7 @@ impl FileExplorerView {
             tree_scroll: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle().tab_stop(true),
             cursor: None,
+            key_menu: None,
             reveal: None,
             filter,
             query: String::new(),
@@ -250,6 +256,7 @@ impl FileExplorerView {
         self.changes = change_map(&changes);
         self.reveal = None;
         self.cursor = None;
+        self.key_menu = None;
         self.matches.clear();
         self.rows_changed();
         self.selected = None;
@@ -389,8 +396,13 @@ impl FileExplorerView {
             rel: rel.to_string(),
             kept: false,
         });
+        // Without the side tree the file takes the whole panel, and the keyboard with it.
+        let stays = self.chrome.prefs.explorer_open && !outside(rel);
         // Showing the tab may move the focus, in a panel that covers the chat.
-        cx.defer_in(window, |this, window, cx| this.tree_focus.focus(window, cx));
+        cx.defer_in(window, move |this, window, cx| match stays {
+            true => this.tree_focus.focus(window, cx),
+            false => this.take_focus(window, cx),
+        });
     }
 
     /// The user asked for the file on show by hand: its text takes the keyboard. Nothing
@@ -533,10 +545,7 @@ impl FileExplorerView {
         self.preview_revision += 1;
         self.preview_over_edits = false;
         self.selected = Some(key.path.clone());
-        cx.emit(FileExplorerEvent::Open {
-            rel: key.path.clone(),
-            kept: false,
-        });
+        cx.emit(FileExplorerEvent::Arrived(key.path.clone()));
         // Only the editor is rendered until the user explicitly returns to preview.
         self.preview = Some(Preview::Loading);
         self.editors
@@ -559,6 +568,13 @@ impl FileExplorerView {
         let (editor, _) = self.editors.get(key)?;
         let copy = editor.read(cx);
         (copy.dirty || copy.saving).then(|| editor.clone())
+    }
+
+    fn text_focused(&self, key: &FileKey, window: &Window, cx: &App) -> bool {
+        self.editors.get(key).is_some_and(|(editor, _)| {
+            let input = editor.read(cx).input.clone();
+            input.focus_handle(cx).is_focused(window)
+        })
     }
 
     fn open_working_copy(
@@ -586,6 +602,11 @@ impl FileExplorerView {
         }
         self.opening_editor = true;
         self.edit_error = None;
+        // A line is asked for by hand: held here, unless the file's text has the keyboard.
+        if location.is_some() && !self.text_focused(&key, window, cx) {
+            self.focus.focus(window, cx);
+            self.chrome.want_focus = true;
+        }
         self._open_editor = cx.spawn_in(window, async move |this, cx| {
             let request = key.clone();
             let result = cx.background_spawn(async move { request.read() }).await;
@@ -598,6 +619,12 @@ impl FileExplorerView {
                 this.opening_editor = false;
                 match result {
                     Ok((file, text)) => {
+                        // A new editor and the jump to a line both take the keyboard:
+                        // give it back unless the user is still waiting for this file.
+                        let before = window.focused(cx);
+                        let asked = std::mem::take(&mut this.chrome.want_focus)
+                            && this.focus.is_focused(window)
+                            || this.text_focused(&key, window, cx);
                         // Typed while the file was read: that text wins. An editor that
                         // has the file as it is keeps its undo history.
                         let open = this.unwritten_editor(&key, cx).or_else(|| {
@@ -608,37 +635,32 @@ impl FileExplorerView {
                             if let Some(location) = location {
                                 this.activate_problem(&key, &editor, location, window, cx);
                             }
-                            return cx.notify();
+                        } else {
+                            let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
+                            if let Some(wrap) = this.chrome.wrap {
+                                let input = editor.read(cx).input.clone();
+                                input.update(cx, |input, cx| input.set_soft_wrap(wrap, window, cx));
+                            }
+                            let closing = key.clone();
+                            let sub = cx.subscribe(&editor, move |this, editor, event, cx| {
+                                if matches!(event, EditEvent::Saved) {
+                                    cx.emit(FileExplorerEvent::FileSaved(closing.root.clone()));
+                                }
+                                cx.emit(FileExplorerEvent::Edited(closing.path.clone()));
+                                this.finish_closing(&closing, &editor, cx);
+                                cx.notify();
+                            });
+                            if let Some(location) = location {
+                                this.activate_problem(&key, &editor, location, window, cx);
+                            }
+                            this.editors.insert(key, (editor, sub));
                         }
-                        // A new editor takes the keyboard: give it back unless the
-                        // user asked for this file.
-                        let before = window.focused(cx);
-                        let asked = std::mem::take(&mut this.chrome.want_focus)
-                            && this.focus.is_focused(window);
-                        let editor = cx.new(|cx| WorkingCopy::new(file, text, window, cx));
-                        if !asked && location.is_none() {
+                        if !asked {
                             match before {
                                 Some(before) => before.focus(window, cx),
                                 None => window.blur(cx),
                             }
                         }
-                        if let Some(wrap) = this.chrome.wrap {
-                            let input = editor.read(cx).input.clone();
-                            input.update(cx, |input, cx| input.set_soft_wrap(wrap, window, cx));
-                        }
-                        let closing = key.clone();
-                        let sub = cx.subscribe(&editor, move |this, editor, event, cx| {
-                            if matches!(event, EditEvent::Saved) {
-                                cx.emit(FileExplorerEvent::FileSaved(closing.root.clone()));
-                            }
-                            cx.emit(FileExplorerEvent::Edited(closing.path.clone()));
-                            this.finish_closing(&closing, &editor, cx);
-                            cx.notify();
-                        });
-                        if let Some(location) = location {
-                            this.activate_problem(&key, &editor, location, window, cx);
-                        }
-                        this.editors.insert(key, (editor, sub));
                     }
                     Err(error) => {
                         this.edit_error = Some(match location {

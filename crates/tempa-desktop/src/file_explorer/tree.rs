@@ -2,8 +2,11 @@
 //! row, and only the rows on screen are drawn.
 
 use super::*;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::{KeyDownEvent, MouseButton, Role, ScrollStrategy, WeakEntity, uniform_list};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::{
+    DismissEvent, KeyDownEvent, MouseButton, Role, ScrollStrategy, WeakEntity, anchored, deferred,
+    point, uniform_list,
+};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -500,7 +503,9 @@ impl FileExplorerView {
 
     /// The keys of the focused tree, as in T3 Code's.
     fn tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        let key = &event.keystroke;
+        let menu = key.key == "menu" || (key.key == "f10" && key.modifiers.shift);
+        if !menu && key.modifiers.modified() {
             return;
         }
         let (rows, _) = self.flat_rows();
@@ -509,6 +514,10 @@ impl FileExplorerView {
         };
         let at = self.cursor_row(&rows);
         let row = &rows[at];
+        if menu {
+            cx.stop_propagation();
+            return self.open_row_menu(&row.entry, at, row.depth, window, cx);
+        }
         // The matches of a search are all open and stay so.
         let shuts = row.entry.is_dir && self.query.trim().is_empty();
         let to = match event.keystroke.key.as_str() {
@@ -547,6 +556,34 @@ impl FileExplorerView {
             ScrollStrategy::Top
         };
         self.tree_scroll.scroll_to_item(to, strategy);
+        cx.notify();
+    }
+
+    /// The menu of a right click, for the keyboard: under the marked row.
+    fn open_row_menu(
+        &mut self,
+        entry: &Entry,
+        ix: usize,
+        depth: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.tree_scroll.0.borrow().base_handle.clone();
+        let below = px(ROW_H * (ix + 1) as f32) + list.offset().y;
+        let at = list.bounds().origin + point(px(12. * (depth + 1) as f32), below);
+        let build = self.row_menu(entry, cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, build);
+        menu.focus_handle(cx).focus(window, cx);
+        let dismissed =
+            cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+                this.key_menu = None;
+                // An entry that focused something else keeps it.
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    this.tree_focus.focus(window, cx);
+                }
+                cx.notify();
+            });
+        self.key_menu = Some((menu, at, dismissed));
         cx.notify();
     }
 
@@ -880,6 +917,15 @@ impl FileExplorerView {
                         .size_full(),
                     ),
             )
+            .children(self.key_menu.as_ref().map(|(menu, at, _)| {
+                deferred(
+                    anchored()
+                        .position(*at)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(div().occlude().child(menu.clone())),
+                )
+                .with_priority(1)
+            }))
             .into_any_element()
     }
 }
@@ -1092,5 +1138,99 @@ mod tests {
             .try_into()
             .unwrap();
         assert!(entries.is_err());
+    }
+
+    #[gpui_kit::test]
+    fn enter_keeps_the_keyboard_without_the_side_tree(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = folder(&["a.txt"]);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            view.update(app, |files, cx| {
+                let prefs = tempa_engine::FileViewSettings {
+                    explorer_open: false,
+                    ..Default::default()
+                };
+                files.set_prefs(prefs, cx);
+                files.tree_focus.focus(window, cx);
+            });
+        });
+        step(&|window, app| window.press("enter", app));
+        step(&|_, _| {});
+        step(&|window, app| window.input("X", app));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "Xx"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_keys_open_the_marked_rows_menu(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = folder(&["a.txt", "b.txt"]);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            let focus = view.read(app).tree_focus.clone();
+            focus.focus(window, app);
+        });
+        for key in ["shift-f10", "menu"] {
+            step(&|window, app| window.press("down", app));
+            step(&|window, app| window.press(key, app));
+            step(&|window, app| {
+                let focus = &view.read(app).tree_focus;
+                assert!(
+                    !focus.is_focused(window),
+                    "{key}: the menu has the keyboard"
+                );
+            });
+            step(&|window, app| window.press("escape", app));
+            step(&|window, app| {
+                assert!(view.read(app).tree_focus.is_focused(window), "{key}");
+            });
+        }
+        // The first entry of the marked file's menu, the second row.
+        step(&|window, app| window.press("shift-f10", app));
+        step(&|window, app| window.press("down", app));
+        step(&|window, app| window.press("enter", app));
+        view.read_with(cx, |files, _| {
+            assert_eq!(files.selected.as_deref(), Some("b.txt"));
+        });
     }
 }

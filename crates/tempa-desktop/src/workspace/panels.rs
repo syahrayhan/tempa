@@ -450,6 +450,12 @@ impl Workspace {
                     FileExplorerEvent::Open { rel, kept } => {
                         this.open_file_tab(std::path::Path::new(rel), *kept, window, cx)
                     }
+                    FileExplorerEvent::Arrived(rel) => {
+                        // A file tab has it on show already; the list gives way to it.
+                        if this.surface() == Some(Surface::Files) {
+                            this.open_file_tab(std::path::Path::new(rel), false, window, cx)
+                        }
+                    }
                     FileExplorerEvent::Edited(rel) => this.keep_edited_tab(rel),
                     FileExplorerEvent::Renamed { root, from, to } => {
                         this.rename_file_tabs(root, from, to, window, cx)

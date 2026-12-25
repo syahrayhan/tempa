@@ -204,6 +204,122 @@ mod tests {
         assert_eq!(cx.read(|app| owner.read(app).surface()), None);
     }
 
+    /// Text typed after leaving a link to a line must not reach the file.
+    #[gpui_kit::test]
+    fn a_link_to_a_line_leaves_the_keyboard_where_the_user_went(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        for hide_panel in [false, true] {
+            let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+            let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+            std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                owner.update(app, |this, cx| {
+                    assert!(this.open_file_link("a.txt:2", window, cx));
+                    if hide_panel {
+                        this.close_right_panel(window, cx);
+                    }
+                    this.composer
+                        .update(cx, |state, cx| state.focus(window, cx));
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.input("AGENT", app);
+            })
+            .unwrap();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+            cx.read(|app| {
+                let view = owner.read(app);
+                assert_eq!(view.composer.read(app).value().to_string(), "AGENT");
+                assert_eq!(view.right_panel_shown(), !hide_panel, "stays as left");
+            });
+            assert_eq!(
+                std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+                "one\ntwo\n"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_takes_the_keyboard_only_while_the_user_waits_for_it(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::right_panel::Surface;
+        use gpui_kit::test::TestWindowExt as _;
+        for leave in [false, true] {
+            let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+            let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+            std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+            let problem = tempa_engine::CheckProblem {
+                severity: tempa_engine::Severity::Error,
+                path: "a.txt".into(),
+                line: 2,
+                column: 1,
+                code: "code".into(),
+                message: "message".into(),
+            };
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                owner.update(app, |this, cx| {
+                    this.open_surface(Surface::Files, window, cx);
+                    let (files, _) = this.file_explorer.as_ref().unwrap();
+                    files.update(cx, |files, cx| files.open_problem(&problem, window, cx));
+                    if leave {
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.input("X", app);
+            })
+            .unwrap();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+            let file = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+            let composer = cx.read(|app| owner.read(app).composer.read(app).value().to_string());
+            let expected = if leave {
+                ("one\ntwo\n", "X")
+            } else {
+                ("one\nXtwo\n", "")
+            };
+            assert_eq!(
+                (file.as_str(), composer.as_str()),
+                expected,
+                "left: {leave}"
+            );
+        }
+    }
+
+    /// A read that ends after the list's tab was closed brings nothing back.
+    #[gpui_kit::test]
+    fn a_problem_read_after_its_tab_closed_stays_closed(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::right_panel::Surface;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_surface(Surface::Files, window, cx);
+                let (files, _) = this.file_explorer.as_ref().unwrap();
+                files.update(cx, |files, cx| files.open_at("a.txt", 2, 1, window, cx));
+                this.close_tab(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|app| owner.read(app).surface()), None);
+    }
+
     #[gpui_kit::test]
     fn a_file_outside_the_folder_opens_read_only(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
