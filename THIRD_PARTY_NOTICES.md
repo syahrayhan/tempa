@@ -2,9 +2,9 @@
 
 ## T3 Code
 
-Tempa's default colours, the layout of its sidebar and headers, the project
+Perihelion's default colours, the layout of its sidebar and headers, the project
 tiles and parts of its behaviour are ported from
-[T3 Code](https://github.com/pingdotgg/t3code). Tempa is not affiliated with or
+[T3 Code](https://github.com/pingdotgg/t3code). Perihelion is not affiliated with or
 endorsed by T3 Tools Inc.
 
 ```text
@@ -33,7 +33,7 @@ SOFTWARE.
 
 ## LiteLLM
 
-The model prices in `crates/tempa-engine/src/usage/rates.json` come from
+The model prices in `crates/perihelion-engine/src/usage/rates.json` come from
 [LiteLLM](https://github.com/BerriAI/litellm)'s price list, copied on
 2026-12-21.
 
@@ -63,7 +63,7 @@ SOFTWARE.
 
 ## Pierre theme
 
-The default code colours in `crates/tempa-desktop/src/theme.rs` come from
+The default code colours in `crates/perihelion-desktop/src/theme.rs` come from
 [`@pierre/theme`](https://github.com/pierrecomputer/pierre/tree/main/packages/theme)
 by Pierre Computer, under the Apache License 2.0 (see `LICENSE`). The light ones
 were darkened, as T3 Code does. That theme is built on GitHub's Visual Studio
@@ -95,7 +95,7 @@ SOFTWARE.
 
 ## Syntax definitions
 
-The languages Tempa colours come from
+The languages Perihelion colours come from
 [two-face](https://github.com/CosmicHorrorDev/two-face), which packs the syntax
 definitions of [bat](https://github.com/sharkdp/bat); both are under the MIT
 License or the Apache License 2.0. Each definition's own licence is in
@@ -103,8 +103,8 @@ License or the Apache License 2.0. Each definition's own licence is in
 
 ## Provider marks
 
-The images in `crates/tempa-desktop/assets/providers/` are trademarks of their
-owners. Tempa shows them only to say which agent a chat talks to.
+The images in `crates/perihelion-desktop/assets/providers/` are trademarks of their
+owners. Perihelion shows them only to say which agent a chat talks to.
 
 ## syntect
 

@@ -1,0 +1,16 @@
+[package]
+name = "perihelion-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+image-normalization = ["dep:base64", "dep:image"]
+
+[dependencies]
+base64 = { version = "0.22.1", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

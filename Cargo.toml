@@ -2,9 +2,9 @@
 resolver = "3"
 members = ["crates/*"]
 exclude = ["vendor"]
-# The mock agent binary lives in tempa-acp; building it by default keeps the
+# The mock agent binary lives in perihelion-acp; building it by default keeps the
 # offline demo agent next to the app binary.
-default-members = ["crates/tempa-desktop", "crates/tempa-acp"]
+default-members = ["crates/perihelion-desktop", "crates/perihelion-acp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,14 +14,14 @@ publish = false
 repository = "https://github.com/syahrayhan/tempa"
 
 [workspace.dependencies]
-tempa-core = { path = "crates/tempa-core" }
-tempa-handoff = { path = "crates/tempa-handoff" }
-tempa-store = { path = "crates/tempa-store" }
-tempa-memory = { path = "crates/tempa-memory" }
-tempa-git = { path = "crates/tempa-git" }
-tempa-acp = { path = "crates/tempa-acp" }
-tempa-terminal = { path = "crates/tempa-terminal" }
-tempa-engine = { path = "crates/tempa-engine" }
+perihelion-core = { path = "crates/perihelion-core" }
+perihelion-handoff = { path = "crates/perihelion-handoff" }
+perihelion-store = { path = "crates/perihelion-store" }
+perihelion-memory = { path = "crates/perihelion-memory" }
+perihelion-git = { path = "crates/perihelion-git" }
+perihelion-acp = { path = "crates/perihelion-acp" }
+perihelion-terminal = { path = "crates/perihelion-terminal" }
+perihelion-engine = { path = "crates/perihelion-engine" }
 
 anyhow = "1"
 thiserror = "2"

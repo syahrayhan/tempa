@@ -1,0 +1,387 @@
+//! The window has no title bar of its own: each column starts with a header
+//! that moves the window, like a title bar does.
+
+use gpui_kit::Div;
+
+use super::*;
+
+/// Room for the macOS traffic lights at the window's left edge.
+const TRAFFIC_LIGHTS_W: f32 = 80.;
+
+/// Where the traffic lights sit so they centre on the headers.
+pub fn traffic_light_position() -> gpui_kit::Point<Pixels> {
+    gpui_kit::point(px(16.), px((theme::layout::TOPBAR_H_PX - 14.) / 2.))
+}
+
+/// A square icon button of the headers and the sidebar.
+pub(super) fn icon_button(id: impl Into<gpui_kit::ElementId>, icon: IconName) -> Button {
+    Button::new(id).ghost().small().size(px(28.)).icon(icon)
+}
+
+/// A column header that drags the window. `leftmost` keeps clear of the
+/// traffic lights; `rightmost` draws the window buttons on Windows and Linux.
+///
+/// shortcut: a Linux desktop that puts window buttons on the left gets them at
+/// the left of the rightmost column; split them out when someone asks.
+pub(super) fn column_header(
+    id: &'static str,
+    leftmost: bool,
+    rightmost: bool,
+    content: Div,
+    window: &Window,
+) -> AnyElement {
+    let lights = cfg!(target_os = "macos") && leftmost && !window.is_fullscreen();
+    // The bar keeps its drag state per element id, and there are several.
+    div()
+        .id(id)
+        .flex_none()
+        .w_full()
+        .child(
+            TitleBar::new()
+                .window_controls(rightmost)
+                .on_close_window(|_, window, cx| super::close_guard::request_close(window, cx))
+                .h(px(theme::layout::TOPBAR_H_PX))
+                .pl(px(if lights { TRAFFIC_LIGHTS_W } else { 12. }))
+                .bg(gpui_kit::transparent_black())
+                .border_b_0()
+                .child(
+                    // Absolute, so a narrow column cuts the content short
+                    // instead of growing to fit it.
+                    div()
+                        .relative()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(content.absolute().inset_0().items_center().pr_2().gap_1()),
+                ),
+        )
+        .into_any_element()
+}
+
+impl Workspace {
+    pub(super) fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
+        icon_button("toggle-sidebar", IconName::PanelLeft)
+            .toggled(self.sidebar_open)
+            .accessibility_label("Toggle sidebar")
+            .tooltip_with_action("Toggle sidebar", &ToggleSidebar, Some(KEY_CONTEXT))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
+    }
+
+    fn history_buttons(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .flex_none()
+            .child(
+                icon_button("history-back", IconName::ArrowLeft)
+                    .disabled(self.visited_before.is_empty())
+                    .accessibility_label("Go back")
+                    .tooltip("Go back")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.visit_history(true, window, cx)),
+                    ),
+            )
+            .child(
+                icon_button("history-forward", IconName::ArrowRight)
+                    .disabled(self.visited_after.is_empty())
+                    .accessibility_label("Go forward")
+                    .tooltip("Go forward")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.visit_history(false, window, cx)),
+                    ),
+            )
+    }
+
+    /// The header above the sidebar.
+    pub(super) fn render_sidebar_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = h_flex()
+            .child(self.sidebar_toggle(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_1()
+                    .gap_1p5()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        img(theme::logo_image())
+                            .size(px(16.))
+                            .flex_none()
+                            .rounded(px(4.)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(cx.theme().sidebar_foreground)
+                            .child("Perihelion"),
+                    ),
+            )
+            .child(self.history_buttons(cx));
+        column_header("sidebar-header", true, false, content, window)
+    }
+
+    /// The header above the chat: where you are on the left, what you can open
+    /// beside it on the right.
+    pub(super) fn render_main_header(
+        &self,
+        rightmost: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_fork = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.parent_thread_id.is_some());
+        let idle = !self.preparing_open()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.running.is_none() && !open.items.is_empty());
+        let content = h_flex()
+            .when(!self.sidebar_open, |this| {
+                this.child(self.sidebar_toggle(cx))
+                    .child(self.history_buttons(cx))
+                    .child(self.new_chat_button(cx))
+            })
+            .child(self.render_breadcrumb(cx))
+            .when(is_fork && idle, |this| {
+                this.child(
+                    Button::new("merge-back")
+                        .outline()
+                        .small()
+                        .icon(IconName::GitMerge)
+                        .label("Merge back")
+                        .tooltip("Copy this fork's work into its parent thread")
+                        .on_click(cx.listener(|this, _, window, cx| this.merge_back(window, cx))),
+                )
+            })
+            .when(self.page() == Panel::Chat && self.open.is_some(), |this| {
+                this.child(
+                    icon_button("toggle-details", IconName::SquareMenu)
+                        .toggled(self.details_shown())
+                        .selected(self.details_shown())
+                        .accessibility_label("Thread details")
+                        .tooltip_with_action("Thread details", &ToggleDetails, Some(KEY_CONTEXT))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
+                )
+            })
+            // An open panel has them in its own header, at the same place.
+            .when(rightmost, |this| this.children(self.panel_toggles(cx)));
+        column_header(
+            "main-header",
+            !self.sidebar_open,
+            rightmost,
+            content,
+            window,
+        )
+    }
+
+    /// The terminal and right panel buttons, at the window's top right.
+    pub(super) fn panel_toggles(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        let shown = self.right_panel_shown();
+        let mut toggles = vec![
+            icon_button("toggle-terminal", IconName::PanelBottom)
+                .toggled(self.terminal_open)
+                .selected(self.terminal_open)
+                .accessibility_label("Terminal")
+                .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+        ];
+        if self.page() == Panel::Chat && self.open.is_some() {
+            toggles.push(
+                icon_button("toggle-right-panel", IconName::PanelRight)
+                    .toggled(shown)
+                    .selected(shown)
+                    .accessibility_label("Right panel")
+                    .tooltip_with_action("Right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
+                    ),
+            );
+        }
+        toggles
+    }
+
+    /// `project / chat title`; the project starts a new chat, the title opens
+    /// the chat's menu and renames on a double click.
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
+        let page = match self.page() {
+            Panel::Onboarding => Some("Welcome"),
+            Panel::Prs => Some("Pull requests"),
+            Panel::Board => Some("Board"),
+            Panel::Usage => Some("Usage"),
+            Panel::Chat | Panel::Memory | Panel::Settings => None,
+        };
+        let (Some(open), None) = (&self.open, page) else {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .pl_1()
+                .text_sm()
+                .font_medium()
+                .child(page.unwrap_or("Perihelion"))
+                .into_any_element();
+        };
+        if self.renaming_thread.as_ref() == Some(&open.thread.id) && self.renaming_in_header {
+            return h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    icon_button("header-rename-cancel", IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        let owner = cx.entity().downgrade();
+        let project_id = open.project.id.clone();
+        let project = open.project.clone();
+        let (repos, meta) = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == project.id)
+            .map(|entry| (entry.repos.clone(), entry.meta.clone()))
+            .unwrap_or_default();
+        let project_owner = owner.clone();
+        let icon = meta.icon.clone();
+        let menu_thread = open.thread.id.clone();
+        let rename_id = open.thread.id.clone();
+        let flags = self.thread_flags(&open.thread);
+        let changes = open.changes.len();
+        let compare_open = self.compare_bar_open;
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .pl_1()
+            .gap_1p5()
+            .items_center()
+            .text_sm()
+            .child(
+                h_flex()
+                    .id("header-project")
+                    .flex_none()
+                    .max_w(px(220.))
+                    .gap_1p5()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .hover(|style| style.text_color(cx.theme().foreground))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_thread(&project_id, window, cx)
+                    }))
+                    .child(identity::project_tile(
+                        &open.project.name,
+                        icon.as_ref(),
+                        16.,
+                        cx,
+                    ))
+                    .child(div().truncate().child(open.project.name.clone()))
+                    .context_menu(move |menu, _, _| {
+                        Self::project_menu(menu, &project_owner, &project, &repos, &meta)
+                    }),
+            )
+            .child(div().flex_none().text_color(palette.text_faint).child("/"))
+            .child(
+                div()
+                    .id("header-title")
+                    .min_w_0()
+                    .on_click(
+                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                            if event.click_count() == 2 {
+                                this.start_rename(rename_id.clone(), true, window, cx);
+                            }
+                        }),
+                    )
+                    .child(
+                        Button::new("thread-actions-menu")
+                            .ghost()
+                            .small()
+                            .px_1p5()
+                            .max_w_full()
+                            .label(open.thread.title.clone())
+                            .dropdown_caret(true)
+                            .accessibility_label("Thread actions")
+                            .dropdown_menu(move |menu, window, cx| {
+                                let menu =
+                                    Self::open_chat_menu(menu, &owner, changes, compare_open);
+                                Self::thread_menu(
+                                    menu.separator(),
+                                    &owner,
+                                    &menu_thread,
+                                    flags,
+                                    true,
+                                    window,
+                                    cx,
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Actions that only make sense for the chat on screen.
+    fn open_chat_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        changes: usize,
+        compare_open: bool,
+    ) -> PopupMenu {
+        let review_label = if changes > 0 {
+            format!("Review changes ({changes})")
+        } else {
+            "Review changes".to_owned()
+        };
+        let act = |label: String, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let owner = owner.clone();
+            render::context_menu::command(label).on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| run(this, window, cx));
+            })
+        };
+        menu.item(act("Find in thread".into(), |this, window, cx| {
+            this.open_thread_find(window, cx)
+        }))
+        .item(act(review_label, |this, window, cx| {
+            this.open_review(window, cx)
+        }))
+        .item(act("Rich file preview".into(), |this, window, cx| {
+            this.open_preview(None, window, cx)
+        }))
+        .item(act("Delegate subagent".into(), |this, window, cx| {
+            this.toggle_delegate_bar(window, cx)
+        }))
+        .item(act(
+            if compare_open {
+                "Close compare agents".into()
+            } else {
+                "Compare agents".into()
+            },
+            |this, window, cx| {
+                if this.compare_bar_open {
+                    this.compare_bar_open = false;
+                    cx.notify();
+                } else {
+                    this.open_compare_bar("", window, cx);
+                }
+            },
+        ))
+    }
+}

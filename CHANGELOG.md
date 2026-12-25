@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Tempa are documented in this file.
+All notable changes to Perihelion are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Tempa, your files and your sign-ins, and reaches public addresses only.
+- Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Perihelion, your files and your sign-ins, and reaches public addresses only.
 - Visuals open full screen or in the browser, can be copied, and are found by "Find in thread".
 - Review guides (beta, off by default): Codex or Claude walks you through a pull request stop by stop, with the lines each stop is about and what to look at closely. Turn it on in Settings → Source control; agents can read and write guides too. They use your Claude Code settings (gateway, Bedrock, Vertex), and at most three are written at once.
 - GitHub stacks: a pull request shows its layer and the others, "Merge stack" merges it with every open layer below, and "Rebase stack" rebases the branches on GitHub without touching your checkout.
@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Start a chat from a Linear or Jira issue, or link one to a chat by pasting its address.
 - The Welcome page shows the state of each agent, installs Claude Code, Codex and Antigravity, signs in, and offers "Set up all" and "Add to PATH". Open it again from Help, the command palette or Settings → About.
 - Bring in projects and their conversations from the histories of Claude Code, Codex and Pi. Their files are only read.
-- Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
+- Agents can open web pages in tabs of Perihelion's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
 - A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.
 - A large paste becomes a text file attachment; `Cmd+Shift+V` pastes it as text. A message over 120,000 characters is not sent and says why.
@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Suggested next prompt from agents that predict one: `Tab` or `Right` takes it, `Escape` hides it. Settings → Threads → "Suggest next prompt" turns it off.
 - `/goal pause`, `/goal resume` and `/goal clear`; `/goal` alone shows the goal.
 - The composer continues lists, quotes and code blocks on a new line, indents them with `Tab`, and styles Markdown as you type.
-- Choose per project whether a new chat works in the project folder or in a new worktree: in Project defaults, in Settings, or in `tempa.json`.
-- New worktrees check out submodules (all, top level only, or none) and can use sparse checkout with a pattern file named in `tempa.json`. A checkout that hangs can be stopped, and one that fails is reported.
+- Choose per project whether a new chat works in the project folder or in a new worktree: in Project defaults, in Settings, or in `perihelion.json`.
+- New worktrees check out submodules (all, top level only, or none) and can use sparse checkout with a pattern file named in `perihelion.json`. A checkout that hangs can be stopped, and one that fails is reported.
 - Settings → Worktrees → Creation: a folder of your choice for new worktrees, and a fast checkout that copies files on APFS.
 - Choose which linked repositories a chat works in, also while it runs. A chat made from another one leaves out the same repositories.
 - Storage cleanup shows what it will delete and how big it is before you confirm, and each project can have its own rules.
@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
 - Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
 - Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
-- Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
+- Links to pull requests, issues and commits open inside Perihelion; `Cmd`-click opens the browser.
 - Filter and sort the pull request list, save such views, and close several pull requests at once.
 - Settings → Providers shows every account as its own row, with its own name, on/off switch, path, arguments, environment, models and usage access. A field saves when you leave it, and Escape puts the old value back.
 - The models of a provider can be filtered, hidden, reordered and given your own names.
@@ -53,8 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
 - Optionally install provider CLI updates automatically, a day after release, when no agent is working or waiting for you.
-- Get told about new Tempa releases, on the Stable or Nightly track.
-- A sidebar button appears when an agent CLI or Tempa is behind.
+- Get told about new Perihelion releases, on the Stable or Nightly track.
+- A sidebar button appears when an agent CLI or Perihelion is behind.
 - Provider update checks are on by default.
 - "Go to file" (`Cmd+P`) opens a file of the chat's folder by name, and "Search project contents" (`Cmd+Shift+F`) searches the text of its files, with case, whole word and regular expression switches. Both leave out what git ignores.
 - The command palette ranks what you type over actions, chats, projects and settings, and opens its lists, such as projects and themes, inside it.
@@ -63,13 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General → Navigation entries hides sidebar links. "Open Usage" is in the command palette.
 - Swipe two fingers sideways to go back and forward (macOS).
 - Each provider account can have an accent color, shown as a dot on its icon.
-- Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Tempa's own checks when the screen is locked, in low power mode or on battery.
+- Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Perihelion's own checks when the screen is locked, in low power mode or on battery.
 - Storage cleanup removes worktrees by your rules (with deleted chats, merged, inactive, settled or unchanged) and old browser files and logs, or at once with "Delete now", and reports what it removed, kept and why. It keeps anything git would lose: uncommitted or hidden edits, unfinished git steps, commits on no branch, nested repositories, submodules and locked worktrees, and never touches a folder in use.
 - The next message in a chat whose worktree was cleaned up makes the worktree again.
-- A list of the processes Tempa started, with their memory and a Stop button.
-- An Archive page with search, restore and delete, and the licenses of the open source software Tempa uses.
+- A list of the processes Perihelion started, with their memory and a Stop button.
+- An Archive page with search, restore and delete, and the licenses of the open source software Perihelion uses.
 - Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
-- "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
+- "Always allow in this project" for Perihelion's own tools, with a list in Settings → Tools to take each back.
 - Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
 - "Generate" in the commit bar and in the pull request form. Commit with an empty box writes the message first, and takes the chat's title when none can be written in a minute. "Regenerate title" is in a chat's menu.
 - Settings for that text: the model and title instructions under Threads, branch names under Worktrees, and the style of commits and pull requests under Source control. Removing a text generator turns off the settings that used it.
@@ -84,7 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
 - Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
-- A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
+- A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Perihelion reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
 - Your own model prices, "Map to" for models without a price, hidden models, and how long usage history is kept.
 - Limits for Claude Code, Antigravity and OpenCode beside Codex, and the `/usage-limits` command. They follow the account and the variables set for the agent, and are dropped when the sign-in changes.
 - Pull requests have a Code tab with the diff, its conversations, line comments and reviews.
@@ -117,7 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat whose folder is missing pauses until you find the folder, or choose another one.
 - Choose the diff colours, whether files start folded, and whether changes open after a turn.
 - "Commit & push", and Cancel for a running commit or push.
-- The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Tempa runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
+- The panel beside the chat has tabs: browser, terminal, files, changes, pull request, devices, subagents and side chat. Every chat keeps its own tabs while Perihelion runs. Tabs can be dragged, closed from their menu and reopened, and the panel can fill the window. In a narrow window it opens over the chat.
 - Terminal: page scroll, jump to start or latest, select all, and next or previous terminal shortcuts. Full-screen programs get Shift+PageUp and Shift+PageDown.
 - Choose a terminal shell in Settings; fish no longer waits on its terminal query.
 - Browser: find on page, page zoom, page appearance, search from the address bar, and viewport presets.
@@ -130,24 +130,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - F6 moves between areas, the sidebar works from the keyboard, and the window title shows the chat's state.
 - Settle chats: the check on a hovered sidebar row, or Settle thread in its menu, moves a finished chat to a Settled section. Chats without activity settle by themselves after 7 days (Settings, off / 3 / 7 / 14 days). New activity, an approval request or Bring back returns them.
 - Go back and Go forward between the chats you visited, a project filter in the sidebar, a mark for each chat's agent, and how long a running turn has been going.
-- Continue a turn that stopped because Tempa closed: at launch Tempa remembers the last cut-off turn of each chat with its request and agent. The chat shows a card with Continue (sends the same agent a message quoting the original request and asking it to check what is already done before finishing) and Dismiss, and `/continue` does the same. An opt-in "Continue interrupted turns" setting continues them by itself shortly after launch, at most 5 chats at once. Starting any new turn in the chat forgets the cut-off one.
-- Agents start and manage Tempa chats: with "Let agents start and message chats" on in Settings (off by default), Tempa's MCP server gives agents `create_chat` (a new chat in their own project, with a worktree and branch of its own unless they ask otherwise, and a first message), `send_message`, `chat_status` and `wait_for_chat` (waits up to 10 minutes for the chat's final reply), next to `list_chats`. The server only queues each message; the open app starts it once the chat is idle, with the agent the asking agent named, the one the chat used last, or the one picked in the composer, and messages to one chat run in order. Agents reach chats of their own project only, and at most 20 messages wait at once. "Share chat history with agents" still decides whether agents can search and read chats in every project.
+- Continue a turn that stopped because Perihelion closed: at launch Perihelion remembers the last cut-off turn of each chat with its request and agent. The chat shows a card with Continue (sends the same agent a message quoting the original request and asking it to check what is already done before finishing) and Dismiss, and `/continue` does the same. An opt-in "Continue interrupted turns" setting continues them by itself shortly after launch, at most 5 chats at once. Starting any new turn in the chat forgets the cut-off one.
+- Agents start and manage Perihelion chats: with "Let agents start and message chats" on in Settings (off by default), Perihelion's MCP server gives agents `create_chat` (a new chat in their own project, with a worktree and branch of its own unless they ask otherwise, and a first message), `send_message`, `chat_status` and `wait_for_chat` (waits up to 10 minutes for the chat's final reply), next to `list_chats`. The server only queues each message; the open app starts it once the chat is idle, with the agent the asking agent named, the one the chat used last, or the one picked in the composer, and messages to one chat run in order. Agents reach chats of their own project only, and at most 20 messages wait at once. "Share chat history with agents" still decides whether agents can search and read chats in every project.
 - Update from base with the agent resolving conflicts: `/update` or Update branch in the pull request panel merges the base branch (the pull request's base, else the default branch, fetched from `origin` when there is one) into a worktree chat's branch. A clean merge is committed; when it conflicts, the merge stays in progress and the chat's agent gets the conflicted files with instructions to resolve every conflict keeping both sides' intent, run the tests and commit the merge. Ship it does the same when GitHub reports the pull request conflicts (at most 3 rounds), finishes a merge the agent resolved but didn't commit, and stops if conflict markers are left.
 - Review comments in the chat: the pull request panel lists the open review comments on a chat's own pull request (unresolved inline threads with their file and line, review summaries and conversation comments, read through `gh api graphql`). "Send to agent" sends the ones not sent yet to the chat's agent, quoted as feedback to weigh, not orders. An opt-in "Auto-send" switch for chats with a worktree of their own sends new comments from the repository's team (owners, members, collaborators and bots) on its own, checked every 2 minutes while the app is open; comments from other people wait for Send to agent. Ship it now sends review comments from the team to the agent before it merges (at most 5 rounds), and after the agent works on requested changes it waits for the reviewer instead of stopping. GitHub only.
-- Ship it: `/ship` or the Ship it button in the pull request panel takes a worktree chat from done to merged. Tempa commits what the agent left, pushes the branch, opens a pull request (titled after the chat, listing its commits), marks a draft ready, sends failing checks to the chat's agent (at most 3 times; a fix that leaves the same checks failing stops it) and squash-merges once the checks pass and no review blocks it. It waits for a required approval, and stops and tells you on merge conflicts, requested changes, a closed PR or a failed push. Tempa looks every 20 seconds while the app is open; `/ship stop` or Stop shipping ends it. GitHub only, through `gh`.
+- Ship it: `/ship` or the Ship it button in the pull request panel takes a worktree chat from done to merged. Perihelion commits what the agent left, pushes the branch, opens a pull request (titled after the chat, listing its commits), marks a draft ready, sends failing checks to the chat's agent (at most 3 times; a fix that leaves the same checks failing stops it) and squash-merges once the checks pass and no review blocks it. It waits for a required approval, and stops and tells you on merge conflicts, requested changes, a closed PR or a failed push. Perihelion looks every 20 seconds while the app is open; `/ship stop` or Stop shipping ends it. GitHub only, through `gh`.
 - Side chat (`/btw`): `/btw <question>`, `Cmd+;` (`Ctrl+;` elsewhere) or the speech-bubble button in the title bar opens a panel beside the chat for a quick question about the thread while its agent keeps working. A separate agent process answers from the thread so far, the running turn included, plus the project's rules and memories. It is read-only (file writes refused, a plan or read-only mode, and every permission but reading turned down), and nothing it says is stored or added to the thread. Follow-ups go to the same side session; the panel's close button ends it.
-- PR watch with CI auto-fix: the CI Checks of a thread's own pull request get a "Fix with agent" button that sends the failing GitHub Actions logs (trimmed, via `gh run view --log-failed`) to the thread's agent, and an opt-in "Auto-fix" switch for threads with a worktree of their own. With auto-fix on, Tempa looks at the PR every 2 minutes while the app is open and, once every check has finished and one failed, sends the logs to that thread with the agent it last used: once per push, at most 3 times in a row until CI passes again. Skipped on the battery saver profile.
+- PR watch with CI auto-fix: the CI Checks of a thread's own pull request get a "Fix with agent" button that sends the failing GitHub Actions logs (trimmed, via `gh run view --log-failed`) to the thread's agent, and an opt-in "Auto-fix" switch for threads with a worktree of their own. With auto-fix on, Perihelion looks at the PR every 2 minutes while the app is open and, once every check has finished and one failed, sends the logs to that thread with the agent it last used: once per push, at most 3 times in a row until CI passes again. Skipped on the battery saver profile.
 - Start a thread from an issue: the pull request panel has an Issues tab listing the open GitHub or GitLab issues; "Start thread" creates a thread titled `#<number> <title>` and sends it the issue.
-- Scheduled workflows: a workflow can repeat `every 30m`, `daily 09:00` or `weekdays 09:00` (local time) while Tempa is open. Each run starts a new thread in the workflow's project and sends its prompt; runs missed while the app was closed or asleep are not made up, and runs that come due while Settings or another panel is open wait until you are back in the chat.
-- The agent process also gets the thread's `TEMPA_PORT` and other `TEMPA_*` variables, so dev servers it starts use the worktree's own ports, and threads started by a workflow run the setup script on a "Setup" tab like new chats do.
-- Ready-to-run worktrees from a per-project `tempa.json`: a setup script runs on a "Setup" terminal tab when a worktree is created, a title-bar Run/Stop button drives the run script on a "Run" tab, configured git-ignored files (such as `.env*`) are copied into new worktrees, and each working directory gets a stable block of 10 ports exposed as `TEMPA_PORT` together with `TEMPA_ROOT_PATH`, `TEMPA_WORKSPACE_PATH`, `TEMPA_WORKSPACE_NAME` and `TEMPA_BRANCH`.
-- Tempa-owned provider accounts for Claude Code and Antigravity: Tempa signs in through the vendor CLI into its own private config home per account (`CLAUDE_CONFIG_DIR`, `--gemini-dir`), so the login in the user's terminal is never used, signed out or changed. Several accounts per provider, one in use at a time; add, sign in, switch, sign out and remove from Settings → Providers.
+- Scheduled workflows: a workflow can repeat `every 30m`, `daily 09:00` or `weekdays 09:00` (local time) while Perihelion is open. Each run starts a new thread in the workflow's project and sends its prompt; runs missed while the app was closed or asleep are not made up, and runs that come due while Settings or another panel is open wait until you are back in the chat.
+- The agent process also gets the thread's `PERIHELION_PORT` and other `PERIHELION_*` variables, so dev servers it starts use the worktree's own ports, and threads started by a workflow run the setup script on a "Setup" tab like new chats do.
+- Ready-to-run worktrees from a per-project `perihelion.json`: a setup script runs on a "Setup" terminal tab when a worktree is created, a title-bar Run/Stop button drives the run script on a "Run" tab, configured git-ignored files (such as `.env*`) are copied into new worktrees, and each working directory gets a stable block of 10 ports exposed as `PERIHELION_PORT` together with `PERIHELION_ROOT_PATH`, `PERIHELION_WORKSPACE_PATH`, `PERIHELION_WORKSPACE_NAME` and `PERIHELION_BRANCH`.
+- Perihelion-owned provider accounts for Claude Code and Antigravity: Perihelion signs in through the vendor CLI into its own private config home per account (`CLAUDE_CONFIG_DIR`, `--gemini-dir`), so the login in the user's terminal is never used, signed out or changed. Several accounts per provider, one in use at a time; add, sign in, switch, sign out and remove from Settings → Providers.
 - Best-of-N across agents: `/compare <task>` (or the sparkles button in the title bar) sends one task to 2 to 4 installed agents at once, each in a fresh worktree and branch of its own. The Review panel shows a card per agent with its status and the size of its changes; "Use this result" keeps one and archives the other attempts, whose worktrees and branches stay on disk.
-- Reliability and safety: subprocess timeouts with process-group cleanup in `tempa-git`, backend protected-branch commit guards, interrupted `InProgress` item recovery, automatic checkpoint pruning, corrupt settings JSON backup, and ACP `PromptBlock::Image` with capability negotiation plus MCP `env` forwarding.
+- Reliability and safety: subprocess timeouts with process-group cleanup in `perihelion-git`, backend protected-branch commit guards, interrupted `InProgress` item recovery, automatic checkpoint pruning, corrupt settings JSON backup, and ACP `PromptBlock::Image` with capability negotiation plus MCP `env` forwarding.
 - Native macOS menu bar, global root-level notice toast, ACP error surfacing, file drag-and-drop into composer, and new slash commands (`/model`, `/agent`, `/rename`, `/clear`, `/export`).
-- ACP session resume: when an agent is restarted (the app reopened, the agent crashed or stopped), Tempa brings the thread's native session back with `session/resume`, or `session/load` when that is all the agent offers, and hands it the enabled MCP servers, instead of sending the whole thread again. The replayed history of `session/load` is dropped, not recorded twice; an agent that supports neither, or no longer knows the session, gets a new session and the full handoff as before.
+- ACP session resume: when an agent is restarted (the app reopened, the agent crashed or stopped), Perihelion brings the thread's native session back with `session/resume`, or `session/load` when that is all the agent offers, and hands it the enabled MCP servers, instead of sending the whole thread again. The replayed history of `session/load` is dropped, not recorded twice; an agent that supports neither, or no longer knows the session, gets a new session and the full handoff as before.
 - ReviewView per-file staging/unstaging, staged commits, and checkpoint diff scope; File Explorer New Folder, Rename, and Delete; PR panel inline comments and squash-merge; Device panel Android AVD detection/boot and screenshot cleanup; Terminal Clear/Restart; Memory search filter; async Command Palette search over messages and memories; notification sounds, power profiles, and thread snoozing.
-- macOS packaging: `scripts/bundle-macos.sh` reads the version from `Cargo.toml`, validates `Info.plist` with `plutil -lint`, optionally code-signs via `CODESIGN_IDENTITY`, and builds `Tempa-<version>-<arch>.dmg` with a SHA-256 checksum.
+- macOS packaging: `scripts/bundle-macos.sh` reads the version from `Cargo.toml`, validates `Info.plist` with `plutil -lint`, optionally code-signs via `CODESIGN_IDENTITY`, and builds `Perihelion-<version>-<arch>.dmg` with a SHA-256 checksum.
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 - `Cmd+Enter` (`Ctrl+Enter` elsewhere) starts a new chat in the background and leaves an empty draft for the next one; in an existing idle chat it sends and opens the next chat. With the send shortcut on `Cmd+Enter` it is `Cmd+Shift+Enter`.
 - `Shift`-click in a new chat's model picker picks several models: each gets the message in its own chat and worktree.
@@ -157,9 +157,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
-- `tempa.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
-- Cleanup keeps a worktree Tempa did not make, one another chat or terminal uses, and one whose submodules hold work found nowhere else. Worktrees with checked-out submodules can now be removed too.
-- Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Tempa can't open the data after that.
+- `perihelion.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
+- Cleanup keeps a worktree Perihelion did not make, one another chat or terminal uses, and one whose submodules hold work found nowhere else. Worktrees with checked-out submodules can now be removed too.
+- Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Perihelion can't open the data after that.
 - A scheduled task skips a time while its earlier run is still open, and at most five scheduled runs are open at once. The task says so.
 - A scheduled task does not run again on the same day when the clock steps back, and follows the time zone you are in.
 - The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
@@ -168,7 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The command palette has a new look, with groups, shortcuts at the right and a footer. Moving a chat from it asks first.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
 - New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
-- Tempa stops continuing a chat by itself after three restarts in a row.
+- Perihelion stops continuing a chat by itself after three restarts in a row.
 - "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
 - Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
 - Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.
@@ -179,12 +179,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
 - Changing a project's folder restarts its chats and repairs worktrees that were moved with it.
-- Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
+- Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Perihelion cannot read the new preset files.
 - The diff opens on the whole branch instead of only uncommitted changes. Edit, stage, unstage and revert moved to the "…" menu of each file, checkpoints to the "…" menu of the panel, and the commit row is hidden until you turn on "Git actions" there.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
 - Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab and no longer the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
-- New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Tempa Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
+- New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Perihelion Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
 - Composer, laid out like T3 Code's: one card with the text on top and attach, model and a round Send button below. The model button opens one popup with the agents down the left, a search over every agent's models, stars for favorites, the model's effort and other options on the right, and the permission mode along the bottom. It stays open while you set things up.
 - Thread details card beside the chat (or over it in a narrow window; the list button in the header toggles it): where the chat runs, Open in editor for the editors installed on this computer, the run script, the branch and its menu, the next git step as one click ("Commit, push & PR", then "Commit & push" or "Push"), the changes, spotlight, and context, cost and account limits. Right-click it to choose what it shows.
 - Chat timeline, laid out like T3 Code's: prompts are quiet bubbles on the right with their time and actions beside them on hover, replies are plain text, tables are rows between hairlines, and the work of a finished turn folds into one "Worked for 2m 14s" line. A running turn counts up under its prompt. The changed files of a chat show as a folder tree with an Open diff button.
@@ -195,13 +195,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
-- Agents can no longer write files through Tempa without asking.
-- Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
+- Agents can no longer write files through Perihelion without asking.
+- Perihelion no longer sends a message to an agent that is stuck in a looser mode than the chat's.
 - Permission rules now see commands that agents report late.
 - Holding `Cmd+Enter` (`Ctrl+Enter` elsewhere) no longer approves or posts a second time on a pull request.
 - A pull request whose creation, comment or reading failed or stayed unclear is no longer reported as done or as empty.
 - Large GitHub pull requests show their diff.
-- Only web and mail links open outside Tempa.
+- Only web and mail links open outside Perihelion.
 - Downloading a file onto itself no longer empties it, and a replaced file keeps its permissions.
 - Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.
 - Search results and arrow keys scroll to the right place on the Providers page.
@@ -213,7 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An older single-mode theme no longer undoes your Light or Dark choice at each launch.
 - Error text is readable in every built-in theme.
 - A failed or stale save no longer loses or mixes up settings, MCP servers or secrets, and an MCP value with several variables resolves correctly.
-- Named accounts no longer inherit API keys, base URLs or cloud backends from the environment Tempa started in.
+- Named accounts no longer inherit API keys, base URLs or cloud backends from the environment Perihelion started in.
 - A command from another agent's message is never run as one, and a command sent in plan mode waits until the agent confirms plan mode.
 - Custom agents with non-Latin names no longer replace each other.
 - A follow-up queued in a chat that was stopped earlier is sent again when its turn comes.
@@ -226,7 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting recovered text asks first, and half-written copies can be deleted.
 - "Latest turn" shows the turn of the open chat, and settings no longer reset after a failed read.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
-- Changing the default permission mode no longer changes chats that already exist, and follow-ups Tempa sends for you run in their own chat's mode.
+- Changing the default permission mode no longer changes chats that already exist, and follow-ups Perihelion sends for you run in their own chat's mode.
 - Agent, model and permission picks made while the next chat is being created go to that chat, not to the message just sent.
 - A message going to several models can no longer be sent a second time, and closing or quitting asks first while it is on its way.
 - A resume that cannot start after a usage limit is offered again, and its queued follow-ups keep waiting.

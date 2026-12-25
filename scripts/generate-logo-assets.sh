@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DESKTOP="$ROOT/crates/tempa-desktop/assets"
+DESKTOP="$ROOT/crates/perihelion-desktop/assets"
 WEBSITE="$ROOT/website/assets"
 
 for tool in magick iconutil; do
@@ -14,7 +14,7 @@ for tool in magick iconutil; do
   fi
 done
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/tempa-logo.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/perihelion-logo.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 # Rasterize well above the largest target before downsampling. Keep alpha

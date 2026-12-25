@@ -1,4 +1,4 @@
-// The Tempa star: a full-screen triangle, one 3D noise texture and a colour ramp taken from the logo.
+// The Perihelion star: a full-screen triangle, one 3D noise texture and a colour ramp taken from the logo.
 
 const VERTEX = `#version 300 es
 void main() {
