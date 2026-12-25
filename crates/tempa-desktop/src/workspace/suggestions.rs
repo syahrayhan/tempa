@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use super::drag::DraggedThread;
 use super::*;
 use gpui_kit::{
     Bounds, MouseMoveEvent, Role,
@@ -125,7 +126,7 @@ fn ranked(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     Command(SlashCommand),
     /// A saved workflow's slash name and its prompt.
     Workflow(String, String),
@@ -133,13 +134,18 @@ enum Pick {
     Agent(String),
     Skill(agent_commands::OfferedSkill),
     Path(String),
+    Chat(ThreadId),
+    /// The words that name a model.
+    Model(String),
+    /// A project's folder.
+    Project(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Suggestion {
-    label: String,
-    description: String,
-    pick: Pick,
+pub(super) struct Suggestion {
+    pub(super) label: String,
+    pub(super) description: String,
+    pub(super) pick: Pick,
 }
 
 impl Suggestion {
@@ -165,6 +171,9 @@ impl Suggestion {
             Pick::Agent(slash) => format!("agent-command-{slash}"),
             Pick::Skill(skill) => format!("skill-{}", skill.name),
             Pick::Path(path) => format!("mention-{path}"),
+            Pick::Chat(id) => format!("chat-{id}"),
+            Pick::Model(written) => written.clone(),
+            Pick::Project(path) => format!("project-{path}"),
         }
         .into()
     }
@@ -210,21 +219,18 @@ impl Workspace {
         let query = trigger.query.to_lowercase();
         let at_start = self.starts_message(trigger, cx);
         if trigger.kind == TriggerKind::Path {
-            return self
-                .path_matches(&query)
-                .into_iter()
-                .map(|path| {
-                    let (parent, name) = path
-                        .trim_end_matches('/')
-                        .rsplit_once('/')
-                        .unwrap_or(("", path.trim_end_matches('/')));
-                    Suggestion {
-                        label: name.to_owned(),
-                        description: parent.to_owned(),
-                        pick: Pick::Path(path.clone()),
-                    }
-                })
-                .collect();
+            let files = self.path_matches(&query).into_iter().map(|path| {
+                let (parent, name) = path
+                    .trim_end_matches('/')
+                    .rsplit_once('/')
+                    .unwrap_or(("", path.trim_end_matches('/')));
+                Suggestion {
+                    label: name.to_owned(),
+                    description: parent.to_owned(),
+                    pick: Pick::Path(path.clone()),
+                }
+            });
+            return self.named_rows(&query).into_iter().chain(files).collect();
         }
         let (agent, mut skills) = self.offered_by_agent();
         if !at_start && !self.takes_skills_anywhere() {
@@ -441,7 +447,14 @@ impl Workspace {
             Pick::Command(command) => command.name().to_owned(),
             Pick::Workflow(slash, _) | Pick::Agent(slash) => slash,
             Pick::Skill(skill) => format!("${}", skill.name),
-            Pick::Path(path) => mention_ref(&path),
+            Pick::Path(path) | Pick::Project(path) => mention_ref(&path),
+            Pick::Model(written) => written,
+            Pick::Chat(id) => {
+                if self.reference_chat(&id, cx) {
+                    self.replace_composer_word(trigger.range, "", window, cx);
+                }
+                return;
+            }
         };
         self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
     }
@@ -498,6 +511,9 @@ impl Workspace {
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .on_drop(cx.listener(|this, dragged: &DraggedThread, _, cx| {
+                this.reference_chat(&dragged.id, cx);
+            }))
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
                 if typing(this, window, cx)
                     && (this.move_suggestion(true, cx) || this.recall_prompt(true, window, cx))
@@ -630,6 +646,9 @@ impl Workspace {
         let icon = match &row.pick {
             Pick::Path(path) if path.ends_with('/') => Some(IconName::Folder),
             Pick::Path(_) => Some(IconName::File),
+            Pick::Chat(_) => Some(IconName::MessagesSquare),
+            Pick::Model(_) => Some(IconName::Bot),
+            Pick::Project(_) => Some(IconName::Folder),
             _ => None,
         };
         let pick = row.pick.clone();

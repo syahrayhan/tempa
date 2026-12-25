@@ -719,6 +719,7 @@ mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod archive;
+mod at_mentions;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
