@@ -323,6 +323,9 @@ impl Engine {
             dirs: candidate.dirs.clone(),
         };
         let merged_head = candidate.merged_head.clone();
+        // Measured first: a walk between the last check and the removal would
+        // leave that long for new work to appear.
+        let sizes: Vec<u64> = group.dirs.iter().map(|dir| dir_size(dir)).collect();
         let Some(wanted) =
             self.wanted(&settings, candidate.scope, &group, &facts, now, merged_head)
         else {
@@ -339,8 +342,8 @@ impl Engine {
         // The main worktree first, and nothing after a failure: with it gone,
         // the next message makes it and the linked ones again, while linked
         // ones gone from beside it would not come back.
-        for dir in &group.dirs {
-            let entry = remove(dir, &facts.owners, wanted.rule, title.clone());
+        for (dir, bytes) in group.dirs.iter().zip(sizes) {
+            let entry = remove(dir, bytes, &facts.owners, wanted.rule, title.clone());
             let failed = entry.outcome == CleanupOutcome::Failed;
             report.add(entry);
             if failed {
@@ -825,11 +828,11 @@ fn may_remove(
 /// Removes a worktree [`may_remove`] passed, without forcing.
 fn remove(
     dir: &Path,
+    bytes: u64,
     owners: &HashMap<PathBuf, PathBuf>,
     rule: &str,
     thread_title: Option<String>,
 ) -> CleanupEntry {
-    let bytes = dir_size(dir);
     let removed = match owners.get(&canonical(dir)) {
         // Only an empty folder goes this way.
         None => std::fs::remove_dir(dir).map_err(|error| error.to_string()),

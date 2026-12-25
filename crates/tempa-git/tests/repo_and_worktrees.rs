@@ -400,3 +400,16 @@ fn spotlight_needs_a_clean_checkout() {
     assert!(t.read("README.md") != "spotlit\n");
     assert!(tempa_git::spotlight_on(&t.root, &t.root).is_err());
 }
+
+#[test]
+fn a_removal_sees_new_files_whatever_the_user_hides_from_status() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("wt");
+    repo.create_worktree(&dir, "side", None).unwrap();
+    t.git(&["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(dir.join("late.txt"), "written after the last check").unwrap();
+    assert!(repo.remove_worktree(&dir, false).is_err());
+    assert!(dir.join("late.txt").exists());
+}
