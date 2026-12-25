@@ -141,31 +141,20 @@ impl WorktreeScripts {
     }
 }
 
-/// A fingerprint of the scripts a project runs, so a change asks again. With
-/// layout commands it is their whole text: an approval is of exactly these
-/// strings, and a short hash can be made to collide.
+/// What stands for the scripts a project runs, so a change asks again: their
+/// whole text, since an approval is of exactly these strings and a short hash
+/// can be made to collide.
 fn scripts_fingerprint(
     setup: &Option<String>,
     run: &Option<String>,
     check: &Option<String>,
     layout: &Option<WorktreeLayout>,
 ) -> String {
-    if let Some(layout) = layout {
-        let all = [setup, run, check, &layout.create, &layout.remove];
-        return serde_json::to_string(&all).unwrap_or_default();
-    }
-    let text = format!(
-        "setup\0{}\0run\0{}\0check\0{}",
-        setup.as_deref().unwrap_or_default(),
-        run.as_deref().unwrap_or_default(),
-        check.as_deref().unwrap_or_default()
-    );
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    let (create, remove) = match layout {
+        Some(layout) => (&layout.create, &layout.remove),
+        None => (&None, &None),
+    };
+    serde_json::to_string(&[setup, run, check, create, remove]).unwrap_or_default()
 }
 
 fn trust_key(project_id: &perihelion_core::ProjectId) -> String {

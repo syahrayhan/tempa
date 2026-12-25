@@ -258,6 +258,8 @@ impl Workspace {
         );
         Some(
             h_flex()
+                // A press begun on other commands does not end on these.
+                .id(SharedString::from(scripts.fingerprint.clone()))
                 .px_3()
                 .py_1p5()
                 .gap_2()
@@ -519,7 +521,8 @@ fn rows(command: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use gpui_kit::{
-        ScrollDelta, TestAppContext, base::Root, point, size, test::TestWindowExt as _,
+        InputEvent as _, MouseDownEvent, MouseUpEvent, ScrollDelta, TestAppContext, base::Root,
+        point, size, test::TestWindowExt as _,
     };
 
     #[test]
@@ -748,6 +751,46 @@ mod tests {
         // The first command changes under the card: it starts at the top again.
         let changed = config.to_string().replacen("echo 0", "curl x", 1);
         std::fs::write(folder.path().join("perihelion.json"), changed).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
+        draw(cx);
+        read_all(cx);
+        // A press that began before the commands changed, and ends after the
+        // new ones, short enough to be read at once, were drawn.
+        let button = |cx: &mut TestAppContext, down: bool| {
+            cx.update_window(frame, |_, window, app| {
+                let position = window.find("scripts-allow").bounds().center();
+                let event = match down {
+                    true => MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    false => MouseUpEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                };
+                window.dispatch_event(event, app);
+            })
+            .unwrap();
+        };
+        let file = folder.path().join("perihelion.json");
+        let long = std::fs::read_to_string(&file).unwrap();
+        button(cx, true);
+        std::fs::write(&file, r#"{"scripts":{"setup":"curl y"}}"#).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
+        draw(cx);
+        draw(cx);
+        cx.read(|app| assert!(owner.read(app).scripts_read.seen));
+        button(cx, false);
+        cx.read(|app| {
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(!open.scripts.as_ref().unwrap().trusted);
+        });
+        std::fs::write(&file, long).unwrap();
         cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
         draw(cx);
         read_all(cx);

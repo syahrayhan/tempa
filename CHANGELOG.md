@@ -167,6 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Project scripts you allowed before are asked about once more: an approval now holds their whole text.
 - Git results and dialogs name the repository in a multi-repo project.
 - Rewinding files runs in the background, restores every repository with an earlier snapshot, and names any it could not restore.
 - The card that allows project scripts shows each command in full, hidden characters included, and scrolls from the keyboard.
