@@ -126,6 +126,7 @@ pub use browser::{
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
+    LocalCommits,
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
     CleanupScope, KeepWhen, PrOf, RemovalClaim,
 };

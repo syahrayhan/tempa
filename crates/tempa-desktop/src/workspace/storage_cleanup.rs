@@ -217,6 +217,7 @@ mod tests {
                 .unwrap()
         };
         let (shown, waiting) = (chat("Shown"), chat("Waiting"));
+        let checked = chat("Checked");
         cx.update(|app| {
             gpui_kit::init(app);
             super::super::init(app);
@@ -276,6 +277,28 @@ mod tests {
             });
         })
         .unwrap();
+
+        // A commit no ref holds is named as lost, not as kept by the old branch.
+        let lost = PathBuf::from(checked.worktree_path.clone().unwrap());
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&lost)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["checkout", "-q", "--detach"]);
+        git(&["commit", "-qm", "on no branch", "--allow-empty"]);
+        let short = git(&["rev-parse", "--short", "HEAD"]);
+        let note = super::super::sidebar::local_only_note(&engine, &checked.id).unwrap();
+        assert_eq!(
+            note,
+            format!("1 commit is on no branch (at {short}) and will be lost if the worktree goes.")
+        );
 
         // A cleanup took the worktree; a queued message brings it back.
         let repo = tempa_git::Repo::discover(&project.root_path).unwrap();

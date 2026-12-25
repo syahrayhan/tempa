@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use common::{Fixture, git};
 use tempa_core::now_ms;
-use tempa_engine::{CleanupOutcome, CleanupReport, CleanupRules, CleanupScope, Isolation};
+use tempa_engine::{
+    CleanupOutcome, CleanupReport, CleanupRules, CleanupScope, Isolation, LocalCommits,
+};
 use tempa_git::{PrHost, PullRequestInfo};
 
 const LATER: i64 = 2 * 60 * 60 * 1000;
@@ -182,10 +184,28 @@ fn a_squash_merged_pull_request_counts_when_it_ends_at_the_worktrees_commit() {
 fn a_removed_worktree_says_which_branch_alone_keeps_its_commits() {
     let fx = Fixture::new();
     let (thread, dir) = worktree(&fx, "Note");
-    assert_eq!(fx.engine.local_only_branch(&thread.id).unwrap(), None);
+    assert_eq!(fx.engine.local_only_commits(&thread.id).unwrap(), None);
     git(&dir, &["commit", "-qm", "only here", "--allow-empty"]);
     assert_eq!(
-        fx.engine.local_only_branch(&thread.id).unwrap(),
-        thread.branch
+        fx.engine.local_only_commits(&thread.id).unwrap(),
+        thread.branch.map(LocalCommits::OnBranch)
     );
+    // Detached at a commit no ref holds: it goes with the worktree, so a
+    // cleanup keeps that.
+    git(&dir, &["checkout", "-q", "--detach"]);
+    git(&dir, &["commit", "-qm", "nowhere", "--allow-empty"]);
+    let head = git(&dir, &["rev-parse", "HEAD"])[..7].to_owned();
+    assert_eq!(
+        fx.engine.local_only_commits(&thread.id).unwrap(),
+        Some(LocalCommits::Lost { count: 1, head })
+    );
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_after_days: Some(0),
+            ..Default::default()
+        },
+    );
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(dir.is_dir());
 }

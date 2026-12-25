@@ -143,6 +143,27 @@ pub fn no_local_work(dir: &Path) -> Result<bool> {
     Ok(status(dir, &["--untracked-files=all"])?.is_empty() && !hidden(dir)? && !unfinished(dir)?)
 }
 
+/// The commits of `HEAD` that no branch, tag or remote-tracking branch holds:
+/// only a detached `HEAD` has any.
+pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
+    let count = Git::new(
+        dir,
+        ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"],
+    )
+    .run()?
+    .text();
+    count
+        .parse()
+        .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
+}
+
+/// A local branch that holds `HEAD`.
+pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
+    let args = ["for-each-ref", "--contains=HEAD", "--format=%(refname:lstrip=2)", "refs/heads"];
+    let out = Git::new(dir, args).run()?.text();
+    Ok(out.lines().next().map(str::to_owned))
+}
+
 /// Reads the safety of the worktree at `dir`, whose repository's default
 /// branch is `default_branch`.
 pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {

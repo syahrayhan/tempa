@@ -1,6 +1,7 @@
 //! The sidebar: every chat as a card, newest first, with quiet sections for
 //! chats that are working, snoozed, settled or archived.
 
+use tempa_engine::LocalCommits;
 use std::cmp::Reverse;
 
 use gpui_kit::KeyDownEvent;
@@ -93,13 +94,24 @@ struct RowStatus {
     color: gpui_kit::Hsla,
 }
 
-/// What to say when removing `id`'s worktree leaves commits only on its local
-/// branch. Blocking: it runs git.
+/// What to say about the commits that removing `id`'s worktree leaves only on
+/// a local branch, or loses. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<String> {
-    let branch = engine.local_only_branch(id).ok().flatten()?;
-    Some(format!(
-        "Some commits are not pushed: they stay only on the local branch {branch}."
-    ))
+    Some(match engine.local_only_commits(id).ok().flatten()? {
+        LocalCommits::OnBranch(branch) => {
+            format!("Some commits are not pushed: they stay only on the local branch {branch}.")
+        }
+        LocalCommits::Lost { count, head } => {
+            let commits = if count == 1 {
+                "commit is"
+            } else {
+                "commits are"
+            };
+            format!(
+                "{count} {commits} on no branch (at {head}) and will be lost if the worktree goes."
+            )
+        }
+    })
 }
 
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.

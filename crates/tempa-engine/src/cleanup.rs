@@ -155,6 +155,15 @@ pub struct CleanupPlan {
     pub candidates: Vec<CleanupCandidate>,
 }
 
+/// Commits of a worktree that are neither pushed nor in the default branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalCommits {
+    /// This local branch keeps them when the worktree goes.
+    OnBranch(String),
+    /// A detached `HEAD` alone holds them: they go with the worktree.
+    Lost { count: usize, head: String },
+}
+
 /// Holds folders while a cleanup removes them; see [`Engine::being_removed`].
 #[derive(Debug)]
 pub struct RemovalClaim {
@@ -595,9 +604,9 @@ impl Engine {
         }
     }
 
-    /// The branch that alone keeps commits of `thread_id`'s worktree, when
-    /// some are neither pushed nor in the default branch. Blocking: runs git.
-    pub fn local_only_branch(&self, thread_id: &ThreadId) -> Result<Option<String>> {
+    /// What becomes of the commits of `thread_id`'s worktree that are neither
+    /// pushed nor in the default branch, if it goes. Blocking: runs git.
+    pub fn local_only_commits(&self, thread_id: &ThreadId) -> Result<Option<LocalCommits>> {
         let thread = self.thread_of(thread_id)?;
         let Some(dir) = thread.worktree_path.as_deref().map(Path::new) else {
             return Ok(None);
@@ -608,10 +617,20 @@ impl Engine {
         let repo = tempa_git::Repo::discover(dir)?;
         let project = self.project_of(&thread.project_id)?;
         let default = tempa_git::Repo::discover(&project.root_path)?.default_branch()?;
-        let safe = tempa_git::worktree_safety(dir, &default)?.commits_are_safe();
-        Ok((!safe)
-            .then(|| repo.current_branch().ok().flatten().or(thread.branch))
-            .flatten())
+        let safety = tempa_git::worktree_safety(dir, &default)?;
+        if safety.commits_are_safe() {
+            return Ok(None);
+        }
+        if let Some(branch) = repo.current_branch()? {
+            return Ok(Some(LocalCommits::OnBranch(branch)));
+        }
+        // Detached: the chat's stored branch says nothing about these commits.
+        let count = tempa_git::unreferenced_commits(dir)?;
+        if count > 0 {
+            let head = safety.head.chars().take(7).collect();
+            return Ok(Some(LocalCommits::Lost { count, head }));
+        }
+        Ok(tempa_git::branch_holding_head(dir)?.map(LocalCommits::OnBranch))
     }
 
     /// Whether the next message can make `thread_id`'s missing worktree again.
