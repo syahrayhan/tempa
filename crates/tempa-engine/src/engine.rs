@@ -53,6 +53,8 @@ pub(crate) struct Inner {
     pub(crate) watches: Mutex<crate::watch::Watches>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// The app's end of the bridge to the browser tools, while the app runs.
+    pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Throwaway homes `agy` reads its limits in.
@@ -321,6 +323,7 @@ impl Engine {
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
                 devices: OnceLock::new(),
+                bridge: OnceLock::new(),
                 folders: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),

@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_requests;
 mod background;
+mod bridge;
 mod browser;
 mod check;
 mod ci_fix;
@@ -116,6 +117,7 @@ mod watch;
 mod workspace_folder;
 mod worktree_setup;
 
+pub use bridge::{Bridge, BridgeCall, BridgeReply, BridgeSession};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use pr_drafts::PrDrafts;
