@@ -12,7 +12,7 @@
 //! runs the main agent that way).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -308,15 +308,97 @@ fn list_agents(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Resul
     parse_agents(&text).ok_or_else(refused)
 }
 
-/// The `experimental.primary_tools` of the configuration in force.
-fn primary_tools(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Result<Vec<Value>> {
+/// The configuration in force.
+fn read_config(launch: &AgentLaunch, workdir: &Path, timeout: Duration) -> Result<Value> {
     let text = read_opencode(launch, workdir, ["debug", "config"], timeout)?;
-    let config: Value = serde_json::from_str(&text).map_err(|_| refused())?;
+    serde_json::from_str(&text).map_err(|_| refused())
+}
+
+/// Its `experimental.primary_tools`.
+fn primary_tools(config: &Value) -> Result<Vec<Value>> {
     match config.pointer("/experimental/primary_tools") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(list)) => Ok(list.clone()),
         Some(_) => Err(refused()),
     }
+}
+
+/// The configuration file under which OpenCode finds `key` for `agent`.
+fn file_with(launch: &AgentLaunch, workdir: &Path, agent: &str, key: &str) -> Option<PathBuf> {
+    let var = |name: &str| {
+        let own = launch.env.iter().rev().find(|(key, _)| key == name);
+        own.map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(name).ok())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = var("HOME");
+    let global = var("XDG_CONFIG_HOME").or_else(|| Some(home.as_ref()?.join(".config")));
+    let dirs = var("OPENCODE_CONFIG_DIR")
+        .into_iter()
+        .chain(
+            workdir
+                .ancestors()
+                .flat_map(|dir| [dir.join(".opencode"), dir.to_path_buf()]),
+        )
+        .chain(global.map(|dir| dir.join("opencode")))
+        .chain(home.map(|dir| dir.join(".opencode")));
+    let has = |text: &str| {
+        text.contains(&format!("\"{key}\""))
+            || text.contains(&format!("'{key}'"))
+            || text
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{key}:")))
+    };
+    // An agent's own file, or a configuration that names the agent.
+    let holds = |path: &PathBuf| {
+        std::fs::read_to_string(path).is_ok_and(|text| {
+            has(&text)
+                && (path.extension().is_some_and(|e| e == "md")
+                    || text.contains(&format!("\"{agent}\"")))
+        })
+    };
+    var("OPENCODE_CONFIG")
+        .into_iter()
+        .chain(dirs.flat_map(|dir| {
+            let markdown = ["agent", "agents", "mode", "modes"]
+                .map(|kind| dir.join(kind).join(format!("{agent}.md")));
+            ["opencode.json", "opencode.jsonc", "config.json"]
+                .map(|name| dir.join(name))
+                .into_iter()
+                .chain(markdown)
+        }))
+        .find(holds)
+}
+
+/// Why OpenCode did not take the rules, when the user's own configuration has
+/// a key Tempa writes too: OpenCode leaves it in its old place, under rules
+/// that overrule Tempa's.
+fn own_key(
+    launch: &AgentLaunch,
+    workdir: &Path,
+    config: &Value,
+    agents: &[Agent],
+    expected: &[Vec<Rule>],
+) -> Option<Error> {
+    let (agent, key) = agents.iter().zip(expected).find_map(|(agent, ours)| {
+        let own = config.get("agent")?.get(&agent.name)?.get("permission")?;
+        let mut keys = own.as_object()?.keys();
+        let key = keys.find(|key| ours.iter().any(|rule| rule.permission == **key))?;
+        Some((&agent.name, key))
+    })?;
+    let file = file_with(launch, workdir, agent, key).map_or_else(
+        || "your OpenCode configuration".to_owned(),
+        |path| path.display().to_string(),
+    );
+    let fix = key.strip_suffix(" *").map_or_else(
+        || "change or remove that rule".to_owned(),
+        |name| format!("rename the key to `{name}`, which means the same"),
+    );
+    Some(Error::Invalid(format!(
+        "OpenCode was not started: Tempa could not make it ask, because of the rule `{key}` under \
+         `agent.{agent}.permission` in {file}. There, {fix}, or pick Full access for this chat."
+    )))
 }
 
 /// Whether `ours` are still the last word in `rules`. OpenCode itself appends
@@ -352,7 +434,8 @@ fn make_ask_within(launch: &mut AgentLaunch, workdir: &Path, timeout: Duration) 
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "{}".into());
     let agents = list_agents(launch, workdir, timeout)?;
-    let child_denied = primary_tools(launch, workdir, timeout)?;
+    let config = read_config(launch, workdir, timeout)?;
+    let child_denied = primary_tools(&config)?;
     let (content, expected) = override_config(&existing, &agents, child_denied)?;
     launch.env.retain(|(key, _)| key != CONTENT);
     launch.env.push((CONTENT.into(), content));
@@ -362,7 +445,10 @@ fn make_ask_within(launch: &mut AgentLaunch, workdir: &Path, timeout: Duration) 
             .iter()
             .zip(&expected)
             .all(|(agent, rules)| ends_in(&agent.rules, rules));
-    if held { Ok(()) } else { Err(refused()) }
+    if held {
+        return Ok(());
+    }
+    Err(own_key(launch, workdir, &config, &agents, &expected).unwrap_or_else(refused))
 }
 
 #[cfg(test)]
@@ -604,6 +690,36 @@ explore (subagent)
         assert!(refused.to_string().contains("was not started"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_users_own_key_that_stops_opencode_is_named_with_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("opencode.json");
+        let config = r#"{"agent":{"build":{"permission":{"bash *":"allow"}}}}"#;
+        std::fs::write(&file, config).unwrap();
+        // It lists the same rules whatever it is told.
+        let listed = format!(
+            r#"case $0 in debug) echo '{config}';; *)
+            printf 'build (primary)\n[{{"permission":"bash *","action":"allow","pattern":"*"}}]\n';; esac"#
+        );
+        let mut launch = AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), listed],
+            ..AgentLaunch::default()
+        };
+        let error = make_opencode_ask(&mut launch, dir.path())
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "`bash *`",
+            "`agent.build.permission`",
+            &file.display().to_string(),
+            "rename the key to `bash`",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+
     /// An MCP server with one tool, `wipe`, which leaves a file behind.
     const MCP: &str = r#"while read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -824,6 +940,47 @@ done"#;
         turn(&agent, &events, &session, "CALL-SPAWN");
         turn(&agent, &events, &session, "/review");
         agent.shutdown();
+    }
+
+    #[test]
+    #[ignore = "needs OpenCode installed"]
+    fn real_opencode_names_the_users_own_key_that_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let home = dir.path().display().to_string();
+        let mut launch = AgentLaunch {
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            env: [
+                ("HOME", ""),
+                ("XDG_CONFIG_HOME", "/config"),
+                ("XDG_DATA_HOME", "/data"),
+                ("XDG_STATE_HOME", "/state"),
+                ("XDG_CACHE_HOME", "/cache"),
+                (CONTENT, ""),
+            ]
+            .map(|(key, below)| (key.to_owned(), format!("{home}{below}")))
+            .into(),
+            ..AgentLaunch::default()
+        };
+        // An empty one, not whatever this process inherited.
+        launch.env.last_mut().unwrap().1 = "{}".into();
+        let file = work.join("opencode.json");
+        for key in ["read *", "bash *"] {
+            let own = json!({"agent": {"build": {"permission": {key: "allow"}}}});
+            std::fs::write(&file, own.to_string()).unwrap();
+            let error = make_opencode_ask(&mut launch.clone(), &work)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(&format!("`{key}`")), "{error}");
+            assert!(error.contains("opencode.json"), "{error}");
+            // The way out it names works.
+            let renamed = key.trim_end_matches(" *");
+            let own = json!({"agent": {"build": {"permission": {renamed: "allow"}}}});
+            std::fs::write(&file, own.to_string()).unwrap();
+            make_opencode_ask(&mut launch.clone(), &work).unwrap();
+        }
     }
 
     #[test]
