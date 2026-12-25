@@ -119,7 +119,7 @@ tempa
 | `Cmd+B` | `Ctrl+B` | Toggle Sidebar |
 | `Cmd+Option+B` | `Ctrl+Alt+B` | Toggle the panel beside the chat |
 | `Cmd+Option+E` | `Ctrl+Alt+E` | Maximize or restore the panel |
-| `Cmd+T` / `Cmd+W` | `Ctrl+T` / – | Open / close a tab of the panel |
+| `Cmd+T` / `Cmd+W` | `Ctrl+T` / `Ctrl+W` | Open / close a tab of the panel |
 | `Cmd+D` | `Ctrl+D` | Toggle the changes |
 | `Cmd+\` | `Ctrl+\` | Toggle File Explorer |
 | `Cmd+J` | `Ctrl+J` | Toggle Multi-Tab Terminal |

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Keyboard shortcuts follow T3 Code's defaults and depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
+- Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
 - New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
