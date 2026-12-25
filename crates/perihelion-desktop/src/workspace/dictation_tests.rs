@@ -373,14 +373,14 @@ fn a_removed_recording_leaves_no_file(cx: &mut TestAppContext) {
     let discarded = record(cx);
     t.update(cx, |view, w, cx| {
         view.open_thread(&t.ids[1], w, cx);
-        view.discard_draft(&t.ids[0], cx);
+        view.discard_draft(&t.ids[0], w, cx);
     });
     assert!(discarded.exists(), "undo can still bring it back");
     t.update(cx, |view, w, cx| view.undo_last(w, cx));
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert!(discarded.exists(), "brought back");
-    t.update(cx, |view, _, cx| view.discard_draft(&t.ids[0], cx));
+    t.update(cx, |view, w, cx| view.discard_draft(&t.ids[0], w, cx));
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert!(!discarded.exists(), "the undo lapsed");
@@ -553,6 +553,78 @@ fn the_start_of_what_was_said_is_not_sent_by_itself(cx: &mut TestAppContext) {
     assert!(queued(&t, cx).is_empty());
     assert_eq!(t.draft(cx), "Please ship the fix");
     assert!(t.notice(cx).contains("Not sent"), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn a_prompt_of_the_apps_own_does_not_take_the_words(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    queueing(&t, cx);
+    t.update(cx, |view, w, cx| {
+        let id = view.dictating().unwrap().id;
+        view.finish_dictation(id, cx);
+        let comment = crate::review_comment::ReviewComment::on_file("a.txt", "x", 1, 1, "Why");
+        view.review_comments
+            .update(cx, |list, _| list.extend(comment));
+        view.interaction_mode = InteractionMode::Plan;
+        view.run_workflow_here("Do the thing".into(), w, cx);
+        view.run_slash(SlashCommand::Tour, "", w, cx);
+        view.approve_plan(w, cx);
+        assert_eq!(view.interaction_mode, InteractionMode::Plan);
+    });
+    assert!(t.notice(cx).contains("dictation"), "{}", t.notice(cx));
+    cx.run_until_parked();
+    assert!(queued(&t, cx).is_empty());
+    assert_eq!(t.draft(cx), "Please ship the fix");
+    t.update(cx, |view, _, cx| {
+        assert_eq!(view.review_comments.read(cx).len(), 1)
+    });
+}
+
+#[gpui_kit::test]
+fn the_draft_is_frozen_until_it_goes_out(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    queueing(&t, cx);
+    t.update(cx, |view, w, cx| {
+        view.composer.update(cx, |input, cx| input.focus(w, cx));
+        view.submit(w, cx);
+        assert!(view.dictation_sends());
+    });
+    cx.update_window(t.window, |_, w, app| {
+        w.render_frame(app);
+        w.input(" and the nex", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(queued(&t, cx), ["Please ship the fix"]);
+    // With queueing off a turn that began meanwhile is told.
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    queueing(&t, cx);
+    t.update(cx, |view, w, cx| {
+        view.settings.queue_follow_ups = false;
+        view.submit(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(t.draft(cx), "Please ship the fix");
+    assert!(t.notice(cx).contains("Not sent"), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn settings_do_not_move_where_the_words_land(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    t.update(cx, |view, w, cx| {
+        view.composer.update(cx, |input, cx| {
+            input.set_value("alpha OMEGA", w, cx);
+            input.set_cursor_position(gpui_kit::component::input::Position::new(0, 6), w, cx);
+        });
+        view.open_settings(w, cx);
+    });
+    cx.executor().advance_clock(POLL * 2);
+    cx.run_until_parked();
+    assert_eq!(t.draft(cx), "alpha ship the fix OMEGA");
 }
 
 #[gpui_kit::test]

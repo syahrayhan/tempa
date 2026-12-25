@@ -47,8 +47,8 @@ struct Session {
     partial: bool,
     /// The recording is attached as it is, not transcribed.
     raw: bool,
-    /// The user went elsewhere: back in the chat its cursor was reset, so the
-    /// words go to the end of the draft.
+    /// The chat was left: back in it the cursor was reset, so the words go to
+    /// the end of the draft.
     left: bool,
     /// Send was pressed before the user went elsewhere: not sent by itself.
     held: bool,
@@ -357,7 +357,6 @@ impl Workspace {
         let full = samples.len() >= MAX_RECORDING_SAMPLES || now - *since >= LIMIT;
         cx.notify();
         // Leaving the chat releases the microphone; what was said is kept.
-        session.left |= !shown;
         if let Some(error) = &failed {
             self.fail("Recording stopped", error.clone());
         }
@@ -563,6 +562,8 @@ impl Workspace {
         } else if session.partial {
             self.notice =
                 Some("Not sent: speech recognition stopped early. Check the words first.".into());
+        } else if how != SendAs::Steer && self.turn_running() && !self.settings.queue_follow_ups {
+            self.notice = Some("Not sent: the agent is at work.".into());
         } else {
             match how {
                 SendAs::Chord => self.send_chord(window, cx),
@@ -746,6 +747,25 @@ impl Workspace {
         session.held = false;
         self.finish_dictation(id, cx);
         true
+    }
+
+    /// Whether a prompt of Perihelion's own has to wait: sent now it would go out
+    /// with what is being dictated, which is for the user's message. Says so.
+    pub(super) fn dictation_refuses_prompt(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = self
+            .dictating()
+            .is_some_and(|session| !matches!(session.phase, Phase::Starting));
+        if busy {
+            self.notice = Some("Finish or discard the dictation first.".into());
+            cx.notify();
+        }
+        busy
+    }
+
+    /// Whether the draft is only waiting for the words to go out.
+    pub(super) fn dictation_sends(&self) -> bool {
+        self.dictating()
+            .is_some_and(|session| session.send.is_some() && !session.held)
     }
 
     /// The shortcut's keys came up.

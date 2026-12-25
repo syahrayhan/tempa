@@ -34,14 +34,28 @@ pub fn speakable(markdown: &str, code: bool) -> String {
 /// `markdown` without parsing it: its marks dropped, and its fenced code too
 /// unless `code` asks for it.
 fn plain(markdown: &str, code: bool) -> String {
-    let mut fenced = false;
+    let mut fence: Option<(char, usize)> = None;
     let lines: Vec<&str> = markdown
         .lines()
         .filter(|line| {
             let line = line.trim_start();
-            let fence = line.starts_with("```") || line.starts_with("~~~");
-            fenced ^= fence;
-            !fence && (code || !fenced)
+            let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let run = mark.map_or(0, |mark| line.chars().take_while(|c| *c == mark).count());
+            let ends = match (mark, fence) {
+                (Some(mark), None) if run >= 3 => {
+                    fence = Some((mark, run));
+                    true
+                }
+                // Only a longer or equal run of the same mark closes it.
+                (Some(mark), Some((open, length)))
+                    if mark == open && run >= length && line[run..].trim().is_empty() =>
+                {
+                    fence = None;
+                    true
+                }
+                _ => false,
+            };
+            !ends && (code || fence.is_none())
         })
         .collect();
     lines

@@ -358,3 +358,12 @@ fn a_long_reply_is_not_parsed() {
     assert!(!read.contains("rm -rf") && !read.contains('*'));
     assert!(speakable(&reply, true).contains("rm -rf x"));
 }
+
+#[test]
+fn other_marks_inside_a_fence_do_not_end_it() {
+    let filler = "word ".repeat(10_000);
+    let reply = format!("Before\n````sh\n~~~\nrm -rf x\n```\nrm -rf y\n````\nAfter {filler}");
+    let read = speakable(&reply, false);
+    assert!(!read.contains("rm -rf"), "{}", &read[..80]);
+    assert!(read.starts_with("Before") && read.contains("After"));
+}
