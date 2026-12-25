@@ -148,6 +148,9 @@ impl Workspace {
                 self.pulls.asked.clear();
                 self.pulls.loading = false;
                 self.pulls.read_at = Some(Instant::now());
+                // It may have asked another repository.
+                self.pulls.lookup = None;
+                self.pulls.searching = false;
                 self.look_up_pulls(cx);
             }
             // The repository or the account may have changed: nothing read before stays,

@@ -231,7 +231,10 @@ impl Workspace {
             .children(self.render_sent_reply(item, open, cx))
             .when(!references.is_empty(), |this| {
                 let key = item.id.to_string();
-                this.child(Self::sent_references(&key, &references, cx))
+                this.child(
+                    Self::sent_references(&key, &references, cx)
+                        .when(!prompt.is_empty(), |chips| chips.mb_1p5()),
+                )
             })
             .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
             .children(review_comments::sent_comments(&item.id, comments, cx))

@@ -246,7 +246,10 @@ fn split_row(
                         .text_sm()
                         .when(!references.is_empty(), |this| {
                             let key = format!("split-{}", item.id);
-                            this.child(Workspace::sent_references(&key, &references, cx))
+                            this.child(
+                                Workspace::sent_references(&key, &references, cx)
+                                    .when(!prompt.is_empty(), |chips| chips.mb_1p5()),
+                            )
                         })
                         .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
                         .children(review_comments::sent_comments(&item.id, comments, cx)),

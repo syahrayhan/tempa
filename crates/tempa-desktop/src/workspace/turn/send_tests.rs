@@ -1308,3 +1308,40 @@ fn a_chip_alone_is_sent_queued_and_edited(cx: &mut TestAppContext) {
         assert!(!ws.queue.has(&fake.thread));
     });
 }
+
+#[gpui_kit::test]
+fn a_rewind_says_which_chip_could_not_come_back(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        let other = |title| {
+            (ws.engine)
+                .create_thread(&project, title, Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        };
+        let (stays, goes) = (other("Stays"), other("Goes"));
+        ws.settings.share_chats_with_agents = true;
+        assert!(ws.reference_chat(&stays, cx) && ws.reference_chat(&goes, cx));
+        assert!(ws.send(w, cx));
+        ws.engine.delete_thread(&goes, false).unwrap();
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    fake.act(cx, |ws, w, cx| {
+        let sent = (ws.open.as_ref().unwrap().items.iter())
+            .find(|item| item.kind == ItemKind::UserMessage)
+            .unwrap()
+            .id
+            .clone();
+        ws.rewind_to(&sent, false, w, cx);
+        assert_eq!(ws.attached_references.len(), 1);
+        assert_eq!(
+            ws.notice.as_deref(),
+            Some(
+                "Rewound 1 turn. Edit the message and send it again. \
+                 A referenced thread was removed, so it was left out of the message."
+            )
+        );
+    });
+}

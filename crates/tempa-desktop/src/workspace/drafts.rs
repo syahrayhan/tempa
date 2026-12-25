@@ -535,6 +535,11 @@ impl Workspace {
             .find(|s| !s.trim().is_empty())
             .map(str::trim)
             .or_else(|| next.files.first().map(String::as_str))
+            .or_else(|| {
+                next.references
+                    .first()
+                    .map(references::ChatReference::title)
+            })
             .unwrap_or("");
         let id = id.clone();
         Some(h_flex().gap_2().px_3().py_1().min_w_0().text_xs()

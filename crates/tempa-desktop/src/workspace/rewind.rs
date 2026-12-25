@@ -120,8 +120,14 @@ impl Workspace {
         }
         self.reload_open_thread();
         self.reply_draft = reply;
+        self.notice = None;
         self.put_back_in_composer(&rewind.text, window, cx);
-        self.notice = Some(rewind_notice(&rewind, restore_files).into());
+        // What could not be put back is said too.
+        let done = rewind_notice(&rewind, restore_files);
+        self.notice = Some(match self.notice.take() {
+            Some(left_out) => format!("{done} {left_out}").into(),
+            None => done.into(),
+        });
         self.revision += 1;
         cx.notify();
     }
@@ -137,8 +143,9 @@ impl Workspace {
         let (text, comments) = crate::review_comment::split_comments(text);
         let (text, references) = super::references::split_references(text);
         for reference in references {
-            if !self.attached_references.iter().any(|r| r.same(&reference)) {
-                self.attached_references.push(reference);
+            match (self.attached_references.iter_mut()).find(|r| r.same(&reference)) {
+                Some(held) => held.take_quotes_of(reference),
+                None => self.attached_references.push(reference),
             }
         }
         self.drop_unusable_references(cx);
