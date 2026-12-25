@@ -229,6 +229,11 @@ pub struct CommandPaletteView {
 impl EventEmitter<PaletteEvent> for CommandPaletteView {}
 
 impl CommandPaletteView {
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        self.query.read(cx).value().to_string()
+    }
+
     pub fn new(
         engine: Engine,
         project_id: Option<ProjectId>,

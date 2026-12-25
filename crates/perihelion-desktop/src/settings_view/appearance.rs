@@ -1601,6 +1601,15 @@ impl SettingsView {
             setting_row(&look, "Interface font size (px)", None, ui_size),
             setting_row(&look, "Monospace font size (px)", None, mono_size),
             setting_row(&look, "Chat column width (px)", None, chat_width),
+            self.switch_row(
+                &look,
+                "composer-context",
+                "Composer context",
+                "Keep branch and worktree controls below the composer after a thread starts.",
+                self.settings.composer_context,
+                |s, v| s.composer_context = v,
+                cx,
+            ),
         ]);
         let section_type =
             section_with_action(&look, Group::Type.title(), None, card(&look, type_rows));

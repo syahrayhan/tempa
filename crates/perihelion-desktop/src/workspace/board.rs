@@ -220,7 +220,11 @@ impl Workspace {
             .collect();
         let mut cards = Vec::new();
         for entry in &self.projects {
-            for thread in &entry.threads {
+            for thread in entry
+                .threads
+                .iter()
+                .filter(|thread| !self.is_unsent(thread))
+            {
                 let reason = reasons.get(&thread.id).copied();
                 let Some((column, status)) =
                     board_placement(thread.status, reason, self.is_snoozed(thread))

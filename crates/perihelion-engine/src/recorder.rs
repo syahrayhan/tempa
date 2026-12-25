@@ -1,6 +1,6 @@
 //! Recording what an agent does during one turn into the thread history.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,8 @@ pub struct TurnRecorder {
     current_thought: Option<usize>,
     plan_index: Option<usize>,
     tools: HashMap<String, usize>,
+    /// Published pages already reported.
+    renders: HashSet<ItemId>,
     pending_permission: Option<PendingPermission>,
     diagnostic_turn: Option<Stopwatch>,
     diagnostic_response: Option<Stopwatch>,
@@ -129,6 +131,7 @@ impl TurnRecorder {
             current_thought: None,
             plan_index: None,
             tools: HashMap::new(),
+            renders: HashSet::new(),
             pending_permission: None,
             diagnostic_turn: None,
             diagnostic_response: None,
@@ -337,6 +340,12 @@ impl TurnRecorder {
             | AgentEvent::AuthRequired { .. }
             | AgentEvent::Authenticated { .. } => {}
         }
+        if matches!(
+            event,
+            AgentEvent::ToolCallUpdate { .. } | AgentEvent::PromptFinished { .. }
+        ) {
+            self.adopt_renders(&mut changes);
+        }
         changes
     }
 
@@ -346,6 +355,26 @@ impl TurnRecorder {
         if !self.finished {
             let mut changes = Vec::new();
             self.fail_run("the turn ended without a result", &mut changes);
+        }
+    }
+
+    /// Pages Perihelion's MCP server, another process, added to this turn: they
+    /// come into the history the app shows.
+    fn adopt_renders(&mut self, changes: &mut Vec<ItemChange>) {
+        let items = match self.engine.inner.store.html_render_items(&self.run.id) {
+            Ok(items) => items,
+            Err(error) => {
+                log::warn!("could not read the pages of run {}: {error}", self.run.id);
+                return;
+            }
+        };
+        for item in items {
+            if self.renders.insert(item.id.clone()) {
+                changes.push(ItemChange {
+                    item,
+                    created: true,
+                });
+            }
         }
     }
 

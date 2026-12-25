@@ -32,7 +32,8 @@ impl Workspace {
     /// The permissions show beside the picker while they differ from the
     /// default of the settings. The picker's bottom edge always has them.
     fn shows_permission_chip(&self) -> bool {
-        self.runtime_mode != self.settings.runtime_mode && self.has_usable_agent()
+        (self.runtime_mode != self.settings.runtime_mode || self.strip_has_permissions())
+            && self.has_usable_agent()
     }
 
     /// A menu of the composer is open and has the keys.
@@ -40,7 +41,9 @@ impl Workspace {
         self.panel == Panel::Chat
             && self.open.is_some()
             && !self.chat_covered(window)
-            && (self.model_menu_open || (self.permission_menu_open && self.shows_permission_chip()))
+            && (self.model_menu_open
+                || self.strip.menu.is_some()
+                || (self.permission_menu_open && self.shows_permission_chip()))
     }
 
     /// Closes the composer's menus, which belong to the chat they opened in.
@@ -51,6 +54,7 @@ impl Workspace {
     ) {
         self.permission_menu_open = false;
         self.permission_preview = None;
+        self.strip.menu = None;
         if std::mem::take(&mut self.model_menu_open) {
             self.model_rail = None;
             self.model_search
@@ -89,7 +93,8 @@ impl Workspace {
                 .w_full()
                 .child(self.model_picker(busy, cx))
                 .into_any_element(),
-            forms: if self.shows_permission_chip() {
+            // A chat not started has them on the line under the composer.
+            forms: if self.shows_permission_chip() && !self.strip_has_permissions() {
                 [true, false]
                     .map(|labelled| self.permission_chip(labelled, cx))
                     .into()
@@ -99,9 +104,15 @@ impl Workspace {
         }
     }
 
-    fn permission_chip(&self, labelled: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn permission_chip(&self, labelled: bool, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.runtime_mode;
-        let foreground = cx.theme().foreground.opacity(0.8);
+        // On the line under the composer it looks like its neighbours.
+        let strip = self.strip_has_permissions();
+        let (foreground, icon) = if strip {
+            (cx.theme().muted_foreground, px(14.))
+        } else {
+            (cx.theme().foreground.opacity(0.8), px(16.))
+        };
         let trigger = Button::new("runtime-mode-chip")
             .custom(timeline::quiet(cx))
             .small()
@@ -116,11 +127,17 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .font_medium()
+                    .map(|row| {
+                        if strip {
+                            row.text_xs()
+                        } else {
+                            row.font_medium()
+                        }
+                    })
                     .text_color(foreground)
                     .child(
                         Icon::new(permission_icon(mode))
-                            .size(px(16.))
+                            .size(icon)
                             .text_color(foreground),
                     )
                     .when(labelled, |row| row.child(mode.label())),
@@ -553,6 +570,28 @@ mod tests {
             crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
         cx.update_window(frame, |_, w, app| {
             view.update(app, sign_in);
+            w.render_frame(app);
+            // A chat not started has its permissions under the composer.
+            assert!(w.try_find("runtime-mode-chip").is_some());
+            view.update(app, |ws, cx| {
+                let open = ws.open.as_mut().unwrap();
+                let thread = open.thread.id.clone();
+                open.items.push(perihelion_core::Item {
+                    id: perihelion_core::ItemId::generate(),
+                    thread_id: thread,
+                    kind: perihelion_core::ItemKind::UserMessage,
+                    text: "started".into(),
+                    status: perihelion_core::ItemStatus::Completed,
+                    run_id: None,
+                    run_ordinal: 0,
+                    session_id: None,
+                    run_status: None,
+                    detail: None,
+                    created_at: 1,
+                });
+                open.transcript.changed(0);
+                cx.notify();
+            });
             w.render_frame(app);
             assert!(
                 w.try_find("runtime-mode-chip").is_none(),

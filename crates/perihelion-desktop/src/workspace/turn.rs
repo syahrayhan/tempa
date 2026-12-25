@@ -127,7 +127,7 @@ impl Workspace {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
-        if (draft.text.trim().is_empty() && draft.comments.is_empty())
+        if !draft.says_something()
             || self.preparing_open()
             || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
@@ -310,6 +310,19 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        // The first message of a chat that waits for a worktree makes it.
+        match self.engine.workspace_choice(&target.thread_id) {
+            Ok(WorkspaceChoice::NewWorktree { .. }) => {
+                return self.make_then_launch(target, choice, message, images, window, cx);
+            }
+            Ok(_) => {}
+            // Unknown is not "the project folder".
+            Err(error) => {
+                self.fail("Couldn't read where the chat works", &error);
+                cx.notify();
+                return false;
+            }
+        }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
@@ -358,7 +371,11 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
-        let (text, editable, follow_on_send) = message.into_parts();
+        let (mut text, editable, follow_on_send) = message.into_parts();
+        // Sharing may have been turned off since the chips were picked.
+        if editable.is_some() && !self.settings.share_chats_with_agents {
+            text = references::without_chat_reading(text);
+        }
         let mut context = perihelion_engine::UserMessageContext::default();
         if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
             if reply.thread != thread_id {
@@ -528,21 +545,19 @@ impl Workspace {
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
-                    let mut mcp =
-                        if needs_connection || plan.needs_new_native_session || !native_alive {
-                            mcp.unwrap_or_else(|| engine.mcp_launch())
-                        } else {
-                            Default::default()
-                        };
-                    engine.offer_forge_tools(&mut mcp.servers, &planned);
-                    if needs_connection || plan.needs_new_native_session || !native_alive {
+                    let opens = needs_connection || plan.needs_new_native_session || !native_alive;
+                    let mut mcp = if opens {
+                        mcp.unwrap_or_else(|| engine.mcp_launch())
+                    } else {
+                        Default::default()
+                    };
+                    if opens {
+                        engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
+                        engine.offer_html_render(&mut mcp.servers);
+                        engine.name_caller_chat(&mut mcp.servers, &planned);
                     }
-                    engine.name_caller_chat(&mut mcp.servers, &planned);
-                    // Set when this turn opens or restores a session.
-                    let own_server = (needs_connection
-                        || plan.needs_new_native_session
-                        || !native_alive)
+                    let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
@@ -1442,6 +1457,9 @@ impl Workspace {
     /// The Stop button: ends the turn and holds this thread's queued
     /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.stop_making() {
+            return;
+        }
         if let Some(open) = &self.open
             && open.running.is_some()
         {

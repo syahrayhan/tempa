@@ -13,14 +13,24 @@ impl Workspace {
             self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
-        // Comments alone are a message.
-        controls.has_draft |= !self.review_comments.read(cx).is_empty();
+        // A worktree being made can be stopped, unlike a turn being planned.
+        let making = self.making_open();
+        if making {
+            controls.primary = Primary::Stop;
+            controls.show_follow_ups = false;
+        }
+        // Comments or attached references alone are a message.
+        controls.has_draft |=
+            !self.review_comments.read(cx).is_empty() || !self.attached_references.is_empty();
         let busy = controls.primary != Primary::Send;
-        let hint = controls.hint(
+        let mut hint = controls.hint(
             !self.attached_files.is_empty(),
             self.settings.send_shortcut == SendShortcut::Enter,
             cfg!(target_os = "macos"),
         );
+        if making {
+            hint = "Preparing worktree…";
+        }
         let planning = self.interaction_mode == InteractionMode::Plan;
 
         let left = h_flex()
@@ -81,6 +91,7 @@ impl Workspace {
             })
             .child(self.render_primary_action(open, &controls, hint, cx));
 
+        let drop_line = cx.theme().primary;
         let input = v_flex()
             .id("composer")
             .key_context("PerihelionComposer")
@@ -89,6 +100,10 @@ impl Workspace {
             .border_1()
             .border_color(cx.theme().input)
             .bg(palette.surface)
+            .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
+                style.border_color(drop_line)
+            })
+            .drag_over::<drag::DraggedThread>(move |style, _, _, _| style.border_color(drop_line))
             .when_some(self.render_pending_attachments(cx), |this, attachments| {
                 this.child(div().px_3().pt_3().child(attachments))
             })

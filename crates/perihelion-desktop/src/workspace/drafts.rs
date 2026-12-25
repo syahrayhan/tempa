@@ -30,6 +30,29 @@ impl ComposerDraft {
             && self.boxes.is_empty()
     }
 
+    /// What tells it from other drafts: its first line, else how much is
+    /// attached. None without either.
+    pub(super) fn label(&self) -> Option<SharedString> {
+        if let Some(line) = self.text.trim().lines().next() {
+            return Some(line.to_owned().into());
+        }
+        let attached = self.files.len()
+            + self.references.len()
+            + self.comments.len()
+            + self.boxes.len()
+            + usize::from(self.reply.is_some());
+        match attached {
+            0 => None,
+            1 => Some("1 attachment".into()),
+            count => Some(format!("{count} attachments").into()),
+        }
+    }
+
+    /// Whether it may be sent: words, review comments or an attached reference.
+    pub(super) fn says_something(&self) -> bool {
+        !self.text.trim().is_empty() || !self.comments.is_empty() || !self.references.is_empty()
+    }
+
     pub(super) fn prompt(&self) -> String {
         let prompt = references::with_references(
             with_attachments(self.text.trim(), &self.files),
@@ -78,7 +101,8 @@ impl TurnMessage {
 }
 
 /// What of a draft may cross a restart, its files aside: editable text, the
-/// quote and the review comments. Chat references and send intent stay in RAM.
+/// quote, the review comments and the chips without quoted text. Quoted chat excerpts and
+/// send intent stay in RAM.
 pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
     let json = |comments: &[ReviewComment]| {
         comments
@@ -96,6 +120,12 @@ pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerD
         comments: json(&draft.comments),
         comment_boxes: json(&draft.boxes),
         files: Vec::new(),
+        references: draft
+            .references
+            .iter()
+            .filter(|reference| reference.is_pointer())
+            .filter_map(|reference| serde_json::to_value(reference).ok())
+            .collect(),
     }
 }
 
@@ -126,6 +156,15 @@ pub(super) fn revive_draft(
     ComposerDraft {
         text: saved.text,
         reply,
+        references: saved
+            .references
+            .into_iter()
+            .filter_map(|value| {
+                serde_json::from_value(value)
+                    .inspect_err(|_| log::warn!("couldn't read a saved reference"))
+                    .ok()
+            })
+            .collect(),
         comments: comments(saved.comments),
         boxes: comments(saved.comment_boxes),
         ..ComposerDraft::default()
@@ -258,6 +297,35 @@ impl Workspace {
             }
         };
         self.revive_with_files(id, saved, items)
+    }
+
+    /// Takes back the drafts an earlier run kept, so that the sidebar shows
+    /// which chats have one.
+    pub(super) fn load_saved_drafts(&mut self) {
+        if !self.settings.recover_composer_drafts {
+            return;
+        }
+        let store = self.engine.store().clone();
+        for id in store.threads_with_drafts().unwrap_or_default() {
+            let saved = store.saved_composer_draft(&id).unwrap_or_default();
+            let spares = store.spare_composer_drafts(&id).unwrap_or_default();
+            // Only a quote is checked against the chat it is from.
+            let quotes = saved
+                .iter()
+                .chain(&spares)
+                .any(|saved| saved.reply.is_some());
+            let items = if quotes {
+                store.list_items(&id).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            self.load_spare_drafts(&id, &items);
+            let Some(saved) = saved else { continue };
+            let draft = self.revive_with_files(&id, saved, &items);
+            if !draft.is_empty() {
+                self.drafts.insert(id, draft);
+            }
+        }
     }
 
     pub(super) fn persist_spare_drafts(&self, id: &ThreadId) {
@@ -424,14 +492,45 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Drops the unsent message of a chat that is not on screen.
-    pub(super) fn discard_draft(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
-        let Some(draft) = self.drafts.remove(id) else {
-            return;
+    /// Drops the unsent message of a chat.
+    pub(super) fn discard_draft(
+        &mut self,
+        id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_screen = self.open.as_ref().is_some_and(|open| &open.thread.id == id);
+        let draft = if on_screen {
+            let mut draft = self.current_draft(cx);
+            // Comments still being typed stay in their boxes.
+            draft.boxes.clear();
+            self.clear_composer(window, cx);
+            self.opened_draft = None;
+            draft
+        } else {
+            let draft = self.drafts.remove(id);
+            let draft = draft.filter(|draft| draft.label().is_some());
+            self.persist_composer_draft(id, &ComposerDraft::default());
+            // Without one the row shows the first of those kept beside it.
+            draft
+                .or_else(|| self.take_spare_draft(id))
+                .unwrap_or_default()
         };
-        self.persist_composer_draft(id, &ComposerDraft::default());
+        if draft.is_empty() {
+            return;
+        }
         let revert = undo::Revert::Draft(id.clone(), Box::new(draft));
         self.offer_undo("Discarded", revert, cx);
+    }
+
+    fn take_spare_draft(&mut self, id: &ThreadId) -> Option<ComposerDraft> {
+        let drafts = self.spare_drafts.get_mut(id)?;
+        let draft = drafts.pop_front();
+        if drafts.is_empty() {
+            self.spare_drafts.remove(id);
+        }
+        self.persist_spare_drafts(id);
+        draft
     }
 
     /// An explicit swap keeps both the unsent message and any newer editor
@@ -453,13 +552,7 @@ impl Workspace {
         // A row names a draft's files before the other one lets go of them.
         self.persist_spare_drafts(id);
         self.apply_composer_draft(next, true, window, cx);
-        if let Some(drafts) = self.spare_drafts.get_mut(id) {
-            drafts.pop_front();
-            if drafts.is_empty() {
-                self.spare_drafts.remove(id);
-            }
-        }
-        self.persist_spare_drafts(id);
+        self.take_spare_draft(id);
         cx.notify();
     }
 
@@ -474,6 +567,7 @@ impl Workspace {
         self.attached_files = draft.files;
         self.attachment_origins = draft.attachment_origins;
         self.attached_references = draft.references;
+        self.drop_unusable_references(cx);
         self.reply_draft = draft.reply.filter(|reply| {
             self.open
                 .as_ref()
@@ -513,6 +607,11 @@ impl Workspace {
             .find(|s| !s.trim().is_empty())
             .map(str::trim)
             .or_else(|| next.files.first().map(String::as_str))
+            .or_else(|| {
+                next.references
+                    .first()
+                    .map(references::ChatReference::title)
+            })
             .unwrap_or("");
         let id = id.clone();
         Some(h_flex().gap_2().px_3().py_1().min_w_0().text_xs()

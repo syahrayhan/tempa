@@ -302,6 +302,37 @@ fn settings_by_prefix_and_delete() {
 // ---- threads -----------------------------------------------------------------
 
 #[test]
+fn an_unsent_thread_has_nothing_in_it() {
+    let store = store();
+    let project = project(&store);
+    let new = |at| thread_in(&store, &project, "New chat", at);
+    let unsent = new(1);
+    thread_in(&store, &project, "Named", 2);
+    let sent = new(3);
+    let session = session_in(&store, &sent, "claude", "opus", 3);
+    let run = run_in(&store, &sent, &session, RunStatus::Failed);
+    let answered = new(4);
+    let mut item = item_in_run(&sent, &run, ItemKind::UserMessage, "Hi", 4);
+    (item.run_id, item.session_id) = (None, None);
+    item.thread_id = answered.id.clone();
+    store.insert_item(&item).unwrap();
+    let elsewhere = Thread {
+        worktree_path: Some("/work/perihelion-wt".into()),
+        ..new(5)
+    };
+    store.update_thread(&elsewhere).unwrap();
+    let child = Thread {
+        id: ThreadId::generate(),
+        parent_thread_id: Some(unsent.id.clone()),
+        ..unsent.clone()
+    };
+    store.insert_thread(&child).unwrap();
+
+    let found = store.unsent_threads("New chat").unwrap();
+    assert_eq!(found, HashSet::from([unsent.id]));
+}
+
+#[test]
 fn threads_round_trip_update_and_order() {
     let store = store();
     let project = project(&store);

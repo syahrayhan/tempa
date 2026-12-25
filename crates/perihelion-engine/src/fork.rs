@@ -156,6 +156,7 @@ impl Engine {
                 original.status,
             );
             store.insert_item(&copy)?;
+            store.copy_html_page(&original.id, &copy.id)?;
         }
         let marker = next_item(
             ItemKind::HandoffMarker,
