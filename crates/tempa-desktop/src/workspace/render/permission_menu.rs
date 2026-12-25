@@ -36,10 +36,10 @@ impl Workspace {
     }
 
     /// A menu of the composer is open and has the keys.
-    pub(in crate::workspace) fn composer_menu_open(&self) -> bool {
+    pub(in crate::workspace) fn composer_menu_open(&self, window: &Window) -> bool {
         self.panel == Panel::Chat
             && self.open.is_some()
-            && !self.right_panel_maximized()
+            && !self.chat_covered(window)
             && (self.model_menu_open || (self.permission_menu_open && self.shows_permission_chip()))
     }
 
@@ -64,12 +64,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel != Panel::Chat || self.open.is_none() {
+        if self.covered(cx) || self.panel != Panel::Chat || self.open.is_none() {
             return;
         }
         self.uncover_chat(window, cx);
         self.close_composer_menus(window, cx);
         if self.shows_permission_chip() {
+            // The menu gives the keys back to what had them, not to a picker
+            // that just closed.
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
             self.permission_menu_open = true;
             self.permission_preview = None;
             cx.notify();
@@ -491,7 +495,7 @@ mod tests {
                     ws.set_runtime_mode(RuntimeMode::Auto, cx);
                     ws.open_permissions(w, cx);
                     ws.permission_preview = Some(RuntimeMode::FullAccess);
-                    assert!(ws.composer_menu_open());
+                    assert!(ws.composer_menu_open(w));
                     if leave {
                         ws.open_thread(&ids[1], w, cx);
                         ws.open_thread(&ids[0], w, cx);
@@ -606,7 +610,7 @@ mod tests {
             w.render_frame(app);
             assert_eq!(view.read(app).runtime_mode, default);
             assert!(w.try_find("runtime-mode-chip").is_none());
-            assert!(!view.read(app).composer_menu_open());
+            assert!(!view.read(app).composer_menu_open(w));
         })
         .unwrap();
         // The chip is gone, so the message has the keys again.

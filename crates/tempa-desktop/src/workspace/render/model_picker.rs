@@ -795,7 +795,7 @@ mod tests {
                 "ctrl"
             };
             w.press(&format!("{main}-shift-a"), app);
-            assert!(workspace.read(app).composer_menu_open());
+            assert!(workspace.read(app).composer_menu_open(w));
         })
         .unwrap();
     }

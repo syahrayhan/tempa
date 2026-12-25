@@ -237,7 +237,7 @@ impl Workspace {
         if self.covered(cx) {
             return;
         }
-        if self.composer_menu_open() {
+        if self.composer_menu_open(window) {
             cx.propagate();
             return;
         }
@@ -276,7 +276,7 @@ impl Workspace {
             && idle_focus
             && self.panel == Panel::Chat
             && self.palette.is_none()
-            && !self.composer_menu_open()
+            && !self.composer_menu_open(window)
             && self.thread_find.is_none()
             // There Escape puts the panel away first.
             && !self.right_panel_floats(window)
