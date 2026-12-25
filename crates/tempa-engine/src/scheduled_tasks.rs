@@ -464,7 +464,10 @@ pub(crate) mod tests {
         };
         let renamed = f.engine.save_scheduled_task(renamed, &at(9, 10)).unwrap();
         assert_eq!(renamed.next_run_at, saved.next_run_at);
-        assert_eq!(f.engine.scheduled_tasks().unwrap(), [renamed.clone()]);
+        assert_eq!(
+            f.engine.scheduled_tasks().unwrap(),
+            std::slice::from_ref(&renamed)
+        );
 
         f.engine
             .set_scheduled_task_enabled(&saved.id, false, &at(9, 15))

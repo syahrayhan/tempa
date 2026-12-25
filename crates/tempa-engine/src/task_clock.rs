@@ -160,10 +160,10 @@ impl Engine {
                 same
             })?;
         }
-        if task.has_run(RunState::Queued) {
-            if let Some(dispatch) = self.claim_queued(id, at)? {
-                return Ok(Some(dispatch));
-            }
+        if task.has_run(RunState::Queued)
+            && let Some(dispatch) = self.claim_queued(id, at)?
+        {
+            return Ok(Some(dispatch));
         }
         self.claim_due(id, now)
     }
