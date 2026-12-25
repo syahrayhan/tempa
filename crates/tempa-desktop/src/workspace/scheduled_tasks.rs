@@ -24,10 +24,19 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let clock = engine.clone();
-                let due = cx
-                    .background_spawn(async move { clock.tick_scheduled_tasks(&local_now()) })
+                let (settled, due) = cx
+                    .background_spawn(async move {
+                        // Results first: a spent task must not be read as due.
+                        let settled = clock.finish_scheduled_runs();
+                        (settled, clock.tick_scheduled_tasks(&local_now()))
+                    })
                     .await;
                 let alive = this.update_in(cx, |this, window, cx| {
+                    match settled {
+                        Ok(true) => this.show_settled(cx),
+                        Ok(false) => {}
+                        Err(error) => log::warn!("recording the scheduled runs: {error}"),
+                    }
                     match due {
                         Ok(due) => {
                             for dispatch in due {
@@ -47,6 +56,33 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Records the end of a turn. True when it was a scheduled run that found
+    /// nothing, which settles its chat without an alert.
+    pub(super) fn end_task_turn(&mut self, thread_id: &ThreadId, turn: u32) -> bool {
+        match self.engine.finish_task_turn(thread_id, turn) {
+            Ok(quiet) => {
+                let quiet = quiet && !self.queue.has(thread_id);
+                if quiet && let Ok(settings) = self.engine.settings() {
+                    self.settings = settings;
+                }
+                quiet
+            }
+            Err(error) => {
+                log::warn!("recording a scheduled run: {error}");
+                false
+            }
+        }
+    }
+
+    /// Takes over the chats the clock settled.
+    fn show_settled(&mut self, cx: &mut Context<Self>) {
+        match self.engine.settings() {
+            Ok(settings) => self.settings = settings,
+            Err(error) => log::warn!("reading the settings: {error}"),
+        }
+        cx.notify();
     }
 
     /// The agent a run of `task` uses: its chat's, else the task's, else the

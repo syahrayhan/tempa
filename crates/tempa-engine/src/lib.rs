@@ -101,6 +101,7 @@ mod snooze;
 mod spec;
 mod spotlight;
 mod task_clock;
+mod task_results;
 mod text_generation;
 mod theme_color;
 mod theme_file;

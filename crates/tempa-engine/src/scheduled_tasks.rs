@@ -103,6 +103,9 @@ pub struct TaskRun {
     /// When the prompt went to the agent.
     #[serde(default)]
     pub sent_at: Option<TimestampMs>,
+    /// The ordinal of the turn that carries it in its chat.
+    #[serde(default)]
+    pub turn: Option<u32>,
     /// The scheduled time this run was for.
     #[serde(default)]
     pub slot: Option<TimestampMs>,

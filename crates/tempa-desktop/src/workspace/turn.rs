@@ -1232,10 +1232,13 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
-            if let Some((kind, what)) = notification {
-                self.notify_thread(&thread_id, kind, what, cx);
+            let quiet = finished_turn.is_some_and(|turn| self.end_task_turn(&thread_id, turn));
+            if !quiet {
+                if let Some((kind, what)) = notification {
+                    self.notify_thread(&thread_id, kind, what, cx);
+                }
+                self.mark_unseen(&thread_id);
             }
-            self.mark_unseen(&thread_id);
             if let Some(ordinal) = finished_turn {
                 self.open_changes_after_turn(&thread_id, ordinal, cx);
             }

@@ -57,6 +57,7 @@ fn new_run(now: TimestampMs, state: RunState, manual: bool, slot: Option<Timesta
         thread_id: None,
         error: None,
         sent_at: None,
+        turn: None,
         slot,
     }
 }
@@ -343,11 +344,20 @@ impl Engine {
         Ok(thread)
     }
 
-    /// The run's prompt is with its agent.
+    /// The run's prompt is with its agent: its chat's newest turn carries it.
     pub fn task_run_sent(&self, id: &str, run_id: &str, now: TimestampMs) -> Result<()> {
+        let chat = self
+            .scheduled_task(id)?
+            .and_then(|task| task.runs.into_iter().find(|run| run.id == run_id))
+            .and_then(|run| run.thread_id);
+        let turn = match chat {
+            Some(thread) => self.store().latest_run(&thread)?.map(|run| run.ordinal),
+            None => None,
+        };
         self.change_run(id, run_id, |run| {
             run.state = RunState::Running;
             run.sent_at = Some(now);
+            run.turn = turn;
         })
     }
 
