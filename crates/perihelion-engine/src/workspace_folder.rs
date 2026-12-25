@@ -188,8 +188,10 @@ impl Engine {
         Ok(thread)
     }
 
-    /// The agent's own session is tied to the folder it started in.
+    /// The agent's own session is tied to the folder it started in, and so is the
+    /// repository its tools were given for.
     fn restart_sessions(&self, thread_id: &ThreadId) -> Result<()> {
+        self.forget_tool_repo(thread_id)?;
         let store = &self.inner.store;
         for mut session in store.list_sessions(thread_id)? {
             session.drop_native();

@@ -356,6 +356,10 @@ impl Workspace {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.attached_files.retain(|file| file != &to_remove);
                                     this.attachment_origins.remove(&to_remove);
+                                    if let Some(open) = &this.open {
+                                        let removed = std::slice::from_ref(&to_remove);
+                                        this.drop_recordings(&open.thread.id, removed);
+                                    }
                                     this.schedule_composer_draft_save(cx);
                                     cx.notify();
                                 })),

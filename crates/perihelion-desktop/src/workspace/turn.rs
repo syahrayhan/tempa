@@ -66,7 +66,7 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.holding_send() {
+        if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
@@ -101,7 +101,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if prompt.trim().is_empty() {
+        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) {
             return;
         }
         // A workflow is its own generated prompt, not an implicit send of
@@ -124,6 +124,9 @@ impl Workspace {
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
+            return false;
+        }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
@@ -545,22 +548,19 @@ impl Workspace {
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
-                    let mut mcp =
-                        if needs_connection || plan.needs_new_native_session || !native_alive {
-                            mcp.unwrap_or_else(|| engine.mcp_launch())
-                        } else {
-                            Default::default()
-                        };
-                    engine.offer_forge_tools(&mut mcp.servers, &planned);
-                    if needs_connection || plan.needs_new_native_session || !native_alive {
+                    let opens = needs_connection || plan.needs_new_native_session || !native_alive;
+                    let mut mcp = if opens {
+                        mcp.unwrap_or_else(|| engine.mcp_launch())
+                    } else {
+                        Default::default()
+                    };
+                    if opens {
+                        engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);
+                        engine.name_caller_chat(&mut mcp.servers, &planned);
                     }
-                    engine.name_caller_chat(&mut mcp.servers, &planned);
-                    // Set when this turn opens or restores a session.
-                    let own_server = (needs_connection
-                        || plan.needs_new_native_session
-                        || !native_alive)
+                    let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
@@ -2023,6 +2023,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sends = match command {
+            SlashCommand::Goal
+            | SlashCommand::Spec
+            | SlashCommand::Tour
+            | SlashCommand::Multitask => true,
+            SlashCommand::Plan | SlashCommand::Default => !args.trim().is_empty(),
+            _ => false,
+        };
+        if sends && self.dictation_refuses_prompt(cx) {
+            return;
+        }
         self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));

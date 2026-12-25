@@ -111,7 +111,7 @@ gpui_kit::actions!(
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Perihelion";
-const UNTITLED: &str = "New chat";
+pub(crate) const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
@@ -493,6 +493,10 @@ pub struct Workspace {
     browser_open_on_url: HashSet<PathBuf>,
     /// The text and files of off-screen chats. The visible draft lives in the editor.
     drafts: HashMap<ThreadId, ComposerDraft>,
+    /// The chats nothing was sent in, as they were last read.
+    unsent: HashSet<ThreadId>,
+    /// What the open chat's draft was called when the chat was opened.
+    opened_draft: Option<SharedString>,
     _persist_draft: gpui_kit::Task<()>,
     /// Additional unsent drafts. Never dispatch these automatically.
     spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
@@ -505,8 +509,8 @@ pub struct Workspace {
     columns_shown: (bool, bool),
     /// The pointer went down on its edge and is still down.
     sidebar_drag: bool,
-    /// The one project whose chats the sidebar lists; `None` lists them all.
-    project_scope: Option<ProjectId>,
+    /// The projects whose chats the sidebar lists.
+    project_filter: project_filter::ProjectFilter,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
     /// Folders that list all their chats, not only the first few.
@@ -551,6 +555,10 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// Set while a new chat is made that the user did not ask for.
+    stand_in: Option<onward::StandIn>,
+    /// The new chat the user asked for while that one was made.
+    asked: Option<onward::Asked>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
     /// The permission mode picked for the next draft while a sent chat showed.
@@ -643,6 +651,8 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
+    dictation: dictation::Dictation,
+    read_aloud: read_aloud::ReadAloud,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
     rich_text: composer_rich::RichText,
@@ -751,6 +761,7 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod dictation;
 mod discover;
 mod drafts;
 mod drag;
@@ -782,6 +793,7 @@ mod multi_model;
 mod multitask;
 mod needs_you;
 mod next_prompt;
+mod onward;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -789,12 +801,14 @@ mod proactive;
 mod processes;
 mod project_actions;
 mod project_defaults;
+mod project_filter;
 mod project_icon;
 mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
 mod queue;
+mod read_aloud;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
@@ -881,9 +895,30 @@ struct ProjectKey {
 }
 
 impl Workspace {
+    /// The window as the app starts it: a new chat in the project used last.
+    pub fn at_home(
+        engine: Engine,
+        data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, true, window, cx)
+    }
+
+    /// The window with the newest chat open.
     pub fn new(
         engine: Engine,
         data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, false, window, cx)
+    }
+
+    fn build(
+        engine: Engine,
+        data_dir: PathBuf,
+        home: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -952,8 +987,11 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
+                let busy = this.end_all_dictation();
                 this.flush_composer_draft(cx);
-                std::future::ready(())
+                // Time for a stopped request to remove its audio file.
+                let wait = Duration::from_millis(if busy { 90 } else { 0 });
+                cx.background_executor().timer(wait)
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),
@@ -1081,6 +1119,7 @@ impl Workspace {
                 },
             ),
         ];
+        let project_filter = project_filter::ProjectFilter::new(&engine, window, cx);
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = default_agent_ix(&settings, &agents, &[]);
@@ -1153,6 +1192,8 @@ impl Workspace {
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
+            unsent: HashSet::new(),
+            opened_draft: None,
             _persist_draft: gpui_kit::Task::ready(()),
             spare_drafts: HashMap::new(),
             file_explorer: None,
@@ -1161,7 +1202,7 @@ impl Workspace {
             sidebar_width: px(sidebar.width),
             columns_shown: (sidebar.open, false),
             sidebar_drag: false,
-            project_scope: None,
+            project_filter,
             collapsed_projects,
             whole_folders: HashSet::new(),
             archived: Vec::new(),
@@ -1188,6 +1229,8 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            asked: None,
+            stand_in: None,
             carried_pick: None,
             carried_mode: None,
             multi_models: HashMap::new(),
@@ -1247,6 +1290,8 @@ impl Workspace {
             suggestion_menu: Default::default(),
             recalled_prompt: None,
             stash,
+            dictation: Default::default(),
+            read_aloud: Default::default(),
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),
@@ -1297,7 +1342,10 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.reload_projects();
-        if let Some(thread_id) = this.latest_thread_id() {
+        this.load_saved_drafts();
+        if home {
+            this.go_home(window, cx);
+        } else if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
         }
         if !this.settings.onboarding_completed && this.projects.is_empty() {
@@ -1404,6 +1452,11 @@ impl Workspace {
             {
                 working.insert(thread.id.clone(), run.started_at);
             }
+        }
+        self.unsent = store.unsent_threads(UNTITLED).unwrap_or_default();
+        // One an agent wrote to is not blank, though the message still waits.
+        for request in self.engine.pending_agent_requests().unwrap_or_default() {
+            self.unsent.remove(&request.thread_id);
         }
         self.thread_providers = providers;
         self.working_since = working;
@@ -1579,7 +1632,12 @@ impl Workspace {
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
-        if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
+        let previous = self.open.as_ref().map(|open| &open.thread.id);
+        let moved = previous != Some(thread_id);
+        if moved {
+            self.opened_draft = draft.label().or_else(|| self.draft_beside(&view.thread.id));
+        }
+        if let Some(previous) = previous
             && previous != thread_id
         {
             self.visited_before.push(previous.clone());
@@ -1622,6 +1680,9 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        if moved {
+            self.widen_project_scope(cx);
+        }
         self.reload_thread_repos();
         self.show_chat_modes();
         self.restore_view_position();

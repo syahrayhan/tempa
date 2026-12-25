@@ -138,11 +138,15 @@ impl Workspace {
             return;
         }
         let before = self.settings.placement(thread_id.as_str());
+        let onward = self.onward(thread_id, true);
         match self.engine.snooze_thread(thread_id.as_str(), until) {
             Ok(settings) => {
                 self.settings = settings;
                 let revert = undo::Revert::Place(thread_id.clone(), before);
                 self.offer_undo("Snoozed", revert, cx);
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
+                }
             }
             Err(error) => self.fail("Couldn't snooze the thread", error),
         }

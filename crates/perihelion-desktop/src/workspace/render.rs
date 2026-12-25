@@ -866,7 +866,7 @@ impl Workspace {
                     .h(relative(0.5))
                     .mb(px(-draft_hero::LIFT))
                     .child(div().flex_1())
-                    .child(self.render_draft_hero(open))
+                    .child(self.render_draft_hero(open, cx))
                     .child(div().flex_1().min_w(inset))
                     .into_any_element()
             } else {
@@ -1453,6 +1453,10 @@ impl Render for Workspace {
             },
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
+            // The new chat of a project that is there opens in a moment.
+            (None, Panel::Chat) if self.creating && self.home_project().is_some() => {
+                div().size_full().into_any_element()
+            }
             (None, _) | (_, Panel::Settings) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
             (Some(open), Panel::Chat) => match self.render_split(cx) {

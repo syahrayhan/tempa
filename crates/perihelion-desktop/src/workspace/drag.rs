@@ -80,13 +80,15 @@ impl Workspace {
         let files_to = thread.id.clone();
         let takes_drops = self.list_of(&thread.id).is_some();
         let owner = cx.entity().downgrade();
-        row.on_drag(dragged, move |dragged, _, _, cx| {
-            let preview = cx.new(|_| dragged.clone());
-            let _ = owner.update(cx, |this, cx| {
-                this.dragged_row = Some(preview.downgrade());
-                cx.notify();
-            });
-            preview
+        row.when(!self.is_unsent(thread), |row| {
+            row.on_drag(dragged, move |dragged, _, _, cx| {
+                let preview = cx.new(|_| dragged.clone());
+                let _ = owner.update(cx, |this, cx| {
+                    this.dragged_row = Some(preview.downgrade());
+                    cx.notify();
+                });
+                preview
+            })
         })
         .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(fill))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
@@ -130,7 +132,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|entry| &entry.threads)
-            .find(|thread| thread.id == *thread_id)?;
+            .find(|thread| thread.id == *thread_id && !self.is_unsent(thread))?;
         section_of(
             thread.status,
             self.thread_flags(thread),
@@ -178,6 +180,9 @@ impl Workspace {
             return;
         }
         let before = self.settings.placement(thread_id.as_str());
+        let onward = (list == SidebarList::Settled && !stays)
+            .then(|| self.onward(thread_id, true))
+            .flatten();
         let at = order.iter().position(|id| id == thread_id.as_str());
         let above = at.and_then(|at| order.get(at.checked_sub(1)?));
         let below = at.and_then(|at| order.get(at + 1));
@@ -202,6 +207,9 @@ impl Workspace {
                     self.offer_undo(verb, revert, cx);
                 } else {
                     self.undo.forget(thread_id);
+                }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
                 }
             }
             Err(error) => self.fail("Couldn't move the thread", error),
