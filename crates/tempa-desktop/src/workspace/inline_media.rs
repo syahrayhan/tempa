@@ -1,5 +1,6 @@
 //! Opt-in, native Mermaid blocks in assistant Markdown. Only the fenced source
 //! is read; neither diagrams nor image syntax grant file or URL access.
+use super::code_block;
 use crate::{mermaid, theme};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -19,6 +20,11 @@ const IMAGE_REFERENCE: &str = "tempa-unverified-image";
 const MARKDOWN_PREVIEW_PREFIX: usize = 32 * 1024;
 
 pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    reply_style(TextView::new(state), cx)
+}
+
+/// `view` with the look and the limits of a reply.
+pub(super) fn reply_style(view: TextView, cx: &App) -> TextView {
     static EXTENSIONS: OnceLock<MarkdownExtensions> = OnceLock::new();
     let extensions = EXTENSIONS.get_or_init(|| {
         MarkdownExtensions::default()
@@ -47,11 +53,12 @@ pub(crate) fn assistant_markdown(state: &Entity<TextViewState>, cx: &App) -> Tex
         .bg(cx.theme().transparent)
         .text_color(cx.theme().foreground)
         .font_semibold();
-    TextView::new(state)
+    code_block::with_bar(view, None)
         .style(TextViewStyle {
             table,
             table_cell: cell,
             table_head: head,
+            code_block: code_block::block_style(cx),
             is_dark: cx.theme().is_dark(),
             ..Default::default()
         })

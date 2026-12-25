@@ -546,11 +546,13 @@ impl Workspace {
                                     .min_w_0()
                                     .text_sm()
                                     .child(
-                                        TextView::markdown(
-                                            SharedString::from(format!("side-answer-{ix}")),
-                                            text.clone(),
+                                        inline_media::reply_style(
+                                            TextView::markdown(
+                                                SharedString::from(format!("side-answer-{ix}")),
+                                                text.clone(),
+                                            ),
+                                            cx,
                                         )
-                                        .selectable(true)
                                         .on_link_click(
                                             crate::links::on_click(Workspace::link_opener(cx)),
                                         ),

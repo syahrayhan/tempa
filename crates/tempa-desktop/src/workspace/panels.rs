@@ -340,7 +340,10 @@ impl Workspace {
             None => TerminalView::with_env(cwd.clone(), env, window, cx),
         });
         let open = Workspace::link_opener(cx);
-        view.update(cx, |view, _| view.set_link_opener(open));
+        view.update(cx, |view, _| {
+            view.set_link_opener(open);
+            view.set_shell();
+        });
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);

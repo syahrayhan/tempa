@@ -262,9 +262,11 @@ fn split_row(
                 .min_w_0()
                 .text_sm()
                 .child(
-                    TextView::markdown(id("message"), text.to_string())
-                        .selectable(true)
-                        .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
+                    inline_media::reply_style(
+                        TextView::markdown(id("message"), text.to_string()),
+                        cx,
+                    )
+                    .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
                 )
                 .into_any_element()
         }
