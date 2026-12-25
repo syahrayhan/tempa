@@ -51,6 +51,7 @@ mod fork;
 mod import;
 mod interrupted;
 mod limits;
+mod linked;
 mod mcp_config;
 mod mcp_import;
 mod mcp_server;
@@ -97,6 +98,7 @@ mod threads;
 mod tour;
 mod turn;
 mod usage;
+mod watch;
 mod workspace_folder;
 mod worktree_setup;
 
@@ -144,6 +146,7 @@ pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use limits::{LimitHit, limit_hit};
+pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;
@@ -215,6 +218,7 @@ pub use theme_palettes::{
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
+pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,

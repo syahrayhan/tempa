@@ -1,0 +1,192 @@
+//! The pull requests and issues linked to a chat: by hand, by the branch's pull request, or
+//! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
+//! be of other repositories there.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use tempa_core::ThreadId;
+use tempa_git::{ItemRef, RepoId, origin_repo};
+
+use crate::engine::{Engine, is_git_repo};
+use crate::error::{Error, Result};
+
+/// One pull request or issue linked to a chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedItem {
+    pub url: String,
+    pub number: u64,
+    pub issue: bool,
+    /// As the host named it when it was linked; empty when not read.
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct LinkRecord {
+    #[serde(default)]
+    items: Vec<LinkedItem>,
+    /// Links the user removed, so the branch does not put them back.
+    #[serde(default)]
+    removed: Vec<String>,
+}
+
+/// How many removed links are remembered per chat.
+const REMOVED_MEMORY: usize = 100;
+
+pub(crate) fn link_key(thread_id: &ThreadId) -> String {
+    format!("linked:{thread_id}")
+}
+
+/// What `input` (a web address, or `12` / `#12`) names, on the host of `origin`.
+fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
+    let input = input.trim();
+    let item = match input.trim_start_matches('#').parse::<u64>() {
+        Ok(number) => ItemRef {
+            repo: origin.clone(),
+            number,
+            issue: false,
+        },
+        Err(_) => ItemRef::parse(input).ok_or_else(|| {
+            Error::Invalid(
+                "enter a pull request or issue number, or its web address on GitHub or GitLab"
+                    .into(),
+            )
+        })?,
+    };
+    if !item.repo.domain.eq_ignore_ascii_case(&origin.domain) {
+        return Err(Error::Invalid(format!(
+            "this chat's repository is on {}; link pull requests and issues of that host",
+            origin.domain
+        )));
+    }
+    Ok(item)
+}
+
+impl Engine {
+    fn link_record(&self, thread_id: &ThreadId) -> Result<LinkRecord> {
+        Ok(self
+            .inner
+            .store
+            .get_setting(&link_key(thread_id))?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    }
+
+    fn save_link_record(&self, thread_id: &ThreadId, record: &LinkRecord) -> Result<()> {
+        let json = serde_json::to_string(record)
+            .map_err(|e| Error::Invalid(format!("couldn't save the link: {e}")))?;
+        self.inner.store.set_setting(&link_key(thread_id), &json)?;
+        Ok(())
+    }
+
+    /// The pull requests and issues linked to `thread_id`, oldest link first.
+    pub fn linked_items(&self, thread_id: &ThreadId) -> Result<Vec<LinkedItem>> {
+        Ok(self.link_record(thread_id)?.items)
+    }
+
+    /// The repository `thread_id`'s `origin` names.
+    pub(crate) fn origin_of(&self, thread_id: &ThreadId) -> Result<RepoId> {
+        let dir = self.workdir(&self.thread_of(thread_id)?)?;
+        is_git_repo(&dir)
+            .then(|| origin_repo(Path::new(&dir)))
+            .flatten()
+            .ok_or_else(|| Error::Invalid("this chat has no GitHub or GitLab remote".into()))
+    }
+
+    /// Links what `input` names to `thread_id`, because someone asked. Blocking (runs `git`).
+    pub fn link_item(&self, thread_id: &ThreadId, input: &str, title: &str) -> Result<LinkedItem> {
+        let item = resolve(&self.origin_of(thread_id)?, input)?;
+        self.add_link(thread_id, &item, title, true)
+    }
+
+    /// Records the link. Without `asked`, a link the user removed stays removed.
+    pub(crate) fn add_link(
+        &self,
+        thread_id: &ThreadId,
+        item: &ItemRef,
+        title: &str,
+        asked: bool,
+    ) -> Result<LinkedItem> {
+        let url = ItemRef::url(&item.repo, item.number, item.issue);
+        let mut record = self.link_record(thread_id)?;
+        let linked = LinkedItem {
+            url: url.clone(),
+            number: item.number,
+            issue: item.issue,
+            title: title.trim().to_owned(),
+        };
+        if let Some(known) = record.items.iter_mut().find(|known| known.url == url) {
+            if !linked.title.is_empty() && known.title != linked.title {
+                known.title = linked.title;
+                let known = known.clone();
+                self.save_link_record(thread_id, &record)?;
+                return Ok(known);
+            }
+            return Ok(known.clone());
+        }
+        if !asked && record.removed.contains(&url) {
+            return Ok(linked);
+        }
+        record.removed.retain(|removed| *removed != url);
+        record.items.push(linked.clone());
+        self.save_link_record(thread_id, &record)?;
+        Ok(linked)
+    }
+
+    /// Links the pull request at `url`, found on the chat's branch or opened by it.
+    pub(crate) fn auto_link(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let Some(item) = ItemRef::parse(url) else {
+            return;
+        };
+        if let Err(error) = self.add_link(thread_id, &item, title, false) {
+            log::warn!("couldn't link {url} to {thread_id}: {error}");
+        }
+    }
+
+    /// Removes a link and any watch on it.
+    pub fn unlink_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
+        let mut record = self.link_record(thread_id)?;
+        record.items.retain(|item| item.url != url);
+        if !record.removed.iter().any(|removed| removed == url) {
+            record.removed.push(url.to_owned());
+        }
+        let extra = record.removed.len().saturating_sub(REMOVED_MEMORY);
+        record.removed.drain(..extra);
+        self.unwatch(thread_id, url);
+        self.save_link_record(thread_id, &record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempa_git::repo_of_remote;
+
+    #[test]
+    fn links_stay_on_the_chats_host() {
+        let origin = repo_of_remote("git@github.com:o/r.git").unwrap();
+        assert_eq!(resolve(&origin, "#4").unwrap().repo.path, "o/r");
+        let other = resolve(&origin, "https://github.com/a/b/issues/9").unwrap();
+        assert!(other.issue && other.repo.path == "a/b");
+        assert!(resolve(&origin, "https://gitlab.com/a/b/-/issues/9").is_err());
+        assert!(resolve(&origin, "--repo").is_err());
+    }
+
+    #[test]
+    fn a_removed_link_stays_removed_until_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let id = ThreadId::from("t".to_owned());
+        let url = "https://github.com/o/r/pull/1";
+        engine.auto_link(&id, url, "One");
+        engine.auto_link(&id, url, "One");
+        assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+        engine.unlink_item(&id, url).unwrap();
+        engine.auto_link(&id, url, "One");
+        assert!(engine.linked_items(&id).unwrap().is_empty());
+        let item = ItemRef::parse(url).unwrap();
+        engine.add_link(&id, &item, "One", true).unwrap();
+        assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+    }
+}

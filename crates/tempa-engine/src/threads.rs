@@ -255,6 +255,7 @@ impl Engine {
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
+        self.unwatch_all(thread_id);
         if remove_worktree && let Some(path) = thread.worktree_path.clone() {
             let shared = self
                 .inner
@@ -323,6 +324,10 @@ impl Engine {
     pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
+        self.unwatch_all(thread_id);
+        self.inner
+            .store
+            .delete_setting(&crate::linked::link_key(thread_id))?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)

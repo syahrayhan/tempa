@@ -14,11 +14,12 @@ const MIN_CHAT_W: f32 = 640.;
 
 /// What the card can show, by the id kept in settings. The last ones start
 /// hidden.
-const ITEMS: [(&str, &str); 9] = [
+const ITEMS: [(&str, &str); 10] = [
     ("workspace", "Local checkout or worktree"),
     ("open-in", "Open in editor"),
     ("scripts", "Project scripts"),
     ("branch", "Branch and pull request"),
+    ("linked", "Linked items"),
     ("git", "Git actions"),
     ("changes", "Changes"),
     ("usage", "Usage limits"),
@@ -202,9 +203,9 @@ impl Workspace {
                 )
                 .w_full()
                 .tooltip(pr.title.clone())
-                .on_click(move |_, _, cx| {
-                    let _ = crate::links::open_url(&pr.url, cx);
-                })
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_item(&pr.url, window, cx)),
+                )
                 .into_any_element()
             }));
         }
@@ -216,11 +217,16 @@ impl Workspace {
                 git.push(self.render_changes_row(open, cx));
             }
         }
+        let linked = if show("linked") {
+            self.linked_rows(open, cx)
+        } else {
+            Vec::new()
+        };
         let mut worktree: Vec<AnyElement> = Vec::new();
         worktree.extend(merged::merged_archive_button(open, cx));
         worktree.extend(spotlight::spotlight_buttons(open, cx));
         let usage = self.render_usage_rows(open, cx);
-        let sections: Vec<_> = [place, git, worktree, usage]
+        let sections: Vec<_> = [place, git, linked, worktree, usage]
             .into_iter()
             .filter(|rows| !rows.is_empty())
             .collect();

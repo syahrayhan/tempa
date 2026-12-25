@@ -813,12 +813,22 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
 /// [`Error::PrNotFound`] when the host has no such number; [`Error::InvalidInput`] when the
 /// host is unsupported, the CLI is missing, or it fails.
 pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
+    pr_detail_in(dir, None, number)
+}
+
+/// [`pr_detail`] of a pull request of `other`, or of the checkout's own repository.
+pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<PrDetail> {
     let dir = absolute(dir)?;
     let n = number.to_string();
     let read = |program: &str, args: &[&str]| read_cli(&dir, program, args, number);
-    match detect_pr_host(&dir) {
+    let slug = other.map(|repo| format!("{}/{}", repo.domain, repo.path));
+    match other.map_or_else(|| detect_pr_host(&dir), |repo| repo.host) {
         PrHost::GitHub => {
-            let view = read("gh", &["pr", "view", &n, "--json", GITHUB_VIEW])?;
+            let mut args = vec!["pr", "view", &n, "--json", GITHUB_VIEW];
+            if let Some(slug) = &slug {
+                args.extend(["-R", slug]);
+            }
+            let view = read("gh", &args)?;
             let url = opt_str(&parse_json(&view)?, "url");
             let repo = RepoId::from_pr_url(&url)
                 .ok_or_else(|| Error::Parse(format!("unexpected pull request url: {url}")))?;
@@ -843,9 +853,18 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
             github_detail(&view, &answer)
         }
         PrHost::GitLab => {
-            let path =
-                format!("projects/:id/merge_requests/{number}?include_diverged_commits_count=true");
-            let mr = parse_json(&read("glab", &["api", &path])?)?;
+            let id = other.map_or_else(
+                || ":id".to_string(),
+                |repo| crate::pr_actions::encode(&repo.path),
+            );
+            let path = format!(
+                "projects/{id}/merge_requests/{number}?include_diverged_commits_count=true"
+            );
+            let mut args = vec!["api", path.as_str()];
+            if let Some(repo) = other {
+                args.extend(["--hostname", &repo.domain]);
+            }
+            let mr = parse_json(&read("glab", &args)?)?;
             let url = opt_str(&mr, "web_url");
             let repo = RepoId::from_pr_url(&url)
                 .ok_or_else(|| Error::Parse(format!("unexpected merge request url: {url}")))?;

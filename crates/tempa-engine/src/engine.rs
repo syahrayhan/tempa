@@ -47,6 +47,8 @@ pub(crate) struct Inner {
     pub(crate) agent_writers: AtomicBool,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
+    /// Watches on linked pull requests; in memory, so quitting ends them.
+    pub(crate) watches: Mutex<crate::watch::Watches>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// Throwaway homes `agy` reads its limits in.
@@ -305,6 +307,7 @@ impl Engine {
                 writer_clis: Mutex::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
+                watches: Mutex::default(),
                 devices: OnceLock::new(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
@@ -934,7 +937,9 @@ impl Engine {
         };
         let (title, body) = self.pull_request_or(thread_id, &dir, title, "");
         still_here()?;
-        Ok(Some(tempa_git::create_pr(&dir, &title, &body, false)?))
+        let url = tempa_git::create_pr(&dir, &title, &body, false)?;
+        self.auto_link(thread_id, &url, &title);
+        Ok(Some(url))
     }
 
     /// Returns the open PR/MR for the thread's current branch, if any.
@@ -946,7 +951,11 @@ impl Engine {
         if !is_git_repo(&dir) {
             return Ok(None);
         }
-        Ok(tempa_git::current_pr(&dir)?)
+        let pr = tempa_git::current_pr(&dir)?;
+        if let Some(pr) = &pr {
+            self.auto_link(thread_id, &pr.url, &pr.title);
+        }
+        Ok(pr)
     }
 
     /// Creates a PR/MR for the thread's current branch via `gh` or `glab`.
@@ -958,7 +967,9 @@ impl Engine {
         draft: bool,
     ) -> Result<String> {
         let dir = self.workdir_of(thread_id)?;
-        Ok(tempa_git::create_pr(&dir, title, body, draft)?)
+        let url = tempa_git::create_pr(&dir, title, body, draft)?;
+        self.auto_link(thread_id, &url, title);
+        Ok(url)
     }
 
     /// Stages one file in the thread's work directory.

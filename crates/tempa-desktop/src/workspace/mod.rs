@@ -663,6 +663,7 @@ mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
+mod linked;
 mod markers;
 mod mentions;
 mod merged;

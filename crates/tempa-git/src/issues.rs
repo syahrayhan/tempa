@@ -1,14 +1,18 @@
-//! Open issues of the repository through the `gh` and `glab` command line tools, so a thread
-//! can start from one.
+//! Issues of the repository through the `gh` and `glab` command line tools: listing, reading
+//! and changing them. Text a person or an agent typed travels on stdin as JSON.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::Result;
 use crate::git::absolute;
-use crate::pr::{PrHost, cli_failed, detect_pr_host, json_array, num_field, run_cli, str_field};
+use crate::pr::{
+    PrHost, cli_failed, detect_pr_host, json_array, num_field, parse_json, run_cli, str_field,
+};
+use crate::pr_actions::{CliCall, encode, run_call};
+use crate::pr_detail::{RepoId, read_cli};
+use crate::{Error, Result};
 
 /// An open issue on GitHub or GitLab.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,50 +94,297 @@ pub fn parse_gitlab_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network, issues turned off) are errors.
 pub fn list_open_issues(dir: &Path, limit: usize) -> Result<Vec<IssueInfo>> {
+    list_issues(dir, IssueState::Open, "", limit)
+}
+
+/// [`list_open_issues`] of `state`, narrowed to what the host matches for `query`.
+pub fn list_issues(
+    dir: &Path,
+    state: IssueState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<IssueInfo>> {
     let dir = absolute(dir)?;
+    let query = query.trim();
+    if detect_pr_host(&dir) == PrHost::GitLab {
+        return gitlab_issues(&dir, state, query, limit);
+    }
+    if detect_pr_host(&dir) != PrHost::GitHub {
+        return Ok(Vec::new());
+    }
     let limit_arg = limit.to_string();
-    let (program, args): (&str, Vec<&str>) = match detect_pr_host(&dir) {
-        PrHost::GitHub => (
-            "gh",
-            vec![
-                "issue",
-                "list",
-                "--state",
-                "open",
-                "--limit",
-                &limit_arg,
-                "--json",
-                "number,title,url,body,labels",
-            ],
-        ),
-        PrHost::GitLab => (
-            "glab",
-            vec!["issue", "list", "-F", "json", "--per-page", &limit_arg],
-        ),
-        _ => return Ok(Vec::new()),
-    };
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Some(out) = run_cli(&dir, program, &args)? else {
+    let mut args: Vec<String> = [
+        "issue",
+        "list",
+        "--state",
+        state.github(),
+        "--limit",
+        &limit_arg,
+        "--json",
+        "number,title,url,body,labels",
+    ]
+    .map(String::from)
+    .into();
+    if !query.is_empty() {
+        args.push(format!("--search={query}"));
+    }
+    let Some(out) = run_cli(&dir, "gh", &args)? else {
         return Ok(Vec::new());
     };
     if out.code != Some(0) {
-        return Err(cli_failed(program, &args[..2].join(" "), &out));
+        return Err(cli_failed("gh", "issue list", &out));
     }
     if out.stdout.is_empty() {
         return Ok(Vec::new());
     }
-    let mut issues = if program == "gh" {
-        parse_github_issue_list(&out.stdout)?
-    } else {
-        parse_gitlab_issue_list(&out.stdout)?
-    };
+    let mut issues = parse_github_issue_list(&out.stdout)?;
     issues.truncate(limit);
     Ok(issues)
+}
+
+fn gitlab_issues(
+    dir: &Path,
+    state: IssueState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<IssueInfo>> {
+    let mut path = format!("projects/:id/issues?per_page={}", limit.min(100));
+    match state {
+        IssueState::Open => path.push_str("&state=opened"),
+        IssueState::Closed => path.push_str("&state=closed"),
+        IssueState::All => {}
+    }
+    if !query.is_empty() {
+        path.push_str(&format!("&search={}", encode(query)));
+    }
+    let args = ["api".to_string(), path];
+    let Some(out) = run_cli(dir, "glab", &args)? else {
+        return Ok(Vec::new());
+    };
+    if out.code != Some(0) {
+        return Err(cli_failed("glab", "api issues", &out));
+    }
+    if out.stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    parse_gitlab_issue_list(&out.stdout)
+}
+
+/// Which issues a list holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IssueState {
+    #[default]
+    Open,
+    Closed,
+    All,
+}
+
+impl IssueState {
+    fn github(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::All => "all",
+        }
+    }
+}
+
+/// One comment on an issue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueComment {
+    pub author: String,
+    pub body: String,
+    /// RFC 3339 time.
+    pub at: String,
+}
+
+/// One issue with its conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueDetail {
+    pub info: IssueInfo,
+    pub closed: bool,
+    pub author: String,
+    /// Oldest first, at most 100.
+    pub comments: Vec<IssueComment>,
+}
+
+/// A change to an issue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueAction {
+    Comment(String),
+    Edit { title: String, body: String },
+    Close,
+    Reopen,
+}
+
+fn issue_path(repo: &RepoId) -> String {
+    if repo.host == PrHost::GitHub {
+        format!("repos/{}/issues", repo.path)
+    } else {
+        format!("projects/{}/issues", encode(&repo.path))
+    }
+}
+
+fn read_issue_api(dir: &Path, repo: &RepoId, number: u64, path: &str) -> Result<Value> {
+    let program = if repo.host == PrHost::GitHub {
+        "gh"
+    } else {
+        "glab"
+    };
+    parse_json(&read_cli(
+        dir,
+        program,
+        &["api", "--hostname", &repo.domain, path],
+        number,
+    )?)
+}
+
+/// The issue itself. A pull request number is refused: GitHub serves it here too.
+fn issue_value(dir: &Path, repo: &RepoId, number: u64) -> Result<Value> {
+    let v = read_issue_api(dir, repo, number, &format!("{}/{number}", issue_path(repo)))?;
+    if v.get("pull_request").is_some() {
+        return Err(Error::InvalidInput(format!(
+            "#{number} is a pull request, not an issue"
+        )));
+    }
+    Ok(v)
+}
+
+fn issue_from_api(repo: &RepoId, v: &Value) -> Result<IssueInfo> {
+    let github = repo.host == PrHost::GitHub;
+    Ok(IssueInfo {
+        host: repo.host,
+        number: num_field(v, if github { "number" } else { "iid" })?,
+        title: str_field(v, "title")?,
+        url: str_field(v, if github { "html_url" } else { "web_url" })?,
+        body: text(v, if github { "body" } else { "description" }),
+        labels: labels(v),
+    })
+}
+
+/// Issue `number` of `repo` with its comments.
+pub fn issue_detail(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueDetail> {
+    let dir = absolute(dir)?;
+    let github = repo.host == PrHost::GitHub;
+    let v = issue_value(&dir, repo, number)?;
+    let notes = if github {
+        format!("{}/{number}/comments?per_page=100", issue_path(repo))
+    } else {
+        format!("{}/{number}/notes?per_page=100&sort=asc", issue_path(repo))
+    };
+    let notes = read_issue_api(&dir, repo, number, &notes)?;
+    let name = |v: &Value| {
+        let key = if github { "user" } else { "author" };
+        let login = if github { "login" } else { "username" };
+        v.get(key).map(|u| text(u, login)).unwrap_or_default()
+    };
+    let comments = notes
+        .as_array()
+        .into_iter()
+        .flatten()
+        // GitLab lists its own "changed the title" lines as notes.
+        .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+        .map(|note| IssueComment {
+            author: name(note),
+            body: text(note, "body"),
+            at: text(note, "created_at"),
+        })
+        .collect();
+    Ok(IssueDetail {
+        info: issue_from_api(repo, &v)?,
+        closed: text(&v, "state") == "closed",
+        author: name(&v),
+        comments,
+    })
+}
+
+fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCall> {
+    let github = repo.host == PrHost::GitHub;
+    let one = format!("{}/{number}", issue_path(repo));
+    let update = |body| CliCall::api(repo, if github { "PATCH" } else { "PUT" }, &one, Some(body));
+    let filled = |text: &str, what: &str| {
+        if text.trim().is_empty() {
+            Err(Error::InvalidInput(format!("empty {what}")))
+        } else {
+            Ok(())
+        }
+    };
+    Ok(match action {
+        IssueAction::Comment(body) => {
+            filled(body, "comment")?;
+            let kind = if github { "comments" } else { "notes" };
+            CliCall::api(
+                repo,
+                "POST",
+                &format!("{one}/{kind}"),
+                Some(json!({ "body": body })),
+            )
+        }
+        IssueAction::Edit { title, body } => {
+            filled(title, "title")?;
+            let key = if github { "body" } else { "description" };
+            update(json!({ "title": title, key: body }))
+        }
+        IssueAction::Close if github => update(json!({ "state": "closed" })),
+        IssueAction::Close => update(json!({ "state_event": "close" })),
+        IssueAction::Reopen if github => update(json!({ "state": "open" })),
+        IssueAction::Reopen => update(json!({ "state_event": "reopen" })),
+    })
+}
+
+/// Applies `action` to issue `number` of `repo`. Never retried.
+pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction) -> Result<()> {
+    let dir = absolute(dir)?;
+    let call = issue_call(repo, number, action)?;
+    // Refuses a pull request number before anything is changed.
+    issue_value(&dir, repo, number)?;
+    run_call(&dir, &call)?;
+    Ok(())
+}
+
+/// Files an issue and returns it.
+pub fn create_issue(
+    dir: &Path,
+    repo: &RepoId,
+    title: &str,
+    body: &str,
+    labels: &[String],
+) -> Result<IssueInfo> {
+    if title.trim().is_empty() {
+        return Err(Error::InvalidInput("empty title".to_string()));
+    }
+    let dir = absolute(dir)?;
+    let body = if repo.host == PrHost::GitHub {
+        json!({ "title": title, "body": body, "labels": labels })
+    } else {
+        json!({ "title": title, "description": body, "labels": labels.join(",") })
+    };
+    let call = CliCall::api(repo, "POST", &issue_path(repo), Some(body));
+    let out = run_call(&dir, &call)?;
+    issue_from_api(repo, &parse_json(&out.stdout)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_changes_travel_on_stdin() {
+        let repo = crate::items::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let call = issue_call(&repo, 4, &IssueAction::Comment("--body".into())).unwrap();
+        let (line, stdin) = call.parts();
+        assert_eq!(
+            line,
+            "gh api --hostname github.com -X POST repos/o/r/issues/4/comments --input -"
+        );
+        assert_eq!(stdin, Some(r#"{"body":"--body"}"#));
+        let repo = crate::items::repo_of_remote("git@gitlab.com:g/p.git").unwrap();
+        let call = issue_call(&repo, 4, &IssueAction::Close).unwrap();
+        let (line, stdin) = call.parts();
+        assert!(line.starts_with("glab api --hostname gitlab.com -X PUT projects/g%2Fp/issues/4"));
+        assert_eq!(stdin, Some(r#"{"state_event":"close"}"#));
+        assert!(issue_call(&repo, 4, &IssueAction::Comment(" ".into())).is_err());
+    }
 
     #[test]
     fn github_issues() {

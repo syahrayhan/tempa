@@ -749,6 +749,19 @@ impl PrView {
             this.close_menu(cx);
             this.copy("pr-copy-link", url.clone(), cx);
         }));
+        let (url, title) = (detail.info.url.clone(), detail.info.title.clone());
+        rows.push(
+            Row::new("pr-menu-link", "Link to this thread", IconName::Link2).render(
+                cx,
+                move |this, _, cx| {
+                    this.close_menu(cx);
+                    cx.emit(PrViewEvent::LinkToThread {
+                        url: url.clone(),
+                        title: title.clone(),
+                    });
+                },
+            ),
+        );
         let mut copy_number = Row::new(
             "pr-menu-copy-number",
             format!("Copy {} number", noun(host)),

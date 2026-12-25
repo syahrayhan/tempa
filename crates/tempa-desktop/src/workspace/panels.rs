@@ -190,6 +190,11 @@ impl Workspace {
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::OpenPage => {}
                     PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::LinkToThread { url, title } => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.link_item(id, url.clone(), title.clone(), cx);
+                        }
+                    }
                 }
                 cx.notify();
             });

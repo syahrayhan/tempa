@@ -242,6 +242,10 @@ impl Engine {
                 }
                 Ok(CiWatch::Passing)
             }
+            // A watch on the pull request told the agent of this round already.
+            Decision::Send(signature) if self.event_claimed(&format!("checks:{signature}")) => {
+                Ok(CiWatch::AlreadySent)
+            }
             Decision::Send(signature) => {
                 let CiVerdict::Failing(failed) = verdict else {
                     return Ok(CiWatch::Waiting);
@@ -278,6 +282,7 @@ impl Engine {
         if record.last_sent.as_deref() == Some(signature) {
             return Ok(());
         }
+        self.claim_event(&format!("checks:{signature}"));
         record.last_sent = Some(signature.to_owned());
         record.attempts = record.attempts.saturating_add(1);
         self.save_autofix_record(thread_id, &record)
@@ -297,6 +302,7 @@ impl Engine {
         };
         let title = format!("#{} {}", issue.number, issue.title.trim());
         let thread = self.create_thread(project_id, &title, isolation)?;
+        self.auto_link(&thread.id, &issue.url, &issue.title);
         Ok((thread, issue_prompt(issue)))
     }
 }

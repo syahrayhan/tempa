@@ -92,6 +92,8 @@ pub enum PrViewEvent {
     OpenPage,
     /// A change was asked of the host for this pull request.
     Changed(u64),
+    /// The user asked to link this pull request or issue to the open chat.
+    LinkToThread { url: String, title: String },
 }
 
 /// Which pull request is on screen.

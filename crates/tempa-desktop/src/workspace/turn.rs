@@ -1100,6 +1100,10 @@ impl Workspace {
             // Stopping the agent also ends its goal.
             self.goals.remove(&open.thread.id.clone());
         }
+        // Stop also ends the chat's watches.
+        if let Some(open) = &self.open {
+            self.engine.unwatch_all(&open.thread.id);
+        }
         self.stop_turn(cx);
     }
 

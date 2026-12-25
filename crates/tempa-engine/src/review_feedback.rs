@@ -133,6 +133,7 @@ impl Engine {
     pub fn record_feedback_sent(&self, thread_id: &ThreadId, ids: &[String]) -> Result<()> {
         let mut record = self.feedback_record(thread_id)?;
         for id in ids {
+            self.claim_event(&format!("remark:{id}"));
             if !record.sent.contains(id) {
                 record.sent.push(id.clone());
             }
@@ -167,6 +168,8 @@ impl Engine {
             .iter()
             .filter(|item| !trusted_only || item.trusted)
             .filter(|item| !record.sent.contains(&item.id))
+            // A watch on the pull request may have told an agent already.
+            .filter(|item| !self.event_claimed(&format!("remark:{}", item.id)))
             .take(ITEMS_PER_PROMPT)
             .cloned()
             .collect();
