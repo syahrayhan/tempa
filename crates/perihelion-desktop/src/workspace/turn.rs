@@ -548,22 +548,19 @@ impl Workspace {
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
-                    let mut mcp =
-                        if needs_connection || plan.needs_new_native_session || !native_alive {
-                            mcp.unwrap_or_else(|| engine.mcp_launch())
-                        } else {
-                            Default::default()
-                        };
-                    engine.offer_forge_tools(&mut mcp.servers, &planned);
-                    if needs_connection || plan.needs_new_native_session || !native_alive {
+                    let opens = needs_connection || plan.needs_new_native_session || !native_alive;
+                    let mut mcp = if opens {
+                        mcp.unwrap_or_else(|| engine.mcp_launch())
+                    } else {
+                        Default::default()
+                    };
+                    if opens {
+                        engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);
+                        engine.name_caller_chat(&mut mcp.servers, &planned);
                     }
-                    engine.name_caller_chat(&mut mcp.servers, &planned);
-                    // Set when this turn opens or restores a session.
-                    let own_server = (needs_connection
-                        || plan.needs_new_native_session
-                        || !native_alive)
+                    let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);

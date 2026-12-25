@@ -203,6 +203,12 @@ fn fake_set(
     if value == tests::FAIL_WRITE {
         return Err("the fake store refused".to_owned());
     }
+    #[cfg(test)]
+    tests::DURING_WRITE.with_borrow(|during| {
+        if let Some(flag) = during {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
     lock(map).insert(account.to_owned(), value.to_owned());
     Ok(())
 }
@@ -403,6 +409,12 @@ pub(crate) mod tests {
 
     /// A value the fake store refuses to write.
     pub(crate) const FAIL_WRITE: &str = "fake-store-refuses-this";
+
+    thread_local! {
+        /// Raised by this thread's next writes, as a user acting meanwhile would.
+        pub(crate) static DURING_WRITE: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     impl Engine {
         /// How many entries the fake store holds.
