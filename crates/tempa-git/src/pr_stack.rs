@@ -602,7 +602,18 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
         git(&["checkout", "--quiet", "--detach", &layer.head])
             .run()
             .map_err(fail("checking out"))?;
-        if let Err(error) = git(&["rebase", "--quiet", "--onto", &parent_new, &left_out]).run() {
+        // Without `--reapply-cherry-picks` a commit is skipped in silence when the base ever had
+        // the same patch, also when the base has reverted it since. One the base still has turns
+        // empty and is dropped either way.
+        let rebase = git(&[
+            "rebase",
+            "--quiet",
+            "--reapply-cherry-picks",
+            "--onto",
+            &parent_new,
+            &left_out,
+        ]);
+        if let Err(error) = rebase.run() {
             let conflicted = git(&["ls-files", "--unmerged"])
                 .run()
                 .is_ok_and(|found| !found.text().is_empty());

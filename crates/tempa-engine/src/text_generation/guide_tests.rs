@@ -97,6 +97,16 @@ fn text_of_an_agent_shows_no_hidden_character_and_no_other_link() {
     assert_eq!(clean(&json!(7), 3), "");
 }
 
+#[test]
+fn a_config_folder_the_pull_request_could_bring_is_refused() {
+    let launch = tempa_acp::AgentLaunch {
+        env: vec![("CLAUDE_CONFIG_DIR".into(), "conf".into())],
+        ..Default::default()
+    };
+    let refused = run::reading_settings(&launch).unwrap_err();
+    assert!(refused.contains("full path"), "{refused}");
+}
+
 fn detail(head: &str) -> PrDetail {
     let repository = tempa_git::repo_of_remote("https://github.com/o/r").unwrap();
     PrDetail {
@@ -290,6 +300,11 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     .unwrap();
     let failed = engine.guide_from(&target, &change).unwrap_err().to_string();
     assert_eq!(failed, "Claude Code failed: no answer from ***");
+    // Nor its start, where the message is cut.
+    let long = "#!/bin/sh\nprintf '%0290d https://gateway.example.test' 0 >&2\nexit 1\n";
+    std::fs::write(tmp.path().join("claude"), long).unwrap();
+    let failed = engine.guide_from(&target, &change).unwrap_err().to_string();
+    assert!(failed.ends_with("0 ***"), "{failed}");
     // A broken settings file stops the guide before Claude Code is started.
     std::fs::write(tmp.path().join("claude"), script).unwrap();
     std::fs::write(&settings_file, "{\"env\": {\"KEY\": \"sk-do-not-show\"").unwrap();

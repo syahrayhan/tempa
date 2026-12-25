@@ -448,7 +448,15 @@ impl Engine {
             let Some(_turn) = engine.guide_turn(&cancel) else {
                 return;
             };
-            let result = tempa_git::cancellable(cancel.clone(), || engine.write_guide(&target));
+            // A panic would leave the guide "being written" until someone cancels it.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tempa_git::cancellable(cancel.clone(), || engine.write_guide(&target))
+            }))
+            .unwrap_or_else(|_| {
+                Err(Error::Invalid(
+                    "Writing the review guide failed. Try again.".into(),
+                ))
+            });
             engine.finish_guide(&target, &cancel, result);
         });
         Ok(true)

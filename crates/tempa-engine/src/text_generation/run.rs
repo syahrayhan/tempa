@@ -159,18 +159,14 @@ pub(super) fn claude_reading(
 ) -> Result<Value, String> {
     let settings = reading_settings(launch)?;
     let file = dir.write("settings.json", &settings.to_string())?;
-    claude_in(cli, launch, cwd, Some(&file), model, prompt, timeout).map_err(|error| {
-        // What Claude Code says can quote a gateway address or a key it was given.
-        private_values(&settings)
-            .iter()
-            .fold(error, |error, value| error.replace(value, "***"))
-    })
+    let reading = Some((file.as_path(), &settings));
+    claude_in(cli, launch, cwd, reading, model, prompt, timeout)
 }
 
 /// The user's Claude settings for a run that reads files, as T3's `investigationSettings` keeps
 /// them: sign-in, backend and `env` as they are, of the permissions only the deny rules, and no
 /// hooks. A missing file is no settings; a broken one stops the run.
-fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
+pub(super) fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
     // What the program will see: the launch's own value, else one it inherits.
     let var = |name: &str| {
         let set = launch.env.iter().rev().find(|(key, _)| key == name);
@@ -188,6 +184,13 @@ fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
             .or_else(std::env::home_dir)
             .map(|home| home.join(".claude"))
     });
+    // Claude Code would look for it in the copy of the pull request, which could bring its own.
+    if dir.as_ref().is_some_and(|dir| dir.is_relative()) {
+        return Err(
+            "CLAUDE_CONFIG_DIR must be a full path to write a review guide with Claude Code."
+                .to_owned(),
+        );
+    }
     let mut settings = match dir.map(|dir| dir.join("settings.json")) {
         None => json!({}),
         Some(path) => {
@@ -227,13 +230,15 @@ fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
     Ok(settings)
 }
 
-/// The settings an error must not repeat: `env` values and the helper commands. Short ones are
-/// switches such as `1` or `true`, which would only spoil the message.
+/// The settings an error must not repeat, line by line: `env` values and the helper commands.
+/// Short ones are switches such as `1` or `true`, which would only spoil the message.
 fn private_values(settings: &Value) -> Vec<&str> {
     let env = settings["env"].as_object().into_iter().flatten();
     env.map(|(_, value)| value)
         .chain([&settings["apiKeyHelper"], &settings["awsAuthRefresh"]])
         .filter_map(Value::as_str)
+        .flat_map(str::lines)
+        .map(str::trim)
         .filter(|value| value.len() >= 8)
         .collect()
 }
@@ -242,8 +247,8 @@ fn claude_in(
     cli: &Path,
     launch: &AgentLaunch,
     cwd: &Path,
-    // The settings file of a run that reads; none gives no tool at all.
-    reading: Option<&Path>,
+    // The settings file of a run that reads, and what it says; none gives no tool at all.
+    reading: Option<(&Path, &Value)>,
     model: &str,
     prompt: &Prompt,
     timeout: Duration,
@@ -258,7 +263,7 @@ fn claude_in(
     }
     command.arg("--settings");
     match reading {
-        Some(file) => command.arg(file),
+        Some((file, _)) => command.arg(file),
         None => command.arg(r#"{"disableAllHooks":true}"#),
     };
     command.args([
@@ -299,6 +304,12 @@ fn claude_in(
             || String::from_utf8_lossy(&out.stderr).into_owned(),
             str::to_owned,
         );
+        // It can quote a gateway address or a key it was given; hidden before the cut, which
+        // could leave the start of one.
+        let hidden = reading.map_or_else(Vec::new, |(_, settings)| private_values(settings));
+        let detail = hidden
+            .iter()
+            .fold(detail, |detail, value| detail.replace(value, "***"));
         return Err(format!("Claude Code failed: {}", brief(&detail)));
     }
     messages

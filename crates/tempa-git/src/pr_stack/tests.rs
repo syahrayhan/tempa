@@ -228,6 +228,22 @@ fn a_commit_reverted_on_the_base_does_not_come_back_with_a_layer_that_had_merged
 }
 
 #[test]
+fn a_commit_picked_to_the_base_and_reverted_there_stays_in_its_layer() {
+    if !crate::is_git_available() {
+        return;
+    }
+    let remote = Remote::new();
+    git(&remote.work, &["cherry-pick", "a"]);
+    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
+    git(&remote.work, &["switch", "-q", "a"]);
+    remote.commit("more.txt", "more", "More");
+    git(&remote.work, &["push", "-q", "origin", "main", "a"]);
+    let [a, _] = remote.layers();
+    remote.rebase(&[&a], None).unwrap();
+    assert_eq!(remote.subjects("main..a"), "More\nA");
+}
+
+#[test]
 fn a_layer_that_would_be_left_empty_stops_the_rebase_before_any_push() {
     if !crate::is_git_available() {
         return;
