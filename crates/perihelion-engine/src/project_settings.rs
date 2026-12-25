@@ -413,6 +413,10 @@ impl Engine {
         }
         repo.remove_worktree(dir, force)?;
         self.forget_worktree(dir);
+        if let Some(root) = crate::layout::layout_root(dir) {
+            // Only when empty.
+            let _ = std::fs::remove_dir(root);
+        }
         Ok(())
     }
 }
@@ -492,12 +496,18 @@ impl Engine {
             let warning = format!(
                 "Couldn't check out every submodule of {folder}: {error}. Run git submodule update --init there."
             );
-            self.inner
-                .worktree_warnings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(canonical(dir), warning);
+            self.warn_worktree(dir, warning);
         }
+    }
+
+    /// Keeps `warning` about the worktree at `dir` for
+    /// [`Engine::take_worktree_warning`].
+    pub(crate) fn warn_worktree(&self, dir: &Path, warning: String) {
+        self.inner
+            .worktree_warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(canonical(dir), warning);
     }
 
     fn submodule_checkouts(&self) -> MutexGuard<'_, Vec<Arc<AtomicBool>>> {

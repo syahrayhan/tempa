@@ -141,6 +141,7 @@ impl Engine {
     /// Their refs live in the project's repository, so they go even when the
     /// chat's worktree is gone.
     fn forget_checkpoints(&self, thread: &Thread) -> Result<()> {
+        self.forget_repo_checkpoints(thread);
         let dir = match self.workdir(thread) {
             Ok(dir) if dir.is_dir() => dir,
             _ => PathBuf::from(self.project_of(&thread.project_id)?.root_path),

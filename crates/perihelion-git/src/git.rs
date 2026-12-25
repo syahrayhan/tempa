@@ -62,7 +62,8 @@ pub(crate) fn uncancellable<T>(run: impl FnOnce() -> T) -> T {
     out
 }
 
-pub(crate) fn cancelled() -> bool {
+/// Whether the step running in [`cancellable`] on this thread was stopped.
+pub fn cancelled() -> bool {
     CANCEL.with_borrow(|flag| {
         flag.as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))

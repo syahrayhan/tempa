@@ -72,21 +72,24 @@ impl Workspace {
             .is_some_and(|open| open.thread.id == thread.id);
         needs_you_reason(
             thread.status,
-            self.unseen.contains(&thread.id) && !on_screen,
+            // A chat on screen is unread only when the user marked it so.
+            self.unseen.contains(&thread.id),
             check_failed && !on_screen,
             paused && !on_screen,
         )
     }
 
     /// Marks a thread's finished turn as not yet seen when it ended off
-    /// screen.
+    /// screen. One watched to its end is read, also after "Mark unread".
     pub(super) fn mark_unseen(&mut self, thread_id: &ThreadId) {
-        let on_screen = self
+        let open = self
             .open
             .as_ref()
             .is_some_and(|open| open.thread.id == *thread_id);
-        if !on_screen {
+        if !open {
             self.unseen.insert(thread_id.clone());
+        } else if self.panel == Panel::Chat {
+            self.unseen.remove(thread_id);
         }
     }
 }
@@ -94,6 +97,25 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::shortcuts::tests::window_with_chats;
+
+    #[gpui_kit::test]
+    fn a_turn_watched_to_its_end_reads_a_chat_marked_unread(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.unseen.extend(ids.iter().cloned());
+                view.panel = Panel::Board;
+                view.mark_unseen(&ids[0]);
+                assert!(view.unseen.contains(&ids[0]), "nobody saw it");
+                view.panel = Panel::Chat;
+                view.mark_unseen(&ids[0]);
+                assert_eq!(view.unseen, HashSet::from([ids[1].clone()]));
+            });
+        })
+        .unwrap();
+    }
 
     #[test]
     fn decisions_come_before_finished_work() {

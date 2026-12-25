@@ -32,6 +32,25 @@ pub enum Error {
         /// The id that was looked up.
         id: String,
     },
+    /// The project's `worktreeLayout` commands are not allowed as written.
+    #[error(
+        "This project makes its worktrees with its own command (worktreeLayout in \
+         perihelion.json), which nobody has allowed as it is written now. Allow it in the card \
+         above the composer, then send again."
+    )]
+    LayoutNotAllowed,
+    /// Something beside the checkouts keeps the project's `remove` from
+    /// taking the chat's folder.
+    #[error(
+        "The project's remove command has not run, because {} also holds {}. Move that away, \
+         then remove the worktree again.",
+        .root.display(),
+        .names.join(", ")
+    )]
+    FolderHeld {
+        root: std::path::PathBuf,
+        names: Vec<String>,
+    },
     /// The request cannot be served in the current state.
     #[error("{0}")]
     Invalid(String),

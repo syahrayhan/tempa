@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod announce;
 mod auto_pull;
 mod background;
 mod bridge;
@@ -42,6 +43,7 @@ mod check;
 mod ci_fix;
 mod cleanup;
 mod cli_path;
+mod code_workspace;
 mod compare;
 mod composer_text;
 mod conflicts;
@@ -54,6 +56,7 @@ mod error;
 mod file_copy;
 mod file_link;
 pub mod file_log;
+mod file_rewind;
 mod fork;
 mod history_import;
 mod history_swipe;
@@ -62,6 +65,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+mod layout;
 pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
@@ -126,6 +130,7 @@ mod theme_palettes;
 mod theme_vscode;
 mod threads;
 mod tool_approvals;
+mod tool_calls;
 mod tour;
 mod trackers;
 mod turn;
@@ -180,6 +185,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
@@ -193,6 +199,7 @@ pub use cleanup::{
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::CliPath;
+pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
@@ -225,6 +232,7 @@ pub use html_render::{
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
+pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
@@ -327,6 +335,7 @@ pub use theme_palettes::{
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
+pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

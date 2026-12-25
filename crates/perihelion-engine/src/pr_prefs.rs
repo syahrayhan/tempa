@@ -1,5 +1,5 @@
-//! How a repository's pull requests are merged: as picked last, else as the
-//! project or Settings say.
+//! How a repository's pull requests are merged: as the project or Settings say, else as
+//! picked last.
 
 use perihelion_git::{MergeMethod, PrHost, RepoId};
 
@@ -54,9 +54,9 @@ impl Engine {
             .map(|(method, _)| *method))
     }
 
-    /// The method a pull request seen from `dir` starts with: the one picked
-    /// last for `repository`, then the project's, then the one of Settings,
-    /// the first of them `allowed`. `None` leaves it to the host.
+    /// The method a pull request seen from `dir` starts with, as in T3 Code: the
+    /// project's, else the one of Settings, else the one picked last for
+    /// `repository`; the first of them `allowed`. `None` leaves it to the host.
     ///
     /// # Errors
     /// When the settings store cannot be read.
@@ -81,7 +81,7 @@ impl Engine {
             Some(value) => value,
             None => self.settings()?.merge_method,
         };
-        Ok([self.pr_merge_method(repository)?, named(&configured)]
+        Ok([named(&configured), self.pr_merge_method(repository)?]
             .into_iter()
             .flatten()
             .find(|method| allowed.contains(method)))
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_starts_with_the_last_pick_then_project_then_settings() {
+    fn a_pull_request_starts_with_the_projects_method_then_settings_then_the_last_pick() {
         use MergeMethod::*;
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
@@ -171,8 +171,10 @@ mod tests {
             .save_project_defaults(&project.id, &own("rebase"))
             .unwrap();
         engine.set_pr_merge_method(&repo, Squash).unwrap();
-        assert_eq!(start(&all), Some(Squash));
-        assert_eq!(start(&[Rebase]), Some(Rebase));
+        assert_eq!(start(&all), Some(Rebase));
+        assert_eq!(start(&[Squash]), Some(Squash));
         assert_eq!(start(&[Merge]), None);
+        engine.save_project_defaults(&project.id, &own("")).unwrap();
+        assert_eq!(start(&all), Some(Squash));
     }
 }

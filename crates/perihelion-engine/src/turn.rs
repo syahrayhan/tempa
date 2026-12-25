@@ -352,27 +352,7 @@ impl Engine {
         store.insert_item(&user_item)?;
         new_items.push(user_item.clone());
 
-        if self.is_repo(&thread) {
-            let label = crate::rewind::run_checkpoint_label(thread_id, ordinal);
-            match perihelion_git::create_checkpoint(&workdir, &label) {
-                Ok(_) => {
-                    // Checkpoint refs are shared by every worktree of the
-                    // repository, so prune only this chat's own ones.
-                    let _ = perihelion_git::prune_checkpoints_where(
-                        &workdir,
-                        crate::rewind::CHECKPOINTS_PER_THREAD,
-                        |c| crate::rewind::is_thread_checkpoint(&c.label, thread_id),
-                    );
-                    let _ = perihelion_git::prune_old_checkpoints(
-                        &workdir,
-                        crate::rewind::CHECKPOINTS_PER_REPO,
-                    );
-                }
-                Err(error) => {
-                    warnings.push(format!("could not create checkpoint {label}: {error}"));
-                }
-            }
-        }
+        warnings.extend(self.checkpoint_turn(&thread, &workdir, ordinal));
 
         // 3. The handoff.
         let merge_pending = self.merge_back_pending(thread_id)?;
