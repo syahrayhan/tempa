@@ -141,6 +141,65 @@ fn a_remove_command_waits_until_every_checkout_may_go() {
     assert!(beside.join("note").exists());
 }
 
+/// A `remove` that takes the chat's whole folder, as many do.
+const REMOVE_ALL: &str = r#"rm -rf "$PERIHELION_WORKTREE_ROOT"; git worktree prune
+for repo in $PERIHELION_WORKTREE_REPOSITORIES; do git -C "$repo" worktree prune; done"#;
+
+/// A chat of a project whose `remove` is [`REMOVE_ALL`], and its two checkouts.
+fn chat_to_remove(f: &Fixture) -> (Thread, PathBuf, PathBuf) {
+    f.declare(CREATE, Some(REMOVE_ALL));
+    f.allow();
+    let thread = f.chat().unwrap();
+    let main = PathBuf::from(thread.worktree_path.clone().unwrap());
+    let beside = linked_worktree_dir(&main, "api");
+    (thread, main, beside)
+}
+
+#[test]
+fn remove_is_skipped_over_work_in_an_unlinked_repository() {
+    let f = fixture();
+    let (thread, _, beside) = chat_to_remove(&f);
+    std::fs::write(beside.join("note"), "only here").unwrap();
+    let api = f.engine.linked_repos(&f.project.id).unwrap().remove(0);
+    f.engine.unlink_repo(&f.project.id, &api.root_path).unwrap();
+    f.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(beside.join("note").exists());
+}
+
+#[test]
+fn remove_is_skipped_over_a_loose_file() {
+    let f = fixture();
+    let (thread, main, _) = chat_to_remove(&f);
+    let notes = layout_root(&main).unwrap().join("notes.md");
+    std::fs::write(&notes, "only here").unwrap();
+    f.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(notes.exists());
+    assert!(!main.exists(), "the clean checkout still goes");
+}
+
+#[test]
+fn a_checkout_of_another_repository_is_not_taken() {
+    let f = fixture();
+    let other = f.tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let at = "\"$PERIHELION_WORKTREE_ROOT/libs/other\"";
+    f.declare(
+        &format!(
+            "{CREATE}\ngit -C {} worktree add -q -b extra {at}",
+            other.display()
+        ),
+        Some(REMOVE_ALL),
+    );
+    f.allow();
+    let error = f.chat().unwrap_err().to_string();
+    let other = other.canonicalize().unwrap();
+    assert!(error.contains(&format!("{}", other.display())), "{error}");
+    assert_eq!(f.added(&other), 1, "not ours to take away");
+    assert_eq!(f.added(&f.app) + f.added(&f.api), 0);
+}
+
 #[test]
 fn a_failed_command_takes_back_clean_checkouts_and_keeps_work() {
     let f = fixture();

@@ -101,6 +101,50 @@ fn refusal(dir: &Path, source: &Path, root: &Path, branch: &str) -> Option<Strin
     })
 }
 
+/// The first checkout at or below `dir`, links not followed.
+fn checkout_below(dir: &Path) -> Option<PathBuf> {
+    let mut folders = vec![dir.to_path_buf()];
+    for _ in 0..10_000 {
+        let folder = folders.pop()?;
+        if folder.join(".git").symlink_metadata().is_ok() {
+            return Some(folder);
+        }
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        folders.extend(
+            entries
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    None
+}
+
+/// The paths directly in `dir`.
+fn entries(dir: &Path) -> Result<BTreeSet<PathBuf>> {
+    std::fs::read_dir(dir)
+        .and_then(|entries| entries.map(|e| e.map(|e| e.path())).collect())
+        .map_err(|e| Error::io(format!("reading {}", dir.display()), e))
+}
+
+/// Whether everything in a chat's folder may go. `remove` gets the whole
+/// folder, so anything but a checkout that may go counts as work: a loose
+/// file, a link, or a checkout of a repository the project no longer links.
+/// `checkouts` are (repository, its place in the folder).
+fn all_may_go(root: &Path, checkouts: &[(PathBuf, PathBuf)]) -> Result<bool> {
+    if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(false);
+    }
+    Ok(entries(root)?.iter().all(|path| {
+        checkouts.iter().any(|(source, dir)| {
+            dir == path
+                && !dir.is_symlink()
+                && dir.join(".git").is_file()
+                && common_dir(dir).is_some_and(|own| Some(own) == common_dir(source))
+                && perihelion_git::is_removable(dir).is_ok_and(|yes| yes)
+        })
+    }))
+}
+
 /// Runs `command` of a layout in the project folder.
 fn run(command: &str, project_root: &Path, env: &[(String, String)]) -> Result<()> {
     // Git variables this process inherited would point the command elsewhere.
@@ -226,6 +270,7 @@ impl Engine {
             .map(|(source, _)| perihelion_git::Repo::discover(source))
             .collect::<perihelion_git::Result<Vec<_>>>()?;
         let before = repos.iter().map(listed).collect::<Result<Vec<_>>>()?;
+        let there = entries(root)?;
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let base = base.map_or("", |base| {
@@ -247,7 +292,7 @@ impl Engine {
         .collect();
 
         let made = run(&command, Path::new(&project.root_path), &env)
-            .and_then(|()| self.adopt(&checkouts, &repos, &before, root, branch));
+            .and_then(|()| self.adopt(&checkouts, &repos, &before, &there, (root, branch)));
         if made.is_err() {
             // Git must work also when the chat's work was stopped.
             perihelion_git::cancellable(Arc::default(), || {
@@ -263,8 +308,8 @@ impl Engine {
         checkouts: &[(PathBuf, PathBuf)],
         repos: &[perihelion_git::Repo],
         before: &[BTreeSet<PathBuf>],
-        root: &Path,
-        branch: &str,
+        there: &BTreeSet<PathBuf>,
+        (root, branch): (&Path, &str),
     ) -> Result<()> {
         let real_root = root
             .canonicalize()
@@ -302,6 +347,24 @@ impl Engine {
                      worktree add: {why}."
                 )));
             }
+        }
+        // A new checkout of any other repository would be nobody's.
+        let other = entries(root)?
+            .difference(there)
+            .filter(|path| checkouts.iter().all(|(_, dir)| dir != *path))
+            .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+            .find_map(|path| checkout_below(path));
+        if let Some(found) = other {
+            let of = common_dir(&found)
+                .filter(|common| common.file_name().is_some_and(|name| name == ".git"))
+                .and_then(|common| common.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| found.clone());
+            return Err(Error::Invalid(format!(
+                "The project's worktree layout command made {}, a checkout of the repository {}, \
+                 which is not one of the repositories this chat takes.",
+                found.display(),
+                of.display()
+            )));
         }
         for (_, dir) in checkouts {
             if dir.is_dir() {
@@ -342,8 +405,9 @@ impl Engine {
     }
 
     /// Runs the project's `remove` command before the worktrees of `main` are
-    /// taken away. Only when allowed, and only when every checkout may go: the
-    /// command can't be told which ones to keep. Returns whether it ran.
+    /// taken away. Only when allowed, and only when everything in the chat's
+    /// folder may go: the command can't be told what to keep. Returns whether
+    /// it ran.
     pub(crate) fn run_layout_remove(&self, main: &Path) -> bool {
         let Some(root) = layout_root(main) else {
             return false;
@@ -375,14 +439,13 @@ impl Engine {
             else {
                 return Ok(false);
             };
-            let mut dirs = vec![main.to_path_buf()];
             let repos = self.linked_repos(&project.id)?;
-            dirs.extend(repos.iter().map(|r| linked_worktree_dir(main, &r.name)));
-            let all_go = dirs.iter().all(|dir| {
-                std::fs::symlink_metadata(dir).is_err()
-                    || (!dir.is_symlink() && perihelion_git::is_removable(dir).is_ok_and(|yes| yes))
-            });
-            if !all_go {
+            let mut checkouts = vec![(PathBuf::from(&project.root_path), main.to_path_buf())];
+            checkouts.extend(repos.iter().map(|repo| {
+                let at = linked_worktree_dir(main, &repo.name);
+                (PathBuf::from(&repo.root_path), at)
+            }));
+            if !all_may_go(root, &checkouts)? {
                 return Ok(false);
             }
             let text = |path: &Path| path.to_string_lossy().into_owned();
