@@ -379,6 +379,7 @@ impl Render for Editor {
                                     }))
                             })
                     })))
+            .children(self.override_rows(cleanup, &agents, cx))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Agent browser access"))
                 .child(div().text_xs().text_color(muted)
@@ -400,7 +401,6 @@ impl Render for Editor {
                                 }))
                             })
                     })))
-            .children(self.override_rows(cleanup, &agents, cx))
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
 
         v_flex()
