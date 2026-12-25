@@ -3,7 +3,7 @@
 
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::canvas;
+use gpui_kit::{KeyDownEvent, canvas};
 use perihelion_engine::WorktreeScripts;
 
 use crate::terminal_view::TerminalExited;
@@ -20,6 +20,7 @@ pub(super) struct ScriptsRead {
     seen: Option<String>,
     /// Lines below what shows now.
     more: usize,
+    scroll: ScrollHandle,
 }
 
 impl Workspace {
@@ -219,18 +220,25 @@ impl Workspace {
             },
             |_, _, _, _| {},
         );
+        let rows = listed_scripts(scripts);
+        let focus_ring = cx.theme().ring;
         let listed = v_flex()
             .child(
+                // A keyboard has to reach the end too: Tab to it, then scroll.
                 div()
                     .id("scripts-listed")
                     .test_support()
+                    .tab_index(0)
+                    .role(gpui_kit::Role::ScrollView)
+                    .aria_label(format!("Commands to allow. {}", rows.join("\n")))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(move |style| style.border_color(focus_ring))
                     .max_h(px(160.))
                     .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .children(listed_scripts(scripts))
-                            .child(end.w_full().h(px(1.))),
-                    ),
+                    .track_scroll(&self.scripts_read.scroll)
+                    .on_key_down(cx.listener(Self::scroll_scripts))
+                    .child(v_flex().children(rows).child(end.w_full().h(px(1.)))),
             )
             .when(more > 0, |this| {
                 this.child(div().id("scripts-more").test_support().child(format!(
@@ -291,6 +299,39 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The keys that scroll the commands on the approval card.
+    fn scroll_scripts(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+            return;
+        }
+        let scroll = &self.scripts_read.scroll;
+        let (line, end) = (window.line_height(), scroll.max_offset().y);
+        let page = (scroll.bounds().size.height - line).max(line);
+        let mut offset = scroll.offset();
+        // The offset runs from zero down to minus `end`.
+        offset.y = match key.key.as_str() {
+            "up" => offset.y + line,
+            "down" => offset.y - line,
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "space" if key.modifiers.shift => offset.y + page,
+            "space" => offset.y - page,
+            "home" => px(0.),
+            "end" => -end,
+            _ => return,
+        }
+        .clamp(-end, px(0.));
+        scroll.set_offset(offset);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// The approval card was drawn with `more` lines still below.
@@ -591,6 +632,65 @@ mod tests {
             assert!(notice.contains("nobody has allowed"), "{notice}");
             window.render_frame(app);
             assert!(window.try_find("scripts-allow").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_reaches_the_end_of_the_commands(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let setup: Vec<String> = (0..60).map(|n| format!("echo {n}")).collect();
+        let config = serde_json::json!({"scripts": {"setup": setup.join("\n")}});
+        std::fs::write(folder.path().join("perihelion.json"), config.to_string()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Scripts", Isolation::ProjectRoot)
+            .unwrap();
+        let (owner, frame) = window_on(cx, engine, data.path());
+        let draw = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(frame, |_, window, app| window.render_frame(app))
+                    .unwrap();
+            }
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(frame, |_, window, app| window.press(key, app))
+                .unwrap();
+            draw(cx);
+        };
+        let more = |cx: &mut TestAppContext| cx.read(|app| owner.read(app).scripts_read.more);
+        draw(cx);
+        let all = more(cx);
+        // Tab gets there from wherever the focus is; only there does End move
+        // the commands.
+        for _ in 0..200 {
+            press(cx, "tab");
+            press(cx, "end");
+            if more(cx) != all {
+                break;
+            }
+        }
+        assert_eq!(more(cx), 0, "Tab never reached the commands");
+        press(cx, "home");
+        assert_eq!(more(cx), all);
+        for (key, less) in [("down", true), ("pagedown", true), ("up", false)] {
+            let before = more(cx);
+            press(cx, key);
+            assert_eq!(more(cx) < before, less, "{key}");
+        }
+        press(cx, "home");
+        assert_eq!(more(cx), all);
+        press(cx, "space");
+        assert!(more(cx) < all);
+        press(cx, "end");
+        assert_eq!(more(cx), 0);
+        cx.update_window(frame, |_, window, app| {
+            window.click("scripts-allow", app);
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(open.scripts.as_ref().unwrap().trusted);
         })
         .unwrap();
     }
