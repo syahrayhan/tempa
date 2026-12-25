@@ -1,0 +1,89 @@
+//! The sound devices dictation and read aloud use. Only the app installs the
+//! real ones, so tests and examples never open a microphone.
+
+use std::sync::Arc;
+
+use gpui_kit::{App, Global};
+use perihelion_engine::VoiceHost;
+
+#[cfg(target_os = "macos")]
+mod native;
+
+#[cfg(test)]
+pub(crate) mod fake;
+
+/// Sound being played or read out. Dropping it stops it.
+pub trait Sound {
+    /// Where the word being read is, in UTF-16 units of the text (zeros for a
+    /// recording); `None` once it finished.
+    fn word(&self) -> Option<(usize, usize)>;
+}
+
+pub trait VoiceDevices: VoiceHost {
+    /// Whether this platform can record and speak at all.
+    fn supported(&self) -> bool {
+        true
+    }
+    /// Plays a WAV file held in memory.
+    fn play(&self, wav: &[u8]) -> Result<Box<dyn Sound>, String>;
+    /// Reads `text` with the system voice. `speed` is 1 for normal.
+    fn speak(&self, text: &str, speed: f32, language: &str) -> Result<Box<dyn Sound>, String>;
+}
+
+struct Installed(Arc<dyn VoiceDevices>);
+
+impl Global for Installed {}
+
+/// Uses `devices` for voice from here on.
+pub fn install(devices: Arc<dyn VoiceDevices>, cx: &mut App) {
+    cx.set_global(Installed(devices));
+}
+
+/// Uses this computer's microphone and voices.
+pub fn install_system(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    install(Arc::new(native::System), cx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+pub(crate) fn devices(cx: &App) -> Arc<dyn VoiceDevices> {
+    cx.try_global::<Installed>().map_or_else(
+        || Arc::new(Unsupported) as _,
+        |installed| installed.0.clone(),
+    )
+}
+
+const NOT_SUPPORTED: &str = "Recording and speech are not supported here.";
+
+struct Unsupported;
+
+impl VoiceHost for Unsupported {
+    fn microphone_access(&self) -> perihelion_engine::Access {
+        perihelion_engine::Access::Unavailable(NOT_SUPPORTED.into())
+    }
+    fn speech_access(&self) -> perihelion_engine::Access {
+        perihelion_engine::Access::Unavailable(NOT_SUPPORTED.into())
+    }
+    fn microphones(&self) -> Vec<perihelion_engine::Microphone> {
+        Vec::new()
+    }
+    fn open(&self, _: Option<&str>) -> Result<Box<dyn perihelion_engine::Capture>, String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> Result<String, String> {
+        Err(NOT_SUPPORTED.into())
+    }
+}
+
+impl VoiceDevices for Unsupported {
+    fn supported(&self) -> bool {
+        false
+    }
+    fn play(&self, _: &[u8]) -> Result<Box<dyn Sound>, String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    fn speak(&self, _: &str, _: f32, _: &str) -> Result<Box<dyn Sound>, String> {
+        Err(NOT_SUPPORTED.into())
+    }
+}

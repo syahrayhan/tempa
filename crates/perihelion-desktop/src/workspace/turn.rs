@@ -124,6 +124,9 @@ impl Workspace {
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dictation_takes_send(window, cx) {
+            return false;
+        }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();

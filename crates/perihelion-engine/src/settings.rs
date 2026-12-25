@@ -615,6 +615,8 @@ pub struct AppSettings {
     pub word_wrap: bool,
     /// Typeset LaTeX in replies and Markdown previews.
     pub render_math: bool,
+    /// Dictation and reading replies aloud.
+    pub voice: crate::voice::VoiceSettings,
     /// File name, in the data folder, of the image behind the conversation.
     pub background_image: Option<String>,
     pub font_size: u16,
@@ -851,6 +853,7 @@ impl Default for AppSettings {
             separate_fonts: false,
             word_wrap: true,
             render_math: false,
+            voice: Default::default(),
             background_image: None,
             font_size: 16,
             mono_font_size: 13,

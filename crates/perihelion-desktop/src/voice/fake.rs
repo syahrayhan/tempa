@@ -1,0 +1,93 @@
+//! A microphone and speech recogniser that are only memory.
+
+use std::sync::{Arc, Mutex};
+
+use perihelion_engine::{Access, Capture, Microphone, VoiceHost};
+
+use super::{Sound, VoiceDevices};
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub open: usize,
+    pub opened: Vec<Option<String>>,
+    pub recognized: usize,
+    pub spoken: Vec<String>,
+    pub speaking: usize,
+    pub deny_microphone: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Fake(pub Arc<Mutex<State>>);
+
+struct Tone(Fake);
+
+impl Capture for Tone {
+    fn read(&mut self, into: &mut Vec<i16>) -> Result<(), String> {
+        into.extend([3000; 1600]);
+        Ok(())
+    }
+}
+
+impl Drop for Tone {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().open -= 1;
+    }
+}
+
+struct Reading(Fake);
+
+impl Sound for Reading {
+    fn word(&self) -> Option<(usize, usize)> {
+        Some((0, 1))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().speaking -= 1;
+    }
+}
+
+impl VoiceHost for Fake {
+    fn microphone_access(&self) -> Access {
+        if self.0.lock().unwrap().deny_microphone {
+            Access::Denied
+        } else {
+            Access::Granted
+        }
+    }
+    fn speech_access(&self) -> Access {
+        Access::Granted
+    }
+    fn microphones(&self) -> Vec<Microphone> {
+        ["Built-in", "USB"]
+            .map(|name| Microphone {
+                id: name.to_lowercase(),
+                label: name.to_owned(),
+            })
+            .into()
+    }
+    fn open(&self, microphone: Option<&str>) -> Result<Box<dyn Capture>, String> {
+        let mut state = self.0.lock().unwrap();
+        state.open += 1;
+        state.opened.push(microphone.map(str::to_owned));
+        Ok(Box::new(Tone(self.clone())))
+    }
+    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> Result<String, String> {
+        self.0.lock().unwrap().recognized += 1;
+        Ok("ship the fix".to_owned())
+    }
+}
+
+impl VoiceDevices for Fake {
+    fn play(&self, _: &[u8]) -> Result<Box<dyn Sound>, String> {
+        self.0.lock().unwrap().speaking += 1;
+        Ok(Box::new(Reading(self.clone())))
+    }
+    fn speak(&self, text: &str, _: f32, _: &str) -> Result<Box<dyn Sound>, String> {
+        let mut state = self.0.lock().unwrap();
+        state.spoken.push(text.to_owned());
+        state.speaking += 1;
+        Ok(Box::new(Reading(self.clone())))
+    }
+}

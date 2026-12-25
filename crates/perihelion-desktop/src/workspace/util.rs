@@ -810,24 +810,7 @@ pub(super) fn encode_images(paths: &[PathBuf]) -> Vec<PromptBlock> {
         .collect()
 }
 
-/// Standard base64 (RFC 4648, padded).
-pub(super) fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, byte)| {
-            acc | u32::from(*byte) << (16 - 8 * i)
-        });
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+pub(super) use perihelion_engine::base64_encode;
 
 /// A thread as Markdown: a title, then each message and tool step.
 pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {

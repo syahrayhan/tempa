@@ -79,6 +79,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(self.render_dictation(cx))
             .child(self.render_primary_action(open, &controls, hint, cx));
 
         let input = v_flex()

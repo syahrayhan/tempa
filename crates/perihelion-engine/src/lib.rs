@@ -126,6 +126,7 @@ mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
+mod voice;
 mod watch;
 mod workspace_folder;
 mod worktree_setup;
@@ -160,6 +161,12 @@ pub use text_generation::guide::{
 pub use trackers::{
     TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
+};
+pub use voice::{
+    Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
+    MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
+    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speech_only,
+    wav,
 };
 
 pub use accounts::{

@@ -555,7 +555,7 @@ pub(super) fn is_loopback(host: &str) -> bool {
 
 /// The base URL without a trailing slash. Only `https`, or `http` to this
 /// computer; no sign-in, query or fragment in the address.
-pub(super) fn base_url(url: &str) -> Result<String, String> {
+pub(crate) fn base_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
     let refused = || {
         Err("Enter a base URL that starts with https://, or http:// for this computer.".to_owned())

@@ -150,12 +150,16 @@ impl Workspace {
             }
         }))
         .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
-        .on_modifiers_changed(cx.listener(
-            |this, event: &ModifiersChangedEvent, window, cx| {
+        .on_modifiers_changed(
+            cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                 this.set_jump_hints(event.modifiers, window, cx);
                 this.recent_modifiers(event.modifiers, window, cx);
-            },
-        ))
+                if !(event.modifiers.platform || event.modifiers.control) {
+                    this.dictation_key_released(window, cx);
+                }
+            }),
+        )
+        .on_key_up(cx.listener(|this, _, window, cx| this.dictation_key_released(window, cx)))
     }
 
     /// Watches what the shortcuts depend on outside this window.
@@ -168,6 +172,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.set_jump_hints(Modifiers::default(), window, cx);
                 if !window.is_window_active() {
+                    this.dictation_key_released(window, cx);
                     this.recent_event(perihelion_engine::SwitcherEvent::Cancel, window, cx);
                 }
             }),

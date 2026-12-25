@@ -1,0 +1,280 @@
+use super::cloud::Request;
+use super::*;
+
+struct FakeHost(&'static str);
+
+impl VoiceHost for FakeHost {
+    fn microphone_access(&self) -> Access {
+        Access::Granted
+    }
+    fn speech_access(&self) -> Access {
+        Access::Granted
+    }
+    fn microphones(&self) -> Vec<Microphone> {
+        Vec::new()
+    }
+    fn open(&self, _: Option<&str>) -> std::result::Result<Box<dyn Capture>, String> {
+        Err("no microphone in tests".into())
+    }
+    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> std::result::Result<String, String> {
+        Ok(self.0.to_owned())
+    }
+}
+
+fn engine() -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(dir.path()).unwrap();
+    (dir, engine)
+}
+
+fn word(term: &str, aliases: &[&str]) -> CustomWord {
+    CustomWord {
+        term: term.into(),
+        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn nothing_is_chosen_for_the_user() {
+    let (_dir, engine) = engine();
+    assert_eq!(engine.settings().unwrap().voice.destination, None);
+    let error = engine
+        .transcribe(&FakeHost("hi"), &[1000; 16_000], None)
+        .unwrap_err();
+    assert!(error.to_string().contains("Settings → Voice"), "{error}");
+}
+
+#[test]
+fn a_hold_ends_on_release_and_a_tap_does_not() {
+    let (tap, hold) = (Duration::from_millis(120), Duration::from_millis(400));
+    assert!(!ShortcutMode::Auto.release_stops(tap));
+    assert!(ShortcutMode::Auto.release_stops(hold));
+    assert!(ShortcutMode::Hold.release_stops(tap));
+    assert!(!ShortcutMode::Toggle.release_stops(hold));
+}
+
+#[test]
+fn the_first_connected_microphone_of_the_list_wins() {
+    let mic = |id: &str| Microphone {
+        id: id.into(),
+        label: id.into(),
+    };
+    let order = [mic("usb"), mic("built-in")];
+    assert_eq!(
+        pick_microphone(&order, &[mic("built-in"), mic("usb")]),
+        Some("usb")
+    );
+    assert_eq!(
+        pick_microphone(&order, &[mic("built-in")]),
+        Some("built-in")
+    );
+    assert_eq!(pick_microphone(&order, &[mic("other")]), None);
+}
+
+#[test]
+fn hesitations_go_with_their_commas_and_words_stay() {
+    for (heard, language, want) in [
+        ("Uh, so we ship it.", "", "So we ship it."),
+        ("I, um, think so", "en", "I, think so"),
+        (
+            "um is kept without a language",
+            "",
+            "um is kept without a language",
+        ),
+        ("We are done, uh.", "", "We are done."),
+        ("Hmm. Fix hmm.ai and uh-oh", "", "Fix hmm.ai and uh-oh"),
+        ("ship   it\nnow", "", "ship   it\nnow"),
+        ("uh", "", ""),
+    ] {
+        assert_eq!(remove_fillers(heard, language, ""), want, "{heard}");
+    }
+    assert_eq!(remove_fillers("uh no", "", "uh no"), "uh no");
+}
+
+#[test]
+fn the_dictionary_spells_whole_words_and_the_project_wins() {
+    let personal = [
+        word("Perihelion", &["peri helion"]),
+        word("GPUI", &["gooey"]),
+    ];
+    let project = [word("Gooey", &["gooey"])];
+    assert_eq!(
+        apply_words("peri helion uses gooey, not gooeyness", &personal),
+        "Perihelion uses GPUI, not gooeyness"
+    );
+    let merged = merge_words(&project, &personal);
+    assert_eq!(apply_words("gooey", &merged), "Gooey");
+    assert_eq!(merged.len(), 2);
+    let many: Vec<_> = (0..150).map(|n| word(&format!("w{n}"), &[])).collect();
+    assert_eq!(merge_words(&many, &personal).len(), MAX_WORDS);
+}
+
+#[test]
+fn dictated_text_is_spaced_into_the_draft() {
+    assert_eq!(spaced("Fix", "the bug", ""), " the bug");
+    assert_eq!(spaced("Fix ", "the bug", "now"), "the bug ");
+    assert_eq!(spaced("(", "soon", ")"), "soon");
+    assert_eq!(spaced("", "Hello.", ""), "Hello.");
+}
+
+#[test]
+fn silence_is_cut_and_a_wav_says_what_it_holds() {
+    assert!(speech_only(&[0; 32_000]).is_empty());
+    let mut heard = vec![0; 32_000];
+    heard.extend([3000; 16_000]);
+    heard.extend([0; 32_000]);
+    let kept = speech_only(&heard).len();
+    assert!((16_000..30_000).contains(&kept), "{kept}");
+    let file = wav(&[1, -1]);
+    assert_eq!(file.len(), 48);
+    assert_eq!(&file[..4], b"RIFF");
+    assert_eq!(&file[24..28], &16_000u32.to_le_bytes());
+}
+
+#[test]
+fn a_key_goes_to_the_secret_store_and_only_to_its_own_address() {
+    let (_dir, engine) = engine();
+    assert!(
+        engine
+            .set_speech_service(CloudKind::OpenAi, "", "", "")
+            .is_err()
+    );
+    assert!(
+        engine
+            .set_speech_service(CloudKind::Custom, "http://localhost:8000/v1", "", "k")
+            .is_err()
+    );
+    engine
+        .set_speech_service(CloudKind::Custom, "https://a.example/v1", "", "sk-one")
+        .unwrap();
+    let saved = engine.settings().unwrap().voice;
+    let service = saved.service(CloudKind::Custom).unwrap();
+    assert_eq!(service.model, "whisper-1");
+    assert!(service.key[0].value.is_empty() && service.key[0].sensitive);
+    assert!(!serde_json::to_string(&saved).unwrap().contains("sk-one"));
+    assert_eq!(engine.fake_secret_count(), 1);
+    // A blank key keeps the saved one for the same address only.
+    engine
+        .set_speech_service(CloudKind::Custom, "https://a.example/v1", "large", "")
+        .unwrap();
+    assert_eq!(engine.fake_secret_count(), 1);
+    engine
+        .set_speech_service(CloudKind::Custom, "https://b.example/v1", "large", "")
+        .unwrap();
+    assert_eq!(engine.fake_secret_count(), 0);
+    engine
+        .update_settings(|s| {
+            s.voice.destination = Some(Destination::Cloud(CloudKind::Custom));
+        })
+        .unwrap();
+    engine.remove_speech_service(CloudKind::Custom).unwrap();
+    assert_eq!(engine.settings().unwrap().voice.destination, None);
+}
+
+fn request(kind: CloudKind, translate: bool, terms: &[String]) -> Request<'_> {
+    Request {
+        kind,
+        base_url: kind.base_url(),
+        model: kind.default_model(),
+        key: "sk-secret",
+        language: "de",
+        translate,
+        terms,
+    }
+}
+
+#[test]
+fn each_service_gets_its_own_fields() {
+    let terms = vec!["GPUI".to_owned()];
+    let text = |kind, translate| {
+        let (url, content, body) = request(kind, translate, &terms).parts(b"RIFF");
+        (url, content, String::from_utf8(body).unwrap())
+    };
+    let (url, content, body) = text(CloudKind::OpenAi, false);
+    assert_eq!(url, "https://api.openai.com/v1/audio/transcriptions");
+    assert!(content.starts_with("multipart/form-data; boundary="));
+    for part in ["gpt-transcribe", "languages[]", "keywords[]", "audio.wav"] {
+        assert!(body.contains(part), "{part}");
+    }
+    let (url, _, body) = text(CloudKind::OpenAi, true);
+    assert_eq!(url, "https://api.openai.com/v1/audio/translations");
+    assert!(body.contains("whisper-1") && !body.contains("languages[]"));
+    let (url, _, body) = text(CloudKind::ElevenLabs, false);
+    assert_eq!(url, "https://api.elevenlabs.io/v1/speech-to-text");
+    for part in ["model_id", "language_code", "keyterms", "tag_audio_events"] {
+        assert!(body.contains(part), "{part}");
+    }
+    let (url, content, body) = text(CloudKind::OpenRouter, false);
+    assert_eq!(url, "https://openrouter.ai/api/v1/audio/transcriptions");
+    assert_eq!(content, "application/json");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["provider"]["zdr"], true);
+    assert_eq!(body["input_audio"]["data"], base64_encode(b"RIFF"));
+}
+
+#[test]
+fn the_key_is_never_on_the_command_line_or_in_an_error() {
+    for kind in CloudKind::ALL {
+        let request = request(kind, false, &[]);
+        let command = request.command("https://x.example", "audio/wav");
+        let line: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(!line.join(" ").contains("sk-secret"));
+        assert!(line.contains(&"=https".into()));
+        let error = request
+            .read("{\"error\":{\"message\":\"bad key sk-secret\"}}\n401")
+            .unwrap_err();
+        assert!(!error.contains("sk-secret"), "{error}");
+        assert_eq!(request.read("{\"text\":\"hi\"}\n200").unwrap(), "hi");
+    }
+}
+
+#[test]
+fn what_was_heard_is_filtered_and_spelled_for_its_project() {
+    let (_dir, engine) = engine();
+    engine
+        .update_settings(|s| {
+            s.voice.destination = Some(Destination::Mac);
+            s.voice.words = vec![word("GPUI", &["gooey"])];
+        })
+        .unwrap();
+    let host = FakeHost("uh gooey");
+    // Apple Speech: no filler removal, and the dictionary only with cleanup.
+    assert_eq!(
+        engine.transcribe(&host, &[0; 10], None).unwrap(),
+        "uh gooey"
+    );
+    engine.update_settings(|s| s.voice.cleanup = true).unwrap();
+    assert_eq!(engine.transcribe(&host, &[0; 10], None).unwrap(), "uh GPUI");
+}
+
+#[test]
+fn cleanup_is_skipped_when_off_or_nothing_writes_text() {
+    let (_dir, engine) = engine();
+    let draft = DraftAround::default();
+    let clean = |e: &Engine| e.clean_up_transcript(None, None, "hello", &draft).unwrap();
+    assert_eq!(clean(&engine), None);
+    engine.update_settings(|s| s.voice.cleanup = true).unwrap();
+    assert_eq!(clean(&engine), None);
+}
+
+#[test]
+fn the_cleanup_prompt_carries_the_draft_and_the_cue() {
+    let voice = VoiceSettings {
+        correction_cue: "scratch that".into(),
+        ..VoiceSettings::default()
+    };
+    let draft = DraftAround {
+        before: "Rename the ".into(),
+        selected: "old".into(),
+        after: " file".into(),
+    };
+    let prompt = cleanup_prompt(&voice, "new one", &draft);
+    for part in [
+        "<transcript>\nnew one\n</transcript>",
+        "<composer_selection>\nold\n",
+        "\"scratch that\"",
+        "`transcription`",
+    ] {
+        assert!(prompt.contains(part), "{part}");
+    }
+}

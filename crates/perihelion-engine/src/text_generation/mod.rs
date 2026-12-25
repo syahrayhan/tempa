@@ -11,7 +11,7 @@
 
 pub(crate) mod guide;
 mod prompts;
-mod run;
+pub(crate) mod run;
 pub(crate) use run::{brief, quoted, run};
 #[cfg(test)]
 mod tests;
@@ -410,6 +410,26 @@ impl Engine {
             Some(error) => Err(error),
             None => Ok(None),
         }
+    }
+
+    /// A dictated transcript as the model that writes text tidied it.
+    pub(crate) fn rewrite_transcript(
+        &self,
+        thread: Option<&ThreadId>,
+        prompt: String,
+    ) -> Result<Option<String>> {
+        let prompt = Prompt {
+            text: prompt,
+            fields: &[("transcription", "string")],
+        };
+        let purpose = Purpose {
+            source_control: false,
+            thread,
+        };
+        Ok(self
+            .write(purpose, &prompt, FALLBACK_TIMEOUT)?
+            .and_then(|v| v["transcription"].as_str().map(|t| t.trim().to_owned()))
+            .filter(|t| !t.is_empty()))
     }
 
     fn title_from_model(

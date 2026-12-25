@@ -632,6 +632,7 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
+    dictation: dictation::Dictation,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
     rich_text: composer_rich::RichText,
@@ -739,6 +740,7 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod dictation;
 mod discover;
 mod drafts;
 mod drag;
@@ -936,6 +938,7 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
+                this.cancel_dictation(cx);
                 this.flush_composer_draft(cx);
                 std::future::ready(())
             }),
@@ -1228,6 +1231,7 @@ impl Workspace {
             suggestion_menu: Default::default(),
             recalled_prompt: None,
             stash,
+            dictation: Default::default(),
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),
