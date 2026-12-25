@@ -379,4 +379,21 @@ fn checkpoints_from_when_the_app_was_called_tempa_go_on_with_the_new_ones() {
     assert_eq!(std::fs::read_to_string(t.path("f.txt")).unwrap(), "old\n");
     assert_eq!(prune_old_checkpoints(&t.root, 1).unwrap(), 1);
     assert_eq!(list_checkpoints(&t.root).unwrap(), [new]);
+
+    let made_later = |reference: &str, seconds: i64| {
+        let time = t.git(&["log", "-1", "--format=%ct", old.trim()]);
+        let later = time.trim().parse::<i64>().unwrap() + seconds;
+        let commit = t.git(&["cat-file", "commit", old.trim()]);
+        t.write("commit", &commit.replace(time.trim(), &later.to_string()));
+        let id = t.git(&["hash-object", "-w", "-t", "commit", "commit"]);
+        t.git(&["update-ref", reference, id.trim()]);
+    };
+    let last = || list_checkpoints(&t.root).unwrap().pop().unwrap().reference;
+    // The number decides, also after the clock was set back.
+    made_later("refs/perihelion/checkpoints/9", -3600);
+    assert_eq!(last(), "refs/perihelion/checkpoints/9");
+    // Tempa, still in use, counts on from its own ones: a lower number, but the newest.
+    made_later("refs/tempa/checkpoints/3", 3600);
+    assert_eq!(prune_old_checkpoints(&t.root, 1).unwrap(), 2);
+    assert_eq!(last(), "refs/tempa/checkpoints/3");
 }

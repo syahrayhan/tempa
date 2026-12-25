@@ -83,7 +83,7 @@ enum CommandOutput {
 fn command(
     args: &[OsString],
     data_dir: &Path,
-    default_dir: &Path,
+    default_dirs: &[PathBuf],
 ) -> anyhow::Result<Option<CommandOutput>> {
     let Some(first) = args.first().and_then(|arg| arg.to_str()) else {
         return Ok(None);
@@ -107,7 +107,10 @@ fn command(
         ),
         ("history-restore", [archive, dest]) => {
             let dest = new_path(Path::new(dest))?;
-            if inside_profile(&dest, data_dir) || inside_profile(&dest, default_dir) {
+            // Every default one: chats in a folder that is not used yet would take the
+            // place of those in the one that is.
+            let mut profiles = default_dirs.iter().map(PathBuf::as_path).chain([data_dir]);
+            if profiles.any(|profile| inside_profile(&dest, profile)) {
                 anyhow::bail!(
                     "choose a new folder outside the current and default Perihelion profiles"
                 );
@@ -120,8 +123,8 @@ fn command(
     Ok(Some(CommandOutput::Summary(result.0, result.1)))
 }
 
-pub(super) fn dispatch(args: &[OsString], data_dir: &Path, default_dir: &Path) {
-    let code = match command(args, data_dir, default_dir) {
+pub(super) fn dispatch(args: &[OsString], data_dir: &Path, default_dirs: &[PathBuf]) {
+    let code = match command(args, data_dir, default_dirs) {
         Ok(None) => return,
         Ok(Some(CommandOutput::Help)) => {
             if args.first().is_some_and(|arg| arg == "history-help")
@@ -161,7 +164,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();
         let args = ["history-export", "missing.json"].map(OsString::from);
-        let result = command(&args, path, path).unwrap().unwrap();
+        let result = command(&args, path, &[]).unwrap().unwrap();
         assert_eq!(result, CommandOutput::Help);
         assert!(!path.join("perihelion.db").exists());
     }
@@ -170,20 +173,20 @@ mod tests {
     fn history_import_rejects_current_and_default_profile_paths() {
         let temp = tempfile::tempdir().unwrap();
         let current = temp.path().join("current");
-        let default = temp.path().join("default");
+        let defaults = ["Perihelion", "Tempa"].map(|name| temp.path().join(name));
         std::fs::create_dir(&current).unwrap();
         let nested = current.join("nested");
-        for destination in [&current, &default, &nested] {
+        for destination in [&current, &defaults[0], &defaults[1], &nested] {
             let args = [
                 OsString::from("history-restore"),
                 OsString::from("missing.json"),
                 destination.as_os_str().to_owned(),
             ];
-            let error = command(&args, &current, &default).unwrap_err();
+            let error = command(&args, &current, &defaults).unwrap_err();
             assert!(error.to_string().contains("outside"));
         }
         assert!(!nested.exists());
-        assert!(!default.exists());
+        assert!(!defaults.iter().any(|default| default.exists()));
     }
 
     #[cfg(unix)]
@@ -199,7 +202,7 @@ mod tests {
             OsString::from("missing.json"),
             alias.join("new-profile").into_os_string(),
         ];
-        let error = command(&args, &current, &current).unwrap_err();
+        let error = command(&args, &current, &[]).unwrap_err();
         assert!(error.to_string().contains("outside"));
         assert!(!current.join("new-profile").exists());
     }

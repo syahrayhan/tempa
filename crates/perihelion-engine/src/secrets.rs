@@ -139,7 +139,7 @@ impl Secrets {
     fn delete(&self, account: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => {
-                for service in [SERVICE, OLD_SERVICE] {
+                for service in [OLD_SERVICE, SERVICE] {
                     match delete_generic_password(service, account) {
                         Err(e) if e.code() != NOT_FOUND => return Err(e.to_string()),
                         _ => {}

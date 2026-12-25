@@ -86,6 +86,8 @@ pub struct Resolved<T> {
 /// What a project gets where it overrides nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct InheritedDefaults {
+    /// The file [`Source::ProjectFile`] stands for here: `perihelion.json` or `tempa.json`.
+    pub file_name: &'static str,
     pub new_worktree: Resolved<bool>,
     pub submodules: Resolved<Submodules>,
     pub start_from_remote: Resolved<bool>,
@@ -121,7 +123,9 @@ impl Engine {
     pub fn inherited_defaults(&self, id: &ProjectId) -> Result<InheritedDefaults> {
         let settings = self.settings()?;
         let file = self.project_file(id)?;
+        let root = self.project_of(id)?.root_path;
         Ok(InheritedDefaults {
+            file_name: ProjectConfig::file_name(Path::new(&root)),
             new_worktree: resolve(
                 None,
                 settings.default_worktree,
@@ -438,8 +442,8 @@ impl Engine {
     /// The patterns `perihelion.json` of `rev` names, if it names any. Both are read
     /// from git, so neither a `..` nor a link reaches outside the repository.
     fn sparse_patterns(&self, repo: &perihelion_git::Repo, rev: &str) -> Result<Option<String>> {
-        let Some(path) = committed_config(repo.root(), rev)?
-            .and_then(|config| config.worktree_sparse_patterns_path)
+        let Some((name, path)) = committed_config(repo.root(), rev)?
+            .and_then(|(name, config)| Some((name, config.worktree_sparse_patterns_path?)))
         else {
             return Ok(None);
         };
@@ -447,7 +451,7 @@ impl Engine {
             Some(patterns) => Ok(Some(patterns)),
             // Checking out everything would be the opposite of what was asked.
             None => Err(Error::Invalid(format!(
-                "{PROJECT_CONFIG_FILE} names the sparse-checkout pattern file \"{path}\", which is not a file in {rev}."
+                "{name} names the sparse-checkout pattern file \"{path}\", which is not a file in {rev}."
             ))),
         }
     }
@@ -458,7 +462,7 @@ impl Engine {
         let file = committed_config(dir, "HEAD")
             .ok()
             .flatten()
-            .and_then(|config| config.worktree_submodules);
+            .and_then(|(_, config)| config.worktree_submodules);
         let made = self.submodules_for(id, file).and_then(|mode| {
             if mode.value != Submodules::None {
                 // A server that never answers would hold the chat for minutes.
@@ -531,12 +535,13 @@ impl Engine {
 }
 
 /// `perihelion.json` as committed in `rev`; a broken one says nothing.
-fn committed_config(dir: &Path, rev: &str) -> Result<Option<ProjectConfig>> {
+fn committed_config(dir: &Path, rev: &str) -> Result<Option<(&'static str, ProjectConfig)>> {
     for name in [PROJECT_CONFIG_FILE, OLD_PROJECT_CONFIG_FILE] {
         if let Some(text) = perihelion_git::committed_file(dir, rev, name)? {
             return Ok(serde_json::from_str(&text)
                 .inspect_err(|e| log::warn!("{name} is not valid: {e}"))
-                .ok());
+                .ok()
+                .map(|config| (name, config)));
         }
     }
     Ok(None)

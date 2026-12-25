@@ -159,7 +159,22 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
         ));
     }
     numbered.sort_by_key(|(n, _)| *n);
-    Ok(numbered.into_iter().map(|(_, c)| c).collect())
+    // Tempa, still in use, counts without looking at the new refs, so between the two the time
+    // decides.
+    let (old, new): (Vec<_>, Vec<_>) = numbered
+        .into_iter()
+        .map(|(_, c)| c)
+        .partition(|c| c.reference.starts_with(OLD_REF_PREFIX));
+    let mut old = old.into_iter().peekable();
+    let mut all = Vec::new();
+    for checkpoint in new {
+        while let Some(earlier) = old.next_if(|c| c.created_at_ms <= checkpoint.created_at_ms) {
+            all.push(earlier);
+        }
+        all.push(checkpoint);
+    }
+    all.extend(old);
+    Ok(all)
 }
 
 fn number(reference: &str) -> Option<u64> {

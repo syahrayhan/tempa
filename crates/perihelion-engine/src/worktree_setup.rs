@@ -196,7 +196,7 @@ impl ProjectConfig {
 
     /// The file `root` is configured by. A `tempa.json`, from when the app was called Tempa,
     /// counts as long as there is no new one.
-    fn file_name(root: &Path) -> &'static str {
+    pub(crate) fn file_name(root: &Path) -> &'static str {
         let there = |name| std::fs::symlink_metadata(root.join(name)).is_ok();
         if !there(PROJECT_CONFIG_FILE) && there(OLD_PROJECT_CONFIG_FILE) {
             OLD_PROJECT_CONFIG_FILE

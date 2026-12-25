@@ -11,14 +11,20 @@ use perihelion_engine::Engine;
 
 use perihelion_desktop::motion_preference;
 
-/// Default database and worktree location when PERIHELION_DATA_DIR is not set. Data from when the
-/// app was called Tempa stays where it is: git and saved paths point into that folder.
-fn default_data_dir(home: &Path) -> PathBuf {
-    let [now, old] = if cfg!(target_os = "macos") {
+/// The folders [`default_data_dir`] chooses from: today's, and the one from when the app was
+/// called Tempa.
+fn default_data_dirs(home: &Path) -> [PathBuf; 2] {
+    if cfg!(target_os = "macos") {
         ["Perihelion", "Tempa"].map(|name| home.join("Library/Application Support").join(name))
     } else {
         ["perihelion", "tempa"].map(|name| home.join(".local/share").join(name))
-    };
+    }
+}
+
+/// Default database and worktree location when PERIHELION_DATA_DIR is not set. Data from when the
+/// app was called Tempa stays where it is: git and saved paths point into that folder.
+fn default_data_dir(home: &Path) -> PathBuf {
+    let [now, old] = default_data_dirs(home);
     let has_data = |dir: &Path| perihelion_engine::database_path(dir).exists();
     if !has_data(&now) && has_data(&old) {
         old
@@ -97,13 +103,12 @@ fn main() {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let default_dir = default_data_dir(&home);
     let data_dir = std::env::var_os("PERIHELION_DATA_DIR")
         .or_else(|| std::env::var_os("TEMPA_DATA_DIR"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_dir.clone());
+        .unwrap_or_else(|| default_data_dir(&home));
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    history_cli::dispatch(&args, &data_dir, &default_dir);
+    history_cli::dispatch(&args, &data_dir, &default_data_dirs(&home));
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
@@ -224,9 +229,7 @@ mod tests {
     #[test]
     fn data_from_when_the_app_was_called_tempa_is_used_in_place() {
         let home = tempfile::tempdir().unwrap();
-        let now = default_data_dir(home.path());
-        let mac = cfg!(target_os = "macos");
-        let old = now.with_file_name(if mac { "Tempa" } else { "tempa" });
+        let [now, old] = default_data_dirs(home.path());
         std::fs::create_dir_all(&old).unwrap();
         // A folder without chats says nothing.
         assert_eq!(default_data_dir(home.path()), now);
