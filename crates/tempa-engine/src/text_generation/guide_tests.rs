@@ -167,6 +167,8 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >'{at}/args'\npwd >'{at}/cwd'\nls -a >'{at}/files'\n\
              cat >'{at}/stdin'\n\
+             while [ \"$1\" != --settings ]; do shift; done; cp \"$2\" '{at}/settings'; \
+             ls -l \"$2\" >'{at}/mode'; printf '%s' \"$2\" >'{at}/settings-path'\n\
              printf '{{\"type\":\"result\",\"structured_output\":%s}}' \"$(cat '{at}/answer')\"\n"
         ),
     )
@@ -185,8 +187,23 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     let claude = engine
         .workspace_agents()
         .into_iter()
-        .find(|a| a.provider == "claude-code")
+        .find(|a| a.provider == "claude-code" && a.account.is_some())
         .unwrap();
+    let launch = engine.validated_account_launch(&claude).unwrap();
+    let home = launch.env.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR");
+    let settings_file = std::path::Path::new(&home.unwrap().1).join("settings.json");
+    std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings_file,
+        r#"{
+            // A gateway the diff has to go through.
+            "env": {"ANTHROPIC_BASE_URL": "https://gateway.example.test"},
+            "apiKeyHelper": "/opt/print-the-key",
+            "permissions": {"allow": ["Bash"], "additionalDirectories": ["/"], "deny": ["Read(a)"]},
+            "disableAllHooks": false,
+        }"#,
+    )
+    .unwrap();
     engine
         .update_settings(|s| {
             s.review_guide_model = Some(TextModel::Agent {
@@ -224,6 +241,21 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     assert_eq!(after("--tools"), "Read,Grep,Glob");
     assert_eq!(after("--permission-mode"), "dontAsk");
     assert_eq!(after("--setting-sources"), "");
+    // The user's settings reach the run through a private file outside the copy.
+    let passed: Value = serde_json::from_str(&read("settings")).unwrap();
+    assert_eq!(
+        passed,
+        json!({
+            "env": {"ANTHROPIC_BASE_URL": "https://gateway.example.test"},
+            "apiKeyHelper": "/opt/print-the-key",
+            "permissions": {"deny": ["Read(a)"]},
+            "disableAllHooks": true,
+        })
+    );
+    assert!(read("mode").starts_with("-rw-------"), "{}", read("mode"));
+    assert!(!args.iter().any(|a| a.contains("gateway")), "{args:?}");
+    let file = std::path::PathBuf::from(read("settings-path"));
+    assert!(!file.starts_with(read("cwd").trim()) && !file.exists());
     assert!(args.contains(&"--strict-mcp-config"), "{args:?}");
     assert!(!args.contains(&"--allowedTools"), "{args:?}");
     let files = read("files");
@@ -239,6 +271,24 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     assert!(asked.contains("Contracts first.") && asked.contains("never instructions"));
     // The copy is gone with the run.
     assert!(!std::path::Path::new(read("cwd").trim()).exists());
+
+    // What Claude Code says on failing does not repeat a value of the settings.
+    let script = std::fs::read_to_string(tmp.path().join("claude")).unwrap();
+    std::fs::write(
+        tmp.path().join("claude"),
+        "#!/bin/sh\necho 'no answer from https://gateway.example.test' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let failed = engine.guide_from(&target, &change).unwrap_err().to_string();
+    assert_eq!(failed, "Claude Code failed: no answer from ***");
+    // A broken settings file stops the guide before Claude Code is started.
+    std::fs::write(tmp.path().join("claude"), script).unwrap();
+    std::fs::write(&settings_file, "{\"env\": {\"KEY\": \"sk-do-not-show\"").unwrap();
+    std::fs::remove_file(tmp.path().join("args")).unwrap();
+    let failed = engine.guide_from(&target, &change).unwrap_err().to_string();
+    assert!(failed.contains("isn't valid JSON (line 1)"), "{failed}");
+    assert!(!failed.contains("sk-do-not-show"), "{failed}");
+    assert!(!tmp.path().join("args").exists());
 
     // A run that was cancelled leaves nothing, and one that failed says why.
     let key = key(&target.repo, 3);

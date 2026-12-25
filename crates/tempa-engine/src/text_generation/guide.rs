@@ -494,7 +494,7 @@ impl Engine {
         std::fs::write(checkout.join(DIFF_FILE), change.patch)
             .map_err(|e| Error::Invalid(format!("Couldn't write the diff: {e}.")))?;
         let prompt = prompt(change, true);
-        run::claude_reading(&cli, &launch, &checkout, model, &prompt, TIMEOUT)
+        run::claude_reading(&cli, &launch, &dir, &checkout, model, &prompt, TIMEOUT)
             .map_err(Error::Invalid)
     }
 }

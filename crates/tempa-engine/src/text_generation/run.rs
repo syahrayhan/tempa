@@ -4,7 +4,7 @@
 //! standard input. Both stop when [`tempa_git::cancellable`] says so.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -73,7 +73,13 @@ impl RunDir {
 
     fn write(&self, name: &str, text: &str) -> Result<PathBuf, String> {
         let path = self.0.join(name);
-        std::fs::write(&path, text).map_err(|e| format!("Couldn't write the request: {e}."))?;
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|e| format!("Couldn't write the request: {e}."))?;
         Ok(path)
     }
 }
@@ -136,27 +142,108 @@ pub(super) fn claude(
 ) -> Result<Value, String> {
     let dir = RunDir::new(root)?;
     let cwd = dir.empty()?;
-    claude_in(cli, launch, &cwd, false, model, prompt, timeout)
+    claude_in(cli, launch, &cwd, None, model, prompt, timeout)
 }
 
 /// One run of Claude Code that can read the files of `cwd` and nothing else: no other tool, no
-/// settings file that could allow more, and `dontAsk` refuses what would have to be asked.
+/// settings file that could allow more, and `dontAsk` refuses what would have to be asked. `dir`
+/// keeps the user's own settings for the run; `cwd` must not hold it.
 pub(super) fn claude_reading(
     cli: &Path,
     launch: &AgentLaunch,
+    dir: &RunDir,
     cwd: &Path,
     model: &str,
     prompt: &Prompt,
     timeout: Duration,
 ) -> Result<Value, String> {
-    claude_in(cli, launch, cwd, true, model, prompt, timeout)
+    let settings = reading_settings(launch)?;
+    let file = dir.write("settings.json", &settings.to_string())?;
+    claude_in(cli, launch, cwd, Some(&file), model, prompt, timeout).map_err(|error| {
+        // What Claude Code says can quote a gateway address or a key it was given.
+        private_values(&settings)
+            .iter()
+            .fold(error, |error, value| error.replace(value, "***"))
+    })
+}
+
+/// The user's Claude settings for a run that reads files, as T3's `investigationSettings` keeps
+/// them: sign-in, backend and `env` as they are, of the permissions only the deny rules, and no
+/// hooks. A missing file is no settings; a broken one stops the run.
+fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
+    // What the program will see: the launch's own value, else one it inherits.
+    let var = |name: &str| {
+        let set = launch.env.iter().rev().find(|(key, _)| key == name);
+        set.map(|(_, value)| value.into())
+            .or_else(|| {
+                (!launch.env_remove.iter().any(|removed| removed == name))
+                    .then(|| std::env::var_os(name))
+                    .flatten()
+            })
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = var("CLAUDE_CONFIG_DIR").or_else(|| {
+        var("HOME")
+            .or_else(std::env::home_dir)
+            .map(|home| home.join(".claude"))
+    });
+    let mut settings = match dir.map(|dir| dir.join("settings.json")) {
+        None => json!({}),
+        Some(path) => {
+            let broken = |why: String| {
+                format!(
+                    "Claude Code's settings file {why}, so no guide was written: {}.",
+                    path.display()
+                )
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let text = text.trim_start_matches('\u{feff}');
+                    // The line only: the file can hold keys.
+                    let parsed: Value = serde_json::from_str(&crate::mcp_import::plain_json(text))
+                        .map_err(|e| broken(format!("isn't valid JSON (line {})", e.line())))?;
+                    if !parsed.is_object() {
+                        return Err(broken("isn't a JSON object".to_owned()));
+                    }
+                    parsed
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+                Err(e) => return Err(broken(format!("can't be read ({})", e.kind()))),
+            }
+        }
+    };
+    let deny = settings["permissions"]["deny"]
+        .as_array()
+        .filter(|deny| !deny.is_empty())
+        .cloned();
+    if let Some(map) = settings.as_object_mut() {
+        map.remove("permissions");
+        if let Some(deny) = deny {
+            map.insert("permissions".to_owned(), json!({ "deny": deny }));
+        }
+        map.insert("disableAllHooks".to_owned(), json!(true));
+    }
+    Ok(settings)
+}
+
+/// The settings an error must not repeat: `env` values and the helper commands. Short ones are
+/// switches such as `1` or `true`, which would only spoil the message.
+fn private_values(settings: &Value) -> Vec<&str> {
+    let env = settings["env"].as_object().into_iter().flatten();
+    env.map(|(_, value)| value)
+        .chain([&settings["apiKeyHelper"], &settings["awsAuthRefresh"]])
+        .filter_map(Value::as_str)
+        .filter(|value| value.len() >= 8)
+        .collect()
 }
 
 fn claude_in(
     cli: &Path,
     launch: &AgentLaunch,
     cwd: &Path,
-    reading: bool,
+    // The settings file of a run that reads; none gives no tool at all.
+    reading: Option<&Path>,
     model: &str,
     prompt: &Prompt,
     timeout: Duration,
@@ -169,20 +256,26 @@ fn claude_in(
     if !model.contains("haiku") {
         command.args(["--effort", EFFORT]);
     }
+    command.arg("--settings");
+    match reading {
+        Some(file) => command.arg(file),
+        None => command.arg(r#"{"disableAllHooks":true}"#),
+    };
     command.args([
-        "--settings",
-        r#"{"disableAllHooks":true}"#,
         "--tools",
-        if reading { "Read,Grep,Glob" } else { "" },
+        if reading.is_some() {
+            "Read,Grep,Glob"
+        } else {
+            ""
+        },
         "--disable-slash-commands",
         "--no-session-persistence",
         "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
     ]);
-    if reading {
-        // shortcut: also drops what the user's settings set for the run itself, such as a
-        // proxy in `env`; merge all but the permissions back when someone needs that.
+    if reading.is_some() {
+        // No settings file is loaded by itself: a project's could allow anything.
         command.args(["--setting-sources", ""]);
     }
     let out = run(
