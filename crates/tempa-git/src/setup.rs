@@ -455,6 +455,17 @@ mod tests {
     }
 
     #[test]
+    fn a_local_branch_is_found_by_its_full_name_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(&tmp.path().join("r"), &[("a", "a")]);
+        git(&root, &["branch", "topic/one"]);
+        git(&root, &["tag", "v1"]);
+        let exists = |name| crate::branch_exists(&root, name).unwrap();
+        assert!(exists("main") && exists("topic/one"));
+        assert!(!exists("topic") && !exists("v1") && !exists("gone"));
+    }
+
+    #[test]
     fn submodules_come_along_as_deep_as_asked() {
         let tmp = tempfile::tempdir().unwrap();
         let leaf = repo(&tmp.path().join("leaf"), &[("l", "l")]);

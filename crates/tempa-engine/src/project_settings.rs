@@ -411,7 +411,7 @@ impl Engine {
         branch: &str,
         base: Option<&str>,
     ) -> Result<tempa_git::Worktree> {
-        let rev = if repo_has_branch(repo, branch)? {
+        let rev = if tempa_git::branch_exists(repo.root(), branch)? {
             branch
         } else {
             base.unwrap_or("HEAD")
@@ -481,12 +481,6 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&canonical(dir))
     }
-}
-
-fn repo_has_branch(repo: &tempa_git::Repo, branch: &str) -> Result<bool> {
-    Ok(tempa_git::list_branches(repo.root())?
-        .iter()
-        .any(|b| !b.is_remote && b.name == branch))
 }
 
 /// `tempa.json` as committed in `rev`; a broken one says nothing.

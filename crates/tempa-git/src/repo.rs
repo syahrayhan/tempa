@@ -204,7 +204,9 @@ impl Repo {
     }
 }
 
-pub(crate) fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
+/// Whether the local branch `name` is there. One git call, however many
+/// branches the repository has.
+pub fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
     let full = format!("refs/heads/{name}");
     let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", &full])
         .allow_exit(1)
