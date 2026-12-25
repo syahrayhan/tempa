@@ -1350,3 +1350,57 @@ fn a_rewind_says_which_chip_could_not_come_back(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Cites "use a cache" in the composer as a draft restored after a restart holds
+/// it: attached, with no quote made in this run.
+fn restored_cite(ws: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) -> &'static str {
+    ws.attached_references = vec![crate::workspace::references::ChatReference::cite(
+        ws.open.as_ref().unwrap().thread.id.clone(),
+        crate::workspace::cite::Citation {
+            id: "assistant-quote-1a2b3c4d".into(),
+            message: ItemId::generate(),
+            text: "use a cache".into(),
+            comment: String::new(),
+        },
+    )];
+    let text = "drop [assistant-quote-1a2b3c4d]";
+    ws.composer
+        .update(cx, |state, cx| state.set_value(text, w, cx));
+    text
+}
+
+#[gpui_kit::test]
+fn a_quote_in_the_plan_notes_goes_to_the_build_thread(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        restored_cite(ws, w, cx);
+        ws.approve_plan_in_new_thread(w, cx);
+        // The new chat's agent has no account here, so the message waits unsent.
+        assert_eq!(ws.open.as_ref().unwrap().thread.title, "Chat (build)");
+        let prompt = ws.current_draft(cx).prompt();
+        assert!(prompt.contains("use a cache"), "{prompt}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        let text = restored_cite(ws, w, cx);
+        ws.open_compare_bar(text, w, cx);
+        assert_eq!(
+            ws.compare_input.read(cx).value().as_ref(),
+            "drop use a cache"
+        );
+        assert!(ws.attached_references.is_empty());
+        // A side question goes to another chat too.
+        let text = restored_cite(ws, w, cx);
+        ws.slash_btw(text, w, cx);
+        assert!(ws.attached_references.is_empty());
+    });
+    fake.wait(cx, |_| !fake.prompts().is_empty());
+    let prompts = fake.prompts();
+    assert!(prompts[0].contains("drop use a cache"), "{}", prompts[0]);
+}

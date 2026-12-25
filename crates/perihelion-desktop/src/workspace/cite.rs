@@ -9,7 +9,9 @@
 use super::references::ChatReference;
 use super::*;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
-use perihelion_core::{CITATIONS_CLOSE as CLOSE, CITATIONS_OPEN as OPEN, ReplyContext};
+use perihelion_core::{
+    CITATIONS_CLOSE as CLOSE, CITATIONS_OPEN as OPEN, ReplyContext, plain_citations,
+};
 
 /// Longest passage, and longest comment, T3 takes.
 pub(super) const MAX_CITE_CHARS: usize = 8_000;
@@ -256,6 +258,35 @@ impl Workspace {
         for reference in back {
             self.attach_pointer(reference, cx);
         }
+    }
+
+    /// Takes the chips of the quotes marked in `text` off the composer: text that
+    /// goes to another chat goes with them, through here and `write_with_cites`.
+    pub(super) fn take_cites(&mut self, text: &str) -> Vec<ChatReference> {
+        let (taken, kept) = std::mem::take(&mut self.attached_references)
+            .into_iter()
+            .partition(|r| (r.quote.as_ref()).is_some_and(|c| text.contains(&marker(c))));
+        self.attached_references = kept;
+        taken
+    }
+
+    /// Writes `text` into the composer with the chips `take_cites` took for it.
+    pub(super) fn write_with_cites(
+        &mut self,
+        text: String,
+        cites: Vec<ChatReference>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attached_references.extend(cites);
+        self.write_draft_text(text, window, cx);
+    }
+
+    /// For a box of another chat that holds no chips: `text` with each quote
+    /// written where its marker is.
+    pub(super) fn quoted_in_place(&self, text: &str) -> String {
+        let prompt = with_citations(text.to_owned(), &self.attached_references);
+        plain_citations(&prompt).into_owned()
     }
 
     /// Takes the marker of a removed cite out of the composer.
