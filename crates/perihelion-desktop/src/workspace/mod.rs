@@ -597,6 +597,8 @@ pub struct Workspace {
     usage_overview: usage_overview::UsageOverview,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Picks made while a turn was being planned, by live session key.
+    late_picks: HashMap<String, turn::LatePicks>,
     awake: perihelion_engine::KeepAwake,
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
@@ -1216,6 +1218,7 @@ impl Workspace {
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
+            late_picks: HashMap::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),

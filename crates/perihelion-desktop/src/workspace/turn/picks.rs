@@ -13,6 +13,43 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 const NO_ANSWER: &str = "The agent did not answer when its model was set, so the message was not \
                          sent. Send it again.";
 
+/// A model or an option chosen in the composer.
+#[derive(Clone)]
+pub(super) enum Pick {
+    Model(String),
+    Option(String, String),
+}
+
+/// The picks made while a turn was being planned.
+#[derive(Default)]
+pub(in crate::workspace) struct LatePicks {
+    model: Option<String>,
+    options: Vec<(String, String)>,
+}
+
+impl Pick {
+    fn into_picks(self, model: &mut Option<String>, options: &mut Vec<(String, String)>) {
+        match self {
+            Self::Model(id) => *model = Some(id),
+            Self::Option(id, value) => {
+                options.retain(|(known, _)| *known != id);
+                options.push((id, value));
+            }
+        }
+    }
+}
+
+impl LatePicks {
+    pub(super) fn apply(self, model: &mut Option<String>, options: &mut Vec<(String, String)>) {
+        if let Some(late) = self.model {
+            *model = Some(late);
+        }
+        for (id, value) in self.options {
+            Pick::Option(id, value).into_picks(model, options);
+        }
+    }
+}
+
 /// What the prompt of a new session waits for.
 pub(in crate::workspace) enum Picking {
     /// `value` was sent for the option `config_id` while `backend` was the one
@@ -214,20 +251,26 @@ impl Workspace {
         .detach();
     }
 
-    /// Keeps a pick made while the open chat's new session is still being set
-    /// up: it is sent in its turn. False when the session is past that.
-    pub(super) fn record_pick(&mut self, record: impl FnOnce(&mut Live)) -> bool {
-        let key = self
-            .open
-            .as_ref()
-            .zip(self.agents.get(self.agent_ix))
-            .map(|(open, choice)| live_key(&open.thread.id, choice));
-        let Some(live) = key.and_then(|key| self.live.get_mut(&key)) else {
+    /// Keeps a pick made before the open chat's session has said what it
+    /// offers. True when nothing else is to be done with it: it is sent in its
+    /// turn.
+    pub(super) fn record_pick(&mut self, pick: Pick) -> bool {
+        let Some((open, choice)) = self.open.as_ref().zip(self.agents.get(self.agent_ix)) else {
             return false;
         };
-        let setting_up = live.picking.is_some();
+        let key = live_key(&open.thread.id, choice);
+        // The turn is still being planned: a new session takes this then.
+        if self.preparing.contains(&open.thread.id) {
+            let late = self.late_picks.entry(key.clone()).or_default();
+            pick.clone().into_picks(&mut late.model, &mut late.options);
+        }
+        let Some(live) = self.live.get_mut(&key) else {
+            return false;
+        };
+        let opening = live.native.is_none() && live.pending_prompt.is_some();
+        let setting_up = live.picking.is_some() || opening;
         if setting_up {
-            record(live);
+            pick.into_picks(&mut live.model, &mut live.options);
         }
         setting_up
     }

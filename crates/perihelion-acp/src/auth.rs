@@ -11,6 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -438,13 +439,33 @@ pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::R
     {
         object.remove("gcp");
     }
-    let mut temporary = target.clone().into_os_string();
-    temporary.push(".new");
-    std::fs::write(&temporary, format!("{json}\n"))?;
-    if let Ok(known) = std::fs::metadata(&target) {
-        std::fs::set_permissions(&temporary, known.permissions())?;
+    replace_file(&target, &format!("{json}\n"))
+}
+
+/// Writes `content` through a file beside `target`, readable by nobody the
+/// target is not, and leaves none behind.
+fn replace_file(target: &Path, content: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let known = std::fs::metadata(target).map(|known| known.permissions());
+    let mut temporary = target.as_os_str().to_owned();
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    temporary.push(format!(".{}-{write}.new", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let written = open.open(&temporary).and_then(|mut file| {
+        if let Ok(known) = known {
+            file.set_permissions(known)?;
+        }
+        file.write_all(content.as_bytes())?;
+        std::fs::rename(&temporary, target)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    std::fs::rename(&temporary, &target)
+    written
 }
 
 /// Drops the Google sign-in the account in `dir` holds.
@@ -730,7 +751,7 @@ pub fn status(
             "gemini-api-key" | "agent-platform" => AuthStatus::SignedOut,
             _ if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) => AuthStatus::SignedIn {
                 detail: antigravity_enterprise_through_google(dir)
-                    .then(|| "Google sign-in, not Gemini Enterprise".to_owned()),
+                    .then(|| "Google sign-in".to_owned()),
             },
             _ => AuthStatus::SignedOut,
         };
@@ -1537,8 +1558,19 @@ fi"#,
         assert_eq!(antigravity_sign_in(dir.path()).method, "oauth-business");
         let token = dir.path().join(AGY_APP_DATA).join(AGY_TOKEN_FILE);
         std::fs::write(&token, r#"{"token":"x"}"#).unwrap();
-        let detail = Some("Google sign-in, not Gemini Enterprise".to_owned());
+        let detail = Some("Google sign-in".to_owned());
         assert_eq!(check(&[]), AuthStatus::SignedIn { detail });
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing can be renamed over a folder that holds something.
+        let target = dir.path().join("settings.json");
+        std::fs::create_dir_all(target.join("in-the-way")).unwrap();
+        assert!(replace_file(&target, "{}").is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
     }
 
     #[cfg(unix)]

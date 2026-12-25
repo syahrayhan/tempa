@@ -9,7 +9,9 @@ use std::time::Duration;
 /// with a plan mode. The first word of `$0.how` is the model its session starts
 /// on; the rest say how it misbehaves: `refuse` plan mode, `deny` a backend,
 /// list `nobackend`, take the model by `session/set_model` only (`plain`), or
-/// leave a pick unanswered (`mute`). `$0.hold` holds an answer back.
+/// leave a pick unanswered (`mute`), or bring a session back without listing
+/// options (`bare`). `$0.hold` holds the answer to a pick back and `$0.wait`
+/// the new session.
 const AGENT: &str = r#"backend=a; model=; fast=off
 ch() { printf '{"value":"%s","name":"%s"}' "$1" "$1"; }
 opt() { printf '{"id":"%s","name":"%s","type":"select","currentValue":"%s","options":[%s]}' "$1" "$1" "$2" "$3"; }
@@ -30,8 +32,13 @@ id=${line#*\"id\":}; id=${id%%[!0-9]*}
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 error() { reply '"error":{"code":-32603,"message":"not now"}'; }
 case "$line" in
-*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
-*'"method":"session/new"'*) reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes,\"configOptions\":$(config)}" ;;
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+*'"method":"session/load"'*) case $how in
+    *bare*) reply "\"result\":{\"modes\":$modes}" ;;
+    *) reply "\"result\":{\"modes\":$modes,\"configOptions\":$(config)}" ;;
+  esac ;;
+*'"method":"session/new"'*) while [ -f "$0.wait" ]; do sleep 0.02; done
+  reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes,\"configOptions\":$(config)}" ;;
 *'"method":"session/set_mode"'*) case $how in *refuse*) error ;; *) reply '"result":{}' ;; esac ;;
 *'"method":"session/set_config_option"'*|*'"method":"session/set_model"'*)
   while [ -f "$0.hold" ]; do sleep 0.02; done
@@ -283,4 +290,104 @@ fn stop_while_a_pick_is_out_lets_the_next_message_go(cx: &mut gpui_kit::TestAppC
     fake.how("m1");
     launch(&fake, cx, InteractionMode::Default, "m2", &[], "again");
     fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+}
+
+/// The agent stops, so that the next message brings its session back.
+fn end_agent(fake: &Fake, cx: &mut gpui_kit::TestAppContext) {
+    fake.act(cx, |ws, _, _| {
+        ws.live.remove(&fake.key).unwrap().connection.shutdown();
+    });
+}
+
+#[gpui_kit::test]
+fn a_pick_made_while_the_session_opens_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    let wait = fake.file("wait");
+    launch(
+        &fake,
+        cx,
+        InteractionMode::Default,
+        "m1",
+        &[("provider", "a")],
+        "go",
+    );
+    fake.wait(cx, |_| fake.requests("session/new").len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        ws.select_option("provider".into(), "b".into(), cx);
+        ws.select_model("b2".into(), cx);
+    });
+    std::fs::remove_file(wait).unwrap();
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    assert_eq!(picked(&fake), ["provider=b", "model=b2"]);
+}
+
+#[gpui_kit::test]
+fn a_pick_made_while_the_turn_is_planned_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    fake.act(cx, |ws, w, cx| {
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: Some("m1".into()),
+            options: vec![("provider".into(), "a".into())],
+        };
+        let message = TurnMessage::from("go".to_owned());
+        assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+        ws.select_option("provider".into(), "b".into(), cx);
+        ws.select_model("b2".into(), cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    assert_eq!(picked(&fake), ["provider=b", "model=b2"]);
+}
+
+#[gpui_kit::test]
+fn a_restored_session_whose_backend_is_gone_gives_the_message_back(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (fake, _) = sent(cx, "m1", "m1", &[("provider", "a")]);
+    end_agent(&fake, cx);
+    launch(
+        &fake,
+        cx,
+        InteractionMode::Default,
+        "m1",
+        &[("provider", "z")],
+        "second",
+    );
+    fake.wait(cx, |ws| fake.idle(ws) && ws.notice.is_some());
+    assert_eq!(fake.requests("session/load").len(), 1);
+    assert_eq!(fake.prompts().len(), 1);
+    fake.act(cx, |ws, _, cx| {
+        assert!(!ws.live.contains_key(&fake.key));
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "second");
+    });
+}
+
+#[gpui_kit::test]
+fn a_restored_session_that_lists_nothing_is_judged_by_what_it_last_listed(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (fake, _) = sent(cx, "m1", "b1", &[("provider", "b")]);
+    end_agent(&fake, cx);
+    fake.how("m1 bare");
+    let picks = [("provider", "b")];
+    launch(&fake, cx, InteractionMode::Default, "b1", &picks, "second");
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert_eq!(picked(&fake), ["provider=b", "provider=b"]);
+    end_agent(&fake, cx);
+    let picks = [("provider", "z")];
+    launch(&fake, cx, InteractionMode::Default, "b1", &picks, "third");
+    fake.wait(cx, |ws| fake.idle(ws) && ws.notice.is_some());
+    assert_eq!(fake.prompts().len(), 2);
+    fake.act(cx, |ws, _, _| {
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("Pick another"), "{notice}");
+    });
 }

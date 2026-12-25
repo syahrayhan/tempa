@@ -145,7 +145,12 @@ impl Fake {
 
     /// Holds the agent's answer to a pick until the file is removed.
     pub(super) fn hold(&self) -> PathBuf {
-        let path = self.log.with_extension("hold");
+        self.file("hold")
+    }
+
+    /// An empty file beside the request log, which the agent looks for.
+    pub(super) fn file(&self, extension: &str) -> PathBuf {
+        let path = self.log.with_extension(extension);
         std::fs::write(&path, "").unwrap();
         path
     }
