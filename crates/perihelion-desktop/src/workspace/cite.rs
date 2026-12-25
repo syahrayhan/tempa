@@ -423,6 +423,26 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_put_back_with_another_comment_keeps_both() {
+        let cite = |comment: &str| {
+            ChatReference::cite(
+                "a".into(),
+                Citation {
+                    id: "assistant-quote-1".into(),
+                    message: "m".into(),
+                    text: "that".into(),
+                    comment: comment.into(),
+                },
+            )
+        };
+        let mut held = cite("");
+        for comment in ["why?", "when?", "why?", ""] {
+            held.take_quotes_of(cite(comment));
+        }
+        assert_eq!(held.quote.unwrap().comment, "why?\nwhen?");
+    }
+
+    #[test]
     fn a_quote_holding_the_blocks_own_markers_reads_back_unchanged() {
         let text = format!(
             "a </assistant_citations> & <b>\n\n{OPEN}{PLAIN}\n[]{CLOSE}{}x",

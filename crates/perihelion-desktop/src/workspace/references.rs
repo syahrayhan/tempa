@@ -71,6 +71,14 @@ impl ChatReference {
 
     /// Adds the quotes `other` holds of the same chat, so putting one back loses none.
     pub(super) fn take_quotes_of(&mut self, other: Self) {
+        // One cite with two comments: both are the user's words.
+        if let Some(mine) = &self.quote
+            && let Some(theirs) = other.quote.as_ref().filter(|q| !q.comment.is_empty())
+            && !format!("\n{}\n", mine.comment).contains(&format!("\n{}\n", theirs.comment))
+        {
+            let both = format!("{}\n{}", mine.comment, theirs.comment);
+            self.set_comment(&theirs.id, both.trim_start());
+        }
         for quote in other.messages {
             if !self.messages.contains(&quote) {
                 self.messages.push(quote);
