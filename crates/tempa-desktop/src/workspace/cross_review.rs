@@ -150,6 +150,7 @@ mod tests {
             options: Vec::new(),
             account: None,
             needs_account: false,
+            enabled: true,
         }
     }
 

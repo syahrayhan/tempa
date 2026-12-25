@@ -230,6 +230,13 @@ impl Workspace {
             }
             models
         };
+        let own = self.settings.instances.get(&choice.provider_scope());
+        // A hidden model that the composer or the default holds stays.
+        let models = picker_models(models, own, |id| {
+            self.settings.default_model_id.as_deref() == Some(id)
+                || agent == self.agent_ix
+                    && self.selected_model.as_deref().unwrap_or(&choice.model) == id
+        });
         arrange_models(models, &self.settings.favorite_models, &choice.provider)
             .into_iter()
             .map(|(id, label, favorite)| ModelRow {

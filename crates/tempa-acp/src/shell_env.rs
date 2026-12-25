@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
@@ -282,6 +282,35 @@ impl Cancel {
 
     pub fn cancelled(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Waits for `child`, which leads its own process group, and ends it with
+    /// all it started once cancelled or after `timeout`.
+    pub(crate) fn wait(&self, child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+        self.running.store(child.id(), Ordering::SeqCst);
+        let deadline = Instant::now() + timeout;
+        let outcome = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if !self.cancelled() && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                failed => {
+                    end_tree(child.id(), QUIT_GRACE);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(failed
+                        .err()
+                        .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+                }
+            }
+        };
+        // The child is reaped: its id may be reused from here on.
+        self.running.store(0, Ordering::SeqCst);
+        if self.cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        outcome
     }
 }
 
@@ -587,14 +616,14 @@ mod tests {
     fn timeout_kills_the_whole_process_group() {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("survivor");
-        let script = format!("(sleep 1; touch '{}') & sleep 30", marker.display());
+        let script = format!("(sleep 3; touch '{}') & sleep 30", marker.display());
         let err = run_with_timeout(
             Command::new("sh").args(["-c", &script]),
             Duration::from_millis(200),
         )
         .expect_err("times out");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(3500));
         assert!(!marker.exists(), "grandchild outlived the timeout");
     }
 
@@ -632,7 +661,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("survivor");
         let script = format!(
-            "echo downloading; (sleep 1; touch '{}') & sleep 30",
+            "echo downloading; (sleep 3; touch '{}') & sleep 30",
             marker.display()
         );
         let cancel = Arc::new(Cancel::default());
@@ -650,7 +679,7 @@ mod tests {
         .expect_err("cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(*seen.lock().expect("lines"), ["downloading"]);
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(3500));
         assert!(!marker.exists(), "grandchild outlived the cancel");
         // A cancelled handle starts nothing.
         let again = run_cancellable(

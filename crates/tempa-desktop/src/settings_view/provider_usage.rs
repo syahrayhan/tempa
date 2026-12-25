@@ -47,11 +47,13 @@ impl SettingsView {
     /// Reuse only status already held by Settings; don't discover or sign in.
     /// Exclude overrides instead of invoking custom programs on bulk refresh.
     pub(crate) fn overview_codex(&self) -> Vec<VerifiedCodex> {
-        if self.sign_in_only
-            || self.settings.provider_overrides.iter().any(|o| {
-                o.provider_id == "codex" && (o.binary_path.is_some() || !o.extra_args.is_empty())
-            })
-        {
+        let overridden = |account: Option<&str>| {
+            let scope = tempa_core::provider_scope("codex", account);
+            self.settings
+                .override_of(&scope)
+                .is_some_and(|o| o.binary_path.is_some() || !o.extra_args.is_empty())
+        };
+        if self.sign_in_only {
             return Vec::new();
         }
         std::iter::once(None)
@@ -62,6 +64,7 @@ impl SettingsView {
                     .flatten()
                     .map(|a| Some(a.id.as_str())),
             )
+            .filter(|account_id| !overridden(*account_id))
             .filter_map(|account_id| {
                 let key = account_id.map_or_else(|| "codex".to_owned(), |id| format!("codex/{id}"));
                 if self.probing.contains(&key) || self.signing_out.contains(&key) {
