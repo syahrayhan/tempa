@@ -3,7 +3,6 @@
 //! project whose fetches keep failing is tried less often.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use super::*;
 
@@ -153,6 +152,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use gpui_kit::TestAppContext;
 
     use super::*;

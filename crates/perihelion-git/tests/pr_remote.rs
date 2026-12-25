@@ -324,7 +324,7 @@ fn drive(fake: &Path) {
 
     // The list and branch reads now ask for the head commit the merge button pins.
     assert_eq!(current_pr(&t.root).unwrap().unwrap().head_sha, head);
-    assert!(calls(fake).contains("headRefOid]"));
+    assert!(calls(fake).contains("headRefOid,mergedAt,closedAt]"));
 
     t.git(&[
         "remote",
