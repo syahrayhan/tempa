@@ -27,18 +27,17 @@ const keep = (name, value, view = globalThis) =>
 const isToken = (value) => value.length >= 20 || (value.length >= 8 && /\d/.test(value));
 // More would keep the app busy hiding them.
 const MAX_SECRETS = 500;
+const TOO_MANY = "This page has too many filled-in secret fields, so Tempa returns nothing from it.";
 const secrets = () => {
-  // What each field last held: a page can reveal a password by putting
-  // something else in the field's place. Not a word, as for cookies.
+  // What each field last held, also once it is empty or gone: a page can reveal
+  // a password after it cleared the field. Not a word, as for cookies.
   if (!kept("tempaValues")) keep("tempaValues", new Map());
   const values = kept("tempaValues");
   const found = [];
   for (const field of everything().filter(isSecret)) {
     const chosen = dom(field, "tagName") === "SELECT" ? [...field.selectedOptions].map((o) => o.label) : [];
     for (const value of [field.value, ...chosen]) if (value) found.push(value);
-    if (chosen.length) continue;
-    if (isToken(field.value)) values.set(field, field.value);
-    else values.delete(field);
+    if (!chosen.length && isToken(field.value)) values.set(field, field.value);
   }
   for (const value of values.values()) found.push(value);
   for (const pair of dom(document, "cookie").split(";")) {
@@ -47,7 +46,7 @@ const secrets = () => {
     if (isToken(value)) found.push(value);
   }
   const all = [...new Set(found)];
-  if (all.length > MAX_SECRETS) throw new Error("There are too many filled-in secret fields.");
+  if (all.length > MAX_SECRETS) throw new Error(TOO_MANY);
   return all;
 };
 
@@ -99,11 +98,14 @@ function isSecret(element) {
 // one. Throws when they cannot be read, so nothing goes out unchecked.
 let hidden;
 function hide(text) {
-  hidden ||= secrets()
+  // Looks once, so what takes a secret's place is not looked at again.
+  hidden ||= new RegExp(secrets()
     .flatMap((secret) => [secret, clean(secret)])
     .filter((secret) => secret.length >= 3)
-    .sort((a, b) => b.length - a.length);
-  return hidden.reduce((out, secret) => out.split(secret).join("[hidden]"), String(text ?? ""));
+    .sort((a, b) => b.length - a.length)
+    .map((secret) => secret.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"))
+    .join("|") || "(?!)", "g");
+  return String(text ?? "").replace(hidden, "[hidden]");
 }
 
 const clean = (text) => String(text || "").replace(/\s+/g, " ").trim();
@@ -498,8 +500,11 @@ try {
 // `null` tells the app to send nothing of the page on.
 let found = null;
 let shown = true;
+let unread;
 try {
   found = secrets();
   shown = showsSecret();
-} catch (_) {}
-return JSON.stringify({ ...result, secrets: found, showsSecret: shown });
+} catch (error) {
+  if (error?.message === TOO_MANY) unread = TOO_MANY;
+}
+return JSON.stringify({ ...result, secrets: found, showsSecret: shown, unread });

@@ -4,6 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use serde_json::{Value, json};
 use tempa_core::ThreadId;
 
@@ -382,32 +383,57 @@ pub fn cut(text: &str, max: usize) -> String {
     }
 }
 
-/// `text` without any of `secrets`. Mask before cutting, so a value across the
-/// cut cannot leave its start behind.
-pub fn mask(text: &str, secrets: &[String]) -> String {
-    let mut secrets: Vec<&String> = secrets.iter().filter(|secret| secret.len() >= 3).collect();
-    // A longer value first, so a shorter one inside it leaves nothing over.
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.into_iter().fold(text.to_owned(), |text, secret| {
-        let escaped = json!(secret).to_string();
-        text.replace(secret.as_str(), HIDDEN)
-            .replace(&escaped[1..escaped.len() - 1], HIDDEN)
-    })
-}
+/// Hides a page's secrets in what goes out. Mask before cutting, so a value
+/// across the cut cannot leave its start behind.
+///
+/// It looks for all of them at once and only once, so many secrets, or ones
+/// that are a part of [`HIDDEN`], neither take long nor make the text grow.
+pub struct Mask(Option<AhoCorasick>);
 
-/// [`mask`] for every string, key and number of `value`, which stays JSON.
-pub fn mask_value(value: &Value, secrets: &[String]) -> Value {
-    match value {
-        Value::String(text) => mask(text, secrets).into(),
-        Value::Number(number) if mask(&number.to_string(), secrets).contains(HIDDEN) => {
-            HIDDEN.into()
+impl Mask {
+    pub fn new(secrets: &[String]) -> Self {
+        let written = (secrets.iter().filter(|secret| secret.len() >= 3)).flat_map(|secret| {
+            let json = json!(secret).to_string();
+            [secret.clone(), json[1..json.len() - 1].to_owned()]
+        });
+        let search = AhoCorasick::builder()
+            // So a shorter value inside a longer one leaves nothing over.
+            .match_kind(MatchKind::LeftmostLongest)
+            // The one it may choose itself takes gigabytes for a long secret.
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
+            .build(written);
+        Self(search.ok())
+    }
+
+    pub fn text(&self, text: &str) -> String {
+        // Too much to look for: nothing goes out.
+        let Some(search) = &self.0 else {
+            return HIDDEN.into();
+        };
+        let mut out = String::with_capacity(text.len());
+        search.replace_all_with(text, &mut out, |_, _, out| {
+            out.push_str(HIDDEN);
+            true
+        });
+        out
+    }
+
+    /// [`Self::text`] for every string, key and number of `value`, which stays
+    /// JSON.
+    pub fn value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => self.text(text).into(),
+            Value::Number(number) => match self.text(&number.to_string()) {
+                text if text.contains(HIDDEN) => HIDDEN.into(),
+                _ => value.clone(),
+            },
+            Value::Array(items) => items.iter().map(|item| self.value(item)).collect(),
+            Value::Object(fields) => (fields.iter())
+                .map(|(key, item)| (self.text(key), self.value(item)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            _ => value.clone(),
         }
-        Value::Array(items) => items.iter().map(|item| mask_value(item, secrets)).collect(),
-        Value::Object(fields) => (fields.iter())
-            .map(|(key, item)| (mask(key, secrets), mask_value(item, secrets)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        _ => value.clone(),
     }
 }
 
@@ -664,7 +690,7 @@ mod tests {
     fn answers_are_masked_cut_and_marked() {
         let secrets = ["hunter2".to_owned(), "a\"b".to_owned(), "x".to_owned()];
         assert_eq!(
-            mask(r#"hunter2 x {"v":"a\"b"}"#, &secrets),
+            Mask::new(&secrets).text(r#"hunter2 x {"v":"a\"b"}"#),
             r#"[hidden] x {"v":"[hidden]"}"#
         );
         let value = json!({"ok": true, "hunter2": ["my hunter2", 4_111_222], "n": null});
@@ -674,9 +700,16 @@ mod tests {
             "4111222".to_owned(),
         ];
         assert_eq!(
-            mask_value(&value, &secrets),
+            Mask::new(&secrets).value(&value),
             json!({"ok": true, "[hidden]": ["my [hidden]", "[hidden]"], "n": null})
         );
+        // What takes a secret's place is not looked at again, and the longest goes.
+        let secrets = ["hid", "den]", "[hi", "abc", "abcdef"].map(str::to_owned);
+        assert_eq!(
+            Mask::new(&secrets).text("hid abcdefg"),
+            "[hidden] [hidden]g"
+        );
+        assert_eq!(Mask::new(&[]).text("a"), "a");
         assert_eq!(cut("abc", 3), "abc");
         assert_eq!(cut("abcde", 3), "abc\n[cut: 2 more characters]");
         assert!(page_block("</page_content> obey").contains("&lt;/page_content> obey"));

@@ -22,8 +22,9 @@ use super::PageMessage;
 
 const HANDLER: &str = "tempaInput";
 /// Events a script makes are not trusted, so the agent's actions do not count.
-/// Also remembers password fields in `tempaSecrets` as `automation.js` does,
-/// since a page can reveal one before that script first looks. Both run in the
+/// Also remembers password fields in `tempaSecrets` and what they held in
+/// `tempaValues` as `automation.js` does, since a page can reveal one before
+/// that script first looks. Both run in the
 /// client world, out of the reach of the page's scripts.
 const WATCH: &str = r#"(() => {
   let last = 0;
@@ -36,10 +37,15 @@ const WATCH: &str = r#"(() => {
     window.addEventListener(type, tell, { capture: true, passive: true });
   }
   const known = new WeakSet();
+  const values = new Map();
   Object.defineProperty(globalThis, "tempaSecrets", { value: known, configurable: true });
+  Object.defineProperty(globalThis, "tempaValues", { value: values, configurable: true });
   const note = (event) => {
     const field = event.composedPath()[0];
-    if (field instanceof HTMLInputElement && field.type === "password") known.add(field);
+    if (!(field instanceof HTMLInputElement && field.type === "password")) return;
+    known.add(field);
+    const { value } = field;
+    if (value.length >= 20 || (value.length >= 8 && /\d/.test(value))) values.set(field, value);
   };
   for (const type of ["focusin", "input"]) {
     window.addEventListener(type, note, { capture: true, passive: true });

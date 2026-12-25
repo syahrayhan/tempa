@@ -10,9 +10,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{AsyncWindowContext, Task};
 use serde_json::{Value, json};
 use tempa_engine::{
-    BridgeCall, BridgeReply, BrowserCommand, BrowserRequest, EVALUATE_BYTES, MAX_AGENT_TABS,
-    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, mask, mask_value, page_block, page_json,
-    parse_browser_request,
+    BridgeCall, BridgeReply, BrowserCommand, BrowserRequest, EVALUATE_BYTES, MAX_AGENT_TABS, Mask,
+    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, page_block, page_json, parse_browser_request,
 };
 
 use super::right_panel::Surface;
@@ -129,32 +128,39 @@ fn secrets_of(answer: &Value) -> Option<Vec<String>> {
     )
 }
 
+/// Why nothing of the page of `answer` may be sent on.
+fn unread(answer: &Value) -> String {
+    answer["unread"].as_str().unwrap_or(UNCHECKED).to_owned()
+}
+
 /// What an action reports. Whether it was done does not depend on the secrets
-/// being readable; anything of the page in the report does.
+/// being readable; anything of the page in the report does. That can be long,
+/// so it runs off the UI thread.
 fn act_reply(answer: &Value) -> BridgeReply {
-    let secrets = secrets_of(answer);
+    let hidden = secrets_of(answer).map(|secrets| Mask::new(&secrets));
     if let Some(error) = answer["error"].as_str() {
-        return Err(match &secrets {
-            Some(secrets) => mask(error, secrets),
+        return Err(match &hidden {
+            Some(hidden) => cut(&hidden.text(error), 4_000),
             None => "The action failed.".into(),
         });
     }
-    let done = match (answer.get("selected"), secrets) {
-        (Some(selected), Some(secrets)) => {
-            json!({"ok": true, "selected": mask_value(selected, &secrets)}).to_string()
-        }
-        _ => r#"{"ok":true}"#.into(),
+    let selected = (answer.get("selected").zip(hidden))
+        .map(|(selected, hidden)| hidden.value(selected))
+        .filter(|selected| selected.to_string().len() <= 4_000);
+    let done = match selected {
+        Some(selected) => json!({"ok": true, "selected": selected}),
+        None => json!({"ok": true}),
     };
-    Ok(vec![text_block(done)])
+    Ok(vec![text_block(done.to_string())])
 }
 
-/// What an evaluation reports, from the page's answer `text`. A long value with
-/// many secrets takes a while, so it runs off the UI thread.
+/// What an evaluation reports, from the page's answer `text`. That can be long,
+/// so it runs off the UI thread.
 fn evaluated(text: &str, secrets: &[String]) -> BridgeReply {
     let answer = page_json(text)
         .map_err(|_| "The value could not be read; it may be too large.".to_owned())?;
     if let Some(error) = answer["error"].as_str() {
-        return Err(page_block(&cut(&mask(error, secrets), 4_000)));
+        return Err(page_block(&cut(&Mask::new(secrets).text(error), 4_000)));
     }
     let size = answer["value"].to_string().len();
     if size > EVALUATE_BYTES {
@@ -162,7 +168,7 @@ fn evaluated(text: &str, secrets: &[String]) -> BridgeReply {
             "Evaluation result is {size} bytes; the limit is {EVALUATE_BYTES}."
         ));
     }
-    let value = mask_value(&answer["value"], secrets).to_string();
+    let value = Mask::new(secrets).value(&answer["value"]).to_string();
     Ok(vec![text_block(page_block(&value))])
 }
 
@@ -374,20 +380,23 @@ impl Run {
             .await
             .unwrap_or(Value::Null);
         // Without the secrets the script gives no title, its one page text here.
-        let secrets = secrets_of(&page).unwrap_or_default();
-        let state = json!({
-            "available": true,
-            "tabId": tab_id(slot),
-            "url": mask_value(&json!(url), &secrets),
-            "title": mask_value(&page["title"], &secrets),
-            "loading": loading,
-            "visible": visible,
-            "control": if taken { "human" } else { "agent" },
-            "viewportSetting": setting,
-            "viewport": {"width": page["width"], "height": page["height"]},
-            "tabs": mask_value(&tabs, &secrets),
-        });
-        Ok(text_block(page_block(&state.to_string())))
+        let hide = async move {
+            let hidden = Mask::new(&secrets_of(&page).unwrap_or_default());
+            let state = json!({
+                "available": true,
+                "tabId": tab_id(slot),
+                "url": hidden.value(&json!(url)),
+                "title": hidden.value(&page["title"]),
+                "loading": loading,
+                "visible": visible,
+                "control": if taken { "human" } else { "agent" },
+                "viewportSetting": setting,
+                "viewport": {"width": page["width"], "height": page["height"]},
+                "tabs": hidden.value(&tabs),
+            });
+            text_block(page_block(&state.to_string()))
+        };
+        Ok(cx.background_spawn(hide).await)
     }
 
     async fn run(&self, cx: &mut AsyncWindowContext, request: BrowserRequest) -> BridgeReply {
@@ -483,7 +492,7 @@ impl Run {
                 };
                 // Lets a navigation the action started begin.
                 self.pause(cx, RETRY).await;
-                act_reply(&answer)
+                cx.background_spawn(async move { act_reply(&answer) }).await
             }
             BrowserCommand::Evaluate {
                 expression,
@@ -491,13 +500,13 @@ impl Run {
             } => {
                 // Taken before and after: the script may clear the field it read.
                 let before = self.page(cx, slot, "secrets", &json!({})).await?;
-                let mut secrets = secrets_of(&before).ok_or(UNCHECKED)?;
+                let mut secrets = secrets_of(&before).ok_or_else(|| unread(&before))?;
                 let reply = self.change(cx, slot, |view, _, cx| {
                     view.evaluate(&expression, await_promise, cx)
                 })?;
                 let text = self.answer(cx, slot, reply).await?;
                 let after = self.page(cx, slot, "secrets", &json!({})).await?;
-                secrets.extend(secrets_of(&after).ok_or(UNCHECKED)?);
+                secrets.extend(secrets_of(&after).ok_or_else(|| unread(&after))?);
                 cx.background_spawn(async move { evaluated(&text, &secrets) })
                     .await
             }
@@ -547,7 +556,7 @@ impl Run {
         if let Some(error) = page["error"].as_str() {
             return Err(error.to_owned());
         }
-        let secrets = secrets_of(&page).ok_or(UNCHECKED)?;
+        let secrets = secrets_of(&page).ok_or_else(|| unread(&page))?;
         let mut head = json!({
             "tabId": tab_id(slot),
             "loading": self.tab(cx, slot, |view, _, _| view.loading())?,
@@ -583,22 +592,24 @@ impl Run {
         }
         let errors = self.tab(cx, slot, |view, _, _| view.page_errors().join("\n"))?;
         let hide = async move {
-            let field = |key: &str| mask(page[key].as_str().unwrap_or(""), &secrets);
+            let hidden = Mask::new(&secrets);
+            let field = |key: &str| hidden.text(page[key].as_str().unwrap_or(""));
             format!(
                 "url: {}\ntitle: {}\n\nvisible text:\n{}\n\nelements:\n{}\n\nconsole errors:\n{}",
                 field("url"),
                 cut(&field("title"), 500),
                 cut(&field("text"), SNAPSHOT_TEXT),
                 cut(&field("elements"), SNAPSHOT_TEXT),
-                cut(&mask(&errors, &secrets), 4_000),
+                cut(&hidden.text(&errors), 4_000),
             )
         };
         let body = cx.background_spawn(hide).await;
         let mut content = vec![text_block(format!("{head}\n{}", page_block(&body)))];
         if let Some(bytes) = picture.filter(|_| image) {
+            let data = cx.background_spawn(async move { base64_encode(&bytes) });
             content.push(json!({
                 "type": "image",
-                "data": base64_encode(&bytes),
+                "data": data.await,
                 "mimeType": "image/png",
             }));
         }
@@ -1086,14 +1097,20 @@ mod tests {
     fn unreadable_secrets_send_nothing_of_the_page_on() {
         assert_eq!(secrets_of(&json!({"secrets": null})), None);
         assert_eq!(secrets_of(&json!({})), None);
-        let unread = |answer: Value| act_reply(&answer);
+        let reply = |answer: Value| act_reply(&answer);
         // The action was done, whatever follows it, but nothing of the page goes out.
-        let done = unread(json!({"selected": ["4111111111111111"], "secrets": null}));
+        let done = reply(json!({"selected": ["4111111111111111"], "secrets": null}));
         assert_eq!(done, Ok(vec![text_block(r#"{"ok":true}"#.into())]));
-        let failed = unread(json!({"error": "no option hunter2", "secrets": null}));
+        let failed = reply(json!({"error": "no option hunter2", "secrets": null}));
         assert_eq!(failed, Err("The action failed.".into()));
-        let masked = unread(json!({"error": "no option hunter2", "secrets": ["hunter2"]}));
+        let masked = reply(json!({"error": "no option hunter2", "secrets": ["hunter2"]}));
         assert_eq!(masked, Err("no option [hidden]".into()));
+        // A long choice is left out.
+        let long = reply(json!({"selected": ["a".repeat(5_000)], "secrets": []}));
+        assert_eq!(long, Ok(vec![text_block(r#"{"ok":true}"#.into())]));
+        // Why, when the page script says it.
+        assert_eq!(unread(&json!({"secrets": null})), UNCHECKED);
+        assert_eq!(unread(&json!({"unread": "too many"})), "too many");
     }
 
     #[gpui_kit::test]
