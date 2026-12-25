@@ -160,13 +160,17 @@ impl Engine {
             return Ok(false);
         }
         let root = Path::new(&project.root_path);
+        // One that can't be read, or leads nowhere, is there too.
+        let has_git = |dir: &Path| {
+            let found = dir.join(".git").symlink_metadata();
+            !found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
         match perihelion_git::Repo::discover(root) {
             Ok(repo) => Ok(repo.head_commit()?.is_some()),
-            Err(perihelion_git::Error::NotARepository(_)) => Ok(false),
+            // A linked worktree whose repository is away is one all the same.
+            Err(perihelion_git::Error::NotARepository(_)) if !has_git(root) => Ok(false),
             // Git may not be installed: a plain folder has no worktrees anyway.
-            Err(_) if root.is_dir() && !root.ancestors().any(|dir| dir.join(".git").exists()) => {
-                Ok(false)
-            }
+            Err(_) if root.is_dir() && !root.ancestors().any(has_git) => Ok(false),
             // Unknown is not "no": the user's choice stays.
             Err(error) => Err(error.into()),
         }

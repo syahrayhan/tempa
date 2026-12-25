@@ -1046,4 +1046,18 @@ fn a_new_chat_that_cannot_be_made_leaves_none() {
             .is_err()
     );
     assert_eq!(chats(), before);
+
+    // A linked worktree whose repository is on a disk that is away.
+    let away = tempfile::tempdir().unwrap();
+    std::fs::write(
+        away.path().join(".git"),
+        "gitdir: /nowhere/.git/worktrees/x\n",
+    )
+    .unwrap();
+    let away = engine.add_project(away.path()).unwrap();
+    assert!(
+        engine
+            .create_thread(&away.id, "Run", Isolation::Worktree)
+            .is_err()
+    );
 }
