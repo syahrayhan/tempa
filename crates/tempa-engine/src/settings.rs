@@ -657,6 +657,8 @@ pub struct AppSettings {
     /// Send "continue" by itself once a usage or rate limit that stopped a
     /// turn has reset (while Tempa is open).
     pub resume_after_limit: bool,
+    /// Snooze a chat that stopped on a limit until the limit resets.
+    pub snooze_until_limit_reset: bool,
     /// Continue, at launch, the turns that were cut off because Tempa closed
     /// mid-run. Off: the chat offers a Continue button instead.
     pub continue_interrupted_turns: bool,
@@ -675,6 +677,8 @@ pub struct AppSettings {
     pub default_worktree: bool,
     pub confirm_archive: bool,
     pub confirm_delete: bool,
+    /// Ask before a terminal tab closes and ends what runs in it.
+    pub confirm_terminal_close: bool,
     pub custom_title_instructions: String,
     /// The accent colour of each account, `#rrggbb` by `provider@account`.
     #[serde(deserialize_with = "text_entries")]
@@ -832,6 +836,7 @@ impl Default for AppSettings {
             recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
+            snooze_until_limit_reset: false,
             continue_interrupted_turns: false,
             default_provider_id: None,
             default_model_id: None,
@@ -842,6 +847,7 @@ impl Default for AppSettings {
             default_worktree: true,
             confirm_archive: false,
             confirm_delete: true,
+            confirm_terminal_close: true,
             custom_title_instructions: String::new(),
             account_colors: BTreeMap::new(),
             hidden_navigation: Vec::new(),
@@ -1757,7 +1763,7 @@ mod tests {
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
-        assert!(s.confirm_delete && !s.confirm_archive);
+        assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
@@ -1973,6 +1979,7 @@ mod tests {
             recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,
+            confirm_terminal_close: false,
             custom_title_instructions: "short titles".into(),
             sidebar_row_layout: [("top".to_owned(), vec!["title".to_owned()])].into(),
             project_order: ProjectOrder::Recent,

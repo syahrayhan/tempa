@@ -67,6 +67,8 @@ pub(in crate::workspace) struct ModeState {
     refused: bool,
     /// The user was told that this agent's own mode decides.
     told: bool,
+    /// Whether the chat of this session builds or plans.
+    pub(in crate::workspace) interaction: InteractionMode,
 }
 
 /// Asks for `mode`. Until the answer, the session's mode is not known.
@@ -186,10 +188,10 @@ impl Workspace {
     /// Asks a running session to plan for the command it holds. A new session
     /// is asked when it starts.
     pub(super) fn ask_for_plan(&mut self, key: &str, cx: &mut Context<Self>) {
-        let planning = self.interaction_mode == InteractionMode::Plan;
         let Some(live) = self.live.get_mut(key).filter(|live| live.held_for_plan) else {
             return;
         };
+        let planning = live.mode.interaction == InteractionMode::Plan;
         let runtime = self.engine.chat_runtime_mode(&live.thread_id);
         let Some(session) = live.native.clone() else {
             return;
@@ -215,7 +217,6 @@ impl Workspace {
 
     /// The gate for the prompt of the session under `key`.
     pub(in crate::workspace) fn gate_of(&mut self, key: &str) -> PromptGate {
-        let interaction = self.interaction_mode;
         let agents = &self.agents;
         let Some(live) = self.live.get_mut(key) else {
             return PromptGate::Send;
@@ -225,7 +226,7 @@ impl Workspace {
             .find(|choice| live_key(&live.thread_id, choice) == key)
             .map_or("the agent", |choice| choice.label.as_str());
         let runtime = self.engine.chat_runtime_mode(&live.thread_id);
-        prompt_gate(live, runtime, interaction, agent)
+        prompt_gate(live, runtime, live.mode.interaction, agent)
     }
 
     /// Takes back the prompt that still waits for the session of `key` and

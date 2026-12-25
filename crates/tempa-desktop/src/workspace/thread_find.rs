@@ -4,27 +4,8 @@ use super::*;
 use std::cell::RefCell;
 use tempa_core::ReplyContext;
 
-pub(super) fn shortcut() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    }
-}
-
 pub(super) fn init(cx: &mut App) {
-    // Mod-F is reserved by the shortcut editor. Leave other editing surfaces,
-    // the terminal, the global command palette and their bindings alone.
-    cx.bind_keys([KeyBinding::new(
-        shortcut(),
-        OpenRootThreadFind,
-        Some(KEY_CONTEXT),
-    )]);
-    cx.bind_keys(
-        ["TempaChat", "TempaChat > Input", "TempaChat > Textarea"]
-            .into_iter()
-            .map(|context| KeyBinding::new(shortcut(), OpenThreadFind, Some(context))),
-    );
+    // The key that opens it is `chat.find` in the shortcut list.
     cx.bind_keys(
         ["enter", "shift-enter", "escape"]
             .into_iter()
@@ -414,7 +395,12 @@ mod tests {
             });
             w.render_frame(app);
             w.input("untouched draft", app);
-            w.press(shortcut(), app);
+            let main = if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            };
+            w.press(&format!("{main}-f"), app);
             w.render_frame(app);
             assert!(view.read(app).find_input.focus_handle(app).is_focused(w));
             w.input("néedLE", app);

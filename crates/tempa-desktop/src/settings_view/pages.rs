@@ -262,6 +262,15 @@ impl SettingsView {
                 |s, v| s.confirm_delete = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "confirm-terminal-close",
+                "Terminal close confirmation",
+                "Ask before closing terminals and stopping their running processes.",
+                s.confirm_terminal_close,
+                |s, v| s.confirm_terminal_close = v,
+                cx,
+            ),
             setting_row(
                 &look,
                 "Quit shortcut",
@@ -562,15 +571,26 @@ impl SettingsView {
                 cx,
             ),
         ];
-        let usage_limits = vec![self.switch_row(
-            &look,
-            "resume-after-limit",
-            "Resume after usage limits",
-            "Automatically resume threads when their usage limits reset.",
-            s.resume_after_limit,
-            |s, v| s.resume_after_limit = v,
-            cx,
-        )];
+        let usage_limits = vec![
+            self.switch_row(
+                &look,
+                "resume-after-limit",
+                "Resume after usage limits",
+                "Automatically resume threads when their usage limits reset.",
+                s.resume_after_limit,
+                |s, v| s.resume_after_limit = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
+                "snooze-until-limit-reset",
+                "Snooze until limits reset",
+                "Snooze a thread stopped on a usage limit until the limit resets.",
+                s.snooze_until_limit_reset,
+                |s, v| s.snooze_until_limit_reset = v,
+                cx,
+            ),
+        ];
         let settle_days = self.segmented(
             "auto-settle",
             "Auto-settle inactive threads",

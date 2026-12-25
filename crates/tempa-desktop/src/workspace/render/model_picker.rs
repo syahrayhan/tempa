@@ -2,6 +2,8 @@
 //! and what it may do without asking.
 
 use super::*;
+use crate::workspace::multi_model::ModelPick;
+use gpui_kit::ClickEvent;
 use tempa_engine::AgentChoice;
 
 /// The rail's entry for starred models of every agent.
@@ -106,8 +108,108 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(in crate::workspace) fn toggle_model_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_menu_open {
+            self.close_model_menu(window, cx);
+        } else {
+            self.open_model_menu_from_key(window, cx);
+        }
+    }
+
+    /// The picker with the focus in its search box, where its own keys work.
+    pub(in crate::workspace) fn open_model_menu_from_key(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel == Panel::Chat && self.open.is_some() && self.has_usable_agent() {
+            self.uncover_chat(window, cx);
+            self.close_composer_menus(window, cx);
+            self.open_model_menu(cx);
+            self.model_search
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    fn close_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_menu_open = false;
+        self.model_rail = None;
+        self.model_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Shows the models of the rail's next or previous entry, wrapping around.
+    pub(in crate::workspace) fn step_model_rail(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let mut entries = vec![FAVORITES.to_owned()];
+        entries.extend(
+            self.pickable_agents()
+                .into_iter()
+                .map(|ix| self.agents[ix].provider_scope()),
+        );
+        let shown = self
+            .model_rail
+            .clone()
+            .or_else(|| self.picked_agent().map(AgentChoice::provider_scope));
+        let at = entries
+            .iter()
+            .position(|entry| Some(entry) == shown.as_ref());
+        let step = if forward { 1 } else { entries.len() - 1 };
+        let next = at.map_or(0, |at| (at + step) % entries.len());
+        self.show_rail(&entries[next], cx);
+    }
+
+    /// Picks the `ix`th model on show, as its number key says, and closes.
+    pub(in crate::workspace) fn jump_to_model(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model_menu_open || self.preparing_open() || self.turn_running() {
+            return;
+        }
+        if let Some(row) = self.model_rows().into_iter().nth(ix) {
+            let scope = self.agents[row.agent].provider_scope();
+            self.pick_model(&scope, row.id, cx);
+            self.close_model_menu(window, cx);
+        }
+    }
+
+    /// One effort level up or down, stopping at either end.
+    pub(in crate::workspace) fn step_effort(&mut self, up: bool, cx: &mut Context<Self>) {
+        if self.picked_agent().is_none() || self.preparing_open() || self.turn_running() {
+            return;
+        }
+        let Some(spec) = self.option_specs().into_iter().find(is_effort) else {
+            return;
+        };
+        let at = spec
+            .values
+            .iter()
+            .position(|(value, _)| *value == spec.current);
+        let next = match at {
+            Some(at) if up => (at + 1).min(spec.values.len().saturating_sub(1)),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if at != Some(next)
+            && let Some((value, label)) = spec.values.get(next).cloned()
+        {
+            self.notice = Some(format!("{}: {}", spec.label, capitalized(&label)).into());
+            self.select_option(spec.id, value, cx);
+            cx.notify();
+        }
+    }
+
     /// The agent the composer sends to, unless its account is disconnected.
-    pub(super) fn picked_agent(&self) -> Option<&AgentChoice> {
+    pub(in crate::workspace) fn picked_agent(&self) -> Option<&AgentChoice> {
         self.agents
             .get(self.agent_ix)
             .filter(|_| self.blocked_named_scope.is_none())
@@ -151,14 +253,27 @@ impl Workspace {
         agent.is_some_and(|agent| self.probing_models.contains(&catalog_scope(agent)))
     }
 
-    /// Enter in the search box takes the first match.
-    pub(in crate::workspace) fn pick_first_match(&mut self, cx: &mut Context<Self>) {
+    /// Enter in the search box takes the first match; with Shift it adds it.
+    pub(in crate::workspace) fn pick_first_match(&mut self, add: bool, cx: &mut Context<Self>) {
         if self.model_query.is_empty() || self.preparing_open() || self.turn_running() {
             return;
         }
         if let Some(row) = self.model_rows().into_iter().next() {
             let scope = self.agents[row.agent].provider_scope();
-            self.pick_model(&scope, row.id, cx);
+            if add && self.offers_several_models() {
+                let (model, label) = (row.id, row.label);
+                self.toggle_model_pick(
+                    ModelPick {
+                        scope,
+                        model,
+                        label,
+                    },
+                    cx,
+                );
+            } else {
+                self.clear_model_picks();
+                self.pick_model(&scope, row.id, cx);
+            }
         }
     }
 
@@ -200,7 +315,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn pick_model(&mut self, scope: &str, model: String, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn pick_model(
+        &mut self,
+        scope: &str,
+        model: String,
+        cx: &mut Context<Self>,
+    ) {
         let current = self
             .picked_agent()
             .is_some_and(|agent| agent.provider_scope() == scope);
@@ -255,10 +375,15 @@ impl Workspace {
             Some(agent) if model.is_empty() => agent.label.clone(),
             Some(_) => model,
         };
+        let several = self.several_models();
+        let model = several.map_or(model, |picks| match picks {
+            [only] => only.label.clone(),
+            _ => format!("{} models", picks.len()),
+        });
         let options = agent.map(|_| self.option_specs()).unwrap_or_default();
         let effort = options
             .iter()
-            .find(|spec| is_effort(spec))
+            .find(|spec| is_effort(spec) && several.is_none())
             .map(OptionSpec::current_label);
         let name = [
             agent.map(|agent| agent.label.clone()),
@@ -327,6 +452,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .id("model-picker-surface")
+                    .key_context("TempaModelPicker")
                     .test_support()
                     .relative()
                     .opacity(frame.opacity())
@@ -403,8 +529,11 @@ impl Workspace {
             .map(|row| {
                 let agent = &self.agents[row.agent];
                 let current = row.agent == self.agent_ix && self.blocked_named_scope.is_none();
-                let checked = current && row.id == active;
                 let scope = agent.provider_scope();
+                let checked = match self.several_models() {
+                    Some(picks) => picks.iter().any(|p| p.scope == scope && p.model == row.id),
+                    None => current && row.id == active,
+                };
                 let id = SharedString::from(if current {
                     format!("model-choice-{}", row.id)
                 } else {
@@ -433,6 +562,11 @@ impl Workspace {
                         cx.listener(move |this, _, _, cx| this.toggle_favorite_model(&key, cx)),
                     );
                 let mark = identity::provider_mark(&agent.provider, 16., muted);
+                let pick = ModelPick {
+                    scope: scope.clone(),
+                    model: row.id.clone(),
+                    label: row.label.clone(),
+                };
                 let model = row.id;
                 let group = SharedString::from(format!("{id}-row"));
                 div()
@@ -443,8 +577,13 @@ impl Workspace {
                     .child(
                         choice(id, &row.label, checked, busy, cx)
                             .pr(px(32.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pick_model(&scope, model.clone(), cx)
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                if event.modifiers().shift && this.offers_several_models() {
+                                    this.toggle_model_pick(pick.clone(), cx);
+                                } else {
+                                    this.clear_model_picks();
+                                    this.pick_model(&scope, model.clone(), cx);
+                                }
                             }))
                             .child(
                                 h_flex()
