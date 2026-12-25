@@ -41,12 +41,13 @@ impl Engine {
 
     /// The other chats, of any project, that work in the folder of `thread`:
     /// in it, in a folder of it or above it, as their folder or as a linked
-    /// repository. A subagent of this chat that has stopped does not count.
+    /// repository. A subagent of this chat that has stopped does not count. An
+    /// archived one counts when it was in the folder: what it left is there.
     pub(crate) fn folder_peers(&self, thread: &Thread) -> Result<Vec<Thread>> {
         let folder = canonical(&self.workdir(thread)?);
         let mut peers = Vec::new();
         for project in self.inner.store.list_projects()? {
-            for other in self.threads(&project.id)? {
+            for other in self.inner.store.list_threads(&project.id)? {
                 let stopped_subagent = other.parent_thread_id.as_ref() == Some(&thread.id)
                     && other.forked_from_item_id.is_none()
                     && !matches!(
@@ -58,7 +59,8 @@ impl Engine {
                 }
                 let linked = self.thread_repos(&other)?.into_iter().map(|repo| repo.path);
                 let mut dirs = linked.chain([self.workdir(&other)?]).map(|d| canonical(&d));
-                if dirs.any(|dir| dir.starts_with(&folder) || folder.starts_with(&dir)) {
+                let live = other.status != ThreadStatus::Archived;
+                if dirs.any(|dir| dir.starts_with(&folder) || (live && folder.starts_with(&dir))) {
                     peers.push(other);
                 }
             }

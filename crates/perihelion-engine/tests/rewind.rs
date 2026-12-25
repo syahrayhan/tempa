@@ -211,6 +211,9 @@ fn a_chat_of_another_project_or_folder_keeps_the_files_from_being_reverted() {
             .create_thread(&project.id, what, Isolation::ProjectRoot)
             .unwrap();
         refused(what);
+        // What it left is still there once it is archived.
+        fx.engine.archive_thread(&other.id, false).unwrap();
+        refused("archived");
         fx.engine.delete_thread(&other.id, false).unwrap();
         fx.engine.remove_project(&project.id).unwrap();
         assert_eq!(blocker(), None, "{what}");

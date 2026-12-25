@@ -34,10 +34,10 @@ impl Workspace {
                     "Files can't be reverted: the chat could not be checked.",
                 ));
             let _ = this.update_in(cx, |this, window, cx| {
-                if this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == thread)
+                let shown = this.open.as_ref();
+                // A second press before the first was answered asks once.
+                if shown.is_some_and(|open| open.thread.id == thread)
+                    && !window.has_active_dialog(cx)
                 {
                     this.ask_edit_from_here(item_id, blocker, window, cx);
                 }
