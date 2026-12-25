@@ -1368,8 +1368,10 @@ impl Workspace {
             && open.running.is_some()
         {
             self.queue.pause(open.thread.id.clone());
-            // Stopping the agent also ends its goal.
-            self.goals.remove(&open.thread.id.clone());
+            // Stopping the agent also pauses its goal.
+            if let Some(goal) = self.goals.get_mut(&open.thread.id) {
+                goal.paused = true;
+            }
         }
         self.stop_turn(cx);
     }
